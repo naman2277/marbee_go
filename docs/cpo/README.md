@@ -19,6 +19,8 @@ coding agent working on Marbee. Update them in the same change as the decision t
 | 09 | [Security Baseline](09-security-baseline.md) | **Action required** |
 | 10 | [Decision Log](10-decision-log.md) | Active |
 | 11 | [Technical Debt Register](11-tech-debt-register.md) | Active |
+| 12 | [Database Standards](12-database-standards.md) | Proposed (D-025) |
+| — | [DBA audit 2026-11](db/2026-11-dba-audit.md) | Findings P0–P3, fixes sql/97–98 |
 
 ## Evidence labels used throughout
 
