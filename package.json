@@ -20,7 +20,8 @@
     "db:status": "node scripts/db/apply.mjs status",
     "db:apply": "node scripts/db/apply.mjs apply",
     "db:baseline": "node scripts/db/apply.mjs baseline",
-    "fn:deploy": "node scripts/fn/deploy.mjs"
+    "fn:deploy": "node scripts/fn/deploy.mjs",
+    "test:sql:v2": "node supabase/tests/sql/v2_60_analytics_reporting.test.mjs"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.2.17",
