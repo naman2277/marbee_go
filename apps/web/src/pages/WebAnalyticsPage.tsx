@@ -45,7 +45,8 @@ import {
   createWebAnalyticsSite,
   deleteWebAnalyticsSite,
   verifySiteConnection,
-  fetchWebAnalyticsMetrics,
+  fetchWebAnalyticsEvents,
+  WEB_ANALYTICS_EVENT_LIMIT,
   ingestWebAnalyticsEvents,
   fetchWebPushSubscribers,
   deleteWebPushSubscriber,
@@ -61,6 +62,7 @@ import {
   generateExecutiveBriefing,
   fetchRevenueOpportunities,
 } from '@/lib/ai-behavioral-brain';
+import { computeWebAnalyticsMetrics, filterWebEvents } from '@/lib/web-analytics-metrics';
 import { AIBrainTab } from '@/components/analytics/AIBrainTab';
 import { AIAgentsTab } from '@/components/analytics/AIAgentsTab';
 import { SessionIntelligenceTab } from '@/components/analytics/SessionIntelligenceTab';
@@ -441,64 +443,27 @@ export function WebAnalyticsPage() {
     }
   };
 
-  const { data: metrics, refetch: refetchMetrics, dataUpdatedAt } = useQuery({
-    queryKey: ['web-analytics-metrics', tenantId, environment, currentSite?.siteId, dateRange.from.toISOString(), dateRange.to.toISOString()],
-    queryFn: () => currentSite ? fetchWebAnalyticsMetrics(tenantId, environment, currentSite.siteId, dateRange) : null,
+  const { data: eventWindow, refetch: refetchMetrics, dataUpdatedAt, error: metricsError } = useQuery({
+    queryKey: ['web-analytics-events', tenantId, environment, currentSite?.siteId, dateRange.from.toISOString(), dateRange.to.toISOString()],
+    queryFn: () => (currentSite ? fetchWebAnalyticsEvents(tenantId, environment, currentSite.siteId, dateRange) : null),
     enabled: Boolean(currentSite?.siteId),
     refetchInterval: savedAutoRefreshMs > 0 ? savedAutoRefreshMs : false,
     staleTime: 5000,
   });
 
-  // Apply device / browser / source filters to metrics client-side
+  // All numbers come from the events of the selected range (definitions: lib/web-analytics-metrics.ts).
+  const metrics = useMemo(
+    () => (eventWindow ? computeWebAnalyticsMetrics(eventWindow.events, dateRange, eventWindow.activeVisitorsNow) : null),
+    [eventWindow, dateRange],
+  );
+
+  // Device / browser / source filters select whole sessions; every number is recomputed, never scaled.
   const filteredMetrics = useMemo(() => {
-    if (!metrics) return null;
-    const deviceMatch = (d: string) => !filterDevice || d.toLowerCase() === filterDevice.toLowerCase();
-    const browserMatch = (b: string) => !filterBrowser || b.toLowerCase().includes(filterBrowser.toLowerCase());
-    const sourceMatch = (s: string) => {
-      if (!filterSource) return true;
-      if (filterSource === 'direct') return s === 'Direct / Organic' || s === 'direct';
-      if (filterSource === 'organic') return s.toLowerCase().includes('google') || s.toLowerCase().includes('organic');
-      if (filterSource === 'social') return s.toLowerCase().includes('meta') || s.toLowerCase().includes('twitter') || s.toLowerCase().includes('instagram') || s.toLowerCase().includes('facebook');
-      if (filterSource === 'email') return s.toLowerCase().includes('email') || s.toLowerCase().includes('newsletter');
-      if (filterSource === 'referral') return s.toLowerCase().includes('referral');
-      return true;
-    };
-
-    // Filter devices array
-    const devices = filterDevice
-      ? metrics.devices.filter((d) => deviceMatch(d.name))
-      : metrics.devices;
-
-    // Filter browsers array
-    const browsers = filterBrowser
-      ? metrics.browsers.filter((b) => browserMatch(b.name))
-      : metrics.browsers;
-
-    // Filter traffic sources
-    const trafficSources = filterSource
-      ? metrics.trafficSources.filter((s) => sourceMatch(s.source))
-      : metrics.trafficSources;
-
-    // Compute filtered totals from device/browser/source proportions
-    const deviceTotal = devices.reduce((a, d) => a + d.count, 0) || 1;
-    const allDeviceTotal = metrics.devices.reduce((a, d) => a + d.count, 0) || 1;
-    const ratio = filterDevice || filterBrowser || filterSource ? deviceTotal / allDeviceTotal : 1;
-
-    return {
-      ...metrics,
-      totalPageviews: Math.round(metrics.totalPageviews * ratio),
-      uniqueVisitors: Math.round(metrics.uniqueVisitors * ratio),
-      totalSessions: Math.round(metrics.totalSessions * ratio),
-      devices,
-      browsers,
-      trafficSources,
-      topPages: metrics.topPages.map((p) => ({
-        ...p,
-        pageviews: Math.round(p.pageviews * ratio),
-        uniqueVisitors: Math.round(p.uniqueVisitors * ratio),
-      })),
-    };
-  }, [metrics, filterDevice, filterBrowser, filterSource]);
+    if (!eventWindow) return null;
+    if (!filterDevice && !filterBrowser && !filterSource) return metrics;
+    const events = filterWebEvents(eventWindow.events, { device: filterDevice, browser: filterBrowser, source: filterSource });
+    return computeWebAnalyticsMetrics(events, dateRange, eventWindow.activeVisitorsNow);
+  }, [eventWindow, metrics, dateRange, filterDevice, filterBrowser, filterSource]);
 
   // Behavioral Sessions & Friction Queries
   const { data: behavioralSessions = [], refetch: refetchBehavioralSessions } = useQuery({
@@ -936,6 +901,16 @@ importScripts('${marbeeOrigin}/sdk/v1/marbee-push-sw-core.js');`
           {/* TAB 1: BEHAVIORAL ANALYTICS (1ST TAB) */}
           {activeTab === 'dashboard' && (
             <div className="space-y-8 animate-in fade-in">
+              {metricsError && (
+                <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+                  Could not load analytics: {metricsError instanceof Error ? metricsError.message : String(metricsError)}
+                </div>
+              )}
+              {eventWindow?.truncated && (
+                <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+                  This range has more than {formatNumber(WEB_ANALYTICS_EVENT_LIMIT)} events, so the numbers below use the most recent {formatNumber(WEB_ANALYTICS_EVENT_LIMIT)}. Pick a shorter range for exact totals.
+                </div>
+              )}
               {/* ── REPORTING WINDOW BANNER ── */}
               <div className="flex items-center gap-2 rounded-xl border border-indigo-200 bg-gradient-to-r from-indigo-50 to-slate-50 px-4 py-2">
                 <Calendar className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
