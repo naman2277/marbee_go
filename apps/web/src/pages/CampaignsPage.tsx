@@ -201,9 +201,9 @@ export function CampaignsPage() {
   });
 
   const { data: engagementRows = [] } = useQuery({
-    queryKey: ['campaign-engagement-all', campaignIds],
-    queryFn: () => fetchEngagement(campaignIds),
-    enabled: campaignIds.length > 0,
+    queryKey: ['campaign-engagement-all', tenantId, environment, campaignIds],
+    queryFn: () => fetchEngagement(tenantId, environment, campaignIds),
+    enabled: campaignIds.length > 0 && Boolean(tenantId),
     refetchInterval: 60_000,
   });
 

@@ -158,9 +158,9 @@ export function CampaignDashboardPage() {
   const pipelineExec = execQuery.data ?? EMPTY_EXECUTION;
 
   const { data: engagementRows = [] } = useQuery({
-    queryKey: ['campaign-engagement', id],
-    queryFn: () => fetchEngagement([id!]),
-    enabled: Boolean(id),
+    queryKey: ['campaign-engagement', id, tenantId, environment],
+    queryFn: () => fetchEngagement(tenantId, environment, [id!]),
+    enabled: Boolean(id && tenantId),
     refetchInterval: 60_000,
   });
 

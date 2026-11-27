@@ -1,4 +1,11 @@
 import { supabase } from './supabase';
+import {
+  emptyCampaignSummary,
+  summarizeCampaignRows,
+  type CampaignEngagementEvent,
+  type CampaignEngagementRow,
+  type CampaignEngagementSummary,
+} from './analytics-metrics';
 import { logAudit } from './audit';
 import { defaultConfigForType, getWorkflowGraph } from './data-jobs';
 import {
@@ -552,50 +559,52 @@ export function legacyDeliveries(
 
 // ─── Engagement (engagement_log) ───────────────────────────────────────
 
-export type EngagementEvent = 'sent' | 'delivered' | 'opened' | 'clicked' | 'failed' | 'unsubscribed' | 'converted';
+export type EngagementEvent = CampaignEngagementEvent;
 
-export type EngagementRow = {
-  journey_id: string | null;
-  campaign_id: string | null;
-  channel: string;
-  event: EngagementEvent;
-  timestamp: string;
-  metadata: Record<string, unknown> | null;
-};
+/** One server-aggregated row: campaign × channel × day (workspace time zone) × event. */
+export type EngagementRow = CampaignEngagementRow;
 
-export type EngagementSummary = Record<EngagementEvent, number> & { byChannel: Record<string, Partial<Record<EngagementEvent, number>>> };
+export type EngagementSummary = CampaignEngagementSummary;
 
-export function emptyEngagement(): EngagementSummary {
-  return { sent: 0, delivered: 0, opened: 0, clicked: 0, failed: 0, unsubscribed: 0, converted: 0, byChannel: {} };
-}
+export const emptyEngagement = emptyCampaignSummary;
 
-export async function fetchEngagement(campaignIds: string[], sinceIso?: string): Promise<EngagementRow[]> {
-  if (!campaignIds.length) return [];
-  const list = campaignIds.join(',');
-  let q = supabase
-    .from('engagement_log')
-    .select('journey_id, campaign_id, channel, event, timestamp, metadata')
-    .or(`journey_id.in.(${list}),campaign_id.in.(${list})`)
-    .order('timestamp', { ascending: false })
-    .limit(20000);
-  if (sinceIso) q = q.gte('timestamp', sinceIso);
-  const { data, error } = await q;
-  if (error) throw error;
-  return (data ?? []) as EngagementRow[];
-}
-
-export function summarizeEngagement(rows: EngagementRow[]): Record<string, EngagementSummary> {
-  const out: Record<string, EngagementSummary> = {};
-  for (const r of rows) {
-    const id = r.campaign_id ?? r.journey_id;
-    if (!id) continue;
-    const s = (out[id] ??= emptyEngagement());
-    s[r.event] = (s[r.event] ?? 0) + 1;
-    const ch = (s.byChannel[r.channel] ??= {});
-    ch[r.event] = (ch[r.event] ?? 0) + 1;
+/**
+ * Engagement for up to 500 campaigns, counted on the server (v2/60
+ * campaign_engagement_summary). Replaces downloading raw engagement_log rows,
+ * which PostgREST silently capped at 1,000.
+ */
+export async function fetchEngagement(tenantId: string, environment: string, campaignIds: string[]): Promise<EngagementRow[]> {
+  const ids = [...new Set(campaignIds)].filter(Boolean);
+  if (!ids.length || !tenantId) return [];
+  const out: EngagementRow[] = [];
+  for (let i = 0; i < ids.length; i += 500) {
+    const { data, error } = await supabase.rpc('campaign_engagement_summary', {
+      p_tenant_id: tenantId,
+      p_environment: environment,
+      p_campaign_ids: ids.slice(i, i + 500),
+    });
+    if (error) {
+      if (/campaign_engagement_summary/.test(error.message) && /(does not exist|Could not find)/i.test(error.message)) {
+        throw new Error('Campaign reports need the database update supabase/sql/v2/60_analytics_reporting.sql — ask your admin to run it.');
+      }
+      throw error;
+    }
+    for (const r of (data ?? []) as Record<string, unknown>[]) {
+      out.push({
+        campaign_id: String(r.campaign_id),
+        channel: String(r.channel),
+        day: String(r.day).slice(0, 10),
+        event: r.event as EngagementEvent,
+        events: Number(r.events) || 0,
+        messages: Number(r.messages) || 0,
+        revenue: Number(r.revenue) || 0,
+      });
+    }
   }
   return out;
 }
+
+export const summarizeEngagement = summarizeCampaignRows;
 
 // ─── Mutations ─────────────────────────────────────────────────────────
 

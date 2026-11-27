@@ -35,6 +35,7 @@ import {
   type NodeRunRow,
   type PipelineRow,
 } from '@/lib/campaigns';
+import { emptyCampaignSummary, filterRowsByDay, localDay, summarizeCampaignRows } from '@/lib/analytics-metrics';
 import { auditActorLabel, auditEntrySubtitle, auditEntryTitle, type AuditLog } from '@/lib/audit';
 import type { JourneyRow } from '@/lib/journeys';
 
@@ -112,16 +113,18 @@ function dailySent(exec: CampaignExecution, engagement: EngagementRow[], from: D
   const deliveryNodes = new Set(exec.deliveries.map((d) => `${d.jobId}:${d.nodeId}`));
   const runJob = new Map(exec.runs.map((r) => [r.id, r]));
   const byDay = new Map<string, number>();
+  const addDay = (day: string, n: number) => byDay.set(day, (byDay.get(day) ?? 0) + n);
   const add = (iso: string | null | undefined, n: number) => {
     if (!iso || !inRange(iso, from, to)) return;
-    const day = iso.slice(0, 10);
-    byDay.set(day, (byDay.get(day) ?? 0) + n);
+    addDay(localDay(new Date(iso)), n);
   };
   exec.nodeRuns.forEach((nr: NodeRunRow) => {
     const run = runJob.get(nr.run_id);
     if (run && deliveryNodes.has(`${run.job_id}:${nr.node_id}`)) add(nr.completed_at ?? run.completed_at ?? run.started_at, Number(nr.records_out || 0));
   });
-  engagement.filter((e) => e.event === 'sent').forEach((e) => add(e.timestamp, 1));
+  // Engagement rows are already server days (workspace time zone).
+  filterRowsByDay(engagement, from ? localDay(from) : null, to ? localDay(to) : null)
+    .forEach((e) => { if (e.event === 'sent') addDay(e.day, e.events); });
 
   const days = [...byDay.keys()].sort();
   if (!days.length) return [];
@@ -129,7 +132,7 @@ function dailySent(exec: CampaignExecution, engagement: EngagementRow[], from: D
   const end = to ?? new Date();
   const out: { date: string; value: number }[] = [];
   for (let d = new Date(start.getFullYear(), start.getMonth(), start.getDate()); d <= end && out.length < 120; d = new Date(d.getTime() + 86_400_000)) {
-    const key = d.toISOString().slice(0, 10);
+    const key = localDay(d);
     out.push({ date: key, value: byDay.get(key) ?? 0 });
   }
   return out;
@@ -153,15 +156,15 @@ export function PerformanceCard({ exec, engagementRows }: { exec: CampaignExecut
       targeted += Number(nr.records_in || 0);
       sent += Number(nr.records_out || 0);
     });
-    const eng = engagementRows.filter((e) => range === 'all' || inRange(e.timestamp, from, to));
-    const count = (ev: string) => eng.filter((e) => e.event === ev).length;
+    const eng = range === 'all' ? engagementRows : filterRowsByDay(engagementRows, from ? localDay(from) : null, to ? localDay(to) : null);
+    const s = Object.values(summarizeCampaignRows(eng))[0] ?? emptyCampaignSummary();
     return {
       targeted,
-      sent: sent + count('sent'),
-      delivered: count('delivered'),
-      opened: count('opened'),
-      clicked: count('clicked'),
-      converted: count('converted'),
+      sent: sent + s.sent,
+      delivered: s.delivered,
+      opened: s.opened,
+      clicked: s.clicked,
+      converted: s.converted,
       hasEngagement: eng.length > 0,
     };
   }, [exec, engagementRows, range, customFrom, customTo]); // eslint-disable-line react-hooks/exhaustive-deps

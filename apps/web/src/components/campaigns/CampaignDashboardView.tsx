@@ -695,9 +695,7 @@ export function ReportsView({
   engagementRows: EngagementRow[];
 }) {
   const hasEng = engagementRows.length > 0;
-  const revenue = engagementRows
-    .filter((e) => e.event === 'converted')
-    .reduce((s, e) => s + Number((e.metadata as Record<string, unknown> | null)?.revenue ?? 0), 0);
+  const revenue = engagement.revenue;
   const budget = campaignMeta(journey).budget;
   return (
     <div className="space-y-5">
