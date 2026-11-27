@@ -17,6 +17,14 @@
 --         analytics_engagement_daily()   Home + Insights
 --         campaign_engagement_summary()  Campaigns list + campaign Reports
 --
+-- Deploy order (runbook: docs/cpo/runbooks/analytics-v2-60.md):
+--   1. Apply THIS script before deploying the app from this branch: the new
+--      screens read only these functions and show an error without them.
+--   2. Needs v2/55 (rollup tables). If the v2 phase stops at 58 (partitioned-table
+--      storage parameters, DBA fix pending), paste this file alone in the SQL editor.
+--   3. Run off-peak: the last step re-counts 400 days of rollups in one
+--      transaction while the 2-minute marbee_refresh_rollups cron waits behind it.
+--
 -- Security: both read functions are SECURITY INVOKER, so the caller's RLS on
 -- rollup_engagement_daily / engagement_log decides what they see. They also
 -- refuse a tenant the caller is not a member of (no silent empty result).
