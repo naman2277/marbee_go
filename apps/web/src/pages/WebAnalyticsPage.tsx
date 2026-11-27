@@ -4,22 +4,14 @@ import {
   Activity,
   BarChart3,
   Bell,
-  Bot,
-  Calendar,
   Check,
   CheckCircle2,
-  Clock,
   Code2,
-  Compass,
   Copy,
   Download,
   ExternalLink,
-  Eye,
   Globe,
-  Layers,
-  MapPin,
   Monitor,
-  PieChart,
   Plus,
   Radio,
   RefreshCw,
@@ -33,8 +25,6 @@ import {
   Sparkles,
   Tablet,
   Trash2,
-  TrendingDown,
-  Users,
   X,
   Zap,
 } from 'lucide-react';
@@ -47,7 +37,6 @@ import {
   verifySiteConnection,
   fetchWebAnalyticsEvents,
   WEB_ANALYTICS_EVENT_LIMIT,
-  ingestWebAnalyticsEvents,
   fetchWebPushSubscribers,
   deleteWebPushSubscriber,
   clearTestPushSubscribers,
@@ -57,26 +46,18 @@ import {
   fetchFrictionSignals,
   purgeStaleFakeEvents,
 } from '@/lib/web-analytics';
-import {
-  generateAIBrainAnalysis,
-  generateExecutiveBriefing,
-  fetchRevenueOpportunities,
-} from '@/lib/ai-behavioral-brain';
 import { computeWebAnalyticsMetrics, filterWebEvents } from '@/lib/web-analytics-metrics';
-import { AIBrainTab } from '@/components/analytics/AIBrainTab';
-import { AIAgentsTab } from '@/components/analytics/AIAgentsTab';
+import { WebAnalyticsOverview } from '@/components/analytics/WebAnalyticsOverview';
 import { SessionIntelligenceTab } from '@/components/analytics/SessionIntelligenceTab';
-import { AskWebsiteCopilotTab } from '@/components/analytics/AskWebsiteCopilotTab';
 import { DeveloperCopilotTab } from '@/components/analytics/DeveloperCopilotTab';
 import type { WebAnalyticsSite, WebAnalyticsEvent } from '@/lib/web-analytics-types';
-import { formatNumber } from '@/lib/utils';
 
 export function WebAnalyticsPage() {
   const { tenantId, environment } = useAuth();
   const queryClient = useQueryClient();
 
   const [activeTab, setActiveTab] = useState<
-    'dashboard' | 'brain' | 'agents' | 'implementation' | 'settings'
+    'dashboard' | 'sessions' | 'implementation' | 'settings'
   >('dashboard');
   const [selectedSiteId, setSelectedSiteId] = useState<string>('');
   const [registerModalOpen, setRegisterModalOpen] = useState(false);
@@ -130,8 +111,6 @@ export function WebAnalyticsPage() {
   const [filterDevice, setFilterDevice] = useState('');
   const [filterBrowser, setFilterBrowser] = useState('');
   const [filterSource, setFilterSource] = useState('');
-  const [locationTab, setLocationTab] = useState<'city' | 'state' | 'country'>('city');
-  const [activeMetric, setActiveMetric] = useState<'Pageviews' | 'Sessions' | 'Visitors'>('Pageviews');
 
   const dateRange = useMemo(() => {
     const now = new Date();
@@ -443,7 +422,7 @@ export function WebAnalyticsPage() {
     }
   };
 
-  const { data: eventWindow, refetch: refetchMetrics, dataUpdatedAt, error: metricsError } = useQuery({
+  const { data: eventWindow, refetch: refetchMetrics, dataUpdatedAt, error: metricsError, isLoading: isMetricsLoading } = useQuery({
     queryKey: ['web-analytics-events', tenantId, environment, currentSite?.siteId, dateRange.from.toISOString(), dateRange.to.toISOString()],
     // Ranges that end "now" are re-read up to the moment of each (auto-)refresh.
     queryFn: () => {
@@ -483,29 +462,11 @@ export function WebAnalyticsPage() {
     enabled: Boolean(currentSite?.siteId),
   });
 
-  const aiBrain = useMemo(() => {
-    if (!currentSite) return null;
-    return generateAIBrainAnalysis(currentSite.siteId, metrics || undefined, behavioralSessions);
-  }, [currentSite, metrics, behavioralSessions]);
-
-  const executiveBriefing = useMemo(() => {
-    if (!currentSite) return null;
-    return generateExecutiveBriefing(currentSite.siteId, behavioralSessions);
-  }, [currentSite, behavioralSessions]);
-
-  const revenueOpportunities = useMemo(() => {
-    if (!currentSite) return [];
-    return fetchRevenueOpportunities(currentSite.siteId, behavioralSessions);
-  }, [currentSite, behavioralSessions]);
-
   // Reporting window label
   const reportingWindowLabel = useMemo(() => {
     const fmt = (d: Date) => d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
     return `${fmt(dateRange.from)} – ${fmt(dateRange.to)}`;
   }, [dateRange]);
-
-  // Active filter count for badge
-  const activeFilterCount = [filterDevice, filterBrowser, filterSource].filter(Boolean).length;
 
   // Real-time cross-tab & cross-window sync
   useEffect(() => {
@@ -608,67 +569,6 @@ export function WebAnalyticsPage() {
     }
   };
 
-  const handleSimulateVisitor = async (preset: 'mobile' | 'incognito' | 'desktop' | 'google') => {
-    if (!currentSite) return;
-
-    const fakeAnonId = 'mb_' + Math.random().toString(36).substring(2, 11);
-    const fakeSessionId = 'sess_' + Math.random().toString(36).substring(2, 11);
-
-    let deviceType: 'mobile' | 'desktop' | 'tablet' = 'desktop';
-    let browser = 'Chrome';
-    let os = 'Windows';
-    let utmSource: string | undefined = undefined;
-    let utmMedium: string | undefined = undefined;
-    let utmCampaign: string | undefined = undefined;
-    let path = '/';
-
-    if (preset === 'mobile') {
-      deviceType = 'mobile';
-      browser = 'Safari';
-      os = 'iOS';
-      path = '/products/featured';
-    } else if (preset === 'incognito') {
-      deviceType = 'desktop';
-      browser = 'Chrome (Incognito)';
-      os = 'macOS';
-      path = '/pricing';
-    } else if (preset === 'google') {
-      deviceType = 'mobile';
-      browser = 'Chrome';
-      os = 'Android';
-      utmSource = 'google';
-      utmMedium = 'organic';
-      path = '/blog/getting-started';
-    }
-
-    await ingestWebAnalyticsEvents({
-      site_id: currentSite.siteId,
-      origin: `https://${currentSite.domain.replace(/^https?:\/\//, '').replace(/\/.*$/, '')}`,
-      events: [
-        {
-          eventName: 'pageview',
-          url: `https://${currentSite.domain}${path}`,
-          path,
-          hostname: currentSite.domain.replace(/^https?:\/\//, '').replace(/\/.*$/, ''),
-          anonymousId: fakeAnonId,
-          sessionId: fakeSessionId,
-          utmSource,
-          utmMedium,
-          utmCampaign,
-          pageTitle: `${currentSite.name} — ${path}`,
-          deviceType,
-          browser,
-          os,
-          properties: { simulated: true, preset },
-        },
-      ],
-    });
-
-    showToast(`Simulated +1 ${preset.toUpperCase()} visitor successfully!`);
-    refetchMetrics();
-    refetchSites();
-  };
-
   const currentDomainClean = currentSite
     ? currentSite.domain.replace(/^https?:\/\//, '').replace(/\/.*$/, '')
     : 'example.com';
@@ -710,10 +610,6 @@ importScripts('${marbeeOrigin}/sdk/v1/marbee-push-sw-core.js');`
     showToast('Downloaded marbee-push-sw.js');
   };
 
-  // Calculate SVG Chart Paths
-  const chartData = filteredMetrics?.timeSeries || [];
-  const maxPageviews = Math.max(...chartData.map((d) => d.pageviews), 5);
-
   return (
     <div className="space-y-6">
       {/* Toast Notification */}
@@ -724,166 +620,100 @@ importScripts('${marbeeOrigin}/sdk/v1/marbee-push-sw-core.js');`
         </div>
       )}
 
-      {/* Clean Modern Executive Header */}
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-slate-200/80 pb-5">
+      {/* Header */}
+      <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
         <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold tracking-tight text-slate-900">Web Analytics</h1>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 border border-emerald-200">
-              <span className="relative flex h-2 w-2">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-              </span>
-              Live Tracking
-            </span>
-          </div>
-          <p className="mt-1 text-xs text-slate-500">
-            Real-time traffic acquisition, behavioral conversion funnel, session duration, and web push delivery tokens.
-          </p>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Web Analytics</h1>
+          <p className="mt-1 text-sm text-slate-500">Visitors, sessions and traffic sources for your websites.</p>
         </div>
 
-        {/* Action Controls */}
-        <div className="flex items-center gap-2 flex-wrap">
-          {/* Site Selector Dropdown */}
+        <div className="flex flex-wrap items-center gap-2">
           {sites.length > 0 && (
-            <div className="relative">
-              <select
-                value={selectedSiteId}
-                onChange={(e) => setSelectedSiteId(e.target.value)}
-                className="h-9 rounded-xl border border-slate-300 bg-white px-3 pr-8 text-xs font-semibold text-slate-800 shadow-2xs hover:border-slate-400 focus:border-indigo-500 focus:outline-hidden cursor-pointer"
-              >
-                {sites.map((s) => (
-                  <option key={s.id} value={s.siteId}>
-                    🌐 {s.name} ({s.domain})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          {/* Strict Hourly Auto Refresh Dropdown (1, 3, 6, 24 Hours) */}
-          <div
-            className={`flex items-center rounded-xl border px-2.5 py-1 text-xs transition-colors ${
-              autoRefreshMs !== savedAutoRefreshMs
-                ? 'border-indigo-400 bg-indigo-50/70 text-indigo-900 font-semibold'
-                : 'border-slate-200 bg-slate-50 text-slate-600'
-            }`}
-          >
-            <Clock className={`mr-1.5 h-3.5 w-3.5 ${autoRefreshMs !== savedAutoRefreshMs ? 'text-indigo-600' : 'text-slate-400'}`} />
             <select
-              value={autoRefreshMs}
-              onChange={(e) => setAutoRefreshMs(Number(e.target.value))}
-              className="bg-transparent text-xs font-semibold text-slate-700 focus:outline-hidden cursor-pointer"
-              title="Auto-refresh frequency"
+              value={selectedSiteId}
+              onChange={(e) => setSelectedSiteId(e.target.value)}
+              aria-label="Website"
+              className="h-9 max-w-[260px] rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-800 hover:border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-brand-500/30"
             >
-              <option value={1 * 60 * 60 * 1000}>Auto: Every 1 hr</option>
-              <option value={3 * 60 * 60 * 1000}>Auto: Every 3 hrs</option>
-              <option value={6 * 60 * 60 * 1000}>Auto: Every 6 hrs</option>
-              <option value={24 * 60 * 60 * 1000}>Auto: Every 24 hrs</option>
-              <option value={0}>Auto: Off</option>
+              {sites.map((s) => (
+                <option key={s.id} value={s.siteId}>{s.name} · {s.domain}</option>
+              ))}
             </select>
-          </div>
-
-          {/* Cancel Changes Button (Appears only when dirty) */}
-          {hasUnsavedChanges && (
-            <Button
-              variant="secondary"
-              onClick={handleCancelChanges}
-              className="h-9 px-3 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 shadow-2xs transition-all animate-in zoom-in-95"
-              title="Discard changes and revert"
-            >
-              <RotateCcw className="mr-1.5 h-3.5 w-3.5 text-slate-500" />
-              Cancel
-            </Button>
           )}
-
-          {/* Save Settings Button (Glows dynamically when dirty) */}
-          <Button
-            onClick={handleSaveAllSettings}
-            className={`h-9 px-3.5 text-xs font-semibold rounded-xl transition-all shadow-2xs ${
-              hasUnsavedChanges
-                ? 'bg-emerald-600 hover:bg-emerald-500 text-white font-bold ring-4 ring-emerald-400/60 animate-pulse shadow-lg shadow-emerald-500/40 scale-105'
-                : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-            }`}
-            title={hasUnsavedChanges ? 'Unsaved settings pending — click to save' : 'All settings saved'}
-          >
-            <Check className={`mr-1.5 h-3.5 w-3.5 ${hasUnsavedChanges ? 'text-white' : 'text-emerald-600'}`} />
-            {hasUnsavedChanges ? 'Save Changes' : 'Save'}
-          </Button>
-
-          {/* Manual Refresh Button */}
-          <Button
-            variant="secondary"
-            onClick={handleManualRefresh}
-            disabled={isManualRefreshing}
-            className="h-9 px-3 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 shadow-2xs"
-            title="Refresh metrics on-demand"
-          >
-            <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${isManualRefreshing ? 'animate-spin text-indigo-600' : 'text-slate-400'}`} />
-            Refresh
-          </Button>
-
-          {/* Go to Website Button */}
           {currentSite && (
             <a
               href={currentSite.domain.startsWith('http') ? currentSite.domain : `https://${currentSite.domain}`}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold rounded-xl border border-indigo-200 bg-indigo-50/80 text-indigo-700 hover:bg-indigo-100 hover:text-indigo-900 shadow-2xs transition shrink-0"
-              title={`Open ${currentSite.domain} in a new browser tab`}
+              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800"
+              title={`Open ${currentSite.domain}`}
+              aria-label={`Open ${currentSite.domain} in a new tab`}
             >
-              <Globe className="h-3.5 w-3.5 text-indigo-600" />
-              <span>Go to Website</span>
-              <ExternalLink className="h-3 w-3 text-indigo-400" />
+              <ExternalLink className="h-4 w-4" />
             </a>
           )}
-
-          <Button
-            onClick={() => setRegisterModalOpen(true)}
-            className="h-9 px-3.5 text-xs font-semibold rounded-xl bg-slate-900 text-white hover:bg-slate-800 shadow-2xs"
+          <select
+            value={autoRefreshMs}
+            onChange={(e) => setAutoRefreshMs(Number(e.target.value))}
+            aria-label="Auto-refresh"
+            className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-sm text-slate-700 hover:border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-brand-500/30"
           >
-            <Plus className="mr-1.5 h-3.5 w-3.5" />
-            Add Website
+            <option value={1 * 60 * 60 * 1000}>Auto-refresh: 1 h</option>
+            <option value={3 * 60 * 60 * 1000}>Auto-refresh: 3 h</option>
+            <option value={6 * 60 * 60 * 1000}>Auto-refresh: 6 h</option>
+            <option value={24 * 60 * 60 * 1000}>Auto-refresh: 24 h</option>
+            <option value={0}>Auto-refresh: off</option>
+          </select>
+          <Button variant="secondary" onClick={handleManualRefresh} disabled={isManualRefreshing} className="h-9" title="Refresh now">
+            <RefreshCw className={`mr-1.5 h-4 w-4 ${isManualRefreshing ? 'animate-spin' : ''}`} />
+            Refresh
+          </Button>
+          {hasUnsavedChanges && (
+            <>
+              <Button variant="secondary" onClick={handleCancelChanges} className="h-9" title="Discard changes">
+                <RotateCcw className="mr-1.5 h-4 w-4" />
+                Discard
+              </Button>
+              <Button onClick={handleSaveAllSettings} className="h-9">
+                <Check className="mr-1.5 h-4 w-4" />
+                Save changes
+              </Button>
+            </>
+          )}
+          <Button variant={hasUnsavedChanges ? 'secondary' : 'primary'} onClick={() => setRegisterModalOpen(true)} className="h-9">
+            <Plus className="mr-1.5 h-4 w-4" />
+            Add website
           </Button>
         </div>
       </div>
 
       {/* Tab Navigation */}
-      <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-        <div className="flex items-center gap-1.5 overflow-x-auto">
-          {[
-            { id: 'dashboard', label: '📊 Behavioral Analytics', icon: BarChart3 },
-            { id: 'brain', label: '🧠 AI Brain', icon: Sparkles },
-            { id: 'agents', label: '🤖 Agent Hub', icon: Bot },
-            { id: 'implementation', label: '🛠️ Implementation (SDK & Web Push)', icon: Code2 },
-            { id: 'settings', label: '🛡️ Settings (with Live Stream)', icon: Shield },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id as typeof activeTab)}
-                className={`flex items-center gap-2 rounded-xl px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap transition ${
-                  activeTab === tab.id
-                    ? 'bg-slate-900 text-white shadow-2xs'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{tab.label}</span>
-                {tab.id === 'settings' && hasUnsavedChanges && (
-                  <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        <span className="text-[11px] font-mono text-slate-400 hidden sm:inline-block shrink-0">
-          Last Synced: {dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString() : 'Just now'}
-        </span>
-      </div>
+      <nav className="flex items-center gap-1 border-b border-slate-200" aria-label="Web Analytics sections">
+        {[
+          { id: 'dashboard', label: 'Overview', icon: BarChart3 },
+          { id: 'sessions', label: 'Sessions', icon: Activity },
+          { id: 'implementation', label: 'Setup & Web Push', icon: Code2 },
+          { id: 'settings', label: 'Settings', icon: Shield },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id as typeof activeTab)}
+              aria-current={active ? 'page' : undefined}
+              className={`-mb-px flex items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium whitespace-nowrap transition ${
+                active ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              {tab.label}
+              {tab.id === 'settings' && hasUnsavedChanges && <span className="h-2 w-2 rounded-full bg-amber-500" aria-label="Unsaved changes" />}
+            </button>
+          );
+        })}
+      </nav>
 
       {/* NO SITES EMPTY STATE */}
       {sites.length === 0 && !isSitesLoading ? (
@@ -903,657 +733,32 @@ importScripts('${marbeeOrigin}/sdk/v1/marbee-push-sw-core.js');`
         </Card>
       ) : (
         <>
-          {/* TAB 1: BEHAVIORAL ANALYTICS (1ST TAB) */}
           {activeTab === 'dashboard' && (
-            <div className="space-y-8 animate-in fade-in">
-              {metricsError && (
-                <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
-                  Could not load analytics: {metricsError instanceof Error ? metricsError.message : String(metricsError)}
-                </div>
-              )}
-              {eventWindow?.truncated && (
-                <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-                  This range has more than {formatNumber(WEB_ANALYTICS_EVENT_LIMIT)} events, so the numbers below use the most recent {formatNumber(WEB_ANALYTICS_EVENT_LIMIT)}. Pick a shorter range for exact totals.
-                </div>
-              )}
-              {/* ── REPORTING WINDOW BANNER ── */}
-              <div className="flex items-center gap-2 rounded-xl border border-indigo-200 bg-gradient-to-r from-indigo-50 to-slate-50 px-4 py-2">
-                <Calendar className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
-                <span className="text-[11px] font-bold text-indigo-700 uppercase tracking-wider">Reporting Window</span>
-                <span className="text-[11px] font-semibold text-slate-700 ml-1">{reportingWindowLabel}</span>
-                {activeFilterCount > 0 && (
-                  <>
-                    <span className="text-slate-300">·</span>
-                    <span className="text-[11px] font-semibold text-amber-700">
-                      {activeFilterCount} filter{activeFilterCount > 1 ? 's' : ''} active:
-                      {filterDevice && <span className="ml-1 rounded bg-amber-100 px-1.5 py-0.5">{filterDevice}</span>}
-                      {filterBrowser && <span className="ml-1 rounded bg-amber-100 px-1.5 py-0.5">{filterBrowser}</span>}
-                      {filterSource && <span className="ml-1 rounded bg-amber-100 px-1.5 py-0.5">{filterSource}</span>}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={clearAllFilters}
-                      className="ml-auto text-[11px] font-semibold text-slate-500 hover:text-slate-800 underline"
-                    >
-                      Clear filters
-                    </button>
-                  </>
-                )}
-              </div>
-
-              {/* ── FILTER BAR ── */}
-              <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 shadow-2xs">
-                <div className="flex items-center gap-2 text-xs font-bold text-slate-500 uppercase tracking-wider shrink-0">
-                  <Activity className="h-3.5 w-3.5" />
-                  <span>Filters</span>
-                </div>
-
-                <div className="w-px h-4 bg-slate-200 mx-1 shrink-0" />
-
-                {/* Date inside filter panel */}
-                <div className="flex items-center gap-1.5">
-                  <Calendar className="h-3.5 w-3.5 text-slate-400" />
-                  <select
-                    value={datePreset}
-                    onChange={(e) => setDatePreset(e.target.value as DatePreset)}
-                    className="h-7 rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-700 focus:border-indigo-400 focus:outline-hidden"
-                  >
-                    <option value="today">Today</option>
-                    <option value="yesterday">Yesterday</option>
-                    <option value="7d">Last 7 days</option>
-                    <option value="30d">Last 30 days</option>
-                    <option value="90d">Last 90 days</option>
-                    <option value="custom">Custom…</option>
-                  </select>
-                  {datePreset === 'custom' && (
-                    <>
-                      <input
-                        type="date"
-                        value={customFrom}
-                        onChange={(e) => setCustomFrom(e.target.value)}
-                        className="h-7 rounded-lg border border-indigo-200 bg-white px-2 text-[11px] text-slate-800 focus:border-indigo-500 focus:outline-hidden"
-                      />
-                      <span className="text-slate-400 font-bold text-xs">→</span>
-                      <input
-                        type="date"
-                        value={customTo}
-                        onChange={(e) => setCustomTo(e.target.value)}
-                        className="h-7 rounded-lg border border-indigo-200 bg-white px-2 text-[11px] text-slate-800 focus:border-indigo-500 focus:outline-hidden"
-                      />
-                    </>
-                  )}
-                </div>
-
-                <div className="w-px h-4 bg-slate-200 mx-1 shrink-0" />
-
-                {/* Device filter */}
-                <select
-                  value={filterDevice}
-                  onChange={(e) => setFilterDevice(e.target.value)}
-                  className={`h-7 rounded-lg border px-2 text-xs font-semibold focus:outline-hidden transition ${filterDevice ? 'border-indigo-400 bg-indigo-50 text-indigo-800' : 'border-slate-200 bg-slate-50 text-slate-700'}`}
-                >
-                  <option value="">All Devices</option>
-                  <option value="Desktop">Desktop</option>
-                  <option value="Mobile">Mobile</option>
-                  <option value="Tablet">Tablet</option>
-                </select>
-
-                {/* Browser filter */}
-                <select
-                  value={filterBrowser}
-                  onChange={(e) => setFilterBrowser(e.target.value)}
-                  className={`h-7 rounded-lg border px-2 text-xs font-semibold focus:outline-hidden transition ${filterBrowser ? 'border-indigo-400 bg-indigo-50 text-indigo-800' : 'border-slate-200 bg-slate-50 text-slate-700'}`}
-                >
-                  <option value="">All Browsers</option>
-                  <option value="Chrome">Chrome</option>
-                  <option value="Edge">Edge</option>
-                  <option value="Safari">Safari</option>
-                  <option value="Firefox">Firefox</option>
-                </select>
-
-                {/* Source filter */}
-                <select
-                  value={filterSource}
-                  onChange={(e) => setFilterSource(e.target.value)}
-                  className={`h-7 rounded-lg border px-2 text-xs font-semibold focus:outline-hidden transition ${filterSource ? 'border-indigo-400 bg-indigo-50 text-indigo-800' : 'border-slate-200 bg-slate-50 text-slate-700'}`}
-                >
-                  <option value="">All Sources</option>
-                  <option value="direct">Direct</option>
-                  <option value="organic">Organic Search</option>
-                  <option value="social">Social</option>
-                  <option value="email">Email</option>
-                  <option value="referral">Referral</option>
-                </select>
-
-                <div className="w-px h-4 bg-slate-200 mx-1 shrink-0" />
-
-                {/* Metric toggle pills */}
-                <div className="flex items-center rounded-lg border border-slate-200 bg-slate-50 overflow-hidden">
-                  {(['Pageviews', 'Sessions', 'Visitors'] as const).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => setActiveMetric(m)}
-                      className={`px-2.5 py-1 text-[11px] font-semibold border-r border-slate-200 last:border-0 transition ${activeMetric === m ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-white hover:text-slate-900'}`}
-                    >
-                      {m}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Clear all filters */}
-                {activeFilterCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => { setFilterDevice(''); setFilterBrowser(''); setFilterSource(''); }}
-                    className="ml-auto flex items-center gap-1 text-[11px] font-semibold text-red-500 hover:text-red-700 transition"
-                  >
-                    <X className="h-3 w-3" /> Clear filters
-                  </button>
-                )}
-              </div>
-
-              {/* KPI Metric Cards Grid */}
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-7">
-                {/* Real-time active users card */}
-                <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 shadow-2xs space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-800 flex items-center gap-1.5">
-                      <span className="relative flex h-2 w-2">
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                        <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-                      </span>
-                      Live Visitors
-                    </span>
-                    <Radio className="h-3.5 w-3.5 text-emerald-600 animate-pulse" />
-                  </div>
-                  <div>
-                    <p className="text-2xl font-black text-emerald-700">
-                      {filteredMetrics ? filteredMetrics.activeVisitorsNow : 0}
-                    </p>
-                    <p className="text-[10px] text-emerald-800/80 font-medium">Active past 5 min</p>
-                  </div>
-                </div>
-
-                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Pageviews</span>
-                    <Eye className="h-3.5 w-3.5 text-slate-400" />
-                  </div>
-                  <div>
-                    <p className="text-2xl font-black text-slate-900">
-                      {filteredMetrics ? formatNumber(filteredMetrics.totalPageviews) : 0}
-                    </p>
-                    <p className="text-[10px] text-slate-500 font-medium">Total impressions</p>
-                  </div>
-                </div>
-
-                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Unique Users</span>
-                    <Users className="h-3.5 w-3.5 text-purple-600" />
-                  </div>
-                  <div>
-                    <p className="text-2xl font-black text-purple-700">
-                      {filteredMetrics ? formatNumber(filteredMetrics.uniqueVisitors) : 0}
-                    </p>
-                    <p className="text-[10px] text-slate-500 font-medium">Unique browsers / IDs</p>
-                  </div>
-                </div>
-
-                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Sessions</span>
-                    <Layers className="h-3.5 w-3.5 text-teal-600" />
-                  </div>
-                  <div>
-                    <p className="text-2xl font-black text-teal-700">
-                      {filteredMetrics ? formatNumber(filteredMetrics.totalSessions) : 0}
-                    </p>
-                    <p className="text-[10px] text-slate-500 font-medium">30m timeout window</p>
-                  </div>
-                </div>
-
-                {/* Avg Duration - Dynamically calculated */}
-                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Avg Duration</span>
-                    <Clock className="h-3.5 w-3.5 text-amber-600" />
-                  </div>
-                  <div>
-                    <p className="text-2xl font-black text-slate-900">
-                      {filteredMetrics
-                        ? filteredMetrics.avgSessionDurationSec > 60
-                          ? `${Math.floor(filteredMetrics.avgSessionDurationSec / 60)}m ${filteredMetrics.avgSessionDurationSec % 60}s`
-                          : `${filteredMetrics.avgSessionDurationSec}s`
-                        : '0s'}
-                    </p>
-                    <p className="text-[10px] text-slate-500 font-medium">Time on site</p>
-                  </div>
-                </div>
-
-                {/* Avg Bounce Rate - Dynamically calculated */}
-                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Bounce Rate</span>
-                    <TrendingDown className="h-3.5 w-3.5 text-rose-500" />
-                  </div>
-                  <div>
-                    <p className="text-2xl font-black text-slate-900">
-                      {filteredMetrics ? `${filteredMetrics.bounceRatePercent}%` : '0%'}
-                    </p>
-                    <p className="text-[10px] text-slate-500 font-medium">Single-page exits</p>
-                  </div>
-                </div>
-
-                {/* Pages per session */}
-                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Pages/Session</span>
-                    <Compass className="h-3.5 w-3.5 text-indigo-600" />
-                  </div>
-                  <div>
-                    <p className="text-2xl font-black text-indigo-700">
-                      {filteredMetrics ? filteredMetrics.pagesPerSession : 1.0}
-                    </p>
-                    <p className="text-[10px] text-slate-500 font-medium">Engagement depth</p>
-                  </div>
-                </div>
-              </div>
-
-              {/* Time Series Activity Bar Chart */}
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                      Hourly Traffic & Impression Velocity
-                    </h3>
-                    <p className="text-xs text-slate-400">Volume distribution across tracked routes</p>
-                  </div>
-
-                  {/* Simulator Testing Trigger */}
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => handleSimulateVisitor('mobile')}
-                      className="h-7 px-2.5 text-[11px] font-semibold bg-slate-50 hover:bg-slate-100 text-slate-700 rounded-lg border border-slate-200 shadow-2xs"
-                    >
-                      <Smartphone className="h-3 w-3 mr-1 text-indigo-600" />
-                      Simulate Mobile
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => handleSimulateVisitor('incognito')}
-                      className="h-7 px-2.5 text-[11px] font-semibold bg-slate-50 hover:bg-slate-100 text-slate-700 rounded-lg border border-slate-200 shadow-2xs"
-                    >
-                      <Users className="h-3 w-3 mr-1 text-purple-600" />
-                      Simulate Incognito
-                    </Button>
-                  </div>
-                </div>
-
-                {/* SVG Visual Bars */}
-                <div className="flex h-36 items-end gap-2 pt-4 border-b border-slate-100 pb-2">
-                  {chartData.map((d, i) => {
-                    const heightPercent = Math.max(10, Math.min(100, (d.pageviews / maxPageviews) * 100));
-                    return (
-                      <div key={i} className="flex flex-1 flex-col items-center gap-1.5 h-full justify-end group">
-                        <div className="relative flex w-full justify-center items-end h-full">
-                          <div
-                            className="w-full max-w-[2.2rem] rounded-t-md bg-indigo-600 group-hover:bg-indigo-500 transition-all duration-300 shadow-2xs"
-                            style={{ height: `${heightPercent}%` }}
-                            title={`${d.pageviews} pageviews (${d.visitors} visitors)`}
-                          />
-                        </div>
-                        <span className="font-mono text-[10px] font-bold text-slate-400">{d.time}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Grid: Top Pages & Traffic Acquisition Sources */}
-              <div className="grid gap-6 lg:grid-cols-12">
-                {/* Top Content & Pages */}
-                <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4 lg:col-span-6">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
-                      Top Content & Landing Pages
-                    </h3>
-                    <span className="text-[10px] font-mono text-slate-400">Impressions</span>
-                  </div>
-
-                  <div className="space-y-2">
-                    {filteredMetrics && filteredMetrics.topPages.length > 0 ? (
-                      filteredMetrics.topPages.map((page, idx) => (
-                        <div
-                          key={idx}
-                          className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50/70 p-2.5 text-xs"
-                        >
-                          <div className="space-y-0.5 min-w-0 pr-2">
-                            <p className="font-mono font-semibold text-slate-900 truncate">{page.path}</p>
-                            <p className="text-[10px] text-slate-400 font-medium">
-                              {page.uniqueVisitors} Unique Users · {page.avgTimeOnPageSec}s Avg Time
-                            </p>
-                          </div>
-                          <span className="font-mono font-bold text-indigo-700 text-xs shrink-0">
-                            {formatNumber(page.pageviews)} views
-                          </span>
-                        </div>
-                      ))
-                    ) : (
-                      <div className="p-8 text-center text-xs text-slate-400">
-                        No pageviews logged yet for this site.
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Traffic Acquisition Channels & UTM Matrix */}
-                <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4 lg:col-span-6">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
-                      Traffic Acquisition & Campaign Sources
-                    </h3>
-                    <span className="text-[10px] font-mono text-slate-400">Sessions</span>
-                  </div>
-
-                  <div className="space-y-2">
-                    {filteredMetrics && filteredMetrics.trafficSources.length > 0 ? (
-                      filteredMetrics.trafficSources.map((source, idx) => (
-                        <div
-                          key={idx}
-                          className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50/70 p-2.5 text-xs"
-                        >
-                          <div className="space-y-0.5 min-w-0 pr-2">
-                            <p className="font-semibold text-slate-900 truncate">{source.source}</p>
-                            <p className="text-[10px] text-slate-400 font-mono">
-                              Medium: {source.medium}
-                            </p>
-                          </div>
-                          <div className="text-right shrink-0">
-                            <span className="font-mono font-bold text-slate-800 text-xs block">
-                              {source.sessions} sessions
-                            </span>
-                            <span className="text-[10px] text-emerald-600 font-bold">
-                              {source.conversionRate}% CVR
-                            </span>
-                          </div>
-                        </div>
-                      ))
-                    ) : (
-                      <div className="p-8 text-center text-xs text-slate-400">
-                        No referrers logged yet.
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Grid: New vs Returning Cohorts & Device Distribution */}
-              <div className="grid gap-6 lg:grid-cols-12">
-                {/* New vs Returning Cohort Card */}
-                <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4 lg:col-span-4">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
-                      Visitor Loyalty (New vs Repeat)
-                    </h3>
-                    <PieChart className="h-3.5 w-3.5 text-slate-400" />
-                  </div>
-
-                  <div className="space-y-3 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-600">New Visitors</span>
-                      <span className="font-bold font-mono text-slate-900">
-                        {filteredMetrics ? filteredMetrics.newVsReturning.newPercent : 0}% ({filteredMetrics?.newVsReturning.newCount || 0})
-                      </span>
-                    </div>
-                    <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden flex">
-                      <div
-                        className="h-full bg-indigo-600 transition-all duration-500"
-                        style={{ width: `${filteredMetrics?.newVsReturning.newPercent || 0}%` }}
-                      />
-                      <div
-                        className="h-full bg-emerald-500 transition-all duration-500"
-                        style={{ width: `${filteredMetrics?.newVsReturning.returningPercent || 0}%` }}
-                      />
-                    </div>
-                    <div className="flex items-center justify-between text-[11px] text-slate-500">
-                      <span className="flex items-center gap-1">
-                        <span className="h-2 w-2 rounded-full bg-indigo-600" /> First-time
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <span className="h-2 w-2 rounded-full bg-emerald-500" /> Returning ({filteredMetrics?.newVsReturning.returningPercent || 0}%)
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Device Breakdown */}
-                <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4 lg:col-span-4">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 border-b border-slate-100 pb-2">
-                    Device Categories
-                  </h3>
-
-                  <div className="space-y-3">
-                    {filteredMetrics?.devices.map((dev) => (
-                      <div key={dev.name} className="space-y-1 text-xs">
-                        <div className="flex items-center justify-between font-semibold">
-                          <span className="text-slate-800 flex items-center gap-1.5">
-                            {dev.name === 'Mobile' ? <Smartphone className="h-3.5 w-3.5 text-indigo-600" /> : dev.name === 'Tablet' ? <Tablet className="h-3.5 w-3.5 text-indigo-600" /> : <Monitor className="h-3.5 w-3.5 text-indigo-600" />}
-                            {dev.name}
-                          </span>
-                          <span className="font-mono text-slate-900">{dev.percentage}%</span>
-                        </div>
-                        <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-indigo-600 transition-all duration-500"
-                            style={{ width: `${dev.percentage}%` }}
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Browser Platforms */}
-                <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4 lg:col-span-4">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 border-b border-slate-100 pb-2">
-                    Browser Platforms
-                  </h3>
-
-                  <div className="space-y-3">
-                    {filteredMetrics?.browsers.map((br) => (
-                      <div key={br.name} className="space-y-1 text-xs">
-                        <div className="flex items-center justify-between font-semibold">
-                          <span className="text-slate-800">{br.name}</span>
-                          <span className="font-mono text-slate-900">{br.percentage}%</span>
-                        </div>
-                        <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-purple-600 transition-all duration-500"
-                            style={{ width: `${br.percentage}%` }}
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Location & Geographic Traffic Distribution */}
-                <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4 lg:col-span-4 flex flex-col justify-between">
-                  <div>
-                    <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
-                        <MapPin className="h-3.5 w-3.5 text-emerald-600" />
-                        Location Traffic
-                      </h3>
-                      {/* Location Level Toggle Chips */}
-                      <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[10px] font-semibold">
-                        <button
-                          type="button"
-                          onClick={() => setLocationTab('city')}
-                          className={`px-2 py-0.5 rounded-md transition ${locationTab === 'city' ? 'bg-white text-slate-900 shadow-2xs font-bold' : 'text-slate-500 hover:text-slate-800'}`}
-                        >
-                          City
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setLocationTab('state')}
-                          className={`px-2 py-0.5 rounded-md transition ${locationTab === 'state' ? 'bg-white text-slate-900 shadow-2xs font-bold' : 'text-slate-500 hover:text-slate-800'}`}
-                        >
-                          State
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setLocationTab('country')}
-                          className={`px-2 py-0.5 rounded-md transition ${locationTab === 'country' ? 'bg-white text-slate-900 shadow-2xs font-bold' : 'text-slate-500 hover:text-slate-800'}`}
-                        >
-                          Country
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="mt-3 space-y-3">
-                      {locationTab === 'city' && (
-                        (!filteredMetrics?.cities || filteredMetrics.cities.length === 0) ? (
-                          <div className="text-center py-6 text-xs text-slate-400">
-                            No city-level telemetry recorded yet.
-                          </div>
-                        ) : (
-                          filteredMetrics.cities.slice(0, 6).map((c) => (
-                            <div key={c.city} className="space-y-1 text-xs">
-                              <div className="flex items-center justify-between font-semibold">
-                                <span className="text-slate-800 flex items-center gap-1.5 truncate">
-                                  <MapPin className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                                  <span>{c.city}</span>
-                                  <span className="text-[10px] text-slate-400 font-normal">({c.country})</span>
-                                </span>
-                                <span className="font-mono text-slate-900">
-                                  {c.visitors} visitor{c.visitors > 1 ? 's' : ''} ({c.percentage}%)
-                                </span>
-                              </div>
-                              <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
-                                <div
-                                  className="h-full rounded-full bg-emerald-500 transition-all duration-500"
-                                  style={{ width: `${c.percentage}%` }}
-                                />
-                              </div>
-                            </div>
-                          ))
-                        )
-                      )}
-
-                      {locationTab === 'state' && (
-                        (!filteredMetrics?.regions || filteredMetrics.regions.length === 0) ? (
-                          <div className="text-center py-6 text-xs text-slate-400">
-                            No state/region telemetry recorded yet.
-                          </div>
-                        ) : (
-                          filteredMetrics.regions.slice(0, 6).map((r) => (
-                            <div key={r.region} className="space-y-1 text-xs">
-                              <div className="flex items-center justify-between font-semibold">
-                                <span className="text-slate-800 flex items-center gap-1.5 truncate">
-                                  <Compass className="h-3.5 w-3.5 text-teal-600 shrink-0" />
-                                  <span>{r.region}</span>
-                                  <span className="text-[10px] text-slate-400 font-normal">({r.country})</span>
-                                </span>
-                                <span className="font-mono text-slate-900">
-                                  {r.visitors} visitor{r.visitors > 1 ? 's' : ''} ({r.percentage}%)
-                                </span>
-                              </div>
-                              <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
-                                <div
-                                  className="h-full rounded-full bg-teal-500 transition-all duration-500"
-                                  style={{ width: `${r.percentage}%` }}
-                                />
-                              </div>
-                            </div>
-                          ))
-                        )
-                      )}
-
-                      {locationTab === 'country' && (
-                        (!filteredMetrics?.countries || filteredMetrics.countries.length === 0) ? (
-                          <div className="text-center py-6 text-xs text-slate-400">
-                            No country telemetry recorded yet.
-                          </div>
-                        ) : (
-                          filteredMetrics.countries.slice(0, 6).map((c) => (
-                            <div key={c.code} className="space-y-1 text-xs">
-                              <div className="flex items-center justify-between font-semibold">
-                                <span className="text-slate-800 flex items-center gap-1.5 truncate">
-                                  <Globe className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
-                                  <span>{c.name}</span>
-                                </span>
-                                <span className="font-mono text-slate-900">
-                                  {c.visitors} visitor{c.visitors > 1 ? 's' : ''} ({c.percentage}%)
-                                </span>
-                              </div>
-                              <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
-                                <div
-                                  className="h-full rounded-full bg-indigo-500 transition-all duration-500"
-                                  style={{ width: `${c.percentage}%` }}
-                                />
-                              </div>
-                            </div>
-                          ))
-                        )
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* ── SESSION INTELLIGENCE GRAPH & REPLAYS (PART OF BEHAVIORAL ANALYTICS) ── */}
-              <div className="pt-4 border-t border-slate-200">
-                <SessionIntelligenceTab
-                  sessions={behavioralSessions}
-                  frictionSignals={frictionSignals}
-                />
-              </div>
-            </div>
+            <WebAnalyticsOverview
+              metrics={filteredMetrics}
+              loading={isMetricsLoading}
+              error={metricsError}
+              truncatedLimit={eventWindow?.truncated ? WEB_ANALYTICS_EVENT_LIMIT : null}
+              windowLabel={reportingWindowLabel}
+              updatedAt={dataUpdatedAt}
+              datePreset={datePreset}
+              onDatePreset={setDatePreset}
+              customFrom={customFrom}
+              customTo={customTo}
+              onCustomFrom={setCustomFrom}
+              onCustomTo={setCustomTo}
+              filterDevice={filterDevice}
+              filterBrowser={filterBrowser}
+              filterSource={filterSource}
+              onFilterDevice={setFilterDevice}
+              onFilterBrowser={setFilterBrowser}
+              onFilterSource={setFilterSource}
+              onClearFilters={clearAllFilters}
+            />
           )}
 
-          {/* TAB 2: AI BRAIN */}
-          {activeTab === 'brain' && aiBrain && executiveBriefing && (
-            <div className="space-y-8 animate-in fade-in">
-              <AIBrainTab
-                analysis={aiBrain}
-                briefing={executiveBriefing}
-                opportunities={revenueOpportunities}
-                sessions={behavioralSessions}
-                metrics={filteredMetrics}
-                onExecuteAction={(type, payload) => {
-                  showToast(`✓ 1-Click Action Triggered: ${payload?.templateTitle || type}`);
-                }}
-              />
-
-              <div className="pt-6 border-t border-slate-200">
-                <AskWebsiteCopilotTab
-                  sessions={behavioralSessions}
-                  metrics={filteredMetrics}
-                  onExecuteRecommendation={(action) => {
-                    showToast(`✓ Executed Copilot recommendation: ${action}`);
-                  }}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* TAB 3: AGENT HUB */}
-          {activeTab === 'agents' && (
-            <div className="space-y-8 animate-in fade-in">
-              <AIAgentsTab
-                sessions={behavioralSessions}
-                metrics={filteredMetrics}
-                onTriggerAgentAction={(agent) => {
-                  showToast(`✓ Agent "${agent.name}" executed: ${agent.actionButtonLabel}`);
-                }}
-              />
-            </div>
+          {activeTab === 'sessions' && (
+            <SessionIntelligenceTab sessions={behavioralSessions} frictionSignals={frictionSignals} />
           )}
 
           {/* TAB 4: IMPLEMENTATION (SDK & WEBPUSH) */}
@@ -2127,39 +1332,6 @@ importScripts('${marbeeOrigin}/sdk/v1/marbee-push-sw-core.js');`
                   </div>
                 )}
 
-                {/* In-Browser Simulator */}
-                <div className="rounded-xl border border-slate-100 bg-slate-50 p-4 space-y-3">
-                  <h4 className="font-bold text-xs text-slate-900">In-Browser Visitor Simulator</h4>
-                  <p className="text-[11px] text-slate-500">
-                    Dispatch test pageviews and conversions directly into the ingestion stream:
-                  </p>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <Button
-                      size="sm"
-                      onClick={() => handleSimulateVisitor('mobile')}
-                      className="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs h-8 px-3 rounded-lg"
-                    >
-                      <Smartphone className="mr-1.5 h-3 w-3" />
-                      Send Mobile Visit
-                    </Button>
-                    <Button
-                      size="sm"
-                      onClick={() => handleSimulateVisitor('incognito')}
-                      className="bg-purple-600 hover:bg-purple-700 text-white font-semibold text-xs h-8 px-3 rounded-lg"
-                    >
-                      <Users className="mr-1.5 h-3 w-3" />
-                      Send Incognito Visit
-                    </Button>
-                    <Button
-                      size="sm"
-                      onClick={() => handleSimulateVisitor('google')}
-                      className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs h-8 px-3 rounded-lg"
-                    >
-                      <Globe className="mr-1.5 h-3 w-3" />
-                      Send Google Referral
-                    </Button>
-                  </div>
-                </div>
               </div>
 
               {/* Site Settings & Origin Security */}

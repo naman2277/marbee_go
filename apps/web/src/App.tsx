@@ -85,6 +85,7 @@ import { DevPipelinesPage } from '@/pages/dev/DevPipelinesPage';
 import { DevDecisionStudioPage } from '@/pages/dev/DevDecisionStudioPage';
 import { DevEmailDomainsPage } from '@/pages/dev/DevEmailDomainsPage';
 import { DevCampaignDashboardPage } from '@/pages/dev/DevCampaignDashboardPage';
+import { DevWebAnalyticsPage } from '@/pages/dev/DevWebAnalyticsPage';
 import { DevWorkspaceUnavailablePage } from '@/pages/dev/DevWorkspaceUnavailablePage';
 import AutomationsPage from '@/pages/data/AutomationsPage';
 import AutomationEditorPage from '@/pages/data/AutomationEditorPage';
@@ -124,6 +125,9 @@ function AppRoutes() {
       <Route path="/push/open" element={<PushOpenPage />} />
       {import.meta.env.DEV && (
         <Route path="/dev/campaign-dashboard" element={<DevCampaignDashboardPage />} />
+      )}
+      {import.meta.env.DEV && (
+        <Route path="/dev/web-analytics" element={<DevWebAnalyticsPage />} />
       )}
       {import.meta.env.DEV && (
         <Route path="/dev/workspace-unavailable" element={<DevWorkspaceUnavailablePage />} />

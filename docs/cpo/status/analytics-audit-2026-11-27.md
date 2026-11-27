@@ -32,7 +32,7 @@ Rollups: `refresh_rollups()` every 2 minutes (v2/57 cron).
 | A9 | P2 | Web Analytics | Sources/devices labelled "sessions" were event counts; bounce sessions given a fake 15 s; 2-day hourly chart merged both days' hours | Definitions | **Fixed** |
 | A10 | P2 | Home, Insights | "+100%" when the previous period was 0; rates showed "0%" when there was no data | Display | **Fixed**: no delta / "—" |
 | A11 | P2 | Home, Insights, Campaigns | Errors were silent (blank or zero) | No error UI | **Fixed**: visible error message |
-| A12 | P2 | Web Analytics → AI Brain / Agent Hub tabs | Heuristic figures ("+12% conversion velocity", revenue attribution 90) look like measurements | Hard-coded | **Open**: frozen module (05-mvp-scope); hide or label (TD-36) |
+| A12 | P2 | Web Analytics → AI Brain / Agent Hub tabs | Heuristic figures ("+12% conversion velocity", revenue attribution 90) look like measurements | Hard-coded | **Removed** at the founder's request (tabs and components deleted). The Setup tab's "visitor simulator", which wrote fake visits into real data, was removed too. |
 | A13 | P2 | Insights footer | Links to "Journey Analytics" and "Channel Performance" open placeholder pages | Not built | **Open**: E2 |
 | A14 | P3 | Web Analytics | More than 10,000 events in a range → numbers use the newest 10,000 (a banner says so) | Browser-side aggregation | **Open**: E3 (server-side web rollups) |
 
@@ -47,6 +47,10 @@ Every `VITE_*` value ends up in the browser bundle. Remove it (D-018: the browse
 - **Days**: the workspace's reporting time zone, `tenants.settings.timezone`, default `Asia/Kolkata` (D-026).
 - **Campaign "Sent"** = pipeline send totals + logged "sent" events (not derived from delivered, so push sends via a pipeline are not double counted).
 - **Web Analytics**: session = events sharing a session id; bounce = at most one pageview; duration = last − first event (30 min cap); shares are shares of sessions.
+
+## UI (founder request, 27 Nov)
+
+The Web Analytics Overview was rebuilt as `components/analytics/WebAnalyticsOverview.tsx`. It has one filter row, six KPI tiles, one single-colour trend chart with hover details, and ranked lists for pages, sources, devices, browsers and locations, plus events and UTM tables. Tabs are now Overview · Sessions · Setup & Web Push · Settings, with no emoji. Dev preview with sample data: `/dev/web-analytics`.
 
 ## Tests
 
