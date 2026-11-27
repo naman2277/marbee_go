@@ -6,9 +6,9 @@ Branch `claude/analytics-fixes`. Scope: every analytics screen in `apps/web` and
 
 | Screen | Route | Data before this fix | Data after |
 |---|---|---|---|
-| Home ("Pulse") | `/dashboard` | raw `engagement_log` rows counted in the browser | `analytics_engagement_daily()` (v2/60) over `rollup_engagement_daily` |
+| Home ("Pulse") | `/dashboard` | raw `engagement_log` rows counted in the browser | `analytics_engagement_daily()` (sql/97, from `engagement_log`; v2/60 switches it to `rollup_engagement_daily`) |
 | Insights | `/insights` | `rollup_engagement_daily` read directly, keyed on browser days | same function, server days |
-| Campaigns list | `/campaigns` | raw `engagement_log`, `limit(20000)` | `campaign_engagement_summary()` (v2/60) |
+| Campaigns list | `/campaigns` | raw `engagement_log`, `limit(20000)` | `campaign_engagement_summary()` (sql/97) |
 | Campaign → Reports / Performance | `/campaigns/:id` | same raw rows | same function |
 | Web Analytics | `/reporting/web-analytics` | oldest 1,000 `web_analytics_events` + localStorage cache, filtered in the browser | the selected range, newest first, up to 10,000 events, from the database only |
 | Journey Analytics, Reporting/* | `/journey-analytics`, `/reporting/*` | placeholder pages | unchanged (enhancement E2) |

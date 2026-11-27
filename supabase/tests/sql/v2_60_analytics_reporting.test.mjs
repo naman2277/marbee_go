@@ -1,4 +1,4 @@
-// Build the core chain + v2/55 (rollups) on PGlite, then v2/60 (twice). Proves:
+// Build the core chain (incl. 97) + v2/55 (rollups) on PGlite, then v2/60 (twice). Proves:
 // rollup days follow the workspace time zone (default Asia/Kolkata, per-tenant
 // override, invalid zone falls back), incremental refresh matches a full one,
 // "engaged" counts a message once, the two read functions aggregate on the
@@ -61,7 +61,7 @@ const asAnon = async (sql) => {
 };
 const roll = async (tenant, channel = 'all', cols = 'engaged') => (await db.query(
   `SELECT day::text AS day, sent, delivered, failed, opened, clicked, ${cols}, converted
-     FROM rollup_engagement_daily WHERE tenant_id = $1 AND channel = $2 AND environment = 'production' ORDER BY day`, [tenant, channel])).rows;
+     FROM rollup_engagement_daily WHERE tenant_id = $1 AND channel = $2 AND environment = 'production' AND day < '2026-11-01' ORDER BY day`, [tenant, channel])).rows;
 
 // ---- BEFORE: v2/55 counts UTC days and double-counts opens + clicks ----------
 await db.exec(`SELECT refresh_rollups('2026-10-01 00:00Z')`);
@@ -69,6 +69,13 @@ let r = await roll(A, 'web_push', '0 AS engaged');
 ok(r.length === 1 && r[0].day === '2026-10-14' && Number(r[0].opened) + Number(r[0].clicked) === 2,
   'BEFORE 60: 01:30 IST lands on the UTC day (14 Oct) and one message counts as 2 engagements (the bug)');
 
+await db.exec(`INSERT INTO engagement_log (tenant_id, environment, channel, message_id, event, "timestamp") VALUES
+  ('${A}','production','web_push','n1','delivered', now()), ('${A}','production','web_push','n1','clicked', now()),
+  ('${A}','production','web_push','n2','delivered', now() - interval '1 day'),
+  ('${B}','production','web_push','nb','delivered', now())`);
+// Core 97's answer (counted from engagement_log) before the rollup switch.
+const raw97 = (await as(UA, `SELECT analytics_engagement_daily('${A}','production',30) AS d`)).rows[0].d;
+ok(raw97.rows.length > 0, 'core 97 answers before v2/60 (no rollups needed)');
 const s60 = strip(readFileSync('supabase/sql/v2/60_analytics_reporting.sql', 'utf8'));
 await db.exec(s60);
 await db.exec(s60);
@@ -108,11 +115,9 @@ ok(await throwsWith(as(UB, `SELECT * FROM campaign_engagement_summary('${A}','pr
 ok(await throwsWith(as(UA, `SELECT analytics_engagement_daily(NULL,'production',7)`), /Not a member/), 'missing workspace id is refused');
 
 // ---- 4. analytics_engagement_daily ---------------------------------------------
-await db.exec(`INSERT INTO engagement_log (tenant_id, environment, channel, message_id, event, "timestamp") VALUES
-  ('${A}','production','web_push','n1','delivered', now()), ('${A}','production','web_push','n1','clicked', now()),
-  ('${A}','production','web_push','n2','delivered', now() - interval '1 day'),
-  ('${B}','production','web_push','nb','delivered', now())`);
 await db.exec(`SELECT refresh_rollups(now() - interval '3 days')`);
+const roll97 = (await as(UA, `SELECT analytics_engagement_daily('${A}','production',30) AS d`)).rows[0].d;
+ok(JSON.stringify(roll97) === JSON.stringify(raw97), 'after v2/60 the rollup-based answer is identical to core 97');
 let d = (await as(UA, `SELECT analytics_engagement_daily('${A}','production',1) AS d`)).rows[0].d;
 const todayIst = (await db.query(`SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date::text AS t`)).rows[0].t;
 ok(d.timezone === 'Asia/Kolkata' && d.today === todayIst, 'returns the workspace zone and its "today"');

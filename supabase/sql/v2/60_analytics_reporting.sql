@@ -1,55 +1,21 @@
 -- =============================================================================
--- MARBEE v2 — PART 60: ANALYTICS REPORTING FIXES
--- Run AFTER 55 (rollups). Re-runnable. Additive: one new column, three functions,
--- refresh_rollups() and the mv_command_center_today view are replaced in place.
+-- MARBEE v2 — PART 60: ANALYTICS ON THE DAILY ROLLUPS (D-026)
+-- Run AFTER v2/55 (rollup tables) and core 97 (analytics functions). Re-runnable.
 --
--- Fixes (audit 2026-11-27, see docs/cpo/status/analytics-audit-2026-11-27.md, D-026):
---   A1  Rollup days were UTC days, the dashboard used local days: in India every
---       bar was shifted one day and "today" was missing from Insights. Days are
---       now counted in the workspace's reporting time zone
---       (tenants.settings->>'timezone', default 'Asia/Kolkata', D-007).
---   A2  "Engaged" added opens and clicks, so one message opened and clicked
---       counted twice (rates above 100% possible). New column `engaged` = unique
---       messages opened or clicked.
---   A3  The browser downloaded raw engagement rows and counted them; PostgREST
---       returns at most 1,000 rows, so busy days and campaign reports were
---       silently capped. Two read functions now aggregate on the server:
---         analytics_engagement_daily()   Home + Insights
---         campaign_engagement_summary()  Campaigns list + campaign Reports
+-- Core 97 counts Home/Insights straight from engagement_log. At scale that is
+-- replaced here by a read of rollup_engagement_daily, so this script:
+--   * makes refresh_rollups() count days in the workspace's reporting time zone
+--     (was UTC, so Indian dashboards were one day off),
+--   * adds rollup column `engaged` = unique messages opened or clicked,
+--   * switches analytics_engagement_daily() to the rollups (same result shape),
+--   * points mv_command_center_today at the workspace's "today",
+--   * re-counts the last 400 days of rollups.
 --
--- Deploy order (runbook: docs/cpo/runbooks/analytics-v2-60.md):
---   1. Apply THIS script before deploying the app from this branch: the new
---      screens read only these functions and show an error without them.
---   2. Needs v2/55 (rollup tables). If the v2 phase stops at 58 (partitioned-table
---      storage parameters, DBA fix pending), paste this file alone in the SQL editor.
---   3. Run off-peak: the last step re-counts 400 days of rollups in one
---      transaction while the 2-minute marbee_refresh_rollups cron waits behind it.
---
--- Security: both read functions are SECURITY INVOKER, so the caller's RLS on
--- rollup_engagement_daily / engagement_log decides what they see. They also
--- refuse a tenant the caller is not a member of (no silent empty result).
+-- Run off-peak: the re-count is one transaction while the 2-minute
+-- marbee_refresh_rollups cron waits behind it. Runbook: docs/cpo/runbooks/analytics-v2-60.md.
+-- Security: analytics_engagement_daily stays SECURITY INVOKER and refuses a
+-- workspace the caller is not a member of; refresh_rollups is service_role only.
 -- =============================================================================
-
--- ---------------------------------------------------------------------------
--- Reporting time zone of a workspace. Invalid or missing -> 'Asia/Kolkata'.
--- SECURITY INVOKER: an app user can only read their own tenant row (RLS).
--- ---------------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION public.analytics_timezone(p_tenant_id uuid)
-RETURNS text
-LANGUAGE sql STABLE
-SET search_path = public
-AS $$
-  SELECT coalesce(
-    (SELECT n.name FROM public.tenants t
-       JOIN pg_catalog.pg_timezone_names n ON n.name = nullif(t.settings->>'timezone', '')
-      WHERE t.id = p_tenant_id
-      LIMIT 1),
-    'Asia/Kolkata');
-$$;
-REVOKE ALL ON FUNCTION public.analytics_timezone(uuid) FROM PUBLIC;
-DO $$ BEGIN EXECUTE 'REVOKE ALL ON FUNCTION public.analytics_timezone(uuid) FROM anon';
-EXCEPTION WHEN undefined_object THEN NULL; END $$;
-GRANT EXECUTE ON FUNCTION public.analytics_timezone(uuid) TO authenticated, service_role;
 
 -- ---------------------------------------------------------------------------
 -- A2: unique engaged messages per day/channel
@@ -222,60 +188,6 @@ EXCEPTION WHEN undefined_object THEN NULL; END $$;
 GRANT EXECUTE ON FUNCTION public.analytics_engagement_daily(uuid, text, int) TO authenticated, service_role;
 
 -- ---------------------------------------------------------------------------
--- A3b: Campaign reports. Engagement for up to 500 campaigns (journeys), counted
--- on the server: one row per campaign × channel × local day × event, with the
--- total events, unique messages and summed revenue (converted rows whose
--- metadata.revenue is a number). A row belongs to the campaign_id if that is in
--- the list, else to the journey_id.
--- ---------------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION public.campaign_engagement_summary(
-  p_tenant_id uuid,
-  p_environment text,
-  p_campaign_ids uuid[]
-)
-RETURNS TABLE (campaign_id uuid, channel text, day date, event text, events bigint, messages bigint, revenue numeric)
-LANGUAGE plpgsql STABLE
-SET search_path = public
-AS $$
-DECLARE
-  v_tz text;
-BEGIN
-  IF p_tenant_id IS NULL OR NOT (p_tenant_id IN (SELECT public.user_tenant_ids())) THEN
-    RAISE EXCEPTION 'Not a member of this workspace' USING ERRCODE = '42501';
-  END IF;
-  IF coalesce(array_length(p_campaign_ids, 1), 0) = 0 THEN RETURN; END IF;
-  IF array_length(p_campaign_ids, 1) > 500 THEN
-    RAISE EXCEPTION 'At most 500 campaigns per request' USING ERRCODE = '22023';
-  END IF;
-  v_tz := public.analytics_timezone(p_tenant_id);
-
-  RETURN QUERY
-  SELECT s.cid, s.ch, s.d, s.ev,
-         count(*)::bigint,
-         count(DISTINCT s.message_id)::bigint,
-         coalesce(sum(s.rev), 0)::numeric
-  FROM (
-    SELECT CASE WHEN e.campaign_id = ANY (p_campaign_ids) THEN e.campaign_id ELSE e.journey_id END AS cid,
-           coalesce(nullif(e.channel, ''), 'unknown') AS ch,
-           (e."timestamp" AT TIME ZONE v_tz)::date AS d,
-           e.event AS ev,
-           e.message_id,
-           CASE WHEN e.event = 'converted' AND (e.metadata->>'revenue') ~ '^-?[0-9]+(\.[0-9]+)?$'
-                THEN (e.metadata->>'revenue')::numeric END AS rev
-    FROM public.engagement_log e
-    WHERE e.tenant_id = p_tenant_id
-      AND e.environment = p_environment
-      AND (e.campaign_id = ANY (p_campaign_ids) OR e.journey_id = ANY (p_campaign_ids))
-  ) s
-  GROUP BY s.cid, s.ch, s.d, s.ev;
-END;
-$$;
-REVOKE ALL ON FUNCTION public.campaign_engagement_summary(uuid, text, uuid[]) FROM PUBLIC;
-DO $$ BEGIN EXECUTE 'REVOKE ALL ON FUNCTION public.campaign_engagement_summary(uuid, text, uuid[]) FROM anon';
-EXCEPTION WHEN undefined_object THEN NULL; END $$;
-GRANT EXECUTE ON FUNCTION public.campaign_engagement_summary(uuid, text, uuid[]) TO authenticated, service_role;
-
--- ---------------------------------------------------------------------------
 -- Re-count the last 400 days in the new time-zone days (older rollup rows,
 -- beyond engagement_log's 13-month retention, are left as they are).
 -- ---------------------------------------------------------------------------
@@ -284,4 +196,4 @@ DELETE FROM public.rollup_events_daily     WHERE day >= (now() - interval '400 d
 DELETE FROM public.rollup_journey_daily    WHERE day >= (now() - interval '400 days')::date;
 SELECT public.refresh_rollups(now() - interval '400 days');
 
-DO $$ BEGIN RAISE NOTICE 'v2/60 complete: rollups in workspace time zone, unique engaged, server-side analytics reads.'; END $$;
+DO $$ BEGIN RAISE NOTICE 'v2/60 complete: rollups in workspace time zone, unique engaged, analytics_engagement_daily reads rollups.'; END $$;

@@ -1,24 +1,24 @@
-# Runbook — analytics fixes (v2/60, D-026)
+# Runbook — analytics fixes (sql/97 + v2/60, D-026)
 
-Do the steps in this order. Run each one off-peak: step 2 re-counts 400 days of rollups in one transaction.
+## Now: core script 97 (needed by the app on this branch)
 
-1. **Check what dev already has.**
-   `node scripts/db/apply.mjs status --target dev`
-   Look for v2 scripts 52–59 as applied or pending.
-2. **Apply the SQL before the app.**
-   - If v2 52–58 are already applied, run:
-     `node scripts/db/apply.mjs apply --target dev --phase v2 --yes`
-     Only 60 runs.
-   - If 58 is still pending, the v2 phase stops at 58 ("cannot specify storage parameters for a
-     partitioned table") until the DBA fix lands. In that case, open the Supabase SQL editor for
-     `uqffhyaftlwetqigfenp` and paste `supabase/sql/v2/60_analytics_reporting.sql` on its own. It needs only
-     the rollup tables from v2/55. Check that they exist first:
-     `select to_regclass('public.rollup_engagement_daily');`
-     It must not return null. If it does, v2/55 is missing; stop and tell the CTO.
-   - The script ends with the notice `v2/60 complete`.
-3. **Deploy the app** from this branch, or merge it to `main`.
-4. **Check.** Open Home, Insights, a campaign's Reports tab and Web Analytics. None should show a red
-   "could not load" banner, and today's numbers should appear on Insights.
+Script 97 adds three read-only functions and changes no tables. It is safe to run at any time.
 
-**Rollback:** re-run `supabase/sql/v2/55_rollups.sql`, which restores the UTC-day `refresh_rollups`, and
-revert the app commits. The new column and functions are additive and can stay.
+1. Apply the core scripts on dev. The pipeline picks up 97 automatically:
+   `node scripts/db/apply.mjs apply --target dev --yes`
+   It ends with the notice `97 complete`.
+   (Or paste `supabase/sql/97_analytics_reporting.sql` into the Supabase SQL editor for `uqffhyaftlwetqigfenp`.)
+2. Deploy or run the app from this branch.
+3. Check Home, Insights, a campaign's Reports tab and Web Analytics. None should show a red
+   "could not load" banner, and Insights should include today.
+
+**Rollback:** the app commits can be reverted. The three functions are additive and can stay; to remove them:
+`DROP FUNCTION public.analytics_engagement_daily(uuid,text,int), public.campaign_engagement_summary(uuid,text,uuid[]), public.analytics_timezone(uuid);`
+
+## Later: v2/60, when the v2 scale layer (52–58) is applied
+
+This needs v2/55 (rollup tables) and core 97. It moves Home/Insights onto the daily rollups, with the same
+numbers (tested), and makes `refresh_rollups()` count days in the workspace time zone. Run it off-peak:
+it re-counts 400 days of rollups in one transaction. If you paste it before v2/55 exists you get
+`relation "public.rollup_engagement_daily" does not exist`. That is harmless: nothing is changed.
+**Rollback:** re-run `v2/55_rollups.sql`, then re-run `97` (this restores the direct-count function).
