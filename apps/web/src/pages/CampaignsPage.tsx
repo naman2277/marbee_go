@@ -200,7 +200,7 @@ export function CampaignsPage() {
     refetchInterval: 30_000,
   });
 
-  const { data: engagementRows = [] } = useQuery({
+  const { data: engagementRows = [], error: engagementError } = useQuery({
     queryKey: ['campaign-engagement-all', tenantId, environment, campaignIds],
     queryFn: () => fetchEngagement(tenantId, environment, campaignIds),
     enabled: campaignIds.length > 0 && Boolean(tenantId),
@@ -445,6 +445,12 @@ export function CampaignsPage() {
         </div>
       </div>
 
+      {engagementError && (
+        <div role="alert" className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>Engagement numbers could not be loaded: {engagementError instanceof Error ? engagementError.message : String(engagementError)}</span>
+        </div>
+      )}
       {linkMissing && (
         <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />

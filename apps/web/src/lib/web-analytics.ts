@@ -472,7 +472,7 @@ function mapEventRow(d: any): WebAnalyticsEvent {
     environment: String(d.environment || 'production'),
     siteId: String(d.site_id),
     eventId: String(d.event_id),
-    sessionId: String(d.session_id),
+    sessionId: d.session_id ? String(d.session_id) : '',
     anonymousId: String(d.anonymous_id),
     customerId: d.customer_id || undefined,
     eventName: String(d.event_name),
@@ -512,6 +512,8 @@ export type WebAnalyticsEventWindow = {
   /** True when the range holds more than WEB_ANALYTICS_EVENT_LIMIT events (newest are kept). */
   truncated: boolean;
   activeVisitorsNow: number;
+  /** The range that was actually read. */
+  range: { from: Date; to: Date };
 };
 
 /**
@@ -557,7 +559,7 @@ export async function fetchWebAnalyticsEvents(
   if (liveError) throw liveError;
   const activeVisitorsNow = new Set((live ?? []).map((r: { anonymous_id: string }) => r.anonymous_id)).size;
 
-  return { events: events.filter((e) => !e.isBot), truncated, activeVisitorsNow };
+  return { events: events.filter((e) => !e.isBot), truncated, activeVisitorsNow, range: dateRange };
 }
 
 /** Dashboard numbers for a date range (see web-analytics-metrics.ts for definitions). */

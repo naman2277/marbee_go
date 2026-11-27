@@ -240,3 +240,11 @@ supersede it with a new entry.
 - **Selected:** a Marbee Shopify app (the same app the Wave 2 Shopify connector needs) with an app proxy (`/apps/marbee/sw.js` → new edge function `shopify-proxy`, Shopify-signed) and an app embed block that adds the push script without theme edits. The SDK uses the worker's folder as its scope. Spec: `specs/2026-11-27-web-push-shopify.md`.
 - **Freeze:** a distribution adapter for frozen Web Push (D-023), not a new push feature.
 - **Cost:** ₹0 (Shopify Partner account and dev stores are free). **Needs:** the founder creates a Shopify Partner account and a dev store; a ½-day spike confirms the proxy serves the worker unchanged before the rest is built.
+
+### D-026 · Analytics: one set of metric definitions, counted on the server, in the workspace's time zone
+- **Date:** 2026-11-27 · **Status:** Implemented on branch `claude/analytics-fixes`, pending founder merge · **Validation:** PGlite + unit tests pass; dev check pending
+- **Problem:** Home, Insights and campaign reports counted raw rows in the browser (silently capped at 1,000), shifted days by the browser's time zone, double-counted opens + clicks, and showed Web Push "Sent" as 0. Audit: `status/analytics-audit-2026-11-27.md`.
+- **Selected:** the rollups count days in the workspace's reporting time zone (`tenants.settings.timezone`, default `Asia/Kolkata` because the ICP is Indian D2C, D-007), and the screens read two server functions (`analytics_engagement_daily`, `campaign_engagement_summary`, v2/60). Definitions live in `apps/web/src/lib/analytics-metrics.ts`: sent = max(sent, delivered + failed); engaged = unique messages opened or clicked; rates use delivered as the base.
+- **Not changed:** Web Analytics stays frozen (05-mvp-scope); it only got bug fixes (date range read on the server, no invented values).
+- **Cost:** ₹0. **Reversible:** yes. The old rollup function is in v2/55; the UI change is one revert.
+- **Risk:** a workspace outside India sees India-time days until `settings.timezone` is set (no UI for it yet → enhancement E1).

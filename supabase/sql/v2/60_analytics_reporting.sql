@@ -3,7 +3,7 @@
 -- Run AFTER 55 (rollups). Re-runnable. Additive: one new column, three functions,
 -- refresh_rollups() and the mv_command_center_today view are replaced in place.
 --
--- Fixes (audit 2026-11-27, see docs/cpo/status/analytics-audit-2026-11-27.md):
+-- Fixes (audit 2026-11-27, see docs/cpo/status/analytics-audit-2026-11-27.md, D-026):
 --   A1  Rollup days were UTC days, the dashboard used local days: in India every
 --       bar was shifted one day and "today" was missing from Insights. Days are
 --       now counted in the workspace's reporting time zone

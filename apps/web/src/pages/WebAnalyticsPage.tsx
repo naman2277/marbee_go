@@ -445,7 +445,12 @@ export function WebAnalyticsPage() {
 
   const { data: eventWindow, refetch: refetchMetrics, dataUpdatedAt, error: metricsError } = useQuery({
     queryKey: ['web-analytics-events', tenantId, environment, currentSite?.siteId, dateRange.from.toISOString(), dateRange.to.toISOString()],
-    queryFn: () => (currentSite ? fetchWebAnalyticsEvents(tenantId, environment, currentSite.siteId, dateRange) : null),
+    // Ranges that end "now" are re-read up to the moment of each (auto-)refresh.
+    queryFn: () => {
+      if (!currentSite) return null;
+      const live = datePreset !== 'yesterday' && datePreset !== 'custom';
+      return fetchWebAnalyticsEvents(tenantId, environment, currentSite.siteId, live ? { from: dateRange.from, to: new Date() } : dateRange);
+    },
     enabled: Boolean(currentSite?.siteId),
     refetchInterval: savedAutoRefreshMs > 0 ? savedAutoRefreshMs : false,
     staleTime: 5000,
@@ -453,8 +458,8 @@ export function WebAnalyticsPage() {
 
   // All numbers come from the events of the selected range (definitions: lib/web-analytics-metrics.ts).
   const metrics = useMemo(
-    () => (eventWindow ? computeWebAnalyticsMetrics(eventWindow.events, dateRange, eventWindow.activeVisitorsNow) : null),
-    [eventWindow, dateRange],
+    () => (eventWindow ? computeWebAnalyticsMetrics(eventWindow.events, eventWindow.range, eventWindow.activeVisitorsNow) : null),
+    [eventWindow],
   );
 
   // Device / browser / source filters select whole sessions; every number is recomputed, never scaled.
@@ -462,8 +467,8 @@ export function WebAnalyticsPage() {
     if (!eventWindow) return null;
     if (!filterDevice && !filterBrowser && !filterSource) return metrics;
     const events = filterWebEvents(eventWindow.events, { device: filterDevice, browser: filterBrowser, source: filterSource });
-    return computeWebAnalyticsMetrics(events, dateRange, eventWindow.activeVisitorsNow);
-  }, [eventWindow, metrics, dateRange, filterDevice, filterBrowser, filterSource]);
+    return computeWebAnalyticsMetrics(events, eventWindow.range, eventWindow.activeVisitorsNow);
+  }, [eventWindow, metrics, filterDevice, filterBrowser, filterSource]);
 
   // Behavioral Sessions & Friction Queries
   const { data: behavioralSessions = [], refetch: refetchBehavioralSessions } = useQuery({
@@ -1117,10 +1122,10 @@ importScripts('${marbeeOrigin}/sdk/v1/marbee-push-sw-core.js');`
                   </div>
                   <div>
                     <p className="text-2xl font-black text-slate-900">
-                      {metrics
-                        ? metrics.avgSessionDurationSec > 60
-                          ? `${Math.floor(metrics.avgSessionDurationSec / 60)}m ${metrics.avgSessionDurationSec % 60}s`
-                          : `${metrics.avgSessionDurationSec}s`
+                      {filteredMetrics
+                        ? filteredMetrics.avgSessionDurationSec > 60
+                          ? `${Math.floor(filteredMetrics.avgSessionDurationSec / 60)}m ${filteredMetrics.avgSessionDurationSec % 60}s`
+                          : `${filteredMetrics.avgSessionDurationSec}s`
                         : '0s'}
                     </p>
                     <p className="text-[10px] text-slate-500 font-medium">Time on site</p>
@@ -1135,7 +1140,7 @@ importScripts('${marbeeOrigin}/sdk/v1/marbee-push-sw-core.js');`
                   </div>
                   <div>
                     <p className="text-2xl font-black text-slate-900">
-                      {metrics ? `${metrics.bounceRatePercent}%` : '0%'}
+                      {filteredMetrics ? `${filteredMetrics.bounceRatePercent}%` : '0%'}
                     </p>
                     <p className="text-[10px] text-slate-500 font-medium">Single-page exits</p>
                   </div>
@@ -1221,8 +1226,8 @@ importScripts('${marbeeOrigin}/sdk/v1/marbee-push-sw-core.js');`
                   </div>
 
                   <div className="space-y-2">
-                    {metrics && metrics.topPages.length > 0 ? (
-                      metrics.topPages.map((page, idx) => (
+                    {filteredMetrics && filteredMetrics.topPages.length > 0 ? (
+                      filteredMetrics.topPages.map((page, idx) => (
                         <div
                           key={idx}
                           className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50/70 p-2.5 text-xs"
@@ -1256,8 +1261,8 @@ importScripts('${marbeeOrigin}/sdk/v1/marbee-push-sw-core.js');`
                   </div>
 
                   <div className="space-y-2">
-                    {metrics && metrics.trafficSources.length > 0 ? (
-                      metrics.trafficSources.map((source, idx) => (
+                    {filteredMetrics && filteredMetrics.trafficSources.length > 0 ? (
+                      filteredMetrics.trafficSources.map((source, idx) => (
                         <div
                           key={idx}
                           className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50/70 p-2.5 text-xs"
@@ -1302,13 +1307,13 @@ importScripts('${marbeeOrigin}/sdk/v1/marbee-push-sw-core.js');`
                     <div className="flex items-center justify-between">
                       <span className="text-slate-600">New Visitors</span>
                       <span className="font-bold font-mono text-slate-900">
-                        {metrics ? metrics.newVsReturning.newPercent : 100}% ({filteredMetrics?.newVsReturning.newCount || 0})
+                        {filteredMetrics ? filteredMetrics.newVsReturning.newPercent : 0}% ({filteredMetrics?.newVsReturning.newCount || 0})
                       </span>
                     </div>
                     <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden flex">
                       <div
                         className="h-full bg-indigo-600 transition-all duration-500"
-                        style={{ width: `${filteredMetrics?.newVsReturning.newPercent || 100}%` }}
+                        style={{ width: `${filteredMetrics?.newVsReturning.newPercent || 0}%` }}
                       />
                       <div
                         className="h-full bg-emerald-500 transition-all duration-500"

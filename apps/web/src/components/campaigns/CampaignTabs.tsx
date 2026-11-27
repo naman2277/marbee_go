@@ -96,8 +96,9 @@ export type RangeId = 'today' | '7d' | '30d' | 'all' | 'custom';
 export function rangeStart(range: RangeId, customFrom?: string): Date | null {
   const now = new Date();
   if (range === 'today') return new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  if (range === '7d') return new Date(now.getTime() - 7 * 86_400_000);
-  if (range === '30d') return new Date(now.getTime() - 30 * 86_400_000);
+  // Whole calendar days (today + the 6 / 29 before), matching the server's day buckets.
+  if (range === '7d') return new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+  if (range === '30d') return new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29);
   if (range === 'custom' && customFrom) return new Date(`${customFrom}T00:00:00`);
   return null;
 }
