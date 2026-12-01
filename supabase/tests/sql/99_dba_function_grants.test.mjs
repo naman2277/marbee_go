@@ -1,6 +1,6 @@
-// DBA audit 2026-11 (DBA-01..04): build 01..96 on PGlite WITH Supabase's default privileges
+// DBA audit 2026-11 (DBA-01..04, sql/99 part A): build 01..98 on PGlite WITH Supabase's default privileges
 // emulated (anon/authenticated get EXECUTE on every new function, ALL on every new table), reproduce
-// the holes, apply 97 twice, and prove they are closed without breaking the paths that must keep working.
+// the holes, apply 99 twice, and prove they are closed without breaking the paths that must keep working.
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync } from 'node:fs';
 
@@ -19,7 +19,7 @@ await db.exec(`
   ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role;`);
 const strip = (s) => s.replace(/CREATE\s+EXTENSION[^;]*;/gi, ';').replace(/^\s*ALTER\s+DEFAULT\s+PRIVILEGES[^;]*;/gim, ';');
 const files = readdirSync('supabase/sql').filter((f) => /^\d+_.*\.sql$/.test(f) && !/^0[03]_/.test(f)).sort();
-for (const f of files.filter((f) => f < '97_')) await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8')));
+for (const f of files.filter((f) => f < '99_')) await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8')));
 
 const A = 'aaaaaaaa-0000-0000-0000-00000000000a', B = 'bbbbbbbb-0000-0000-0000-00000000000b';
 const RA = 'aaaaaaaa-0000-0000-0000-0000000000a1', RB = 'bbbbbbbb-0000-0000-0000-0000000000b1';
@@ -46,23 +46,23 @@ const definerSnapshot = async () => (await db.query(`
   FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
   WHERE n.nspname = 'public' AND p.prosecdef AND p.prokind = 'f'`)).rows;
 
-// ---- Reproduce the hole (before 97) -------------------------------------------------
+// ---- Reproduce the hole (before 99) -------------------------------------------------
 ok(await canExec('anon', 'public.link_active_tenant_user(uuid,uuid,text,text,uuid,uuid)'),
-  'before 97: anon can EXECUTE link_active_tenant_user (Supabase default grant survives REVOKE FROM PUBLIC)');
-ok((await err(as('anon', null, linkSql))) === null, 'before 97: an anonymous caller makes a stranger Admin of workspace A');
+  'before 99: anon can EXECUTE link_active_tenant_user (Supabase default grant survives REVOKE FROM PUBLIC)');
+ok((await err(as('anon', null, linkSql))) === null, 'before 99: an anonymous caller makes a stranger Admin of workspace A');
 ok((await db.query(`SELECT count(*)::int AS n FROM tenant_users WHERE user_id='${X}' AND tenant_id='${A}' AND status='active'`)).rows[0].n === 1,
-  'before 97: the stranger is now an active member of A');
+  'before 99: the stranger is now an active member of A');
 await db.exec(`DELETE FROM tenant_users WHERE user_id='${X}'`);
 ok((await err(as('anon', null, `INSERT INTO form_submissions (form_id, tenant_id, data) VALUES ('${FA}','${B}','{"spoof":1}')`))) === null,
-  'before 97: anon inserts a submission for A\'s form filed under workspace B');
+  'before 99: anon inserts a submission for A\'s form filed under workspace B');
 await db.exec(`DELETE FROM form_submissions`);
 const before = await definerSnapshot();
 
-// ---- Apply 97 twice ----------------------------------------------------------------
-const s97 = strip(readFileSync('supabase/sql/97_dba_function_grants.sql', 'utf8'));
-await db.exec(s97);
-await db.exec(s97);
-ok(true, '97 runs (twice)');
+// ---- Apply 99 twice ----------------------------------------------------------------
+const s99 = strip(readFileSync('supabase/sql/99_dba_audit_fixes.sql', 'utf8'));
+await db.exec(s99);
+await db.exec(s99);
+ok(true, '99 runs (twice)');
 const after = await definerSnapshot();
 
 // ---- Holes closed --------------------------------------------------------------------

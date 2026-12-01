@@ -1,4 +1,4 @@
-// DBA audit 2026-11 (DBA-08): 98 closes the FK / tenant-filter index gaps that remain after v2/54,
+// DBA audit 2026-11 (DBA-08, sql/99 part B): 99 closes the FK / tenant-filter index gaps that remain after v2/54,
 // creates no duplicate index (not even once v2/52-57 run on top), leaves no helper behind, re-runs cleanly.
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -16,7 +16,7 @@ const v2 = readdirSync('supabase/sql/v2').filter((f) => /^5[2-7]_.*\.sql$/.test(
 const build = async (with98, withV2) => {
   const db = new PGlite();
   await db.exec(stub);
-  for (const f of core.filter((f) => f < '98_' || (with98 && f.startsWith('98_')))) await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8')));
+  for (const f of core.filter((f) => f < '99_' || (with98 && f.startsWith('99_')))) await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8')));
   if (withV2) {
     await db.exec(`SELECT set_config('marbee.copy_legacy', 'false', false);`);
     for (const f of v2) await db.exec(strip(readFileSync(`supabase/sql/v2/${f}`, 'utf8')));
@@ -40,13 +40,13 @@ const tenantNoIdx = async (db) => (await db.query(`
     AND NOT EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=i.indkey[0]
                     WHERE i.indrelid=c.oid AND a.attname='tenant_id')`)).rows.map((r) => r.relname);
 
-// 1. Core only: 98 applies twice and closes the listed gaps.
+// 1. Core only: 99 applies twice and closes the listed gaps.
 const base = await build(false, false);
 const gapsBefore = await fkGaps(base);
 const dupBefore = await dupCount(base);
 const db = await build(true, false);
-await db.exec(strip(readFileSync('supabase/sql/98_dba_fk_tenant_indexes.sql', 'utf8')));
-ok(true, '98 runs (twice)');
+await db.exec(strip(readFileSync('supabase/sql/99_dba_audit_fixes.sql', 'utf8')));
+ok(true, '99 runs (twice)');
 const gapsAfter = await fkGaps(db);
 const listed = ['exclusions(customer_id)', 'web_push_outbox(customer_id)', 'web_push_outbox(subscriber_id)', 'tenant_users(role_id)',
   'journey_instances(version_id)', 'data_job_runs(version_id)', 'mb_chatbot_sessions(conversation_id)', 'offer_policy_links(offer_id)'];
@@ -57,12 +57,12 @@ const tn = await tenantNoIdx(db);
 ok(['voice_agents', 'quarantine_records', 'mb_chatbot_sessions', 'service_subscriptions'].every((t) => !tn.includes(t)), 'tenant tables listed in 98 now have a tenant_id-leading index');
 ok((await db.query(`SELECT to_regprocedure('public._dba_ensure_index(text,text[])') IS NULL AS gone`)).rows[0].gone, 'helper function removed');
 
-// 2. With v2/52-57 on top: still no duplicates introduced by 98.
+// 2. With v2/52-57 on top: still no duplicates introduced by 99.
 const v2Base = await build(false, true);
 const v2With = await build(true, true);
-ok(await dupCount(v2With) === await dupCount(v2Base), 'with v2 applied after it, 98 adds no duplicate of a v2/54 index');
+ok(await dupCount(v2With) === await dupCount(v2Base), 'with v2 applied after it, 99 adds no duplicate of a v2/54 index');
 const residual = await fkGaps(v2With);
-console.log(`      FK gaps left after core+98+v2: ${residual.length} (created_by/auth.users, decision engine, *_v1_backup — by design)`);
+console.log(`      FK gaps left after core+99+v2: ${residual.length} (created_by/auth.users, decision engine, *_v1_backup — by design)`);
 
 console.log(failures ? `\n${failures} FAILED` : '\nALL PASS');
 process.exit(failures ? 1 : 0);

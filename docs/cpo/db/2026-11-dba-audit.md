@@ -15,6 +15,8 @@ production; every check below ran on a throwaway in-memory Postgres 16 (PGlite).
 **Labels:** *verified* = seen in code or reproduced on PGlite · *assumption* = not yet confirmed on the live
 project · *recommendation* = CTO proposal · *estimate* = effort or number to be measured.
 
+**Numbering note:** the fixes were drafted as `97`/`98`; main used those numbers for Web Push broadcasts, so they are now one script, `99_dba_audit_fixes.sql` (part A = grants, part B = indexes). Dev already ran part A on 2026-12-01 under its old name `97_dba_function_grants.sql` (the ledger shows that name as "unknown" — harmless). Running 99 re-applies part A (idempotent), which also closes the new broadcast functions from main's 97/98, and adds the indexes.
+
 **Big picture (verified):** the schema is in better shape than most at this stage. Core builds cleanly from an
 empty database (0 errors). 129 tables, every one with RLS on. 107 tenant tables, all with a NOT NULL `tenant_id`
 except `data_job_runs`. Every timestamp is `timestamptz`, every uuid default is `gen_random_uuid()`, there are no
@@ -27,17 +29,17 @@ few **public write paths**, and **three bugs in the pending v2 layer**.
 
 | ID | P | Finding | Fix | Needs from founder |
 |---|---|---|---|---|
-| DBA-01 | **P0** | 13 "server-only" SECURITY DEFINER functions are callable with the public anon key, including two that add any user to any workspace | `sql/97` | **Applied on dev 2026-12-01**, Q1 clean (founder) |
+| DBA-01 | **P0** | 13 "server-only" SECURITY DEFINER functions are callable with the public anon key, including two that add any user to any workspace | `sql/99` | **Applied on dev 2026-12-01**, Q1 clean (founder) |
 | DBA-05 | **P0 (v2 gate)** | `v2/58` fails on Postgres (storage params on a partitioned table) | edit v2/58 before v2 is applied | Nothing now: v2 stays pending |
 | DBA-06 | **P0 (v2 gate)** | `v2/58` §3 blanket GRANT re-opens the AI key and secret-variable columns (undoes SEC-05 / SEC-07) | edit v2/58 | Same |
 | DBA-07 | **P0 (v2 gate)** | `v2/53` breaks web-analytics ingest (ON CONFLICT target no longer unique) | edit v2/53 | Same |
-| DBA-02 | P1 | Anonymous direct insert into `form_submissions` bypasses `form-submit` and allows cross-workspace rows | `sql/97` | (with 97) |
-| DBA-03 | P1 | 5 SECURITY DEFINER functions have no pinned `search_path` | `sql/97` | (with 97) |
+| DBA-02 | P1 | Anonymous direct insert into `form_submissions` bypasses `form-submit` and allows cross-workspace rows | `sql/99` | (with 99) |
+| DBA-03 | P1 | 5 SECURITY DEFINER functions have no pinned `search_path` | `sql/99` | (with 99) |
 | DBA-04 | P1 | 6 member-callable definer functions act on any workspace's rows (no tenant check in the body) | function rewrites, next increment | Nothing |
 | DBA-10 | P1 | RLS is membership-only: any member (even read-only roles) can write or delete any row of their workspace over the REST API | design + phased policies | Verdict on approach |
 | DBA-11 | P1 | Retention: audit logs deleted after **7 days**; pre-v2 event tables never purged; core cron jobs probably not scheduled on dev | new script + cron check | Run Q3; decide audit retention |
 | DBA-17 | P1 (v2 gate) | `job_queue` and `_partition_policy` (v2) have RLS off | edit v2/52, v2/56 | Nothing now |
-| DBA-08 | P2 | 56 FK / tenant-filter index gaps remain after v2/54 | `sql/98` | (merge + apply) |
+| DBA-08 | P2 | 56 FK / tenant-filter index gaps remain after v2/54 | `sql/99` | (merge + apply) |
 | DBA-13 | P2 | Overlapping models (audit ×3, idempotency ×2, files ×2, decision engines ×3) | decision per pair | Verdicts later |
 | DBA-14 | P2 | 6 tenant tables without a FK to `tenants`; `data_job_runs.tenant_id` nullable | script after orphan check | — |
 | DBA-15 | P2 | `environment` unconstrained on 85 columns; `status`/`channel` CHECK gaps; 22 tables with `updated_at` but no trigger | domain + triggers script | — |
@@ -69,7 +71,7 @@ correctly (`REVOKE … FROM anon, authenticated`, e.g. `91_tenant_suspension.sql
 
 Reproduced on PGlite with Supabase's grants emulated: an anonymous caller ran
 `link_active_tenant_user(<workspace A>, <stranger>, …, <A's admin role>)` and the stranger became an active
-Admin of A (`97_dba_function_grants.test.mjs`, "before 97" checks). Exploiting it needs a workspace id, a
+Admin of A (`99_dba_function_grants.test.mjs`, "before 99" checks). Exploiting it needs a workspace id, a
 role id and the target user's id. These are UUIDs, but they are not secrets: they appear in URLs, logs and the
 public repo's seed (the demo workspace and its roles). Public signup is off (SEC-03), which limits whose account
 can be promoted, but it does not close the hole.
@@ -84,7 +86,7 @@ hand. **Q1** below shows the truth in one read-only query.
 non-negotiable #1 forbids. Dev holds dummy data only and nothing is public, so treat this as a launch blocker
 (gate G1), not an incident. Run **Q2** to confirm nobody unexpected is a member.
 
-**Fix (`supabase/sql/97_dba_function_grants.sql`).** (1) Every SECURITY DEFINER function in `public` stops being
+**Fix (`supabase/sql/99_dba_audit_fixes.sql`, part A).** (1) Every SECURITY DEFINER function in `public` stops being
 anon-callable, except trigger functions and an allow-list of 8 that public pages and RLS policies need
 (`user_tenant_ids`, `user_has_permission`, `user_has_tenant_access`, `user_is_tenant_admin`, `current_*` ×3,
 `get_invite_by_token`). Signed-in access is kept exactly where it existed. (2) The 13 functions above become
@@ -92,13 +94,13 @@ service_role-only. Callers were checked: edge functions use the service-role cli
 `platform-admin:174`, `email-domains:488`, `reset-tenant-user-password:67`, `rtm-ingest:160`,
 `_shared/rtm-process.ts:306`), cron runs as `postgres`, and no browser code calls them.
 
-**Test (verified, 18/18 PASS).** Reproduces the hole, applies 97 twice. Then: anon and other-workspace members are
+**Test (verified, 18/18 PASS).** Reproduces the hole, applies 99 twice. Then: anon and other-workspace members are
 refused, service_role still links members, no definer function outside the allow-list stays anon-callable,
 signed-in users keep every function they had, anon still reads published forms, and the signed-out invite page still works.
 
 **Risk.** A browser path that calls one of these as anon and that grep missed would get "permission denied".
 Mitigation: the allow-list, plus the browser RPC list (61 names) cross-checked. **Rollback:**
-`GRANT EXECUTE ON FUNCTION public.<fn>(<args>) TO anon, authenticated;` per function (block at the end of 97).
+`GRANT EXECUTE ON FUNCTION public.<fn>(<args>) TO anon, authenticated;` per function (block at the end of 99).
 **Effort:** done (script + test). Apply: 1 command.
 
 ### DBA-02 · P1 · `form_submissions` accepts anonymous inserts, including into other workspaces
@@ -112,22 +114,22 @@ through `form_submissions_tenant_access`.
 
 **Why.** Anyone can write rows straight into the table. Those rows skip captcha, the rate limit and field encryption,
 and can be filed under another workspace's `tenant_id`.
-**Fix (in 97 §4).** `REVOKE INSERT … FROM anon` and scope the policy `TO anon`, which makes it inert. It is not
+**Fix (in 99 §4).** `REVOKE INSERT … FROM anon` and scope the policy `TO anon`, which makes it inert. It is not
 dropped, so rollback is one ALTER. Tested: anon refused; a member of B can't file under A; a member's own
 draft submission still works.
-**Rollback:** two lines at the end of 97. **Effort:** done.
+**Rollback:** two lines at the end of 99. **Effort:** done.
 
 ### DBA-03 · P1 · SECURITY DEFINER functions without `search_path`
 
 **What (verified).** `chatbot_process_captured_data` (`80:291`), `trg_fn_chatbot_schema_mapping_on_complete` (80),
 `collect_web_analytics_batch` (`50:118`), `execute_chatbot_schema_mapping` (`79:106`),
 `process_chatbot_data_queue` (`79:55`). Without a pinned path, a definer function can be made to resolve an
-object the caller created first. **Fix:** 97 §3 pins `public, extensions`. That is the same as the session default,
-so behaviour is unchanged. After 97, all 104 definer functions pin it (tested).
+object the caller created first. **Fix:** 99 §3 pins `public, extensions`. That is the same as the session default,
+so behaviour is unchanged. After 99, all 104 definer functions pin it (tested).
 
 ### DBA-04 · P1 · Member-callable definer functions that ignore the caller's workspace
 
-**What (verified, code reading).** These stay callable by signed-in users after 97, and their bodies take a
+**What (verified, code reading).** These stay callable by signed-in users after 99, and their bodies take a
 row/site id without checking the caller's membership:
 `chatbot_process_captured_data(conversation_id)` (`80:291`, called from `TestTab.tsx:189`);
 `collect_web_analytics_batch(site_id, origin, events)` (`50:118`): a caller supplies `origin` and the function never
@@ -198,7 +200,7 @@ channel_providers, connectors, data_jobs, schema_definitions, api-facing config)
 membership-only, while `INSERT/UPDATE/DELETE` require `user_has_permission(tenant_id, '<area>.manage')`. Ship one
 module per increment with an isolation + role test. **Risk:** medium, because a missing permission breaks a
 screen. The test matrix must cover each seeded role. **Effort:** estimate 2–3 days over several PRs.
-Needs a decision-log entry (D-025 records the proposal).
+Needs a decision-log entry (D-027 records the proposal).
 
 ### DBA-11 · P1 · Retention
 
@@ -222,7 +224,7 @@ have no index starting with `tenant_id`, so every RLS check scans the table. Hig
 `exclusions(customer_id)` (checked on every send), `web_push_outbox(customer_id|subscriber_id)` (the largest
 non-partitioned table; customer deletion scans it), `tenant_users(role_id)`,
 `journey_instances(version_id)`, the 11 `mb_chatbot_*` tables and the loyalty/offer FKs.
-**Fix (`supabase/sql/98_dba_fk_tenant_indexes.sql`).** 56 `CREATE INDEX` statements, each created only if no
+**Fix (`supabase/sql/99_dba_audit_fixes.sql`, part B).** 56 `CREATE INDEX` statements, each created only if no
 existing index already starts with the same columns. The list was computed after v2/54, so nothing duplicates
 it. **Test (verified, 7/7 PASS):** core FK gaps drop from 108 to 52, with no new duplicate index, including with v2/52–57 run
 on top. The 32 gaps left are intentional (`created_by → auth.users`, dead decision tables, `*_v1_backup`).
@@ -301,14 +303,14 @@ covered by `91_tenant_suspension.test.mjs`. *Recommendation:* the rule in `12-da
 | `web_analytics_events` | every page view | yes (but DBA-07) | none (v2: 6 months) | fix DBA-07 first |
 | `journey_instance_events` | every journey step | yes | none (v2: 6 months) | 6 months |
 | `audit_logs` | admin actions | yes | **7 days** | DBA-11 |
-| `web_push_outbox` | every push | no | 30 days for finished rows (`95:514`) | OK; index customer/subscriber (98) |
+| `web_push_outbox` | every push | no | 30 days for finished rows (`95:514`) | OK; index customer/subscriber (99) |
 | `rtm_messages`, `data_job_run_logs`, `data_job_node_runs`, `mb_chatbot_messages`, `form_submissions`, `notifications`, `web_analytics_sessions`, `offer_decision_log` | traffic | no | none | per-table retention in `99_cron_reconcile` once volumes are measured (estimate: none exceeds 1M rows before ~50 active workspaces) |
 
 ---
 
 ## Read-only checks for the founder (SQL editor on dev, SELECT only)
 
-**Q1 · which definer functions can the public key call?** (PGlite with Supabase grants: 89 rows today; after 97: the 8 allow-listed names plus 6 trigger functions)
+**Q1 · which definer functions can the public key call?** (PGlite with Supabase grants: 89 rows today; after 99: the 8 allow-listed names plus 6 trigger functions)
 ```sql
 SELECT p.proname, pg_get_function_identity_arguments(p.oid) AS args
 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -330,5 +332,5 @@ SELECT jobname, schedule, active FROM cron.job ORDER BY jobname;
 ## Tooling added
 
 - `supabase/tests/sql/schema_lint.mjs`: the catalog audit above, repeatable (`npm run sql:lint`, `-- --v2`).
-- Tests: `97_dba_function_grants.test.mjs` (18), `98_dba_fk_tenant_indexes.test.mjs` (7),
+- Tests: `99_dba_function_grants.test.mjs` (18), `99_dba_fk_tenant_indexes.test.mjs` (7),
   `P01_drop_redundant_indexes.test.mjs` (5). The first two are added to `npm run test:sql:chain`.

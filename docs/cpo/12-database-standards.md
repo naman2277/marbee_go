@@ -67,7 +67,7 @@ GRANT EXECUTE ON FUNCTION public.do_thing(uuid, …) TO authenticated;      -- o
   (membership / permission of the **row's** tenant, never a tenant id it was merely given).
 - Server-only (cron, workers, edge functions): `REVOKE ALL … FROM PUBLIC, anon, authenticated; GRANT … TO service_role`.
 - A function that writes is `VOLATILE` (SEC-15).
-- Anything anon must call is listed in the allow-list in `97_dba_function_grants.sql` with a reason.
+- Anything anon must call is listed in the allow-list in `99_dba_audit_fixes.sql` with a reason.
 
 ## 4. Indexes
 
@@ -92,7 +92,7 @@ GRANT EXECUTE ON FUNCTION public.do_thing(uuid, …) TO authenticated;      -- o
    `supabase/sql/proposed/` with a test, and move into the chain only after a founder verdict, one at a time.
 6. Each script has a header (why · what · re-run safety · rollback) and a PGlite test
    `supabase/tests/sql/NN_*.test.mjs` that builds 01..NN-1, runs the script **twice**, and checks the
-   behaviour (and, for grants, runs with Supabase's default privileges emulated — see the 97 test).
+   behaviour (and, for grants, runs with Supabase's default privileges emulated — see the 99_dba_function_grants test).
 7. Cron jobs: schedule idempotently by name, and no-op cleanly if `pg_cron`/`pg_net`/Vault are missing.
 8. Before a PR: `npm run sql:dryrun`, `npm run test:sql:chain`, `npm run sql:lint`.
 
