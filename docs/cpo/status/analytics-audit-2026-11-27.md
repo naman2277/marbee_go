@@ -6,9 +6,9 @@ Branch `claude/analytics-fixes`. Scope: every analytics screen in `apps/web` and
 
 | Screen | Route | Data before this fix | Data after |
 |---|---|---|---|
-| Home ("Pulse") | `/dashboard` | raw `engagement_log` rows counted in the browser | `analytics_engagement_daily()` (sql/97, from `engagement_log`; v2/60 switches it to `rollup_engagement_daily`) |
+| Home ("Pulse") | `/dashboard` | raw `engagement_log` rows counted in the browser | `analytics_engagement_daily()` (sql/99, from `engagement_log`; v2/60 switches it to `rollup_engagement_daily`) |
 | Insights | `/insights` | `rollup_engagement_daily` read directly, keyed on browser days | same function, server days |
-| Campaigns list | `/campaigns` | raw `engagement_log`, `limit(20000)` | `campaign_engagement_summary()` (sql/97) |
+| Campaigns list | `/campaigns` | raw `engagement_log`, `limit(20000)` | `campaign_engagement_summary()` (sql/99) |
 | Campaign → Reports / Performance | `/campaigns/:id` | same raw rows | same function |
 | Web Analytics | `/reporting/web-analytics` | oldest 1,000 `web_analytics_events` + localStorage cache, filtered in the browser | the selected range, newest first, up to 10,000 events, from the database only |
 | Journey Analytics, Reporting/* | `/journey-analytics`, `/reporting/*` | placeholder pages | unchanged (enhancement E2) |
@@ -44,7 +44,7 @@ Every `VITE_*` value ends up in the browser bundle. Remove it (D-018: the browse
 - **Sent**: messages Marbee tried to send. Per day × channel = max(sent rows, delivered + failed).
 - **Delivered**: accepted by the provider. **Engaged**: unique messages opened or clicked.
 - **Rates**: delivery = delivered/sent · engagement = engaged/delivered · click = clicked/delivered · conversion = converted/delivered.
-- **Days**: the workspace's reporting time zone, `tenants.settings.timezone`, default `Asia/Kolkata` (D-026).
+- **Days**: the workspace's reporting time zone, `tenants.settings.timezone`, default `Asia/Kolkata` (D-027).
 - **Campaign "Sent"** = max(pipeline send totals + logged "sent" events, delivered + failed). It is never below the outcomes (Web Push logs only outcomes), and pipeline push sends are not double counted. Found on dev on 1 Dec: campaign "ads" showed Sent 0 / Delivered 5; it now shows Sent 7 (5 delivered + 2 failed).
 - **Web Analytics**: session = events sharing a session id; bounce = at most one pageview; duration = last − first event (30 min cap); shares are shares of sessions.
 

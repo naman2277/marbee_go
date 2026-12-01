@@ -1,4 +1,4 @@
-// Build 01..96 on PGlite, then 97 (twice). Proves: Home/Insights counts come from
+// Build 01..98 on PGlite, then 99 (twice). Proves: Home/Insights counts come from
 // the server in the workspace's time zone (default Asia/Kolkata, per-workspace
 // override, invalid zone falls back), "engaged" counts a message once, the window
 // and environment are respected, campaign reports aggregate on the server, and
@@ -16,7 +16,7 @@ const db = new PGlite();
 await db.exec(stub);
 const strip = (s) => s.replace(/CREATE\s+EXTENSION[^;]*;/gi, ';').replace(/^\s*ALTER\s+DEFAULT\s+PRIVILEGES[^;]*;/gim, ';');
 const files = readdirSync('supabase/sql').filter((f) => /^\d+_.*\.sql$/.test(f) && !/^0[03]_/.test(f)).sort();
-for (const f of files.filter((f) => f < '97_')) await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8')));
+for (const f of files.filter((f) => f < '99_')) await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8')));
 
 const A = 'aaaaaaaa-0000-0000-0000-00000000000a', B = 'bbbbbbbb-0000-0000-0000-00000000000b', X = 'cccccccc-0000-0000-0000-00000000000c';
 const UA = 'a1a1a1a1-0000-0000-0000-0000000000a1', UB = 'b1b1b1b1-0000-0000-0000-0000000000b1', UX = 'c1c1c1c1-0000-0000-0000-0000000000c1';
@@ -50,10 +50,10 @@ const asAnon = async (sql) => {
 const daily = async (uid, tenant, env = 'production', days = 1) =>
   (await as(uid, `SELECT analytics_engagement_daily($1, $2, $3) AS d`, [tenant, env, days])).rows[0].d;
 
-const s97 = strip(readFileSync('supabase/sql/97_analytics_reporting.sql', 'utf8'));
-await db.exec(s97);
-await db.exec(s97);
-ok(true, '97 runs (twice)');
+const s99 = strip(readFileSync('supabase/sql/99_analytics_reporting.sql', 'utf8'));
+await db.exec(s99);
+await db.exec(s99);
+ok(true, '99 runs (twice)');
 
 // "Today" in IST starts at 18:30 UTC the day before. Put events either side of that edge.
 const { rows: [t] } = await db.query(`SELECT
@@ -114,6 +114,6 @@ const many = Array.from({ length: 501 }, (_, i) => `00000000-0000-0000-0000-${St
 ok(await throwsWith(as(UA, `SELECT * FROM campaign_engagement_summary('${A}','production','{${many}}')`), /At most 500/), 'more than 500 campaigns refused');
 
 // later scripts still run on top
-for (const f of files.filter((f) => f > '97_')) await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8')));
+for (const f of files.filter((f) => f > '99_')) await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8')));
 console.log(failures === 0 ? '\nALL PASSED' : `\n${failures} FAILED`);
 process.exit(failures ? 1 : 0);

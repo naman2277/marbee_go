@@ -1,4 +1,4 @@
-// Build the core chain (incl. 97) + v2/55 (rollups) on PGlite, then v2/60 (twice). Proves:
+// Build the core chain (incl. 99) + v2/55 (rollups) on PGlite, then v2/60 (twice). Proves:
 // rollup days follow the workspace time zone (default Asia/Kolkata, per-tenant
 // override, invalid zone falls back), incremental refresh matches a full one,
 // "engaged" counts a message once, the two read functions aggregate on the
@@ -73,9 +73,9 @@ await db.exec(`INSERT INTO engagement_log (tenant_id, environment, channel, mess
   ('${A}','production','web_push','n1','delivered', now()), ('${A}','production','web_push','n1','clicked', now()),
   ('${A}','production','web_push','n2','delivered', now() - interval '1 day'),
   ('${B}','production','web_push','nb','delivered', now())`);
-// Core 97's answer (counted from engagement_log) before the rollup switch.
+// Core 99's answer (counted from engagement_log) before the rollup switch.
 const raw97 = (await as(UA, `SELECT analytics_engagement_daily('${A}','production',30) AS d`)).rows[0].d;
-ok(raw97.rows.length > 0, 'core 97 answers before v2/60 (no rollups needed)');
+ok(raw97.rows.length > 0, 'core 99 answers before v2/60 (no rollups needed)');
 const s60 = strip(readFileSync('supabase/sql/v2/60_analytics_reporting.sql', 'utf8'));
 await db.exec(s60);
 await db.exec(s60);
@@ -117,7 +117,7 @@ ok(await throwsWith(as(UA, `SELECT analytics_engagement_daily(NULL,'production',
 // ---- 4. analytics_engagement_daily ---------------------------------------------
 await db.exec(`SELECT refresh_rollups(now() - interval '3 days')`);
 const roll97 = (await as(UA, `SELECT analytics_engagement_daily('${A}','production',30) AS d`)).rows[0].d;
-ok(JSON.stringify(roll97) === JSON.stringify(raw97), 'after v2/60 the rollup-based answer is identical to core 97');
+ok(JSON.stringify(roll97) === JSON.stringify(raw97), 'after v2/60 the rollup-based answer is identical to core 99');
 let d = (await as(UA, `SELECT analytics_engagement_daily('${A}','production',1) AS d`)).rows[0].d;
 const todayIst = (await db.query(`SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date::text AS t`)).rows[0].t;
 ok(d.timezone === 'Asia/Kolkata' && d.today === todayIst, 'returns the workspace zone and its "today"');

@@ -54,7 +54,7 @@ export type InsightsMetrics = {
   timezone: string;
 };
 
-/** Server-side daily counts (sql/97 analytics_engagement_daily; v2/60 reads rollups), days in the workspace time zone. */
+/** Server-side daily counts (sql/99 analytics_engagement_daily; v2/60 reads rollups), days in the workspace time zone. */
 export type EngagementDaily = { timezone: string; today: string; from: string; rows: DailyChannelRow[] };
 
 export async function fetchEngagementDaily(tenantId: string, environment: string, days: number): Promise<EngagementDaily> {
@@ -65,7 +65,7 @@ export async function fetchEngagementDaily(tenantId: string, environment: string
   });
   if (error) {
     if (/analytics_engagement_daily/.test(error.message) && /(does not exist|Could not find)/i.test(error.message)) {
-      throw new Error('Analytics needs the database update supabase/sql/97_analytics_reporting.sql — ask your admin to run it.');
+      throw new Error('Analytics needs the database update supabase/sql/99_analytics_reporting.sql — ask your admin to run it.');
     }
     throw error;
   }

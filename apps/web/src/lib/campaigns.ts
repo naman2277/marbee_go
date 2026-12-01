@@ -569,7 +569,7 @@ export type EngagementSummary = CampaignEngagementSummary;
 export const emptyEngagement = emptyCampaignSummary;
 
 /**
- * Engagement for up to 500 campaigns, counted on the server (sql/97
+ * Engagement for up to 500 campaigns, counted on the server (sql/99
  * campaign_engagement_summary). Replaces downloading raw engagement_log rows,
  * which PostgREST silently capped at 1,000.
  */
@@ -585,7 +585,7 @@ export async function fetchEngagement(tenantId: string, environment: string, cam
     });
     if (error) {
       if (/campaign_engagement_summary/.test(error.message) && /(does not exist|Could not find)/i.test(error.message)) {
-        throw new Error('Campaign reports need the database update supabase/sql/97_analytics_reporting.sql — ask your admin to run it.');
+        throw new Error('Campaign reports need the database update supabase/sql/99_analytics_reporting.sql — ask your admin to run it.');
       }
       throw error;
     }

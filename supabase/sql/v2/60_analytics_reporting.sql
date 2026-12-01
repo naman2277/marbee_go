@@ -1,8 +1,8 @@
 -- =============================================================================
--- MARBEE v2 — PART 60: ANALYTICS ON THE DAILY ROLLUPS (D-026)
--- Run AFTER v2/55 (rollup tables) and core 97 (analytics functions). Re-runnable.
+-- MARBEE v2 — PART 60: ANALYTICS ON THE DAILY ROLLUPS (D-027)
+-- Run AFTER v2/55 (rollup tables) and core 99 (analytics functions). Re-runnable.
 --
--- Core 97 counts Home/Insights straight from engagement_log. At scale that is
+-- Core 99 counts Home/Insights straight from engagement_log. At scale that is
 -- replaced here by a read of rollup_engagement_daily, so this script:
 --   * makes refresh_rollups() count days in the workspace's reporting time zone
 --     (was UTC, so Indian dashboards were one day off),

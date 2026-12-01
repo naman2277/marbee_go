@@ -1,5 +1,5 @@
 -- =============================================================================
--- 97 — ANALYTICS REPORTING (D-026). Re-runnable. Additive: three functions, no
+-- 99 — ANALYTICS REPORTING (D-027). Re-runnable. Additive: three functions, no
 -- table changes. Works on the core schema alone; the v2 scale layer (v2/60)
 -- later swaps analytics_engagement_daily to read the daily rollups.
 --
@@ -162,4 +162,4 @@ DO $$ BEGIN EXECUTE 'REVOKE ALL ON FUNCTION public.campaign_engagement_summary(u
 EXCEPTION WHEN undefined_object THEN NULL; END $$;
 GRANT EXECUTE ON FUNCTION public.campaign_engagement_summary(uuid, text, uuid[]) TO authenticated, service_role;
 
-DO $$ BEGIN RAISE NOTICE '97 complete: analytics_timezone, analytics_engagement_daily, campaign_engagement_summary.'; END $$;
+DO $$ BEGIN RAISE NOTICE '99 complete: analytics_timezone, analytics_engagement_daily, campaign_engagement_summary.'; END $$;
