@@ -15,7 +15,7 @@ production; every check below ran on a throwaway in-memory Postgres 16 (PGlite).
 **Labels:** *verified* = seen in code or reproduced on PGlite · *assumption* = not yet confirmed on the live
 project · *recommendation* = CTO proposal · *estimate* = effort or number to be measured.
 
-**Numbering note:** the fixes were drafted as `97`/`98`; main used those numbers for Web Push broadcasts, so they are now one script, `99_dba_audit_fixes.sql` (part A = grants, part B = indexes). Dev already ran part A on 2026-12-01 under its old name `97_dba_function_grants.sql` (the ledger shows that name as "unknown" — harmless). Running 99 re-applies part A (idempotent), which also closes the new broadcast functions from main's 97/98, and adds the indexes.
+**Numbering note:** the fixes were drafted as `97`/`98`; main used those numbers for Web Push broadcasts, so they are now one script, `99_dba_audit_fixes.sql` (part A = grants, part B = indexes). Not yet applied on dev (2026-12-01). Because it runs after main's 97/98, part A also closes the broadcast functions they create.
 
 **Big picture (verified):** the schema is in better shape than most at this stage. Core builds cleanly from an
 empty database (0 errors). 129 tables, every one with RLS on. 107 tenant tables, all with a NOT NULL `tenant_id`
@@ -29,7 +29,7 @@ few **public write paths**, and **three bugs in the pending v2 layer**.
 
 | ID | P | Finding | Fix | Needs from founder |
 |---|---|---|---|---|
-| DBA-01 | **P0** | 13 "server-only" SECURITY DEFINER functions are callable with the public anon key, including two that add any user to any workspace | `sql/99` | **Applied on dev 2026-12-01**, Q1 clean (founder) |
+| DBA-01 | **P0** | 13 "server-only" SECURITY DEFINER functions are callable with the public anon key, including two that add any user to any workspace | `sql/99` | Run Q1/Q2 (read-only), apply 99 on dev |
 | DBA-05 | **P0 (v2 gate)** | `v2/58` fails on Postgres (storage params on a partitioned table) | edit v2/58 before v2 is applied | Nothing now: v2 stays pending |
 | DBA-06 | **P0 (v2 gate)** | `v2/58` §3 blanket GRANT re-opens the AI key and secret-variable columns (undoes SEC-05 / SEC-07) | edit v2/58 | Same |
 | DBA-07 | **P0 (v2 gate)** | `v2/53` breaks web-analytics ingest (ON CONFLICT target no longer unique) | edit v2/53 | Same |
