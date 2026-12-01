@@ -50,7 +50,7 @@ Every `VITE_*` value ends up in the browser bundle. Remove it (D-018: the browse
 
 ## UI (founder request, 27 Nov)
 
-The Web Analytics Overview was rebuilt as `components/analytics/WebAnalyticsOverview.tsx`. It has one filter row, six KPI tiles, one single-colour trend chart with hover details, and ranked lists for pages, sources, devices, browsers and locations, plus events and UTM tables. Tabs are now Overview · Sessions · Setup & Web Push · Settings, with no emoji. Dev preview with sample data: `/dev/web-analytics`.
+The Web Analytics Overview was rebuilt as `components/analytics/WebAnalyticsOverview.tsx`. It has one filter row, six KPI tiles, one single-colour trend chart with hover details, and ranked lists for pages, sources, devices, browsers and locations, plus events and UTM tables. Tabs are now Overview · Setup & Web Push · Settings, with no emoji. The Sessions tab (heuristic session "replays" partly built from browser-cached events) was removed at the founder's request on 1 Dec. Dev preview with sample data: `/dev/web-analytics`.
 
 ## Tests
 

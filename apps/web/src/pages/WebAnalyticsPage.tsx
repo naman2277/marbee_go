@@ -1,7 +1,6 @@
 import { useMemo, useState, useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Activity,
   BarChart3,
   Bell,
   Check,
@@ -42,13 +41,10 @@ import {
   clearTestPushSubscribers,
   sendTestWebPushNotification,
   verifyRemoteWebPushDeployment,
-  fetchBehavioralSessions,
-  fetchFrictionSignals,
   purgeStaleFakeEvents,
 } from '@/lib/web-analytics';
 import { computeWebAnalyticsMetrics, filterWebEvents } from '@/lib/web-analytics-metrics';
 import { WebAnalyticsOverview } from '@/components/analytics/WebAnalyticsOverview';
-import { SessionIntelligenceTab } from '@/components/analytics/SessionIntelligenceTab';
 import { DeveloperCopilotTab } from '@/components/analytics/DeveloperCopilotTab';
 import type { WebAnalyticsSite, WebAnalyticsEvent } from '@/lib/web-analytics-types';
 
@@ -57,7 +53,7 @@ export function WebAnalyticsPage() {
   const queryClient = useQueryClient();
 
   const [activeTab, setActiveTab] = useState<
-    'dashboard' | 'sessions' | 'implementation' | 'settings'
+    'dashboard' | 'implementation' | 'settings'
   >('dashboard');
   const [selectedSiteId, setSelectedSiteId] = useState<string>('');
   const [registerModalOpen, setRegisterModalOpen] = useState(false);
@@ -449,19 +445,6 @@ export function WebAnalyticsPage() {
     return computeWebAnalyticsMetrics(events, eventWindow.range, eventWindow.activeVisitorsNow);
   }, [eventWindow, metrics, filterDevice, filterBrowser, filterSource]);
 
-  // Behavioral Sessions & Friction Queries
-  const { data: behavioralSessions = [], refetch: refetchBehavioralSessions } = useQuery({
-    queryKey: ['behavioral-sessions', currentSite?.siteId],
-    queryFn: () => (currentSite ? fetchBehavioralSessions(currentSite.siteId) : []),
-    enabled: Boolean(currentSite?.siteId),
-  });
-
-  const { data: frictionSignals = [] } = useQuery({
-    queryKey: ['friction-signals', currentSite?.siteId],
-    queryFn: () => (currentSite ? fetchFrictionSignals(currentSite.siteId) : []),
-    enabled: Boolean(currentSite?.siteId),
-  });
-
   // Reporting window label
   const reportingWindowLabel = useMemo(() => {
     const fmt = (d: Date) => d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -477,7 +460,6 @@ export function WebAnalyticsPage() {
         channel.onmessage = () => {
           void refetchMetrics();
           void refetchSites();
-          void refetchBehavioralSessions();
         };
       }
     } catch {}
@@ -487,7 +469,6 @@ export function WebAnalyticsPage() {
         void refetchMetrics();
         void refetchSites();
         void refetchSubscribers();
-        void refetchBehavioralSessions();
       }
     };
     window.addEventListener('storage', onStorage);
@@ -496,13 +477,13 @@ export function WebAnalyticsPage() {
       if (channel) channel.close();
       window.removeEventListener('storage', onStorage);
     };
-  }, [refetchMetrics, refetchSites, refetchSubscribers, refetchBehavioralSessions]);
+  }, [refetchMetrics, refetchSites, refetchSubscribers]);
 
 
   const handleManualRefresh = async () => {
     setIsManualRefreshing(true);
     try {
-      await Promise.all([refetchMetrics(), refetchSites(), refetchBehavioralSessions()]);
+      await Promise.all([refetchMetrics(), refetchSites()]);
       showToast('Metrics refreshed');
     } finally {
       setTimeout(() => setIsManualRefreshing(false), 300);
@@ -691,7 +672,6 @@ importScripts('${marbeeOrigin}/sdk/v1/marbee-push-sw-core.js');`
       <nav className="flex items-center gap-1 border-b border-slate-200" aria-label="Web Analytics sections">
         {[
           { id: 'dashboard', label: 'Overview', icon: BarChart3 },
-          { id: 'sessions', label: 'Sessions', icon: Activity },
           { id: 'implementation', label: 'Setup & Web Push', icon: Code2 },
           { id: 'settings', label: 'Settings', icon: Shield },
         ].map((tab) => {
@@ -755,10 +735,6 @@ importScripts('${marbeeOrigin}/sdk/v1/marbee-push-sw-core.js');`
               onFilterSource={setFilterSource}
               onClearFilters={clearAllFilters}
             />
-          )}
-
-          {activeTab === 'sessions' && (
-            <SessionIntelligenceTab sessions={behavioralSessions} frictionSignals={frictionSignals} />
           )}
 
           {/* TAB 4: IMPLEMENTATION (SDK & WEBPUSH) */}
