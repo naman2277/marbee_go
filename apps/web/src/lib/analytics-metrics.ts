@@ -191,6 +191,18 @@ export function campaignSent(pipelineSent: number, e: { sent?: number; delivered
   return Math.max(n(pipelineSent) + n(e.sent), n(e.delivered) + n(e.failed));
 }
 
+/**
+ * Replace summed daily "engaged" with the server's period-wide unique count
+ * (a message opened one day and clicked the next is one engaged message).
+ */
+export function withUniqueEngaged<T extends { engaged: number }>(c: T, uniqueByChannel: Record<string, number> | undefined, channel?: string): T {
+  if (!uniqueByChannel) return c;
+  const engaged = channel === undefined
+    ? Object.values(uniqueByChannel).reduce((s, v) => s + n(v), 0)
+    : n(uniqueByChannel[channel]);
+  return { ...c, engaged };
+}
+
 /** Restrict campaign rows to an inclusive day window (either end may be null = open). */
 export function filterRowsByDay<T extends { day: string }>(rows: T[], from: string | null, to: string | null): T[] {
   return rows.filter((r) => (!from || r.day >= from) && (!to || r.day <= to));

@@ -441,8 +441,11 @@ export function WebAnalyticsPage() {
   const filteredMetrics = useMemo(() => {
     if (!eventWindow) return null;
     if (!filterDevice && !filterBrowser && !filterSource) return metrics;
-    const events = filterWebEvents(eventWindow.events, { device: filterDevice, browser: filterBrowser, source: filterSource });
-    return computeWebAnalyticsMetrics(events, eventWindow.range, eventWindow.activeVisitorsNow);
+    const filters = { device: filterDevice, browser: filterBrowser, source: filterSource };
+    const events = filterWebEvents(eventWindow.events, filters);
+    // "Active now" uses the same filters: visitors in the last 5 minutes whose session matches.
+    const activeNow = new Set(filterWebEvents(eventWindow.liveEvents, filters).map((e) => e.anonymousId)).size;
+    return computeWebAnalyticsMetrics(events, eventWindow.range, activeNow);
   }, [eventWindow, metrics, filterDevice, filterBrowser, filterSource]);
 
   // Reporting window label

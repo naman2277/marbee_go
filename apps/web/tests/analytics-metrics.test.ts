@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  addDays, attempted, campaignSent, dayInZone, rangeDays, byChannel, dailySeries, dayRange, deliveryRate, deltaPercent, engagementRate,
+  addDays, attempted, campaignSent, dayInZone, rangeDays, withUniqueEngaged, byChannel, dailySeries, dayRange, deliveryRate, deltaPercent, engagementRate,
   conversionRate, clickRate, filterRowsByDay, splitPeriods, sumCounts, summarizeCampaignRows,
   type CampaignEngagementRow, type DailyChannelRow,
 } from '../src/lib/analytics-metrics.ts';
@@ -114,4 +114,15 @@ test('range pickers become whole workspace days', () => {
   assert.deepEqual(rangeDays('30d', '2026-12-02'), { from: '2026-11-03', to: '2026-12-02' });
   assert.deepEqual(rangeDays('custom', '2026-12-02', '2026-11-01', '2026-11-05'), { from: '2026-11-01', to: '2026-11-05' });
   assert.deepEqual(rangeDays('all', '2026-12-02'), { from: null, to: null });
+});
+
+test('period engaged comes from the server-side unique count, not summed daily uniques', () => {
+  const twoDays = sumCounts([
+    row('2026-12-01', 'email', { delivered: 1, engaged: 1 }), // opened on day 1
+    row('2026-12-02', 'email', { engaged: 1 }), // clicked on day 2 (same message)
+  ]);
+  assert.equal(twoDays.engaged, 2);
+  assert.equal(withUniqueEngaged(twoDays, { email: 1 }).engaged, 1);
+  assert.equal(withUniqueEngaged(twoDays, { email: 1, web_push: 3 }, 'web_push').engaged, 3);
+  assert.equal(withUniqueEngaged(twoDays, undefined).engaged, 2); // older server: unchanged
 });

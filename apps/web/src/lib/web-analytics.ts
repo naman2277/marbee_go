@@ -512,6 +512,8 @@ export type WebAnalyticsEventWindow = {
   /** True when the range holds more than WEB_ANALYTICS_EVENT_LIMIT events (newest are kept). */
   truncated: boolean;
   activeVisitorsNow: number;
+  /** Events of the last 5 minutes (for "Active now" under device/browser/source filters). */
+  liveEvents: WebAnalyticsEvent[];
   /** The range that was actually read. */
   range: { from: Date; to: Date };
 };
@@ -549,12 +551,12 @@ export async function fetchWebAnalyticsEvents(
   }
 
   // "Active now": distinct visitors in the last 5 minutes, paged like the range query.
-  const liveVisitors = new Set<string>();
+  const liveEvents: WebAnalyticsEvent[] = [];
   const liveSince = new Date(Date.now() - 5 * 60 * 1000).toISOString();
   for (let offset = 0; offset < WEB_ANALYTICS_EVENT_LIMIT; offset += PAGE) {
     const { data: live, error: liveError } = await supabase
       .from('web_analytics_events')
-      .select('anonymous_id')
+      .select('*')
       .eq('tenant_id', tenantId)
       .eq('environment', environment)
       .eq('site_id', siteId)
@@ -563,12 +565,12 @@ export async function fetchWebAnalyticsEvents(
       .order('server_timestamp', { ascending: false })
       .range(offset, offset + PAGE - 1);
     if (liveError) throw liveError;
-    (live ?? []).forEach((r: { anonymous_id: string }) => liveVisitors.add(r.anonymous_id));
+    liveEvents.push(...(live ?? []).map(mapEventRow));
     if ((live ?? []).length < PAGE) break;
   }
-  const activeVisitorsNow = liveVisitors.size;
+  const activeVisitorsNow = new Set(liveEvents.map((e) => e.anonymousId)).size;
 
-  return { events: events.filter((e) => !e.isBot), truncated, activeVisitorsNow, range: dateRange };
+  return { events: events.filter((e) => !e.isBot), truncated, activeVisitorsNow, liveEvents, range: dateRange };
 }
 
 /** Dashboard numbers for a date range (see web-analytics-metrics.ts for definitions). */

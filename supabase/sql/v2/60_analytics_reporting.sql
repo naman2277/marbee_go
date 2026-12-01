@@ -156,6 +156,7 @@ DECLARE
   v_tz    text;
   v_today date;
   v_from  date;
+  v_cur   date;   -- first day of the current period
 BEGIN
   IF p_tenant_id IS NULL OR NOT (p_tenant_id IN (SELECT public.user_tenant_ids())) THEN
     RAISE EXCEPTION 'Not a member of this workspace' USING ERRCODE = '42501';
@@ -163,11 +164,17 @@ BEGIN
   v_tz    := public.analytics_timezone(p_tenant_id);
   v_today := (now() AT TIME ZONE v_tz)::date;
   v_from  := v_today - (2 * v_days - 1);
+  v_cur   := v_today - (v_days - 1);
 
   RETURN jsonb_build_object(
     'timezone', v_tz,
     'today', v_today,
     'from', v_from,
+    -- Unique engaged messages per channel over each whole period. Summing daily
+    -- uniques would count a message opened one day and clicked the next twice.
+    'engaged_unique', jsonb_build_object(
+      'current',  public._analytics_engaged_unique(p_tenant_id, p_environment, (v_cur::timestamp AT TIME ZONE v_tz), ((v_today + 1)::timestamp AT TIME ZONE v_tz)),
+      'previous', public._analytics_engaged_unique(p_tenant_id, p_environment, (v_from::timestamp AT TIME ZONE v_tz), (v_cur::timestamp AT TIME ZONE v_tz))),
     'rows', coalesce((
       SELECT jsonb_agg(jsonb_build_object(
                'day', r.day, 'channel', r.channel,

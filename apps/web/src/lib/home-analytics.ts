@@ -4,6 +4,7 @@ import {
   dailySeries,
   splitPeriods,
   sumCounts,
+  withUniqueEngaged,
   type ChannelStats,
   type DailyChannelRow,
   type DailyVolume,
@@ -55,7 +56,14 @@ export type InsightsMetrics = {
 };
 
 /** Server-side daily counts (sql/99 analytics_engagement_daily; v2/60 reads rollups), days in the workspace time zone. */
-export type EngagementDaily = { timezone: string; today: string; from: string; rows: DailyChannelRow[] };
+export type EngagementDaily = {
+  timezone: string;
+  today: string;
+  from: string;
+  rows: DailyChannelRow[];
+  /** Unique engaged messages per channel over the current / previous period. */
+  engaged_unique?: { current: Record<string, number>; previous: Record<string, number> };
+};
 
 export async function fetchEngagementDaily(tenantId: string, environment: string, days: number): Promise<EngagementDaily> {
   const { data, error } = await supabase.rpc('analytics_engagement_daily', {
@@ -133,9 +141,9 @@ export async function fetchPulseMetrics(tenantId: string, environment: string): 
   const yesterdayRows = daily.rows.filter((r) => r.day < daily.today);
 
   return {
-    today: sumCounts(todayRows),
-    yesterday: sumCounts(yesterdayRows),
-    channels: byChannel(todayRows),
+    today: withUniqueEngaged(sumCounts(todayRows), daily.engaged_unique?.current),
+    yesterday: withUniqueEngaged(sumCounts(yesterdayRows), daily.engaged_unique?.previous),
+    channels: byChannel(todayRows).map((c) => withUniqueEngaged(c, daily.engaged_unique?.current, c.channel)),
     journeys: journeysResult.data ?? [],
     recentActivity: recentResult.data ?? [],
     customersLastDay: customersLastDayResult.count ?? 0,
@@ -181,10 +189,10 @@ export async function fetchInsightsMetrics(
   ]);
   const { current, previous } = splitPeriods(daily.rows, daily.today, days);
   return {
-    period: sumCounts(current),
-    previousPeriod: sumCounts(previous),
+    period: withUniqueEngaged(sumCounts(current), daily.engaged_unique?.current),
+    previousPeriod: withUniqueEngaged(sumCounts(previous), daily.engaged_unique?.previous),
     dailyVolume: dailySeries(current, daily.today, Math.min(days, 14)),
-    channels: byChannel(current),
+    channels: byChannel(current).map((c) => withUniqueEngaged(c, daily.engaged_unique?.current, c.channel)),
     snapshot,
     timezone: daily.timezone,
   };

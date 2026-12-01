@@ -92,9 +92,23 @@ ok(d.timezone === 'Asia/Kolkata' && d.rows.length === 1, 'an invalid zone falls 
 d = await daily(UA, A, 'production', 100000);
 ok(d.from === (await db.query(`SELECT ((now() AT TIME ZONE 'Asia/Kolkata')::date - 731)::text AS f`)).rows[0].f, 'window is capped at 366 days');
 
+// A message opened yesterday and clicked today is ONE engaged message for the 2-day period.
+await db.query(`INSERT INTO engagement_log (tenant_id, environment, channel, message_id, event, "timestamp") VALUES
+  ($1,'production','email','x9','opened',  $2::timestamptz - interval '2 hours'),
+  ($1,'production','email','x9','clicked', $2::timestamptz + interval '2 hours')`, [A, t.ist_midnight]);
+d = await daily(UA, A, 'production', 2);
+const dailySum = d.rows.filter((r) => r.channel === 'email' && r.day >= d.today.slice(0, 8) + '00').reduce((s, r) => s + r.engaged, 0);
+ok(d.engaged_unique.current.email === 1, 'period-wide unique engaged: opened one day + clicked the next = 1');
+ok(dailySum >= 2, '(daily uniques alone would have counted it twice)');
+d = await daily(UA, A, 'production', 1);
+ok(d.engaged_unique.current.web_push === 1 && d.engaged_unique.current.email === 1 && d.engaged_unique.previous.email === 1, 'p_days=1: today vs yesterday uniques are separate periods');
+await db.query(`DELETE FROM engagement_log WHERE message_id = 'x9'`);
+
 // ---- 2. Permissions ---------------------------------------------------------------
 ok(await throwsWith(asAnon(`SELECT analytics_engagement_daily('${A}','production',7)`), /permission denied/), 'anon cannot read analytics');
 ok(await throwsWith(asAnon(`SELECT * FROM campaign_engagement_summary('${A}','production','{${J1}}')`), /permission denied/), 'anon cannot read campaign summary');
+ok(await throwsWith(asAnon(`SELECT _analytics_engaged_unique('${A}','production', now() - interval '1 day', now())`), /permission denied/), 'anon cannot call the engaged helper');
+ok((await as(UB, `SELECT _analytics_engaged_unique('${A}','production', now() - interval '30 days', now() + interval '1 day') AS j`)).rows[0].j && Object.keys((await as(UB, `SELECT _analytics_engaged_unique('${A}','production', now() - interval '30 days', now() + interval '1 day') AS j`)).rows[0].j).length === 0, 'the helper returns nothing for another workspace (RLS)');
 ok(await throwsWith(as(UB, `SELECT analytics_engagement_daily('${A}','production',7)`), /Not a member/), 'member of B cannot read A (Home/Insights)');
 ok(await throwsWith(as(UB, `SELECT * FROM campaign_engagement_summary('${A}','production','{${J1}}')`), /Not a member/), 'member of B cannot read A (campaigns)');
 ok(await throwsWith(as(UA, `SELECT analytics_engagement_daily(NULL,'production',7)`), /Not a member/), 'missing workspace id is refused');

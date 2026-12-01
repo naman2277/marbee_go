@@ -39,6 +39,34 @@ EXCEPTION WHEN undefined_object THEN NULL; END $$;
 GRANT EXECUTE ON FUNCTION public.analytics_timezone(uuid) TO authenticated, service_role;
 
 -- ---------------------------------------------------------------------------
+-- Unique messages opened or clicked per channel in [p_from, p_to). Internal helper
+-- for analytics_engagement_daily (SECURITY INVOKER: the caller's RLS applies).
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public._analytics_engaged_unique(
+  p_tenant_id uuid, p_environment text, p_from timestamptz, p_to timestamptz
+)
+RETURNS jsonb
+LANGUAGE sql STABLE
+SET search_path = public
+AS $$
+  SELECT coalesce(jsonb_object_agg(x.channel, x.n), '{}'::jsonb)
+  FROM (
+    SELECT coalesce(nullif(e.channel, ''), 'unknown') AS channel, count(DISTINCT e.message_id) AS n
+    FROM public.engagement_log e
+    WHERE e.tenant_id = p_tenant_id
+      AND e.environment = p_environment
+      AND e.event IN ('opened', 'clicked')
+      AND e."timestamp" >= p_from
+      AND e."timestamp" <  p_to
+    GROUP BY 1
+  ) x;
+$$;
+REVOKE ALL ON FUNCTION public._analytics_engaged_unique(uuid, text, timestamptz, timestamptz) FROM PUBLIC;
+DO $$ BEGIN EXECUTE 'REVOKE ALL ON FUNCTION public._analytics_engaged_unique(uuid, text, timestamptz, timestamptz) FROM anon';
+EXCEPTION WHEN undefined_object THEN NULL; END $$;
+GRANT EXECUTE ON FUNCTION public._analytics_engaged_unique(uuid, text, timestamptz, timestamptz) TO authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
 -- Home + Insights. Per-day, per-channel counts for the last 2 × p_days local
 -- days (current period + the one before it, for deltas), counted straight from
 -- engagement_log (index: tenant_id, environment, timestamp). When the v2 scale
@@ -60,6 +88,7 @@ DECLARE
   v_tz    text;
   v_today date;
   v_from  date;
+  v_cur   date;   -- first day of the current period
 BEGIN
   IF p_tenant_id IS NULL OR NOT (p_tenant_id IN (SELECT public.user_tenant_ids())) THEN
     RAISE EXCEPTION 'Not a member of this workspace' USING ERRCODE = '42501';
@@ -67,11 +96,17 @@ BEGIN
   v_tz    := public.analytics_timezone(p_tenant_id);
   v_today := (now() AT TIME ZONE v_tz)::date;
   v_from  := v_today - (2 * v_days - 1);
+  v_cur   := v_today - (v_days - 1);
 
   RETURN jsonb_build_object(
     'timezone', v_tz,
     'today', v_today,
     'from', v_from,
+    -- Unique engaged messages per channel over each whole period. Summing daily
+    -- uniques would count a message opened one day and clicked the next twice.
+    'engaged_unique', jsonb_build_object(
+      'current',  public._analytics_engaged_unique(p_tenant_id, p_environment, (v_cur::timestamp AT TIME ZONE v_tz), ((v_today + 1)::timestamp AT TIME ZONE v_tz)),
+      'previous', public._analytics_engaged_unique(p_tenant_id, p_environment, (v_from::timestamp AT TIME ZONE v_tz), (v_cur::timestamp AT TIME ZONE v_tz))),
     'rows', coalesce((
       SELECT jsonb_agg(jsonb_build_object(
                'day', r.day, 'channel', r.channel,
@@ -162,4 +197,4 @@ DO $$ BEGIN EXECUTE 'REVOKE ALL ON FUNCTION public.campaign_engagement_summary(u
 EXCEPTION WHEN undefined_object THEN NULL; END $$;
 GRANT EXECUTE ON FUNCTION public.campaign_engagement_summary(uuid, text, uuid[]) TO authenticated, service_role;
 
-DO $$ BEGIN RAISE NOTICE '99 complete: analytics_timezone, analytics_engagement_daily, campaign_engagement_summary.'; END $$;
+DO $$ BEGIN RAISE NOTICE '99 complete: analytics_timezone, analytics_engagement_daily, campaign_engagement_summary, _analytics_engaged_unique.'; END $$;
