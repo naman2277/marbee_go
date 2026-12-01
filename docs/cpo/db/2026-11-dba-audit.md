@@ -15,7 +15,7 @@ production; every check below ran on a throwaway in-memory Postgres 16 (PGlite).
 **Labels:** *verified* = seen in code or reproduced on PGlite · *assumption* = not yet confirmed on the live
 project · *recommendation* = CTO proposal · *estimate* = effort or number to be measured.
 
-**Numbering note:** the fixes were drafted as `97`/`98`; main used those numbers for Web Push broadcasts, so they are now one script, `99_dba_audit_fixes.sql` (part A = grants, part B = indexes). Not yet applied on dev (2026-12-01). Because it runs after main's 97/98, part A also closes the broadcast functions they create.
+**Numbering note:** the fixes were drafted as `97`/`98`; main used those numbers for Web Push broadcasts, so they are now one script, `99_dba_audit_fixes.sql` (part A = grants, part B = indexes). Applied on dev 2026-12-02 by the founder (SQL Editor; the runner could not connect, so the ledger does not list it yet and the next apply re-runs it harmlessly). Q1 before: 89 anon-callable definer functions incl. all 13; Q1 after: 14 = the 8 allow-listed + 6 trigger functions. Because it runs after main's 97/98, part A also closes the broadcast functions they create.
 
 **Big picture (verified):** the schema is in better shape than most at this stage. Core builds cleanly from an
 empty database (0 errors). 129 tables, every one with RLS on. 107 tenant tables, all with a NOT NULL `tenant_id`
@@ -29,7 +29,7 @@ few **public write paths**, and **three bugs in the pending v2 layer**.
 
 | ID | P | Finding | Fix | Needs from founder |
 |---|---|---|---|---|
-| DBA-01 | **P0** | 13 "server-only" SECURITY DEFINER functions are callable with the public anon key, including two that add any user to any workspace | `sql/99` | Run Q1/Q2 (read-only), apply 99 on dev |
+| DBA-01 | **P0** | 13 "server-only" SECURITY DEFINER functions are callable with the public anon key, including two that add any user to any workspace | `sql/99` | **Applied on dev 2026-12-02**, Q1 clean |
 | DBA-05 | **P0 (v2 gate)** | `v2/58` fails on Postgres (storage params on a partitioned table) | edit v2/58 before v2 is applied | Nothing now: v2 stays pending |
 | DBA-06 | **P0 (v2 gate)** | `v2/58` §3 blanket GRANT re-opens the AI key and secret-variable columns (undoes SEC-05 / SEC-07) | edit v2/58 | Same |
 | DBA-07 | **P0 (v2 gate)** | `v2/53` breaks web-analytics ingest (ON CONFLICT target no longer unique) | edit v2/53 | Same |
@@ -79,8 +79,7 @@ can be promoted, but it does not close the hole.
 About 70 further definer functions are anon-callable but check `auth.uid()` / `user_has_permission` inside, so anon
 calls fail today. Removing anon from them is defence in depth.
 
-**Live state (assumption until checked).** The same default grants apply on dev unless someone revoked them by
-hand. **Q1** below shows the truth in one read-only query.
+**Live state (verified on dev 2026-12-02).** Before the fix, Q1 (run by the founder) listed 89 anon-callable definer functions, including all 13 above. It also showed two objects that no repo script creates: `rls_auto_enable()` (most likely the dashboard's automatic-RLS event trigger) and an older 8-argument `fetch_audit_logs_page` overload. Both are schema drift; part A removed anon access from them too. After 99 was applied, Q1 showed only the 8 allow-listed functions plus 6 trigger functions.
 
 **Why it matters.** This is a privilege-escalation and cross-tenant write path, the class of bug the charter's
 non-negotiable #1 forbids. Dev holds dummy data only and nothing is public, so treat this as a launch blocker
