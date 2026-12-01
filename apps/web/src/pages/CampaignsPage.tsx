@@ -52,6 +52,7 @@ import {
   type CampaignStatus,
   type CampaignWorkflow,
 } from '@/lib/campaigns';
+import { campaignSent } from '@/lib/analytics-metrics';
 import {
   buildJourneyFolderTree,
   folderNameFromPath,
@@ -200,10 +201,10 @@ export function CampaignsPage() {
     refetchInterval: 30_000,
   });
 
-  const { data: engagementRows = [] } = useQuery({
-    queryKey: ['campaign-engagement-all', campaignIds],
-    queryFn: () => fetchEngagement(campaignIds),
-    enabled: campaignIds.length > 0,
+  const { data: engagementRows = [], error: engagementError } = useQuery({
+    queryKey: ['campaign-engagement-all', tenantId, environment, campaignIds],
+    queryFn: () => fetchEngagement(tenantId, environment, campaignIds),
+    enabled: campaignIds.length > 0 && Boolean(tenantId),
     refetchInterval: 60_000,
   });
 
@@ -231,7 +232,7 @@ export function CampaignsPage() {
         deliveries: deliveries.length,
         channels: [...new Set([...deliveries.map((d) => d.channel), ...Object.keys(eng.byChannel)])],
         targeted: deliveries.reduce((s, d) => s + d.targeted, 0),
-        sent: deliveries.reduce((s, d) => s + d.sent, 0) + eng.sent,
+        sent: campaignSent(deliveries.reduce((s, d) => s + d.sent, 0), eng),
         delivered: eng.delivered || null,
       };
     });
@@ -445,6 +446,12 @@ export function CampaignsPage() {
         </div>
       </div>
 
+      {engagementError && (
+        <div role="alert" className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>Engagement numbers could not be loaded: {engagementError instanceof Error ? engagementError.message : String(engagementError)}</span>
+        </div>
+      )}
       {linkMissing && (
         <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />

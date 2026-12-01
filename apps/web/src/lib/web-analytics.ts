@@ -1,11 +1,10 @@
 import { supabase } from './supabase';
+import { computeWebAnalyticsMetrics } from './web-analytics-metrics';
 import { logAudit } from './audit';
 import type {
   WebAnalyticsSite,
   WebAnalyticsEvent,
   WebAnalyticsMetrics,
-  UtmCampaignMetric,
-  ActionableInsight,
   WebPushSubscriber,
 } from './web-analytics-types';
 
@@ -461,466 +460,128 @@ export async function verifySiteConnection(
   };
 }
 
-/** Fetch Aggregated Metrics for the Dashboard */
-export async function fetchWebAnalyticsMetrics(
-  _tenantId: string,
-  _environment: string,
-  siteId: string,
-  dateRange?: { from: Date; to: Date }
-): Promise<WebAnalyticsMetrics> {
-  let allEvents = getStoredEvents(siteId);
+/** Most events one dashboard load reads for a date range (10 PostgREST pages). */
+export const WEB_ANALYTICS_EVENT_LIMIT = 10_000;
+const PAGE = 1000;
 
-  // Sync with Supabase table if online
-  try {
+/* eslint-disable @typescript-eslint/no-explicit-any */
+function mapEventRow(d: any): WebAnalyticsEvent {
+  return {
+    id: String(d.id),
+    tenantId: String(d.tenant_id),
+    environment: String(d.environment || 'production'),
+    siteId: String(d.site_id),
+    eventId: String(d.event_id),
+    sessionId: d.session_id ? String(d.session_id) : '',
+    anonymousId: String(d.anonymous_id),
+    customerId: d.customer_id || undefined,
+    eventName: String(d.event_name),
+    url: String(d.url),
+    path: String(d.path || '/'),
+    hostname: String(d.hostname || ''),
+    referrer: d.referrer || null,
+    referrerDomain: d.referrer_domain || null,
+    utmSource: d.utm_source || null,
+    utmMedium: d.utm_medium || null,
+    utmCampaign: d.utm_campaign || null,
+    utmContent: d.utm_content || null,
+    utmTerm: d.utm_term || null,
+    pageTitle: d.page_title || '',
+    screenResolution: d.screen_resolution || '',
+    viewportSize: d.viewport_size || '',
+    language: d.language || '',
+    timezone: d.timezone || '',
+    userAgent: d.user_agent || '',
+    deviceType: d.device_type || 'desktop',
+    browser: d.browser || 'Unknown',
+    os: d.os || 'Other',
+    countryCode: d.country_code || null,
+    countryName: d.country_name || null,
+    city: d.city || null,
+    ipHash: d.ip_hash || '',
+    isBot: Boolean(d.is_bot),
+    properties: (d.properties as Record<string, any>) || {},
+    clientTimestamp: String(d.client_timestamp || d.server_timestamp),
+    serverTimestamp: String(d.server_timestamp),
+  };
+}
+/* eslint-enable @typescript-eslint/no-explicit-any */
+
+export type WebAnalyticsEventWindow = {
+  events: WebAnalyticsEvent[];
+  /** True when the range holds more than WEB_ANALYTICS_EVENT_LIMIT events (newest are kept). */
+  truncated: boolean;
+  activeVisitorsNow: number;
+  /** Events of the last 5 minutes (for "Active now" under device/browser/source filters). */
+  liveEvents: WebAnalyticsEvent[];
+  /** The range that was actually read. */
+  range: { from: Date; to: Date };
+};
+
+/**
+ * Events of one site inside [from, to], read from the database newest first.
+ * The range is filtered on the server (was: the oldest 1,000 events ever, then
+ * filtered in the browser, so busy sites never showed recent data). Errors are
+ * thrown, never replaced by browser-cached events.
+ */
+export async function fetchWebAnalyticsEvents(
+  tenantId: string,
+  environment: string,
+  siteId: string,
+  dateRange: { from: Date; to: Date },
+): Promise<WebAnalyticsEventWindow> {
+  const events: WebAnalyticsEvent[] = [];
+  let truncated = false;
+  for (let offset = 0; offset < WEB_ANALYTICS_EVENT_LIMIT; offset += PAGE) {
     const { data, error } = await supabase
       .from('web_analytics_events')
       .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('environment', environment)
       .eq('site_id', siteId)
-      .order('server_timestamp', { ascending: true })
-      .limit(1000);
-
-    if (!error && data && Array.isArray(data) && data.length > 0) {
-      const mapped: WebAnalyticsEvent[] = data.map((d: any) => ({
-        id: String(d.id),
-        tenantId: String(d.tenant_id),
-        environment: String(d.environment || 'production'),
-        siteId: String(d.site_id),
-        eventId: String(d.event_id),
-        sessionId: String(d.session_id),
-        anonymousId: String(d.anonymous_id),
-        customerId: d.customer_id || undefined,
-        eventName: String(d.event_name),
-        url: String(d.url),
-        path: String(d.path || '/'),
-        hostname: String(d.hostname || ''),
-        referrer: d.referrer || null,
-        referrerDomain: d.referrer_domain || null,
-        utmSource: d.utm_source || null,
-        utmMedium: d.utm_medium || null,
-        utmCampaign: d.utm_campaign || null,
-        utmContent: d.utm_content || null,
-        utmTerm: d.utm_term || null,
-        pageTitle: d.page_title || '',
-        screenResolution: d.screen_resolution || '',
-        viewportSize: d.viewport_size || '',
-        language: d.language || 'en-US',
-        timezone: d.timezone || 'UTC',
-        userAgent: d.user_agent || '',
-        deviceType: d.device_type || 'desktop',
-        browser: d.browser || 'Chrome',
-        os: d.os || 'Other',
-        countryCode: d.country_code || null,
-        countryName: d.country_name || null,
-        city: d.city || null,
-        ipHash: d.ip_hash || '',
-        isBot: Boolean(d.is_bot),
-        properties: (d.properties as Record<string, any>) || {},
-        clientTimestamp: String(d.client_timestamp || d.server_timestamp),
-        serverTimestamp: String(d.server_timestamp),
-      }));
-
-      const eventMap = new Map<string, WebAnalyticsEvent>();
-      mapped.forEach((e) => eventMap.set(e.eventId, e));
-      allEvents.forEach((e) => eventMap.set(e.eventId, e));
-      allEvents = Array.from(eventMap.values());
-      saveStoredEvents(siteId, allEvents);
-    }
-  } catch {}
-
-  const now = Date.now();
-
-  // Filter events by dateRange if provided
-  const events = dateRange
-    ? allEvents.filter((e) => {
-        const ts = new Date(e.serverTimestamp).getTime();
-        return ts >= dateRange.from.getTime() && ts <= dateRange.to.getTime();
-      })
-    : allEvents;
-
-  // Zero-State: If no events exist, return 100% clean zero metrics
-  if (events.length === 0) {
-    return {
-      activeVisitorsNow: 0,
-      totalPageviews: 0,
-      totalSessions: 0,
-      uniqueVisitors: 0,
-      avgSessionDurationSec: 0,
-      bounceRatePercent: 0,
-      pagesPerSession: 0,
-      newVsReturning: {
-        newPercent: 0,
-        returningPercent: 0,
-        newCount: 0,
-        returningCount: 0,
-      },
-      pageviewsDelta: 0,
-      sessionsDelta: 0,
-      visitorsDelta: 0,
-      timeSeries: [],
-      topPages: [],
-      trafficSources: [],
-      utmBreakdown: [],
-      actionableInsights: [],
-      devices: [],
-      browsers: [],
-      countries: [],
-      cities: [],
-      regions: [],
-      customEvents: [],
-    };
+      .gte('server_timestamp', dateRange.from.toISOString())
+      .lte('server_timestamp', dateRange.to.toISOString())
+      .order('server_timestamp', { ascending: false })
+      .range(offset, offset + PAGE - 1);
+    if (error) throw error;
+    const rows = data ?? [];
+    events.push(...rows.map(mapEventRow));
+    if (rows.length < PAGE) break;
+    if (offset + PAGE >= WEB_ANALYTICS_EVENT_LIMIT) truncated = true;
   }
 
-  // Active visitors in last 5 minutes (always from all events)
-  const activeFiveMin = allEvents.filter(
-    (e) => now - new Date(e.serverTimestamp).getTime() < 5 * 60 * 1000
-  );
-  const activeVisitorsNow = new Set(activeFiveMin.map((e) => e.anonymousId)).size;
-
-  const totalPageviews = events.filter((e) => e.eventName === 'pageview').length;
-  const uniqueVisitors = new Set(events.map((e) => e.anonymousId)).size;
-
-  // Group events by session
-  const sessionMap = new Map<string, WebAnalyticsEvent[]>();
-  const userSessionCount = new Map<string, Set<string>>();
-
-  events.forEach((e) => {
-    const sList = sessionMap.get(e.sessionId) || [];
-    sList.push(e);
-    sessionMap.set(e.sessionId, sList);
-
-    const userSessions = userSessionCount.get(e.anonymousId) || new Set<string>();
-    userSessions.add(e.sessionId);
-    userSessionCount.set(e.anonymousId, userSessions);
-  });
-
-  const totalSessions = sessionMap.size;
-
-  let totalDurationSec = 0;
-  let singlePageSessions = 0;
-  let mobileBounces = 0;
-  let mobileSessions = 0;
-
-  sessionMap.forEach((sessionEvents) => {
-    const sorted = [...sessionEvents].sort(
-      (a, b) => new Date(a.serverTimestamp).getTime() - new Date(b.serverTimestamp).getTime()
-    );
-
-    const isMobile = sorted.some((e) => e.deviceType === 'mobile');
-    if (isMobile) mobileSessions++;
-
-    if (sorted.length <= 1) {
-      singlePageSessions++;
-      if (isMobile) mobileBounces++;
-      totalDurationSec += 15;
-    } else {
-      const first = new Date(sorted[0].serverTimestamp).getTime();
-      const last = new Date(sorted[sorted.length - 1].serverTimestamp).getTime();
-      const diffSec = Math.max(10, Math.floor((last - first) / 1000));
-      totalDurationSec += Math.min(diffSec, 1800);
-    }
-  });
-
-  const avgSessionDurationSec = totalSessions > 0 ? Math.round(totalDurationSec / totalSessions) : 0;
-  const bounceRatePercent = totalSessions > 0 ? Math.round((singlePageSessions / totalSessions) * 100) : 0;
-  const pagesPerSession = totalSessions > 0 ? Number((totalPageviews / totalSessions).toFixed(1)) : 0;
-
-  // New vs Returning users calculation
-  let returningUsersCount = 0;
-  userSessionCount.forEach((sessSet) => {
-    if (sessSet.size > 1) returningUsersCount++;
-  });
-  const newUsersCount = Math.max(0, uniqueVisitors - returningUsersCount);
-  const newPercent = uniqueVisitors > 0 ? Math.round((newUsersCount / uniqueVisitors) * 100) : 0;
-  const returningPercent = uniqueVisitors > 0 ? 100 - newPercent : 0;
-
-  // Adaptive time series bucketing based on dateRange span
-  const timeSeriesMap: Record<string, { pageviews: number; visitors: Set<string>; sessions: Set<string> }> = {};
-
-  if (dateRange) {
-    const rangeMs = dateRange.to.getTime() - dateRange.from.getTime();
-    const DAY_MS = 24 * 60 * 60 * 1000;
-    const rangeInDays = rangeMs / DAY_MS;
-
-    if (rangeInDays <= 2) {
-      const startHour = new Date(dateRange.from);
-      startHour.setMinutes(0, 0, 0);
-      const endHour = new Date(dateRange.to);
-      endHour.setMinutes(0, 0, 0);
-      for (let t = startHour.getTime(); t <= endHour.getTime(); t += 3600000) {
-        const d = new Date(t);
-        const label = `${String(d.getHours()).padStart(2, '0')}:00`;
-        timeSeriesMap[label] = { pageviews: 0, visitors: new Set(), sessions: new Set() };
-      }
-      events.forEach((e) => {
-        const d = new Date(e.serverTimestamp);
-        const label = `${String(d.getHours()).padStart(2, '0')}:00`;
-        if (timeSeriesMap[label]) {
-          if (e.eventName === 'pageview') timeSeriesMap[label].pageviews++;
-          timeSeriesMap[label].visitors.add(e.anonymousId);
-          timeSeriesMap[label].sessions.add(e.sessionId);
-        }
-      });
-    } else {
-      const startDate = new Date(dateRange.from);
-      startDate.setHours(0, 0, 0, 0);
-      const endDate = new Date(dateRange.to);
-      endDate.setHours(0, 0, 0, 0);
-      for (let t = startDate.getTime(); t <= endDate.getTime(); t += DAY_MS) {
-        const d = new Date(t);
-        const label = `${d.toLocaleString('default', { month: 'short' })} ${d.getDate()}`;
-        timeSeriesMap[label] = { pageviews: 0, visitors: new Set(), sessions: new Set() };
-      }
-      events.forEach((e) => {
-        const d = new Date(e.serverTimestamp);
-        const label = `${d.toLocaleString('default', { month: 'short' })} ${d.getDate()}`;
-        if (timeSeriesMap[label]) {
-          if (e.eventName === 'pageview') timeSeriesMap[label].pageviews++;
-          timeSeriesMap[label].visitors.add(e.anonymousId);
-          timeSeriesMap[label].sessions.add(e.sessionId);
-        }
-      });
-    }
-  } else {
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date(now - i * 3600000);
-      const hourLabel = `${String(d.getHours()).padStart(2, '0')}:00`;
-      timeSeriesMap[hourLabel] = { pageviews: 0, visitors: new Set(), sessions: new Set() };
-    }
-    events.forEach((e) => {
-      const d = new Date(e.serverTimestamp);
-      const hourLabel = `${String(d.getHours()).padStart(2, '0')}:00`;
-      if (timeSeriesMap[hourLabel]) {
-        if (e.eventName === 'pageview') timeSeriesMap[hourLabel].pageviews++;
-        timeSeriesMap[hourLabel].visitors.add(e.anonymousId);
-        timeSeriesMap[hourLabel].sessions.add(e.sessionId);
-      }
-    });
+  // "Active now": distinct visitors in the last 5 minutes, paged like the range query.
+  const liveEvents: WebAnalyticsEvent[] = [];
+  const liveSince = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+  for (let offset = 0; offset < WEB_ANALYTICS_EVENT_LIMIT; offset += PAGE) {
+    const { data: live, error: liveError } = await supabase
+      .from('web_analytics_events')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('environment', environment)
+      .eq('site_id', siteId)
+      .eq('is_bot', false)
+      .gte('server_timestamp', liveSince)
+      .order('server_timestamp', { ascending: false })
+      .range(offset, offset + PAGE - 1);
+    if (liveError) throw liveError;
+    liveEvents.push(...(live ?? []).map(mapEventRow));
+    if ((live ?? []).length < PAGE) break;
   }
+  const activeVisitorsNow = new Set(liveEvents.map((e) => e.anonymousId)).size;
 
-  const timeSeries = Object.entries(timeSeriesMap).map(([time, val]) => ({
-    time,
-    pageviews: val.pageviews,
-    visitors: val.visitors.size,
-    sessions: val.sessions.size,
-  }));
+  return { events: events.filter((e) => !e.isBot), truncated, activeVisitorsNow, liveEvents, range: dateRange };
+}
 
-  // Top Pages
-  const pageMap: Record<string, { views: number; visitors: Set<string> }> = {};
-  events.filter((e) => e.eventName === 'pageview').forEach((e) => {
-    const path = e.path || '/';
-    if (!pageMap[path]) pageMap[path] = { views: 0, visitors: new Set() };
-    pageMap[path].views++;
-    pageMap[path].visitors.add(e.anonymousId);
-  });
-
-  const pageTimeMap: Record<string, { totalSec: number; count: number }> = {};
-  events.filter((e) => e.eventName === 'pageview').forEach((e) => {
-    const path = e.path || '/';
-    if (!pageTimeMap[path]) pageTimeMap[path] = { totalSec: 0, count: 0 };
-    const dwellSec = typeof (e.properties as any)?.dwell_time_sec === 'number' ? (e.properties as any).dwell_time_sec : 0;
-    pageTimeMap[path].totalSec += dwellSec;
-    pageTimeMap[path].count++;
-  });
-
-  const topPages = Object.entries(pageMap)
-    .map(([path, data]) => ({
-      path,
-      pageviews: data.views,
-      uniqueVisitors: data.visitors.size,
-      avgTimeOnPageSec: pageTimeMap[path] && pageTimeMap[path].count > 0
-        ? Math.round(pageTimeMap[path].totalSec / pageTimeMap[path].count)
-        : 0,
-      bounceRate: bounceRatePercent,
-    }))
-    .sort((a, b) => b.pageviews - a.pageviews)
-    .slice(0, 10);
-
-  // Traffic Sources
-  const sourcesMap: Record<string, { sessions: number; medium: string; conversions: number }> = {};
-  events.forEach((e) => {
-    const src = e.utmSource || e.referrerDomain || 'Direct / Organic';
-    const med = e.utmMedium || (src.toLowerCase().includes('google') ? 'organic' : src.toLowerCase().includes('meta') ? 'social' : 'direct');
-    if (!sourcesMap[src]) sourcesMap[src] = { sessions: 0, medium: med, conversions: 0 };
-    sourcesMap[src].sessions++;
-    const name = (e.eventName || '').toLowerCase();
-    if (name.includes('purchase') || name.includes('checkout_completed') || name.includes('signup')) {
-      sourcesMap[src].conversions++;
-    }
-  });
-
-  const trafficSources = Object.entries(sourcesMap).map(([src, data]) => ({
-    source: src,
-    medium: data.medium,
-    campaign: 'Active_Campaign',
-    sessions: data.sessions,
-    conversionRate: data.sessions > 0 ? Number(((data.conversions / data.sessions) * 100).toFixed(1)) : 0,
-  }));
-
-  // UTM Campaigns Breakdown
-  const utmBreakdown: UtmCampaignMetric[] = Object.entries(sourcesMap).map(([src, data]) => ({
-    campaign: 'Main_Funnel',
-    source: src,
-    medium: data.medium,
-    sessions: data.sessions,
-    bounceRate: bounceRatePercent,
-    avgDurationSec: avgSessionDurationSec,
-  }));
-
-  // Devices & Browsers & Geography
-  const devicesMap: Record<string, number> = {};
-  const browsersMap: Record<string, number> = {};
-  const countriesMap: Record<string, { name: string; visitors: Set<string>; sessions: Set<string> }> = {};
-  const citiesMap: Record<string, { city: string; country: string; visitors: Set<string>; sessions: Set<string> }> = {};
-  const regionsMap: Record<string, { region: string; country: string; visitors: Set<string>; sessions: Set<string> }> = {};
-
-  events.forEach((e) => {
-    // Device
-    const rawDev = (e.deviceType || '').toLowerCase();
-    const dev = rawDev === 'mobile' ? 'Mobile' : rawDev === 'tablet' ? 'Tablet' : rawDev === 'bot' ? null : 'Desktop';
-    if (dev) devicesMap[dev] = (devicesMap[dev] || 0) + 1;
-
-    // Browser — only if known
-    const rawBr = e.browser || '';
-    if (rawBr && rawBr !== 'Unknown') {
-      const br = rawBr.includes('Firefox') ? 'Firefox' : rawBr.includes('Edge') || rawBr.includes('Edg') ? 'Edge' : rawBr.includes('Safari') && !rawBr.includes('Chrome') ? 'Safari' : rawBr.includes('Chrome') ? 'Chrome' : rawBr;
-      browsersMap[br] = (browsersMap[br] || 0) + 1;
-    }
-
-    // Geography — ONLY from real values, never fake fallbacks
-    const cCode = e.countryCode;
-    const cName = e.countryName;
-    const city = e.city;
-    const props = (e.properties as Record<string, any>) || {};
-    const region = props.region || props.state;
-
-    if (cCode && cName) {
-      if (!countriesMap[cCode]) countriesMap[cCode] = { name: cName, visitors: new Set(), sessions: new Set() };
-      countriesMap[cCode].visitors.add(e.anonymousId);
-      countriesMap[cCode].sessions.add(e.sessionId);
-    }
-
-    if (city && cName) {
-      const cityKey = `${city}|${cCode || 'XX'}`;
-      if (!citiesMap[cityKey]) citiesMap[cityKey] = { city, country: cName, visitors: new Set(), sessions: new Set() };
-      citiesMap[cityKey].visitors.add(e.anonymousId);
-      citiesMap[cityKey].sessions.add(e.sessionId);
-    }
-
-    if (region && cName) {
-      const regionKey = `${region}|${cCode || 'XX'}`;
-      if (!regionsMap[regionKey]) regionsMap[regionKey] = { region, country: cName, visitors: new Set(), sessions: new Set() };
-      regionsMap[regionKey].visitors.add(e.anonymousId);
-      regionsMap[regionKey].sessions.add(e.sessionId);
-    }
-  });
-
-  const totalDeviceEvents = Math.max(1, events.length);
-  const devices = Object.entries(devicesMap).map(([name, count]) => ({
-    name,
-    count,
-    percentage: Math.round((count / totalDeviceEvents) * 100),
-  }));
-
-  const browsers = Object.entries(browsersMap).map(([name, count]) => ({
-    name,
-    count,
-    percentage: Math.round((count / totalDeviceEvents) * 100),
-  }));
-
-  const countries = Object.entries(countriesMap).map(([code, data]) => ({
-    code,
-    name: data.name,
-    visitors: data.visitors.size,
-    percentage: uniqueVisitors > 0 ? Math.round((data.visitors.size / uniqueVisitors) * 100) : 0,
-  })).sort((a, b) => b.visitors - a.visitors);
-
-  const cities = Object.entries(citiesMap).map(([, data]) => ({
-    city: data.city,
-    country: data.country,
-    visitors: data.visitors.size,
-    percentage: uniqueVisitors > 0 ? Math.round((data.visitors.size / uniqueVisitors) * 100) : 0,
-  })).sort((a, b) => b.visitors - a.visitors);
-
-  const regions = Object.entries(regionsMap).map(([, data]) => ({
-    region: data.region,
-    country: data.country,
-    visitors: data.visitors.size,
-    percentage: uniqueVisitors > 0 ? Math.round((data.visitors.size / uniqueVisitors) * 100) : 0,
-  })).sort((a, b) => b.visitors - a.visitors);
-
-  // Custom Events
-  const customEventsMap: Record<string, { count: number; users: Set<string>; lastTime: string }> = {};
-  events.filter((e) => e.eventName !== 'pageview').forEach((e) => {
-    if (!customEventsMap[e.eventName]) {
-      customEventsMap[e.eventName] = { count: 0, users: new Set(), lastTime: e.serverTimestamp };
-    }
-    customEventsMap[e.eventName].count++;
-    customEventsMap[e.eventName].users.add(e.anonymousId);
-    customEventsMap[e.eventName].lastTime = e.serverTimestamp;
-  });
-
-  const customEvents = Object.entries(customEventsMap).map(([name, data]) => ({
-    eventName: name,
-    count: data.count,
-    uniqueUsers: data.users.size,
-    lastFiredAt: data.lastTime,
-  }));
-
-  // Actionable Insights Engine (Data-driven)
-  const actionableInsights: ActionableInsight[] = [];
-
-  if (mobileSessions > 0 && (mobileBounces / mobileSessions) > 0.4) {
-    actionableInsights.push({
-      id: 'ins_mobile_bounce',
-      type: 'warning',
-      title: 'High Mobile Exit Rate Detected',
-      description: `Mobile visitors have a ${Math.round((mobileBounces / mobileSessions) * 100)}% bounce rate across ${mobileSessions} mobile sessions.`,
-      action: 'Optimize mobile viewport layout and responsive assets to improve retention.',
-      impactMetric: '-18% Exit Rate Potential',
-    });
-  }
-
-  if (topPages.length > 0) {
-    const topPage = topPages[0];
-    actionableInsights.push({
-      id: 'ins_top_page',
-      type: 'opportunity',
-      title: `Top Landing Page: ${topPage.path}`,
-      description: `${topPage.path} accounts for ${Math.round((topPage.pageviews / Math.max(1, totalPageviews)) * 100)}% of total pageviews.`,
-      action: 'Add high-visibility CTA or lead capture on this page to maximize conversion.',
-      impactMetric: '+15% Conversion Potential',
-    });
-  }
-
-  return {
-    activeVisitorsNow,
-    totalPageviews,
-    totalSessions,
-    uniqueVisitors,
-    avgSessionDurationSec,
-    bounceRatePercent,
-    pagesPerSession,
-    newVsReturning: {
-      newPercent,
-      returningPercent,
-      newCount: newUsersCount,
-      returningCount: returningUsersCount,
-    },
-    pageviewsDelta: 0,
-    sessionsDelta: 0,
-    visitorsDelta: 0,
-    timeSeries,
-    topPages,
-    trafficSources,
-    utmBreakdown,
-    actionableInsights,
-    devices,
-    browsers,
-    countries,
-    cities,
-    regions,
-    customEvents,
-  };
+/** Dashboard numbers for a date range (see web-analytics-metrics.ts for definitions). */
+export async function fetchWebAnalyticsMetrics(
+  tenantId: string,
+  environment: string,
+  siteId: string,
+  dateRange: { from: Date; to: Date },
+): Promise<WebAnalyticsMetrics> {
+  const w = await fetchWebAnalyticsEvents(tenantId, environment, siteId, dateRange);
+  return computeWebAnalyticsMetrics(w.events, dateRange, w.activeVisitorsNow);
 }
 
 // ==========================================

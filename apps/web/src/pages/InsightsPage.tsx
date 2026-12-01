@@ -35,7 +35,7 @@ export function InsightsPage() {
   const { tenantId, environment } = useAuth();
   const [period, setPeriod] = useState<Period>(7);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error } = useQuery({
     queryKey: ['insights', tenantId, environment, period],
     queryFn: () => fetchInsightsMetrics(tenantId, environment, period),
     enabled: Boolean(tenantId),
@@ -43,6 +43,7 @@ export function InsightsPage() {
 
   const counts = data?.period;
   const prev = data?.previousPeriod;
+  const pct = (v: number | null | undefined) => (v === null || v === undefined ? '—' : `${v.toFixed(0)}%`);
 
   return (
     <div className="space-y-8">
@@ -77,6 +78,15 @@ export function InsightsPage() {
         </div>
       </div>
 
+      {error && (
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          Could not load analytics: {error instanceof Error ? error.message : String(error)}
+        </div>
+      )}
+      {data?.timezone && (
+        <p className="-mt-4 text-xs text-slate-500">Days are counted in {data.timezone} time. Today is included; counts refresh every 2 minutes.</p>
+      )}
+
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <KpiCard
           label="Total sent"
@@ -88,24 +98,24 @@ export function InsightsPage() {
         />
         <KpiCard
           label="Delivery rate"
-          value={isLoading ? '—' : counts ? `${deliveryRate(counts)?.toFixed(0) ?? '0'}%` : '0%'}
+          value={isLoading || !counts ? '—' : pct(deliveryRate(counts))}
           icon={LineChart}
           accent="sky"
           subtitle={counts ? `${formatNumber(counts.delivered)} delivered` : undefined}
         />
         <KpiCard
           label="Engagement rate"
-          value={isLoading ? '—' : counts ? `${engagementRate(counts)?.toFixed(0) ?? '0'}%` : '0%'}
+          value={isLoading || !counts ? '—' : pct(engagementRate(counts))}
           icon={Target}
           accent="violet"
-          subtitle={counts ? `${formatNumber(counts.engaged)} opens & clicks` : undefined}
+          subtitle={counts ? `${formatNumber(counts.engaged)} messages opened or clicked` : undefined}
         />
         <KpiCard
           label="Conversion rate"
-          value={isLoading ? '—' : counts ? `${conversionRate(counts)?.toFixed(0) ?? '0'}%` : '0%'}
+          value={isLoading || !counts ? '—' : pct(conversionRate(counts))}
           icon={Users}
           accent="emerald"
-          subtitle={counts ? `${formatNumber(counts.converted)} conversions` : undefined}
+          subtitle={counts ? `${formatNumber(counts.converted)} conversions · of delivered` : undefined}
         />
       </div>
 

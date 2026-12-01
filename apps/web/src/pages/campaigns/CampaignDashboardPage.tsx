@@ -157,10 +157,10 @@ export function CampaignDashboardPage() {
   });
   const pipelineExec = execQuery.data ?? EMPTY_EXECUTION;
 
-  const { data: engagementRows = [] } = useQuery({
-    queryKey: ['campaign-engagement', id],
-    queryFn: () => fetchEngagement([id!]),
-    enabled: Boolean(id),
+  const { data: engagementRows = [], error: engagementError } = useQuery({
+    queryKey: ['campaign-engagement', id, tenantId, environment],
+    queryFn: () => fetchEngagement(tenantId, environment, [id!]),
+    enabled: Boolean(id && tenantId),
     refetchInterval: 60_000,
   });
 
@@ -479,6 +479,12 @@ export function CampaignDashboardPage() {
         <div className="flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-semibold text-red-700">
           {actionError}
           <button onClick={() => setActionError('')}>✕</button>
+        </div>
+      )}
+      {engagementError && (
+        <div role="alert" className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>Engagement numbers could not be loaded: {engagementError instanceof Error ? engagementError.message : String(engagementError)}</span>
         </div>
       )}
       {linkMissing && (
