@@ -256,3 +256,9 @@ supersede it with a new entry.
 - **Not changed:** Web Analytics stays frozen (05-mvp-scope); it only got bug fixes (date range read on the server, no invented values).
 - **Cost:** ₹0. **Reversible:** yes. The old rollup function is in v2/55; the UI change is one revert.
 - **Risk:** a workspace outside India sees India-time days until `settings.timezone` is set (no UI for it yet → enhancement E1).
+
+### D-028 · Analytics enhancements E1–E4
+- **Date:** 2026-12-01 · **Status:** Proposed (waiting for founder verdict) · **Validation:** Not started
+- **Problem:** conversions and revenue are always 0 (nothing writes `converted`), the reporting time zone can only be changed in SQL, and the reporting pages are placeholders. Spec: `specs/2026-11-27-analytics-enhancements.md`.
+- **Proposed:** E4 conversion/revenue attribution (server job, last-click 7 days) **APPROVE WITH CONDITIONS**, build first · E1 time zone setting **APPROVE** · E2 channel report now, journey report after D-005 **APPROVE WITH CONDITIONS** · E3 web rollups **DEFER** (frozen module).
+- **Cost:** ₹0. **Effort (estimate):** ~6 days for E4 + E1 + E2a.
