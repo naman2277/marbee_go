@@ -35,7 +35,7 @@ import {
   type NodeRunRow,
   type PipelineRow,
 } from '@/lib/campaigns';
-import { emptyCampaignSummary, filterRowsByDay, localDay, summarizeCampaignRows } from '@/lib/analytics-metrics';
+import { campaignSent, emptyCampaignSummary, filterRowsByDay, localDay, summarizeCampaignRows } from '@/lib/analytics-metrics';
 import { auditActorLabel, auditEntrySubtitle, auditEntryTitle, type AuditLog } from '@/lib/audit';
 import type { JourneyRow } from '@/lib/journeys';
 
@@ -123,9 +123,19 @@ function dailySent(exec: CampaignExecution, engagement: EngagementRow[], from: D
     const run = runJob.get(nr.run_id);
     if (run && deliveryNodes.has(`${run.job_id}:${nr.node_id}`)) add(nr.completed_at ?? run.completed_at ?? run.started_at, Number(nr.records_out || 0));
   });
-  // Engagement rows are already server days (workspace time zone).
-  filterRowsByDay(engagement, from ? localDay(from) : null, to ? localDay(to) : null)
-    .forEach((e) => { if (e.event === 'sent') addDay(e.day, e.events); });
+  // Engagement rows are already server days (workspace time zone). Per day, "sent" is never
+  // below delivered + failed (Web Push logs only the outcome) — same rule as campaignSent().
+  const eng = new Map<string, { sent: number; delivered: number; failed: number }>();
+  filterRowsByDay(engagement, from ? localDay(from) : null, to ? localDay(to) : null).forEach((e) => {
+    if (e.event !== 'sent' && e.event !== 'delivered' && e.event !== 'failed') return;
+    const m = eng.get(e.day) ?? { sent: 0, delivered: 0, failed: 0 };
+    m[e.event] += e.events;
+    eng.set(e.day, m);
+  });
+  eng.forEach((m, day) => {
+    const pipeline = byDay.get(day) ?? 0;
+    byDay.set(day, campaignSent(pipeline, m));
+  });
 
   const days = [...byDay.keys()].sort();
   if (!days.length) return [];
@@ -161,7 +171,7 @@ export function PerformanceCard({ exec, engagementRows }: { exec: CampaignExecut
     const s = Object.values(summarizeCampaignRows(eng))[0] ?? emptyCampaignSummary();
     return {
       targeted,
-      sent: sent + s.sent,
+      sent: campaignSent(sent, s),
       delivered: s.delivered,
       opened: s.opened,
       clicked: s.clicked,
@@ -727,7 +737,7 @@ export function ReportsTab({ exec, engagement, engagementRows }: { exec: Campaig
 
   const series = useMemo(() => dailySent(exec, engagementRows, new Date(Date.now() - 30 * 86_400_000), null), [exec, engagementRows]);
   const hasEng = engagementRows.length > 0;
-  const sentTotal = exec.totals.sent + engagement.sent;
+  const sentTotal = campaignSent(exec.totals.sent, engagement);
 
   const totals: { label: string; value: number | null }[] = [
     { label: 'Total audience', value: exec.totals.qualified },
@@ -768,7 +778,7 @@ export function ReportsTab({ exec, engagement, engagementRows }: { exec: Campaig
               <tbody className="divide-y divide-slate-100">
                 {byChannel.map(([c, m]) => {
                   const e = engagement.byChannel[c] ?? {};
-                  const sent = m.sent + (e.sent ?? 0);
+                  const sent = campaignSent(m.sent, e);
                   const Icon = channelIcon(c);
                   return (
                     <tr key={c}>

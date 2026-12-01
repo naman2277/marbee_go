@@ -41,6 +41,7 @@ import {
   type EngagementRow,
   type EngagementSummary,
 } from '@/lib/campaigns';
+import { campaignSent } from '@/lib/analytics-metrics';
 import { folderNameFromPath, normalizeFolderPath } from '@/lib/journey-folders';
 import type { JourneyRow } from '@/lib/journeys';
 
@@ -701,7 +702,7 @@ export function ReportsView({
     <div className="space-y-5">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-8">
         <KpiCard group="Audience" label="Targeted" value={exec.totals.targeted} />
-        <KpiCard group="Delivery" label="Sent" value={exec.totals.sent + engagement.sent} tone="indigo" />
+        <KpiCard group="Delivery" label="Sent" value={campaignSent(exec.totals.sent, engagement)} tone="indigo" />
         <KpiCard group="Delivery" label="Delivered" value={hasEng ? engagement.delivered : null} tone="sky" />
         <KpiCard group="Suppression" label="Suppressed" value={exec.totals.suppressed} tone="amber" />
         <KpiCard group="Engagement" label="Opened" value={hasEng ? engagement.opened : null} tone="violet" />

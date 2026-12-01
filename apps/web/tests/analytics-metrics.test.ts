@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  addDays, attempted, byChannel, dailySeries, dayRange, deliveryRate, deltaPercent, engagementRate,
+  addDays, attempted, campaignSent, byChannel, dailySeries, dayRange, deliveryRate, deltaPercent, engagementRate,
   conversionRate, clickRate, filterRowsByDay, splitPeriods, sumCounts, summarizeCampaignRows,
   type CampaignEngagementRow, type DailyChannelRow,
 } from '../src/lib/analytics-metrics.ts';
@@ -93,4 +93,10 @@ test('campaign summary: unique opens/clicks, revenue, logged sends only', () => 
   assert.equal(s.revenue, 2999);
   assert.equal(filterRowsByDay(rows, '2026-11-27', null).length, 3);
   assert.equal(filterRowsByDay(rows, null, '2026-11-26').length, 2);
+});
+
+test('campaign sent is never below delivered + failed, and never double counts pipeline sends', () => {
+  assert.equal(campaignSent(0, { delivered: 5 }), 5); // push-only campaign: was "Sent 0 / Delivered 5"
+  assert.equal(campaignSent(100, { delivered: 90, failed: 10 }), 100); // pipeline push send: not 200
+  assert.equal(campaignSent(20, { sent: 5, delivered: 3 }), 25);
 });

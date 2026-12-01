@@ -45,7 +45,7 @@ Every `VITE_*` value ends up in the browser bundle. Remove it (D-018: the browse
 - **Delivered**: accepted by the provider. **Engaged**: unique messages opened or clicked.
 - **Rates**: delivery = delivered/sent · engagement = engaged/delivered · click = clicked/delivered · conversion = converted/delivered.
 - **Days**: the workspace's reporting time zone, `tenants.settings.timezone`, default `Asia/Kolkata` (D-026).
-- **Campaign "Sent"** = pipeline send totals + logged "sent" events (not derived from delivered, so push sends via a pipeline are not double counted).
+- **Campaign "Sent"** = max(pipeline send totals + logged "sent" events, delivered + failed). It is never below the outcomes (Web Push logs only outcomes), and pipeline push sends are not double counted. Found on dev on 1 Dec: campaign "ads" showed Sent 0 / Delivered 5; it now shows Sent 7 (5 delivered + 2 failed).
 - **Web Analytics**: session = events sharing a session id; bounce = at most one pageview; duration = last − first event (30 min cap); shares are shares of sessions.
 
 ## UI (founder request, 27 Nov)
@@ -56,3 +56,10 @@ The Web Analytics Overview was rebuilt as `components/analytics/WebAnalyticsOver
 
 - `npm run test:sql:v2`: PGlite, 34 checks (time-zone days, unique engaged, incremental = full refresh, permissions, campaign summary, revenue).
 - `npm run test:web`: 17 checks for the metric definitions and the Web Analytics computations.
+
+## Checked on dev (1 Dec, founder's Chrome, workspace "Demo Organization")
+
+- **Home:** Web Push 8 sent, 7 delivered (88%), 1 engaged. Before the fix, Sent was 0 for push.
+- **Insights:** "Days are counted in Asia/Kolkata time. Today is included." 7-day view: 52 sent, 85% delivery, 23% engagement; today (Tue) has a bar. `analytics_engagement_daily` returns 200.
+- **Campaign "ads" → Reports:** `campaign_engagement_summary` returns 200; Sent 7 / Delivered 5 / Failed 2; the sent-per-day chart shows the 29 Sep sends.
+- **Web Analytics:** the new Overview loads real events (2 sessions, 1 visitor, /pricing). No error banners or console errors on any screen.

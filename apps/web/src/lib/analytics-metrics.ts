@@ -181,6 +181,16 @@ export function summarizeCampaignRows(rows: CampaignEngagementRow[]): Record<str
   return out;
 }
 
+/**
+ * Campaign "Sent": pipeline sends + logged "sent" events, but never fewer than the
+ * messages that reached an outcome (delivered + failed). Web Push logs only the
+ * outcome, so without this a campaign showed Sent 0 / Delivered 5. Taking the
+ * larger number (not the sum) avoids double-counting pipeline Web Push sends.
+ */
+export function campaignSent(pipelineSent: number, e: { sent?: number; delivered?: number; failed?: number }): number {
+  return Math.max(n(pipelineSent) + n(e.sent), n(e.delivered) + n(e.failed));
+}
+
 /** Restrict campaign rows to an inclusive day window (either end may be null = open). */
 export function filterRowsByDay<T extends { day: string }>(rows: T[], from: string | null, to: string | null): T[] {
   return rows.filter((r) => (!from || r.day >= from) && (!to || r.day <= to));

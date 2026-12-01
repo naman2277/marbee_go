@@ -120,7 +120,8 @@ function TrendChart({ data, metric }: { data: WebAnalyticsMetrics['timeSeries'];
   const key = metric === 'Pageviews' ? 'pageviews' : metric === 'Sessions' ? 'sessions' : 'visitors';
   const values = data.map((d) => d[key]);
   const max = Math.max(1, ...values);
-  const ticks = [max, Math.round(max / 2), 0];
+  // Whole-number gridlines only: a halfway line appears when it is a whole number.
+  const ticks = max % 2 === 0 ? [max, max / 2, 0] : [max, 0];
   const labelEvery = Math.max(1, Math.ceil(data.length / 8));
   if (!data.length) return <p className="py-16 text-center text-xs text-slate-400">No activity in this period.</p>;
   return (

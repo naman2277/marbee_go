@@ -52,6 +52,7 @@ import {
   type CampaignStatus,
   type CampaignWorkflow,
 } from '@/lib/campaigns';
+import { campaignSent } from '@/lib/analytics-metrics';
 import {
   buildJourneyFolderTree,
   folderNameFromPath,
@@ -231,7 +232,7 @@ export function CampaignsPage() {
         deliveries: deliveries.length,
         channels: [...new Set([...deliveries.map((d) => d.channel), ...Object.keys(eng.byChannel)])],
         targeted: deliveries.reduce((s, d) => s + d.targeted, 0),
-        sent: deliveries.reduce((s, d) => s + d.sent, 0) + eng.sent,
+        sent: campaignSent(deliveries.reduce((s, d) => s + d.sent, 0), eng),
         delivered: eng.delivered || null,
       };
     });
