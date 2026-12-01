@@ -27,7 +27,7 @@ few **public write paths**, and **three bugs in the pending v2 layer**.
 
 | ID | P | Finding | Fix | Needs from founder |
 |---|---|---|---|---|
-| DBA-01 | **P0** | 13 "server-only" SECURITY DEFINER functions are callable with the public anon key, including two that add any user to any workspace | `sql/97` | Run Q1/Q2 (read-only), merge, apply 97 |
+| DBA-01 | **P0** | 13 "server-only" SECURITY DEFINER functions are callable with the public anon key, including two that add any user to any workspace | `sql/97` | **Applied on dev 2026-12-01**, Q1 clean (founder) |
 | DBA-05 | **P0 (v2 gate)** | `v2/58` fails on Postgres (storage params on a partitioned table) | edit v2/58 before v2 is applied | Nothing now: v2 stays pending |
 | DBA-06 | **P0 (v2 gate)** | `v2/58` §3 blanket GRANT re-opens the AI key and secret-variable columns (undoes SEC-05 / SEC-07) | edit v2/58 | Same |
 | DBA-07 | **P0 (v2 gate)** | `v2/53` breaks web-analytics ingest (ON CONFLICT target no longer unique) | edit v2/53 | Same |
