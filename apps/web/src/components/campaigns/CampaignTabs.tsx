@@ -35,7 +35,8 @@ import {
   type NodeRunRow,
   type PipelineRow,
 } from '@/lib/campaigns';
-import { campaignSent, emptyCampaignSummary, filterRowsByDay, localDay, summarizeCampaignRows } from '@/lib/analytics-metrics';
+import { addDays, campaignSent, dayInZone, dayRange, emptyCampaignSummary, filterRowsByDay, rangeDays, summarizeCampaignRows, type RangeId } from '@/lib/analytics-metrics';
+import { useReportingTimezone } from '@/lib/use-reporting-timezone';
 import { auditActorLabel, auditEntrySubtitle, auditEntryTitle, type AuditLog } from '@/lib/audit';
 import type { JourneyRow } from '@/lib/journeys';
 
@@ -91,73 +92,50 @@ function EmptyNote({ icon: Icon = GitBranch, title, hint, action }: { icon?: typ
 
 // ─── Overview ──────────────────────────────────────────────────────────
 
-export type RangeId = 'today' | '7d' | '30d' | 'all' | 'custom';
-
-export function rangeStart(range: RangeId, customFrom?: string): Date | null {
-  const now = new Date();
-  if (range === 'today') return new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  // Whole calendar days (today + the 6 / 29 before), matching the server's day buckets.
-  if (range === '7d') return new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
-  if (range === '30d') return new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29);
-  if (range === 'custom' && customFrom) return new Date(`${customFrom}T00:00:00`);
-  return null;
-}
-
-function inRange(iso: string | null | undefined, from: Date | null, to: Date | null) {
-  if (!iso) return false;
-  const t = new Date(iso).getTime();
-  return (!from || t >= from.getTime()) && (!to || t <= to.getTime());
-}
-
-/** Daily "sent" series from delivery node runs + engagement sends. */
-function dailySent(exec: CampaignExecution, engagement: EngagementRow[], from: Date | null, to: Date | null) {
+/** Daily "sent" series from delivery node runs + engagement, keyed by workspace day (timeZone). */
+function dailySent(exec: CampaignExecution, engagement: EngagementRow[], from: string | null, to: string | null, timeZone: string) {
   const deliveryNodes = new Set(exec.deliveries.map((d) => `${d.jobId}:${d.nodeId}`));
   const runJob = new Map(exec.runs.map((r) => [r.id, r]));
   const byDay = new Map<string, number>();
-  const addDay = (day: string, n: number) => byDay.set(day, (byDay.get(day) ?? 0) + n);
-  const add = (iso: string | null | undefined, n: number) => {
-    if (!iso || !inRange(iso, from, to)) return;
-    addDay(localDay(new Date(iso)), n);
-  };
+  const inWindow = (day: string) => (!from || day >= from) && (!to || day <= to);
   exec.nodeRuns.forEach((nr: NodeRunRow) => {
     const run = runJob.get(nr.run_id);
-    if (run && deliveryNodes.has(`${run.job_id}:${nr.node_id}`)) add(nr.completed_at ?? run.completed_at ?? run.started_at, Number(nr.records_out || 0));
+    const at = nr.completed_at ?? run?.completed_at ?? run?.started_at;
+    if (!run || !at || !deliveryNodes.has(`${run.job_id}:${nr.node_id}`)) return;
+    const day = dayInZone(at, timeZone);
+    if (inWindow(day)) byDay.set(day, (byDay.get(day) ?? 0) + Number(nr.records_out || 0));
   });
-  // Engagement rows are already server days (workspace time zone). Per day, "sent" is never
+  // Engagement rows are already workspace days (server). Per day, "sent" is never
   // below delivered + failed (Web Push logs only the outcome) — same rule as campaignSent().
   const eng = new Map<string, { sent: number; delivered: number; failed: number }>();
-  filterRowsByDay(engagement, from ? localDay(from) : null, to ? localDay(to) : null).forEach((e) => {
+  filterRowsByDay(engagement, from, to).forEach((e) => {
     if (e.event !== 'sent' && e.event !== 'delivered' && e.event !== 'failed') return;
     const m = eng.get(e.day) ?? { sent: 0, delivered: 0, failed: 0 };
     m[e.event] += e.events;
     eng.set(e.day, m);
   });
-  eng.forEach((m, day) => {
-    const pipeline = byDay.get(day) ?? 0;
-    byDay.set(day, campaignSent(pipeline, m));
-  });
+  eng.forEach((m, day) => byDay.set(day, campaignSent(byDay.get(day) ?? 0, m)));
 
   const days = [...byDay.keys()].sort();
   if (!days.length) return [];
-  const start = new Date(from ?? `${days[0]}T00:00:00`);
-  const end = to ?? new Date();
-  const out: { date: string; value: number }[] = [];
-  for (let d = new Date(start.getFullYear(), start.getMonth(), start.getDate()); d <= end && out.length < 120; d = new Date(d.getTime() + 86_400_000)) {
-    const key = localDay(d);
-    out.push({ date: key, value: byDay.get(key) ?? 0 });
-  }
-  return out;
+  const end = to ?? dayInZone(new Date(), timeZone);
+  return dayRange(from ?? days[0], end).slice(0, 120).map((date) => ({ date, value: byDay.get(date) ?? 0 }));
 }
 
 export function PerformanceCard({ exec, engagementRows }: { exec: CampaignExecution; engagementRows: EngagementRow[] }) {
   const [range, setRange] = useState<RangeId>('30d');
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
-  const from = rangeStart(range, customFrom);
-  const to = range === 'custom' && customTo ? new Date(`${customTo}T23:59:59`) : null;
+  const timeZone = useReportingTimezone();
+  const { from, to } = rangeDays(range, dayInZone(new Date(), timeZone), customFrom, customTo);
 
   const scoped = useMemo(() => {
-    const runsInRange = new Set(exec.runs.filter((r) => range === 'all' || inRange(r.started_at ?? r.queued_at, from, to)).map((r) => r.id));
+    const inWindow = (iso: string | null | undefined) => {
+      if (!iso) return false;
+      const day = dayInZone(iso, timeZone);
+      return (!from || day >= from) && (!to || day <= to);
+    };
+    const runsInRange = new Set(exec.runs.filter((r) => range === 'all' || inWindow(r.started_at ?? r.queued_at)).map((r) => r.id));
     const deliveryKeys = new Set(exec.deliveries.map((d) => `${d.jobId}:${d.nodeId}`));
     const runJob = new Map(exec.runs.map((r) => [r.id, r.job_id]));
     let targeted = 0;
@@ -167,7 +145,7 @@ export function PerformanceCard({ exec, engagementRows }: { exec: CampaignExecut
       targeted += Number(nr.records_in || 0);
       sent += Number(nr.records_out || 0);
     });
-    const eng = range === 'all' ? engagementRows : filterRowsByDay(engagementRows, from ? localDay(from) : null, to ? localDay(to) : null);
+    const eng = range === 'all' ? engagementRows : filterRowsByDay(engagementRows, from, to);
     const s = Object.values(summarizeCampaignRows(eng))[0] ?? emptyCampaignSummary();
     return {
       targeted,
@@ -178,9 +156,9 @@ export function PerformanceCard({ exec, engagementRows }: { exec: CampaignExecut
       converted: s.converted,
       hasEngagement: eng.length > 0,
     };
-  }, [exec, engagementRows, range, customFrom, customTo]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [exec, engagementRows, range, from, to, timeZone]);
 
-  const series = useMemo(() => dailySent(exec, engagementRows, range === 'all' ? null : from, to), [exec, engagementRows, range, customFrom, customTo]); // eslint-disable-line react-hooks/exhaustive-deps
+  const series = useMemo(() => dailySent(exec, engagementRows, range === 'all' ? null : from, to, timeZone), [exec, engagementRows, range, from, to, timeZone]);
 
   return (
     <SectionCard
@@ -735,7 +713,8 @@ export function ReportsTab({ exec, engagement, engagementRows }: { exec: Campaig
     return [...map.entries()];
   }, [exec, engagement]);
 
-  const series = useMemo(() => dailySent(exec, engagementRows, new Date(Date.now() - 30 * 86_400_000), null), [exec, engagementRows]);
+  const timeZone = useReportingTimezone();
+  const series = useMemo(() => dailySent(exec, engagementRows, addDays(dayInZone(new Date(), timeZone), -29), null, timeZone), [exec, engagementRows, timeZone]);
   const hasEng = engagementRows.length > 0;
   const sentTotal = campaignSent(exec.totals.sent, engagement);
 

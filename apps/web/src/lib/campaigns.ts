@@ -577,12 +577,20 @@ export async function fetchEngagement(tenantId: string, environment: string, cam
   const ids = [...new Set(campaignIds)].filter(Boolean);
   if (!ids.length || !tenantId) return [];
   const out: EngagementRow[] = [];
+  const PAGE = 1000; // PostgREST returns at most 1,000 rows per request: page every batch.
   for (let i = 0; i < ids.length; i += 500) {
-    const { data, error } = await supabase.rpc('campaign_engagement_summary', {
-      p_tenant_id: tenantId,
-      p_environment: environment,
-      p_campaign_ids: ids.slice(i, i + 500),
-    });
+   for (let offset = 0; ; offset += PAGE) {
+    const { data, error } = await supabase
+      .rpc('campaign_engagement_summary', {
+        p_tenant_id: tenantId,
+        p_environment: environment,
+        p_campaign_ids: ids.slice(i, i + 500),
+      })
+      .order('campaign_id')
+      .order('channel')
+      .order('day')
+      .order('event')
+      .range(offset, offset + PAGE - 1);
     if (error) {
       if (/campaign_engagement_summary/.test(error.message) && /(does not exist|Could not find)/i.test(error.message)) {
         throw new Error('Campaign reports need the database update supabase/sql/99_analytics_reporting.sql — ask your admin to run it.');
@@ -600,6 +608,8 @@ export async function fetchEngagement(tenantId: string, environment: string, cam
         revenue: Number(r.revenue) || 0,
       });
     }
+    if ((data ?? []).length < PAGE) break;
+   }
   }
   return out;
 }

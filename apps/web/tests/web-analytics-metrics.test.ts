@@ -97,3 +97,13 @@ test('empty range returns zeros with the range buckets', () => {
   assert.equal(m.totalSessions, 0);
   assert.equal(m.timeSeries.length, 8);
 });
+
+test('referral filter matches normal referring domains (by derived medium)', () => {
+  const events = [
+    ev({ at: '2026-11-25T10:00:00Z', sessionId: 'r1', anonymousId: 'v7', referrerDomain: 'example.com' }),
+    ev({ at: '2026-11-25T11:00:00Z', sessionId: 'd1', anonymousId: 'v8' }),
+  ];
+  const m = computeWebAnalyticsMetrics(filterWebEvents(events, { source: 'referral' }), range);
+  assert.equal(m.totalSessions, 1);
+  assert.equal(m.trafficSources[0]?.source, 'example.com');
+});

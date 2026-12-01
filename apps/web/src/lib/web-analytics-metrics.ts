@@ -46,14 +46,16 @@ export function sourceOf(e: WebAnalyticsEvent): { source: string; medium: string
   return { source, medium, campaign: e.utmCampaign || '—' };
 }
 
-export function sourceMatches(source: string, filter: string): boolean {
+export function sourceMatches(src: { source: string; medium: string }, filter: string): boolean {
   if (!filter) return true;
+  const { source } = src;
   const s = source.toLowerCase();
+  const medium = src.medium.toLowerCase();
   if (filter === 'direct') return source === 'Direct / Organic' || s === 'direct';
-  if (filter === 'organic') return source !== 'Direct / Organic' && (s.includes('google') || s.includes('bing') || s.includes('organic'));
-  if (filter === 'social') return ['meta', 'twitter', 'instagram', 'facebook'].some((k) => s.includes(k));
-  if (filter === 'email') return s.includes('email') || s.includes('newsletter');
-  if (filter === 'referral') return s.includes('referral');
+  if (filter === 'organic') return medium === 'organic' || (source !== 'Direct / Organic' && (s.includes('google') || s.includes('bing') || s.includes('organic')));
+  if (filter === 'social') return medium === 'social' || ['meta', 'twitter', 'instagram', 'facebook'].some((k) => s.includes(k));
+  if (filter === 'email') return medium === 'email' || s.includes('email') || s.includes('newsletter');
+  if (filter === 'referral') return medium === 'referral';
   return true;
 }
 
@@ -88,7 +90,7 @@ export function filterWebEvents(events: WebAnalyticsEvent[], f: WebAnalyticsFilt
         const br = normalizeBrowser(s.first.browser);
         if (f.device && (dev || '').toLowerCase() !== f.device.toLowerCase()) return false;
         if (f.browser && !(br || '').toLowerCase().includes(f.browser.toLowerCase())) return false;
-        if (f.source && !sourceMatches(sourceOf(s.first).source, f.source)) return false;
+        if (f.source && !sourceMatches(sourceOf(s.first), f.source)) return false;
         return true;
       })
       .map((s) => s.id),

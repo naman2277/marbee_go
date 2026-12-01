@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  addDays, attempted, campaignSent, byChannel, dailySeries, dayRange, deliveryRate, deltaPercent, engagementRate,
+  addDays, attempted, campaignSent, dayInZone, rangeDays, byChannel, dailySeries, dayRange, deliveryRate, deltaPercent, engagementRate,
   conversionRate, clickRate, filterRowsByDay, splitPeriods, sumCounts, summarizeCampaignRows,
   type CampaignEngagementRow, type DailyChannelRow,
 } from '../src/lib/analytics-metrics.ts';
@@ -99,4 +99,19 @@ test('campaign sent is never below delivered + failed, and never double counts p
   assert.equal(campaignSent(0, { delivered: 5 }), 5); // push-only campaign: was "Sent 0 / Delivered 5"
   assert.equal(campaignSent(100, { delivered: 90, failed: 10 }), 100); // pipeline push send: not 200
   assert.equal(campaignSent(20, { sent: 5, delivered: 3 }), 25);
+});
+
+test('days follow the workspace zone, not the browser', () => {
+  const at = '2026-11-26T20:00:00Z'; // 01:30 IST on 27 Nov, 00:00 GST on 27 Nov, 26 Nov in UTC
+  assert.equal(dayInZone(at, 'Asia/Kolkata'), '2026-11-27');
+  assert.equal(dayInZone(at, 'UTC'), '2026-11-26');
+  assert.equal(dayInZone(at, 'Asia/Dubai'), '2026-11-27');
+});
+
+test('range pickers become whole workspace days', () => {
+  assert.deepEqual(rangeDays('today', '2026-12-02'), { from: '2026-12-02', to: '2026-12-02' });
+  assert.deepEqual(rangeDays('7d', '2026-12-02'), { from: '2026-11-26', to: '2026-12-02' });
+  assert.deepEqual(rangeDays('30d', '2026-12-02'), { from: '2026-11-03', to: '2026-12-02' });
+  assert.deepEqual(rangeDays('custom', '2026-12-02', '2026-11-01', '2026-11-05'), { from: '2026-11-01', to: '2026-11-05' });
+  assert.deepEqual(rangeDays('all', '2026-12-02'), { from: null, to: null });
 });

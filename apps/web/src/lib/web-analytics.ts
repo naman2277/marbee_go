@@ -548,16 +548,25 @@ export async function fetchWebAnalyticsEvents(
     if (offset + PAGE >= WEB_ANALYTICS_EVENT_LIMIT) truncated = true;
   }
 
-  const { data: live, error: liveError } = await supabase
-    .from('web_analytics_events')
-    .select('anonymous_id')
-    .eq('tenant_id', tenantId)
-    .eq('environment', environment)
-    .eq('site_id', siteId)
-    .gte('server_timestamp', new Date(Date.now() - 5 * 60 * 1000).toISOString())
-    .limit(PAGE);
-  if (liveError) throw liveError;
-  const activeVisitorsNow = new Set((live ?? []).map((r: { anonymous_id: string }) => r.anonymous_id)).size;
+  // "Active now": distinct visitors in the last 5 minutes, paged like the range query.
+  const liveVisitors = new Set<string>();
+  const liveSince = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+  for (let offset = 0; offset < WEB_ANALYTICS_EVENT_LIMIT; offset += PAGE) {
+    const { data: live, error: liveError } = await supabase
+      .from('web_analytics_events')
+      .select('anonymous_id')
+      .eq('tenant_id', tenantId)
+      .eq('environment', environment)
+      .eq('site_id', siteId)
+      .eq('is_bot', false)
+      .gte('server_timestamp', liveSince)
+      .order('server_timestamp', { ascending: false })
+      .range(offset, offset + PAGE - 1);
+    if (liveError) throw liveError;
+    (live ?? []).forEach((r: { anonymous_id: string }) => liveVisitors.add(r.anonymous_id));
+    if ((live ?? []).length < PAGE) break;
+  }
+  const activeVisitorsNow = liveVisitors.size;
 
   return { events: events.filter((e) => !e.isBot), truncated, activeVisitorsNow, range: dateRange };
 }

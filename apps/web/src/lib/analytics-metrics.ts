@@ -196,6 +196,27 @@ export function filterRowsByDay<T extends { day: string }>(rows: T[], from: stri
   return rows.filter((r) => (!from || r.day >= from) && (!to || r.day <= to));
 }
 
+/** Calendar day ('YYYY-MM-DD') of an instant in a given IANA time zone (the workspace's reporting zone). */
+export function dayInZone(at: Date | string | number, timeZone: string): string {
+  const d = at instanceof Date ? at : new Date(at);
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+  } catch {
+    return d.toISOString().slice(0, 10);
+  }
+}
+
+export type RangeId = 'today' | '7d' | '30d' | 'all' | 'custom';
+
+/** Inclusive day window for a range picker, in workspace days (null = open end). */
+export function rangeDays(range: RangeId, today: string, customFrom?: string, customTo?: string): { from: string | null; to: string | null } {
+  if (range === 'today') return { from: today, to: today };
+  if (range === '7d') return { from: addDays(today, -6), to: today };
+  if (range === '30d') return { from: addDays(today, -29), to: today };
+  if (range === 'custom') return { from: customFrom || null, to: customTo || null };
+  return { from: null, to: null };
+}
+
 /** Local calendar day of a Date in the browser (for range pickers only). */
 export function localDay(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
