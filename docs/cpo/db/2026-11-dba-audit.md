@@ -225,7 +225,7 @@ non-partitioned table; customer deletion scans it), `tenant_users(role_id)`,
 `journey_instances(version_id)`, the 11 `mb_chatbot_*` tables and the loyalty/offer FKs.
 **Fix (`supabase/sql/99_dba_audit_fixes.sql`, part B).** 56 `CREATE INDEX` statements, each created only if no
 existing index already starts with the same columns. The list was computed after v2/54, so nothing duplicates
-it. **Test (verified, 7/7 PASS):** core FK gaps drop from 108 to 52, with no new duplicate index, including with v2/52–57 run
+it. **Large tables (Codex, PR #13):** a plain `CREATE INDEX` blocks writes while it builds, so on a table over 100,000 rows or 100 MB part B does not build the index. A NOTICE prints the exact `CREATE INDEX CONCURRENTLY IF NOT EXISTS …` statement to run on its own; re-running 99 then skips it. **Test (verified, 10/10 PASS):** core FK gaps drop from 108 to 52, with no new duplicate index, including with v2/52–57 run
 on top. The 32 gaps left are intentional (`created_by → auth.users`, dead decision tables, `*_v1_backup`).
 **Risk:** a little write overhead per index. Tables are tiny today. **Rollback:** `DROP INDEX` per name (no data).
 **Effort:** done.
@@ -331,5 +331,5 @@ SELECT jobname, schedule, active FROM cron.job ORDER BY jobname;
 ## Tooling added
 
 - `supabase/tests/sql/schema_lint.mjs`: the catalog audit above, repeatable (`npm run sql:lint`, `-- --v2`).
-- Tests: `99_dba_function_grants.test.mjs` (18), `99_dba_fk_tenant_indexes.test.mjs` (7),
+- Tests: `99_dba_function_grants.test.mjs` (18), `99_dba_fk_tenant_indexes.test.mjs` (10),
   `P01_drop_redundant_indexes.test.mjs` (5). The first two are added to `npm run test:sql:chain`.

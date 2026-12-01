@@ -160,8 +160,13 @@ END $$;
 --
 -- Additive only. An index is created only when no existing index already starts with
 -- the same columns, so it is safe on a live database that has ad-hoc indexes, and safe
--- to re-run. Tables are small today (dev dummy data) so plain CREATE INDEX is fine;
--- on a big production table run the printed statement with CONCURRENTLY instead.
+-- to re-run. A plain CREATE INDEX blocks writes on its table while it builds, so it is
+-- only used on small tables (default: under 100,000 rows AND under 100 MB; override with
+-- SET marbee.index_build_max_rows / marbee.index_build_max_bytes). For a bigger table the
+-- index is NOT built here: a NOTICE prints the exact
+--   CREATE INDEX CONCURRENTLY IF NOT EXISTS … ;
+-- statement to run on its own (SQL Editor, one statement per run — CONCURRENTLY cannot run
+-- inside a transaction or DO block). Re-running 99 afterwards finds the index and skips it.
 -- Rollback: DROP INDEX IF EXISTS public.<name>; for any index listed below (no data impact).
 -- Test: supabase/tests/sql/99_dba_fk_tenant_indexes.test.mjs
 -- =============================================================================
@@ -174,6 +179,7 @@ AS $$
 DECLARE
   v_rel regclass := to_regclass('public.' || p_table);
   v_name text;
+  v_collist text;
   v_keys int2[];
 BEGIN
   IF v_rel IS NULL THEN RETURN NULL; END IF;
@@ -195,8 +201,17 @@ BEGIN
     RETURN NULL;
   END IF;
   v_name := left('idx_' || p_table || '_' || array_to_string(p_cols, '_'), 63);
-  EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON public.%I (%s)', v_name, p_table,
-                 (SELECT string_agg(quote_ident(c), ', ') FROM unnest(p_cols) c));
+  v_collist := (SELECT string_agg(quote_ident(c), ', ') FROM unnest(p_cols) c);
+  -- Big table: don't block its writes inside this transaction — hand over a concurrent build.
+  IF (SELECT c.reltuples FROM pg_class c WHERE c.oid = v_rel)
+       > coalesce(nullif(current_setting('marbee.index_build_max_rows', true), '')::float8, 100000)
+     OR pg_total_relation_size(v_rel)
+       > coalesce(nullif(current_setting('marbee.index_build_max_bytes', true), '')::bigint, 104857600) THEN
+    RAISE NOTICE '99: % is large — index not built here. Run on its own: CREATE INDEX CONCURRENTLY IF NOT EXISTS % ON public.% (%);',
+      p_table, quote_ident(v_name), quote_ident(p_table), v_collist;
+    RETURN 'deferred:' || v_name;
+  END IF;
+  EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON public.%I (%s)', v_name, p_table, v_collist);
   RETURN v_name;
 END;
 $$;
@@ -274,7 +289,7 @@ BEGIN
     v := public._dba_ensure_index(r.tbl, r.cols);
     IF v IS NOT NULL THEN v_made := v_made || v; END IF;
   END LOOP;
-  RAISE NOTICE '99: created % index(es): %', coalesce(array_length(v_made, 1), 0), v_made;
+  RAISE NOTICE '99: created or deferred % index(es): %', coalesce(array_length(v_made, 1), 0), v_made;
 END $$;
 
 DROP FUNCTION public._dba_ensure_index(text, text[]);

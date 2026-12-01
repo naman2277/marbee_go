@@ -64,5 +64,19 @@ ok(await dupCount(v2With) === await dupCount(v2Base), 'with v2 applied after it,
 const residual = await fkGaps(v2With);
 console.log(`      FK gaps left after core+99+v2: ${residual.length} (created_by/auth.users, decision engine, *_v1_backup — by design)`);
 
+// 3. Large tables: nothing is built inside the migration transaction (it would block writes); the
+//    handed-over CREATE INDEX CONCURRENTLY statement works on its own; re-running 99 then skips that index.
+const big = await build(false, false);
+const s99 = strip(readFileSync('supabase/sql/99_dba_audit_fixes.sql', 'utf8'));
+await big.exec("SET marbee.index_build_max_rows = '-2';");   // every table counts as large
+await big.exec(s99);
+const gapsBig = await fkGaps(big);
+ok(gapsBig.includes('exclusions(customer_id)') && gapsBig.includes('web_push_outbox(customer_id)'), 'large tables: no index built inside the migration transaction');
+await big.exec('RESET marbee.index_build_max_rows;');
+const concurrentOk = await big.query('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_exclusions_customer_id ON public.exclusions (customer_id)').then(() => true, () => false);
+ok(concurrentOk, 'the handed-over CREATE INDEX CONCURRENTLY statement runs on its own');
+await big.exec(s99);
+ok(!(await fkGaps(big)).includes('exclusions(customer_id)') && (await dupCount(big)) === dupBefore, 're-running 99 afterwards skips that index and builds the rest, no duplicates');
+
 console.log(failures ? `\n${failures} FAILED` : '\nALL PASS');
 process.exit(failures ? 1 : 0);
