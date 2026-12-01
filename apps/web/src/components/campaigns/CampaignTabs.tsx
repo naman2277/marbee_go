@@ -63,6 +63,7 @@ const DELIVERY_STATUS: Record<CampaignDelivery['status'], { label: string; cls: 
   completed: { label: 'Completed', cls: 'bg-blue-100 text-blue-700' },
   partial: { label: 'Partially failed', cls: 'bg-amber-100 text-amber-700' },
   failed: { label: 'Failed', cls: 'bg-red-100 text-red-700' },
+  not_sent: { label: 'Not sent', cls: 'bg-slate-100 text-slate-700' },
 };
 
 function Pill({ cls, children }: { cls: string; children: React.ReactNode }) {
@@ -237,6 +238,7 @@ export function CampaignHealth({ journey, status, exec, bare }: { journey: Journ
       partial: { tone: 'warn', label: `${d.channelLabel} delivery "${d.name}" partially failed (${compactNumber(d.failed)})` },
       failed: { tone: 'fail', label: `${d.channelLabel} delivery "${d.name}" failed` },
       not_run: { tone: 'idle', label: `${d.channelLabel} delivery "${d.name}" not sent yet` },
+      not_sent: { tone: 'warn', label: `${d.channelLabel} delivery "${d.name}" was skipped by the server: nothing sent` },
     };
     checks.push(map[d.status]);
   });

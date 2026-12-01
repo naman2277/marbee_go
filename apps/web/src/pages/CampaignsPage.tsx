@@ -836,7 +836,7 @@ function RowMenu({
   );
   const archived = row.status === 'archived';
   const paused = row.status === 'paused';
-  const canPause = ['running', 'scheduled'].includes(row.status);
+  const canPause = ['sending', 'live', 'scheduled'].includes(row.status);
   return (
     <>
       <div className="fixed inset-0 z-30" onClick={onClose} />

@@ -1,9 +1,18 @@
 import { supabase } from './supabase';
 import { logAudit } from './audit';
+import {
+  approvalFor,
+  campaignStatusReason as reasonFor,
+  deriveCampaignStatus as statusFor,
+  isPreviewRun,
+  nodeRunOutcome,
+  type CampaignStatus,
+  type DeliveryRunStatus,
+  type StatusOptions,
+} from './campaign-launch';
 import { defaultConfigForType, getWorkflowGraph } from './data-jobs';
 import {
   createJourney,
-  resolveJourneyDisplayStatus,
   type CampaignSettings,
   type JourneyRow,
 } from './journeys';
@@ -57,6 +66,9 @@ export type CampaignMeta = {
   documents?: CampaignDocument[];
   /** Per-delivery approvals, keyed by CampaignDelivery.key (`jobId:nodeId`). */
   approvals?: Record<string, DeliveryApproval>;
+  /** Set by "Cancel the campaign" — status becomes Cancelled (not Completed). */
+  cancelled_at?: string;
+  cancelled_by?: string;
 };
 
 export type CampaignDocument = { asset_id: string; name: string; file_path: string; mime_type?: string | null; added_at: string };
@@ -119,68 +131,37 @@ export function deliveryCode(jobId: string, nodeId: string): string {
   return `DEL-${raw.slice(0, 4).toUpperCase()}${raw.slice(-4).toUpperCase()}`;
 }
 
-// ─── Campaign status model ─────────────────────────────────────────────
+// ─── Campaign status model (pure + tested: ./campaign-launch.ts) ──────────
 
-export type CampaignStatus = 'draft' | 'scheduled' | 'running' | 'paused' | 'completed' | 'failed' | 'archived';
+export {
+  CAMPAIGN_STATUS_CONFIG,
+  channelReadiness,
+  DELIVERY_DISPLAY_STATUS,
+  deliveryState,
+  launchChecklist,
+  type CampaignStatus,
+  type CheckFix,
+  type CheckItem,
+  type DeliveryDisplayStatus,
+} from './campaign-launch';
 
-export const CAMPAIGN_STATUS_CONFIG: Record<CampaignStatus, { label: string; bg: string; text: string; dot: string }> = {
-  draft: { label: 'Draft', bg: 'bg-slate-100', text: 'text-slate-600', dot: 'bg-slate-400' },
-  scheduled: { label: 'Scheduled', bg: 'bg-sky-100', text: 'text-sky-700', dot: 'bg-sky-500' },
-  running: { label: 'Running', bg: 'bg-emerald-100', text: 'text-emerald-700', dot: 'bg-emerald-500' },
-  paused: { label: 'Paused', bg: 'bg-amber-100', text: 'text-amber-700', dot: 'bg-amber-500' },
-  completed: { label: 'Completed', bg: 'bg-blue-100', text: 'text-blue-700', dot: 'bg-blue-500' },
-  failed: { label: 'Failed', bg: 'bg-red-100', text: 'text-red-700', dot: 'bg-red-500' },
-  archived: { label: 'Archived', bg: 'bg-zinc-100', text: 'text-zinc-500', dot: 'bg-zinc-400' },
-};
-
-/**
- * Derived from the campaign row + the latest run of each linked pipeline:
- * archived/paused are explicit; a failed latest run or an executing run wins next;
- * otherwise the date window decides.
- */
+/** Derived only from server state — see campaign-launch.ts (D-029). */
 export function deriveCampaignStatus(
   journey: Pick<JourneyRow, 'status' | 'starts_at' | 'ends_at' | 'settings'>,
   workflows: CampaignWorkflow[] = [],
+  opts: StatusOptions = {},
 ): CampaignStatus {
-  if (journey.status === 'archived') return 'archived';
-  if (journey.status === 'paused') return 'paused';
-  if (workflows.some((w) => w.lastRun?.status === 'failed')) return 'failed';
-  if (workflows.some((w) => w.lastRun && ['queued', 'running'].includes(w.lastRun.status))) return 'running';
-
-  const display = resolveJourneyDisplayStatus(journey);
-  if (display === 'finished') return 'completed';
-  if (display === 'scheduled') return 'scheduled';
-  if (display === 'started' || display === 'published') return 'running';
-  return 'draft';
+  return statusFor(journey, workflows, opts);
 }
 
-/** One line explaining *why* the campaign has its status — shown under the title. */
+/** One sentence: what is true now and what happens next — shown in the banner. */
 export function campaignStatusReason(
-  journey: Pick<JourneyRow, 'status' | 'starts_at' | 'ends_at' | 'updated_at' | 'created_at'>,
+  journey: Pick<JourneyRow, 'status' | 'starts_at' | 'ends_at' | 'settings'>,
   status: CampaignStatus,
   workflows: CampaignWorkflow[] = [],
+  opts: StatusOptions = {},
 ): string {
-  const start = journey.starts_at ? formatDate(journey.starts_at) : null;
-  const end = journey.ends_at ? formatDate(journey.ends_at) : null;
-  switch (status) {
-    case 'archived':
-      return 'Archived — hidden from active views, history kept';
-    case 'paused':
-      return 'Paused — workflow schedules are off';
-    case 'failed': {
-      const w = workflows.find((x) => x.lastRun?.status === 'failed');
-      return `Last run of "${w?.pipeline.name ?? 'a workflow'}" failed`;
-    }
-    case 'completed':
-      return `Ended ${end}${start ? ` · ran from ${start}` : ''} — move the end date forward to reopen`;
-    case 'scheduled':
-      return `Starts ${start}${end ? ` · ends ${end}` : ''}`;
-    case 'running':
-      if (workflows.some((w) => w.lastRun && ['queued', 'running'].includes(w.lastRun.status))) return 'A workflow is executing now';
-      return start ? `Live since ${start}${end ? ` · ends ${end}` : ' · no end date'}` : end ? `Live · ends ${end}` : 'Live · no schedule';
-    default:
-      return start || end ? `Draft · planned ${start ?? '—'} → ${end ?? '—'}` : 'Draft — activate when workflows are ready';
-  }
+  return reasonFor(journey, status, workflows, { ...opts, fmt: (iso) => formatDate(iso) });
 }
 
 /** `YYYY-MM-DD` in the viewer's local calendar (not UTC) — for <input type="date">. */
@@ -225,6 +206,8 @@ export type RunRow = {
   job_id: string;
   status: string;
   trigger_source?: string | null;
+  /** full | dry_run | preview | resume | partial (sql/60). Preview modes never send. */
+  run_mode?: string | null;
   records_processed?: number | null;
   started_at: string | null;
   completed_at: string | null;
@@ -254,20 +237,26 @@ export type CampaignDelivery = {
   channel: string;
   channelLabel: string;
   config: Record<string, unknown>;
-  status: 'not_run' | 'running' | 'completed' | 'failed' | 'partial';
+  /** From the latest REAL run (preview/dry-run excluded). not_sent = the server skipped the Send step. */
+  status: DeliveryRunStatus;
   targeted: number;
   sent: number;
   failed: number;
   lastRunAt: string | null;
   lastRunId: string | null;
   runs: number;
+  /** People who reached the Send step in the latest run of any mode (incl. preview); null = never counted. */
+  audience: number | null;
+  audienceAt: string | null;
   /** 'legacy' = a send step on the older campaign canvas (journey_versions), metrics from engagement_log. */
   source?: 'pipeline' | 'legacy';
 };
 
 export type CampaignWorkflow = {
   pipeline: PipelineRow;
+  /** Every run, newest first (incl. previews). */
   runs: RunRow[];
+  /** Latest REAL run (preview/dry-run excluded). */
   lastRun: RunRow | null;
   runsCount: number;
   processed: number;
@@ -417,8 +406,11 @@ export function foldExecution(pipelines: PipelineRow[], runs: RunRow[], nodeRuns
   const workflows: CampaignWorkflow[] = pipelines.map((pipeline) => {
     const graph = getWorkflowGraph({ id: pipeline.id, workflow_json: pipeline.workflow_json });
     const jobRuns = runsByJob.get(pipeline.id) ?? [];
-    const lastRun = jobRuns[0] ?? null;
-    const lastNodeRuns = lastRun ? nodeRunsByRun.get(lastRun.id) ?? [] : [];
+    // Preview / dry-run runs never send: they count the audience only (D-029).
+    const realRuns = jobRuns.filter((r) => !isPreviewRun(r));
+    const lastRun = realRuns[0] ?? null;
+    const lastAnyRun = jobRuns[0] ?? null;
+    const lastNodeRuns = lastAnyRun ? nodeRunsByRun.get(lastAnyRun.id) ?? [] : [];
 
     const qualified = lastNodeRuns
       .filter((n) => SOURCE_NODE_TYPES.has(n.node_type))
@@ -432,23 +424,17 @@ export function foldExecution(pipelines: PipelineRow[], runs: RunRow[], nodeRuns
       .map((node) => {
         const nodeType = String(node.data?.stepType);
         const meta = DELIVERY_NODE_TYPES[nodeType];
-        const history = jobRuns
-          .map((r) => (nodeRunsByRun.get(r.id) ?? []).find((n) => n.node_id === node.id))
-          .filter(Boolean) as NodeRunRow[];
+        const nodeIn = (r: RunRow) => (nodeRunsByRun.get(r.id) ?? []).find((n) => n.node_id === node.id);
+        const history = realRuns.map(nodeIn).filter(Boolean) as NodeRunRow[];
+        const anyLatest = jobRuns.map(nodeIn).find(Boolean);
         const latest = history[0];
         const latestRun = latest ? runById.get(latest.run_id) : undefined;
-        const targeted = history.reduce((s, n) => s + Number(n.records_in || 0), 0);
-        const sent = history.reduce((s, n) => s + Number(n.records_out || 0), 0);
-        const failed = history.reduce((s, n) => s + Number(n.records_failed || 0), 0);
-        const status: CampaignDelivery['status'] = !latest
-          ? 'not_run'
-          : ['running', 'queued', 'retrying'].includes(latest.state)
-          ? 'running'
-          : latest.state === 'failed'
-          ? 'failed'
-          : latest.records_failed > 0
-          ? 'partial'
-          : 'completed';
+        const outcome = history.map(nodeRunOutcome);
+        const targeted = outcome.reduce((s, o) => s + o.targeted, 0);
+        const sent = outcome.reduce((s, o) => s + o.sent, 0);
+        const failed = outcome.reduce((s, o) => s + o.failed, 0);
+        const status: DeliveryRunStatus = latest ? nodeRunOutcome(latest).status : 'not_run';
+        const audienceRun = anyLatest ? runById.get(anyLatest.run_id) : undefined;
         return {
           key: `${pipeline.id}:${node.id}`,
           code: deliveryCode(pipeline.id, node.id),
@@ -467,6 +453,8 @@ export function foldExecution(pipelines: PipelineRow[], runs: RunRow[], nodeRuns
           lastRunAt: latestRun?.completed_at ?? latestRun?.started_at ?? latest?.completed_at ?? null,
           lastRunId: latest?.run_id ?? null,
           runs: history.length,
+          audience: anyLatest ? Number(anyLatest.records_in || 0) : null,
+          audienceAt: anyLatest ? anyLatest.completed_at ?? audienceRun?.completed_at ?? audienceRun?.started_at ?? null : null,
         };
       });
 
@@ -538,13 +526,15 @@ export function legacyDeliveries(
         channel,
         channelLabel: channelLabel(channel),
         config: cfg,
-        status: sent ? (failed ? 'partial' : 'completed') : 'not_run',
+        status: (sent ? (failed ? 'partial' : 'completed') : 'not_run') as DeliveryRunStatus,
         targeted: sent + failed,
         sent,
         failed,
         lastRunAt: null,
         lastRunId: null,
         runs: 0,
+        audience: sent || failed ? sent + failed : null,
+        audienceAt: null,
         source: 'legacy' as const,
       };
     });
@@ -824,31 +814,8 @@ export async function setPipelineScheduleEnabled(pipeline: PipelineRow, enabled:
 
 // ─── Delivery lifecycle (Adobe-style: approve content & targeting, then send) ──
 
-export type DeliveryDisplayStatus = 'to_approve' | 'rejected' | 'ready' | 'in_progress' | 'finished' | 'partial' | 'failed';
-
-export const DELIVERY_DISPLAY_STATUS: Record<DeliveryDisplayStatus, { label: string; cls: string }> = {
-  to_approve: { label: 'To approve', cls: 'text-amber-700' },
-  rejected: { label: 'Rejected', cls: 'text-red-700' },
-  ready: { label: 'Ready', cls: 'text-sky-700' },
-  in_progress: { label: 'In progress', cls: 'text-emerald-700' },
-  finished: { label: 'Finished', cls: 'text-blue-700' },
-  partial: { label: 'Partially failed', cls: 'text-amber-700' },
-  failed: { label: 'Failed', cls: 'text-red-700' },
-};
-
 export function deliveryApproval(journey: Pick<JourneyRow, 'settings'>, key: string): Required<DeliveryApproval> {
-  const a = campaignMeta(journey).approvals?.[key] ?? {};
-  return { content: a.content ?? { status: 'pending' }, targeting: a.targeting ?? { status: 'pending' } };
-}
-
-export function deliveryDisplayStatus(d: CampaignDelivery, approval: Required<DeliveryApproval>): DeliveryDisplayStatus {
-  if (d.status === 'running') return 'in_progress';
-  if (d.status === 'failed') return 'failed';
-  if (d.status === 'partial') return 'partial';
-  if (d.status === 'completed') return 'finished';
-  if (approval.content.status === 'rejected' || approval.targeting.status === 'rejected') return 'rejected';
-  if (approval.content.status !== 'approved' || approval.targeting.status !== 'approved') return 'to_approve';
-  return 'ready';
+  return approvalFor(journey, key) as Required<DeliveryApproval>;
 }
 
 /** Read-modify-write of settings.campaign against the latest row, so concurrent edits don't clobber each other. */
@@ -868,7 +835,12 @@ async function patchCampaignMeta(
   if (error) throw error;
   const settings = (data?.settings ?? {}) as CampaignSettingsV2;
   const next: CampaignSettingsV2 = { ...settings, campaign: mutate({ ...(settings.campaign ?? {}) }) };
-  const { error: upError } = await supabase.from('journeys').update({ settings: next }).eq('id', journeyId);
+  const { error: upError } = await supabase
+    .from('journeys')
+    .update({ settings: next })
+    .eq('id', journeyId)
+    .eq('tenant_id', tenantId)
+    .eq('environment', environment);
   if (upError) throw upError;
 }
 
@@ -940,10 +912,13 @@ export async function stopDelivery(input: { journey: JourneyRow; delivery: Campa
 }
 
 /** Cancel the campaign: end it now, stop every workflow schedule, cancel in-flight runs. */
-export async function cancelCampaign(journey: JourneyRow, tenantId: string, environment: string) {
+export async function cancelCampaign(journey: JourneyRow, tenantId: string, environment: string, by?: string) {
+  const at = new Date().toISOString();
+  // Recorded so the status reads Cancelled (not Completed) and says who stopped it.
+  await patchCampaignMeta(journey.id, tenantId, environment, (meta) => ({ ...meta, cancelled_at: at, cancelled_by: by }));
   const { error } = await supabase
     .from('journeys')
-    .update({ status: 'published', ends_at: new Date().toISOString() })
+    .update({ status: 'published', ends_at: at })
     .eq('id', journey.id)
     .eq('tenant_id', tenantId)
     .eq('environment', environment);
