@@ -10,6 +10,7 @@ import {
   type DeliveryRunStatus,
   type StatusOptions,
 } from './campaign-launch';
+import { deliverySnapshot, snapshotsEqual } from './campaign-approval-snapshot';
 import { defaultConfigForType, getWorkflowGraph } from './data-jobs';
 import {
   createJourney,
@@ -73,7 +74,7 @@ export type CampaignMeta = {
 
 export type CampaignDocument = { asset_id: string; name: string; file_path: string; mime_type?: string | null; added_at: string };
 
-export type ApprovalState = { status: 'pending' | 'approved' | 'rejected'; by?: string; at?: string };
+export type ApprovalState = { status: 'pending' | 'approved' | 'rejected'; by?: string; at?: string; stale?: boolean };
 export type DeliveryApproval = { content?: ApprovalState; targeting?: ApprovalState };
 
 export type CampaignSettingsV2 = CampaignSettings & { campaign?: CampaignMeta };
@@ -212,6 +213,8 @@ export type RunRow = {
   started_at: string | null;
   completed_at: string | null;
   queued_at?: string | null;
+  /** Send now / Schedule (sql/101): status 'scheduled' until this time. */
+  scheduled_for?: string | null;
 };
 
 export type NodeRunRow = {
@@ -258,6 +261,8 @@ export type CampaignWorkflow = {
   runs: RunRow[];
   /** Latest REAL run (preview/dry-run excluded). */
   lastRun: RunRow | null;
+  /** Earliest scheduled send (status 'scheduled'). */
+  nextSendAt: string | null;
   runsCount: number;
   processed: number;
   qualified: number;
@@ -407,7 +412,13 @@ export function foldExecution(pipelines: PipelineRow[], runs: RunRow[], nodeRuns
     const graph = getWorkflowGraph({ id: pipeline.id, workflow_json: pipeline.workflow_json });
     const jobRuns = runsByJob.get(pipeline.id) ?? [];
     // Preview / dry-run runs never send: they count the audience only (D-029).
-    const realRuns = jobRuns.filter((r) => !isPreviewRun(r));
+    const realRuns = jobRuns.filter((r) => !isPreviewRun(r) && r.status !== 'scheduled');
+    const nextSendAt =
+      jobRuns
+        .filter((r) => r.status === 'scheduled')
+        .map((r) => r.scheduled_for ?? r.queued_at ?? r.started_at)
+        .filter((x): x is string => Boolean(x))
+        .sort()[0] ?? null;
     const lastRun = realRuns[0] ?? null;
     const lastAnyRun = jobRuns[0] ?? null;
     const lastNodeRuns = lastAnyRun ? nodeRunsByRun.get(lastAnyRun.id) ?? [] : [];
@@ -462,6 +473,7 @@ export function foldExecution(pipelines: PipelineRow[], runs: RunRow[], nodeRuns
       pipeline,
       runs: jobRuns,
       lastRun,
+      nextSendAt,
       runsCount: jobRuns.length,
       processed: Number(lastRun?.records_processed ?? 0),
       qualified,
@@ -844,22 +856,121 @@ async function patchCampaignMeta(
   if (upError) throw upError;
 }
 
+// ─── Server approvals + sending (D-029 Phase B, sql/101) ─────────────
+
+export type ServerApprovalRow = {
+  delivery_key: string;
+  kind: 'content' | 'targeting';
+  status: 'approved' | 'rejected';
+  snapshot: unknown;
+  decided_by_name: string | null;
+  decided_at: string;
+  job_id: string;
+  node_id: string;
+};
+
+const missingFunctionOrTable = (e: { code?: string; message?: string } | null) =>
+  Boolean(e) &&
+  (e!.code === 'PGRST202' || e!.code === '42883' || e!.code === '42P01' || e!.code === 'PGRST205' ||
+    /campaign_approvals|set_campaign_approval|start_campaign_send|schema cache/i.test(e!.message ?? ''));
+
+/** Approvals the server will enforce. null = sql/101 not run yet (the app falls back to the old JSON). */
+export async function fetchCampaignApprovals(journeyId: string): Promise<ServerApprovalRow[] | null> {
+  const { data, error } = await supabase
+    .from('campaign_approvals')
+    .select('delivery_key, kind, status, snapshot, decided_by_name, decided_at, job_id, node_id')
+    .eq('journey_id', journeyId);
+  if (error) {
+    if (missingFunctionOrTable(error)) return null;
+    throw error;
+  }
+  return (data ?? []) as ServerApprovalRow[];
+}
+
+/** Every campaign approval of a workspace, by campaign (list page). null = sql/101 not run yet. */
+export async function fetchWorkspaceApprovals(tenantId: string, environment: string): Promise<Map<string, ServerApprovalRow[]> | null> {
+  const { data, error } = await supabase
+    .from('campaign_approvals')
+    .select('journey_id, delivery_key, kind, status, snapshot, decided_by_name, decided_at, job_id, node_id')
+    .eq('tenant_id', tenantId)
+    .eq('environment', environment);
+  if (error) {
+    if (missingFunctionOrTable(error)) return null;
+    throw error;
+  }
+  const byJourney = new Map<string, ServerApprovalRow[]>();
+  for (const r of (data ?? []) as Array<ServerApprovalRow & { journey_id: string }>) {
+    const list = byJourney.get(r.journey_id) ?? [];
+    list.push(r);
+    byJourney.set(r.journey_id, list);
+  }
+  return byJourney;
+}
+
+/**
+ * The journey with settings.campaign.approvals replaced by the server's approvals. An approval whose
+ * step changed since (snapshot differs from the workflow as it is now) is marked stale = pending,
+ * because the worker would refuse to send it.
+ */
+export function withServerApprovals<J extends Pick<JourneyRow, 'settings'>>(
+  journey: J,
+  rows: ServerApprovalRow[] | null | undefined,
+  pipelines: Pick<PipelineRow, 'id' | 'workflow_json'>[],
+): J {
+  if (!rows) return journey;
+  const wf = new Map(pipelines.map((p) => [p.id, p.workflow_json]));
+  const approvals: Record<string, DeliveryApproval> = {};
+  for (const r of rows) {
+    const stale = r.status === 'approved' && !snapshotsEqual(r.snapshot, deliverySnapshot(wf.get(r.job_id), r.node_id, r.kind));
+    approvals[r.delivery_key] = {
+      ...(approvals[r.delivery_key] ?? {}),
+      [r.kind]: { status: r.status, by: r.decided_by_name ?? undefined, at: r.decided_at, ...(stale ? { stale: true } : {}) },
+    };
+  }
+  const settings = (journey.settings ?? {}) as CampaignSettingsV2;
+  return { ...journey, settings: { ...settings, campaign: { ...(settings.campaign ?? {}), approvals } } };
+}
+
 export async function setDeliveryApproval(input: {
   journey: JourneyRow;
   delivery: CampaignDelivery;
+  /** workflow_json of the delivery's pipeline: what is being approved. */
+  workflowJson: unknown;
   kind: 'content' | 'targeting' | 'both';
   status: ApprovalState['status'];
   by: string;
   tenantId: string;
   environment: string;
 }): Promise<void> {
-  const state: ApprovalState = { status: input.status, by: input.by, at: new Date().toISOString() };
   const kinds = input.kind === 'both' ? (['content', 'targeting'] as const) : ([input.kind] as const);
-  await patchCampaignMeta(input.journey.id, input.tenantId, input.environment, (meta) => {
-    const current = { ...(meta.approvals?.[input.delivery.key] ?? {}) };
-    kinds.forEach((k) => (current[k] = state));
-    return { ...meta, approvals: { ...(meta.approvals ?? {}), [input.delivery.key]: current } };
-  });
+  let serverSide = true;
+  for (const kind of kinds) {
+    const snapshot = deliverySnapshot(input.workflowJson, input.delivery.nodeId, kind);
+    if (input.status === 'approved' && !snapshot) throw new Error('This Send step is no longer in the workflow. Refresh the page.');
+    const { error } = await supabase.rpc('set_campaign_approval', {
+      p_journey_id: input.journey.id,
+      p_delivery_key: input.delivery.key,
+      p_kind: kind,
+      p_status: input.status,
+      p_snapshot: input.status === 'approved' ? snapshot : null,
+    });
+    if (error) {
+      if (!missingFunctionOrTable(error)) throw new Error(error.message);
+      serverSide = false;
+      break;
+    }
+  }
+  if (!serverSide) {
+    // sql/101 not run yet: keep the old UI-only approval (nothing can send without 101 anyway).
+    const state: ApprovalState = { status: input.status, by: input.by, at: new Date().toISOString() };
+    // Same rule as the server: undoing the content also resets the targeting.
+    const reset = input.status === 'pending' && kinds.includes('content' as never) ? (['content', 'targeting'] as const) : kinds;
+    await patchCampaignMeta(input.journey.id, input.tenantId, input.environment, (meta) => {
+      const current = { ...(meta.approvals?.[input.delivery.key] ?? {}) };
+      reset.forEach((k) => (current[k] = state));
+      return { ...meta, approvals: { ...(meta.approvals ?? {}), [input.delivery.key]: current } };
+    });
+  }
   const verb = { approved: 'Approved', rejected: 'Rejected', pending: 'Reset approval of' }[input.status];
   void logAudit({
     tenantId: input.tenantId,
@@ -872,14 +983,78 @@ export async function setDeliveryApproval(input: {
   });
 }
 
-/** Cancel queued/running runs of a pipeline (same semantics as the Pipeline run cancel). */
+const kickWorker = (runId: string) => {
+  void supabase.functions.invoke('pipeline-run-worker', { body: { run_id: runId } }).catch(() => {});
+};
+
+/** Count who reaches the Send step: a dry run up to that step. It never sends (the worker skips Send steps in dry runs). */
+export async function countDeliveryAudience(input: { delivery: CampaignDelivery; tenantId: string; environment: string }): Promise<void> {
+  const { data, error } = await supabase
+    .from('data_job_runs')
+    .insert({
+      job_id: input.delivery.jobId,
+      tenant_id: input.tenantId,
+      environment: input.environment,
+      status: 'queued',
+      trigger_source: 'manual',
+      run_mode: 'dry_run',
+      until_node_id: input.delivery.nodeId,
+      records_processed: 0,
+      records_failed: 0,
+    })
+    .select('id')
+    .single();
+  if (error) throw error;
+  kickWorker(String(data.id));
+}
+
+/** Send now (sendAt omitted) or schedule every workflow of the campaign that has a Send step. */
+export async function startCampaignSend(input: {
+  journey: JourneyRow;
+  jobIds: string[];
+  sendAt?: string | null;
+  tenantId: string;
+  environment: string;
+}): Promise<{ queued: number; scheduled: number }> {
+  let queued = 0;
+  let scheduled = 0;
+  for (const jobId of input.jobIds) {
+    const { data, error } = await supabase.rpc('start_campaign_send', { p_job_id: jobId, p_send_at: input.sendAt ?? null });
+    if (error) {
+      if (missingFunctionOrTable(error)) throw new Error('Sending needs database script 101 (campaign send gate). Ask an admin to run it.');
+      const done = queued + scheduled;
+      // Say plainly if some workflows already started: those messages are going out.
+      throw new Error(done ? `${done} of ${input.jobIds.length} workflows started; the next one could not: ${error.message}` : error.message);
+    }
+    const r = (data ?? {}) as { run_id?: string; status?: string };
+    if (r.status === 'scheduled') scheduled++;
+    else if (r.run_id) {
+      queued++;
+      kickWorker(r.run_id);
+    }
+  }
+  void logAudit({
+    tenantId: input.tenantId,
+    environment: input.environment,
+    action: 'publish',
+    resourceType: 'journey',
+    resourceId: input.journey.id,
+    resourceName: input.journey.name,
+    summary: input.sendAt ? `Scheduled campaign "${input.journey.name}" for ${input.sendAt}` : `Sent campaign "${input.journey.name}"`,
+  });
+  return { queued, scheduled };
+}
+
+const ACTIVE_OR_SCHEDULED = ['queued', 'running', 'waiting', 'scheduled'];
+
+/** Cancel queued/running/waiting runs and scheduled sends of a pipeline (same semantics as the Pipeline run cancel). */
 async function cancelActiveRuns(jobIds: string[]): Promise<number> {
   if (!jobIds.length) return 0;
   const { data, error } = await supabase
     .from('data_job_runs')
     .update({ status: 'canceled', canceled_at: new Date().toISOString() })
     .in('job_id', jobIds)
-    .in('status', ['queued', 'running'])
+    .in('status', ACTIVE_OR_SCHEDULED)
     .select('id');
   if (error) {
     // canceled_at arrives with script 60 — fall back to status only.
@@ -888,7 +1063,7 @@ async function cancelActiveRuns(jobIds: string[]): Promise<number> {
       .from('data_job_runs')
       .update({ status: 'canceled' })
       .in('job_id', jobIds)
-      .in('status', ['queued', 'running'])
+      .in('status', ACTIVE_OR_SCHEDULED)
       .select('id');
     if (retry.error) throw retry.error;
     return retry.data?.length ?? 0;

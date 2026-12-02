@@ -1,6 +1,6 @@
 # Campaign launch flow: honest status, launch checklist, clear deliveries and reports
 
-Date: 2026-12-02 · Owner: CTO · Decision: D-029 (Phase A built on `claude/campaign-launch-flow`; Phase B waits for the founder's verdict)
+Date: 2026-12-02 · Owner: CTO · Decision: D-029 (Phase A built on `claude/campaign-launch-flow`; Phase B approved by the founder 2026-12-02, built on `claude/campaign-send-phase-b`)
 
 ## Design review of `/campaigns/:id` (before)
 
@@ -93,5 +93,33 @@ scenarios · A7 verify on dev. Phase B after verdict.
 
 ## FINAL DECISION
 Phase A: **APPROVE** (CTO, bug fixes within the approved Campaigns module, ₹0, no backend).
-Phase B: **APPROVE WITH CONDITIONS — waiting for the founder** (real sends; conditions: server approval gate,
-idempotency, tested on dev with the founder before merge).
+Phase B: **APPROVED by the founder 2026-12-02** with the conditions: server approval gate, idempotency, tested on dev with
+the founder before merge.
+
+## Phase B — as built (2026-12-02)
+
+**User journey.** Approve content → approve targeting (needs the `journeys.publish` permission) → **Count audience**
+(a test run up to the Send step; nothing is sent) → **Send now** or **Schedule** (date + time, 5 min to 90 days ahead)
+from the status banner, after a confirm dialog that shows the last count. The delivery shows Scheduled → Sending → Sent;
+Cancel campaign stops a scheduled send.
+
+**Server (SQL 101 + pipeline-run-worker).**
+- `campaign_approvals` (journey, delivery key `<job>:<node>`, kind, status, snapshot, who, when): members read it; only
+  `set_campaign_approval` writes it. Undoing the content also resets the targeting.
+- Snapshot: content = the Send step's type + config; targeting = every step upstream (type, config, disabled) + edges.
+  Labels and canvas positions are ignored. App copy: `apps/web/src/lib/campaign-approval-snapshot.ts`; worker copy:
+  `pipeline-run-worker/approval.ts`; `apps/web/tests/campaign-approval.test.ts` keeps them identical.
+- `start_campaign_send(job, send_at?)`: permission, workspace active, campaign not archived/paused/cancelled/ended, no
+  rejected approval, at least one fully approved delivery, no other send queued for that workflow (advisory lock); pins
+  a version equal to the current workflow (publishes one if needed); inserts the run with `send_authorization`
+  (status `scheduled` + `scheduled_for` for later sends). `release_scheduled_campaign_sends()` (cron, every minute)
+  queues them when due; the existing sweep starts the worker (needs the Vault secrets `pipeline_worker_url` /
+  `pipeline_worker_key`).
+- Trigger on `data_job_runs`: the browser can never set `send_authorization`, and may only cancel a send.
+- Worker `action_push`: skip (not sent) without authorisation or when the campaign is paused/archived/cancelled/ended;
+  fail without retries when an approval is missing or the graph changed since; refuses `{{personalisation}}`, APNs,
+  and audiences over the 50,000-row run cap. Customer id = `customer_id` or `id` of each row. Queues through
+  `enqueue_web_push_internal` in 50,000-customer chunks. records_out = devices queued; records_failed = over the daily cap.
+
+**Not in Phase B.** Recurring campaign sends from a workflow schedule (they never send: a member could change the cron),
+per-person personalisation, email/SMS/WhatsApp senders.

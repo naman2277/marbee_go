@@ -127,22 +127,27 @@ test('end date passed → Completed, and the reason says if nothing was sent', (
   assert.match(campaignStatusReason(j, s, [workflow([delivery()])], opts), /without sending anything/);
 });
 
-test('Scheduled only when approved, launched, sendable and something is in the future', () => {
+test('a start date alone never makes it Scheduled: only a scheduled send does', () => {
   const push = delivery({ channel: 'push', channelLabel: 'Push' });
-  // Push is not server-connected yet (Phase B) → blocked even when scheduled.
+  const email = delivery();
+  // Web Push sends from campaigns (Phase B); email still cannot → blocked even when a start date is set.
   const j = journey({ status: 'published', starts_at: iso(3), approvals: both() });
-  assert.equal(deriveCampaignStatus(j, [workflow([push])], opts), 'blocked');
-  assert.equal(channelReadiness('push').ready, false);
+  assert.equal(deriveCampaignStatus(j, [workflow([push])], opts), 'approved');
+  assert.match(campaignStatusReason(j, 'approved', [workflow([push])], { ...opts, fmt: () => 'Dec 5' }), /starts Dec 5: use Schedule/);
+  assert.equal(deriveCampaignStatus(j, [workflow([email])], opts), 'blocked');
+  assert.equal(channelReadiness('push').ready, true);
+  assert.equal(channelReadiness('push', 'pipeline', { provider: 'apns' }).ready, false);
+  assert.equal(deriveCampaignStatus(j, [workflow([{ ...push, config: { provider: 'apns' } }])], opts), 'blocked');
   // Approvals pending beat the schedule.
   assert.equal(deriveCampaignStatus(journey({ status: 'published', starts_at: iso(3) }), [workflow([push])], opts), 'in_review');
 });
 
-test('with a connected channel: future start or active schedule → Scheduled; otherwise Approved', () => {
+test('a workflow schedule does not send campaign messages, so it is not Scheduled either', () => {
   const ready = { ...opts, channelReady: () => true };
-  const d = delivery({ channel: 'push', channelLabel: 'Push' });
-  assert.equal(deriveCampaignStatus(journey({ status: 'published', starts_at: iso(3), approvals: both() }), [workflow([d])], ready), 'scheduled');
+  const d = delivery({ channel: 'push', channelLabel: 'Push', audience: 3 });
   const cron = workflow([d], {}, { schedule_cron: '0 9 * * *', schedule_enabled: true, next_run_at: iso(1) });
-  assert.equal(deriveCampaignStatus(journey({ status: 'published', approvals: both() }), [cron], ready), 'scheduled');
+  assert.equal(deriveCampaignStatus(journey({ status: 'published', approvals: both() }), [cron], ready), 'approved');
+  assert.match(launchChecklist(journey({ approvals: both() }), [cron], opts).items.find((i) => i.id === 'schedule')!.detail, /recurring campaign sends are not supported yet/);
   const j = journey({ status: 'published', approvals: both() });
   assert.equal(deriveCampaignStatus(j, [workflow([d])], ready), 'approved');
   assert.match(campaignStatusReason(j, 'approved', [workflow([d])], ready), /no send is scheduled/);
@@ -181,8 +186,9 @@ test('checklist for "nn": email blocked, approvals open, audience not counted, n
   assert.deepEqual(by.content.fix, { kind: 'delivery', key: 'job1:send' });
   assert.equal(by.targeting.state, 'todo');
   assert.equal(by.audience.state, 'todo');
-  assert.deepEqual(by.audience.fix, { kind: 'builder', jobId: 'job1' });
-  assert.equal(by.schedule.state, 'todo');
+  assert.deepEqual(by.audience.fix, { kind: 'count', key: 'job1:send' });
+  // "When to send" never blocks: choosing Send now / Schedule is the last step itself.
+  assert.equal(by.schedule.state, 'done');
   assert.equal(firstOpen?.id, 'channels');
 });
 
@@ -197,4 +203,48 @@ test('a count of zero people blocks launch', () => {
   const d = delivery({ audience: 0 });
   const { items } = launchChecklist(journey({ approvals: both() }), [workflow([d])], opts);
   assert.equal(items.find((i) => i.id === 'audience')?.state, 'blocked');
+});
+
+// ─── Phase B: server sends, stale approvals, scheduled sends ──────────
+
+test('push, approved and counted → checklist ready without any schedule', () => {
+  const push = delivery({ channel: 'push', channelLabel: 'Push', audience: 120 });
+  const j = journey({ status: 'draft', approvals: both() });
+  const { ready, items } = launchChecklist(j, [workflow([push])], opts);
+  assert.equal(ready, true);
+  assert.equal(items.find((i) => i.id === 'schedule')?.detail, 'Choose Send now or Schedule once everything above is done.');
+  assert.equal(deriveCampaignStatus(j, [workflow([push])], opts), 'approved');
+  assert.match(campaignStatusReason(j, 'approved', [workflow([push])], opts), /Send now or Schedule/);
+});
+
+test('an approval whose step changed since is pending again (the server would refuse it)', () => {
+  const push = delivery({ channel: 'push', channelLabel: 'Push', audience: 5 });
+  const j = journey({ approvals: { 'job1:send': { content: { ...approved, stale: true }, targeting: approved } } });
+  assert.equal(deriveCampaignStatus(j, [workflow([push])], opts), 'in_review');
+  const st = deliveryState(push, { content: { status: 'pending', stale: true }, targeting: approved });
+  assert.equal(st.key, 'to_approve');
+  assert.match(st.reason, /changed after it was approved/);
+  const { items, ready } = launchChecklist(j, [workflow([push])], opts);
+  assert.equal(ready, false);
+  assert.match(items.find((i) => i.id === 'content')!.detail, /changed after approval/);
+});
+
+test('a scheduled send → Scheduled with its time; cancelled still wins', () => {
+  const push = delivery({ channel: 'push', channelLabel: 'Push', audience: 5 });
+  const w = workflow([push], { nextSendAt: iso(2) });
+  const j = journey({ status: 'published', approvals: both() });
+  assert.equal(deriveCampaignStatus(j, [w], opts), 'scheduled');
+  assert.match(campaignStatusReason(j, 'scheduled', [w], { ...opts, fmt: () => 'Dec 4' }), /^Sends Dec 4/);
+  assert.match(launchChecklist(j, [w], opts).items.find((i) => i.id === 'schedule')!.detail, /^Scheduled: sends/);
+  const st = deliveryState(push, { content: approved, targeting: approved }, () => 'Dec 4', iso(2));
+  assert.equal(st.key, 'scheduled');
+  assert.match(st.reason, /^Scheduled: sends Dec 4/);
+  assert.equal(deriveCampaignStatus(journey({ status: 'published', approvals: both(), cancelled_at: iso(0) }), [w], opts), 'cancelled');
+});
+
+test('a send that reached nobody is Completed, not "ready to send" again', () => {
+  const d = delivery({ channel: 'push', channelLabel: 'Push', status: 'completed', sent: 0, audience: 50, lastRunAt: iso(0) });
+  const j = journey({ status: 'published', approvals: both() });
+  assert.equal(deriveCampaignStatus(j, [workflow([d])], opts), 'completed');
+  assert.match(campaignStatusReason(j, 'completed', [workflow([d])], opts), /reached nobody/);
 });

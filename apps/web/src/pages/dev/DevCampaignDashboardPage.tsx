@@ -8,10 +8,11 @@ import {
   STATUS_BANNER_TONE,
   type DashboardView,
 } from '@/components/campaigns/CampaignDashboardView';
-import { Megaphone, Rocket } from 'lucide-react';
+import { CalendarClock, Megaphone, Send } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { CampaignStatusBadge } from '@/components/campaigns/CampaignUi';
 import { SettingsTab } from '@/components/campaigns/CampaignSettingsForm';
+import { SendDialog } from '@/pages/campaigns/CampaignDashboardPage';
 import {
   CAMPAIGN_STATUS_CONFIG,
   CAMPAIGN_WORKFLOW_TEMPLATES,
@@ -35,10 +36,11 @@ import type { JourneyRow } from '@/lib/journeys';
 /*
  * Dev harness — campaign Dashboard with sample data, no auth / DB.
  * ?scenario= nn (default, the founder's screenshot) | new | approved | skipped | sending | live | failed | cancelled
+ *            | push-ready | push-scheduled | push-sent   (Web Push, D-029 Phase B)
  * ?tab=edit shows the Edit form.
  */
 
-const SCENARIOS = ['nn', 'new', 'approved', 'skipped', 'sending', 'live', 'failed', 'cancelled'] as const;
+const SCENARIOS = ['nn', 'new', 'approved', 'skipped', 'sending', 'live', 'failed', 'cancelled', 'push-ready', 'push-scheduled', 'push-sent'] as const;
 type Scenario = (typeof SCENARIOS)[number];
 
 const day = (offset: number, h = 10) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10) + `T${String(h).padStart(2, '0')}:00:00Z`;
@@ -49,6 +51,11 @@ const approvedBoth = { content: { status: 'approved' as const, by: 'Naman', at: 
 function emailPipeline(p: Partial<PipelineRow> = {}): PipelineRow {
   return { id: 'job-email', name: 'nn — Targeting', job_type: 'journey_workflow', workflow_json: templateWorkflowJsonFor(tpl('email_blast'), ctx), schedule_cron: null, campaign_id: 'c1', pipeline_status: 'draft', created_at: day(-3), updated_at: day(-1), ...p };
 }
+function pushPipeline(p: Partial<PipelineRow> = {}): PipelineRow {
+  return { id: 'job-push', name: 'nn — Push', job_type: 'journey_workflow', workflow_json: templateWorkflowJsonFor(tpl('scheduled_push'), ctx), schedule_cron: null, campaign_id: 'c1', pipeline_status: 'draft', created_at: day(-3), updated_at: day(-1), ...p };
+}
+const pushApproved = { approvals: { 'job-push:s3': approvedBoth } };
+
 const nr = (run: string, node: string, type: string, i: number, o: number, f = 0, state = 'succeeded'): NodeRunRow => ({ run_id: run, node_id: node, node_type: type, node_label: node, state, records_in: i, records_out: o, records_failed: f, completed_at: day(-1, 12) });
 
 function scenarioData(s: Scenario): { exec: ReturnType<typeof foldExecution>; journey: Partial<JourneyRow>; meta: CampaignMeta } {
@@ -81,6 +88,23 @@ function scenarioData(s: Scenario): { exec: ReturnType<typeof foldExecution>; jo
       const p = emailPipeline({ schedule_cron: '0 9 * * *', schedule_enabled: true, next_run_at: day(1, 9), pipeline_status: 'started' });
       return { exec: foldExecution([p], runs, nodes), journey: { status: 'published', starts_at: day(-5), ends_at: day(25) }, meta: { approvals: { 'job-email:s5': approvedBoth } } };
     }
+    case 'push-ready': {
+      // Approved and counted by a dry run: Send now / Schedule are enabled.
+      const runs: RunRow[] = [{ id: 'd1', job_id: 'job-push', status: 'succeeded', run_mode: 'dry_run', trigger_source: 'manual', started_at: day(0, 8), completed_at: day(0, 8) }];
+      return { exec: foldExecution([pushPipeline()], runs, [nr('d1', 's3', 'action_push', 4210, 4210, 0, 'skipped')]), journey: { status: 'draft' }, meta: pushApproved };
+    }
+    case 'push-scheduled': {
+      const runs: RunRow[] = [
+        { id: 's1', job_id: 'job-push', status: 'scheduled', run_mode: 'full', trigger_source: 'manual', started_at: day(0, 8), completed_at: null, scheduled_for: day(2, 9) },
+        { id: 'd1', job_id: 'job-push', status: 'succeeded', run_mode: 'dry_run', trigger_source: 'manual', started_at: day(0, 7), completed_at: day(0, 7) },
+      ];
+      return { exec: foldExecution([pushPipeline()], runs, [nr('d1', 's3', 'action_push', 4210, 4210, 0, 'skipped')]), journey: { status: 'published' }, meta: pushApproved };
+    }
+    case 'push-sent': {
+      // Send now ran: the push step queued 3,980 devices, 230 people had no subscription.
+      const runs: RunRow[] = [{ id: 'r9', job_id: 'job-push', status: 'succeeded', run_mode: 'full', trigger_source: 'manual', started_at: day(0, 9), completed_at: day(0, 9), records_processed: 3980 }];
+      return { exec: foldExecution([pushPipeline()], runs, [nr('r9', 's2', 'source', 0, 4210), nr('r9', 's3', 'action_push', 4210, 3980)]), journey: { status: 'published' }, meta: pushApproved };
+    }
     case 'cancelled':
       return { exec: foldExecution([emailPipeline()], [], []), journey: { status: 'published', ends_at: day(-1) }, meta: { cancelled_at: day(-1), cancelled_by: 'Naman' } };
     default:
@@ -97,6 +121,8 @@ export function DevCampaignDashboardPage() {
   const exec = data.exec;
   const [view, setView] = useState<DashboardView>((params.get('view') as DashboardView) || 'general');
   const [focusKey, setFocusKey] = useState<string | null>(null);
+  const [sendDialog, setSendDialog] = useState<null | 'now' | 'schedule'>(null);
+  const [sendAt, setSendAt] = useState('');
   const [journey, setJourney] = useState<JourneyRow>(
     () =>
       ({
@@ -130,6 +156,19 @@ export function DevCampaignDashboardPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 p-6">
+      {sendDialog && (
+        <SendDialog
+          mode={sendDialog}
+          audience={exec.deliveries.reduce((s, d) => s + Number(d.audience ?? 0), 0)}
+          deliveries={exec.deliveries.length}
+          sendAt={sendAt}
+          onSendAt={setSendAt}
+          busy={false}
+          error=""
+          onClose={() => setSendDialog(null)}
+          onConfirm={() => { alert(`Would ${sendDialog === 'now' ? 'send now' : `schedule for ${new Date(sendAt).toISOString()}`}`); setSendDialog(null); }}
+        />
+      )}
       <div className="mb-4 flex flex-wrap gap-1.5 text-[11px]">
         {SCENARIOS.map((s) => (
           <a key={s} href={`?scenario=${s}`} className={`rounded-full px-2.5 py-1 font-semibold ${s === scenario ? 'bg-indigo-600 text-white' : 'bg-white text-slate-600 ring-1 ring-slate-200'}`}>
@@ -181,8 +220,11 @@ export function DevCampaignDashboardPage() {
               {checklist.firstOpen?.fix && ['draft', 'in_review', 'approved', 'blocked'].includes(status) && (
                 <Button variant="secondary" className="text-xs">Next: {checklist.firstOpen.fixLabel ?? checklist.firstOpen.label}</Button>
               )}
-              {journey.status === 'draft' && (
-                <Button disabled={!checklist.ready} className="text-xs"><Rocket className="mr-1.5 h-3.5 w-3.5" />Launch</Button>
+              {['draft', 'in_review', 'approved', 'blocked'].includes(status) && (
+                <>
+                  <Button variant="secondary" disabled={!checklist.ready} onClick={() => setSendDialog('schedule')} className="text-xs"><CalendarClock className="mr-1.5 h-3.5 w-3.5" />Schedule</Button>
+                  <Button disabled={!checklist.ready} onClick={() => setSendDialog('now')} className="text-xs"><Send className="mr-1.5 h-3.5 w-3.5" />Send now</Button>
+                </>
               )}
             </StatusBanner>
           }

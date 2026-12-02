@@ -406,7 +406,7 @@ export function LaunchChecklistCard({ items, ready, collapsed, onFix }: { items:
           ))}
         </ol>
       )}
-      {!ready && !collapsed && <p className="mt-3 border-t border-slate-100 pt-3 text-[11px] text-slate-500">Launch unlocks when every check is green. Nothing is sent before that.</p>}
+      {!ready && !collapsed && <p className="mt-3 border-t border-slate-100 pt-3 text-[11px] text-slate-500">Send now and Schedule unlock when every check is green. Nothing is sent before that.</p>}
     </Card>
   );
 }
@@ -420,6 +420,7 @@ const REASON_TONE: Record<DeliveryDisplayStatus, string> = {
   rejected: 'text-red-700',
   blocked: 'text-orange-800',
   ready: 'text-sky-800',
+  scheduled: 'text-sky-800',
   in_progress: 'text-emerald-800',
   finished: 'text-slate-700',
   partial: 'text-amber-800',
@@ -546,7 +547,8 @@ function DeliveriesPanel({
     () =>
       exec.deliveries.map((d) => {
         const approval = deliveryApproval(journey, d.key);
-        const state = deliveryState(d, approval, (iso) => formatDate(iso, true));
+        const next = exec.workflows.find((w) => w.pipeline.id === d.jobId)?.nextSendAt;
+        const state = deliveryState(d, approval, (iso) => formatDate(iso, true), next);
         return { d, approval, state };
       }),
     [exec, journey],
@@ -623,7 +625,7 @@ function DeliveriesPanel({
             const stoppable = d.status === 'running' || scheduled;
             const busy = busyKey === d.key;
             const legacy = d.source === 'legacy';
-            const readiness = channelReadiness(d.channel, d.source);
+            const readiness = channelReadiness(d.channel, d.source, d.config);
             const executed = ['running', 'completed', 'partial'].includes(d.status);
             // Opens/clicks are logged per channel; only attribute them when this is the channel's only delivery.
             const eng = channelCount.get(d.channel) === 1 ? engagement.byChannel[d.channel] ?? {} : null;
@@ -677,7 +679,7 @@ function DeliveriesPanel({
                         label="Audience"
                         value={d.audience === null ? 'Not counted' : compactNumber(d.audience)}
                         tone={d.audience === null ? 'text-slate-400' : 'text-slate-900'}
-                        sub={d.audience === null ? (legacy ? 'From engagement after sending' : 'Run a preview in the builder') : d.audienceAt ? `Counted ${formatDate(d.audienceAt, true)}` : 'From the last run'}
+                        sub={d.audience === null ? (legacy ? 'From engagement after sending' : 'Use Count audience below') : d.audienceAt ? `Counted ${formatDate(d.audienceAt, true)}` : 'From the last run'}
                       />
                       <Tile label="Sent" value={compactNumber(d.sent)} tone={nothingSent ? 'text-slate-400' : 'text-slate-900'} sub={sentSub} />
                       <Tile label="Failed" value={compactNumber(d.failed)} tone={d.failed ? 'text-red-700' : 'text-slate-400'} sub={d.failed ? pct(d.failed, d.sent + d.failed) : 'No errors'} />
@@ -685,6 +687,20 @@ function DeliveriesPanel({
                       <Tile label="Opened" value={eng && opened ? compactNumber(opened) : '—'} tone={eng && opened ? 'text-slate-900' : 'text-slate-400'} sub={nothingSent ? 'After sending' : eng && opened ? pct(opened, delivered || d.sent) : 'No opens yet'} />
                       <Tile label="Clicked" value={eng && clicked ? compactNumber(clicked) : '—'} tone={eng && clicked ? 'text-slate-900' : 'text-slate-400'} sub={nothingSent ? 'After sending' : eng && clicked ? pct(clicked, delivered || d.sent) : 'No clicks yet'} />
                     </div>
+
+                    {!legacy && (
+                      <div className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                        <span>A test run up to this step counts who it reaches. It never sends.</span>
+                        <button
+                          onClick={() => onFix({ kind: 'count', key: d.key })}
+                          disabled={busy}
+                          className="inline-flex shrink-0 items-center gap-1 font-semibold text-indigo-700 underline-offset-2 hover:underline disabled:opacity-50"
+                        >
+                          {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+                          {d.audience === null ? 'Count audience' : 'Recount'}
+                        </button>
+                      </div>
+                    )}
 
                     <div className="space-y-2">
                       <ApprovalStep
@@ -951,7 +967,7 @@ function DeliveryBreakdown({ journey, exec, engagement }: { journey: JourneyRow;
             </thead>
             <tbody className="divide-y divide-slate-100">
               {exec.deliveries.map((d) => {
-                const st = deliveryState(d, deliveryApproval(journey, d.key), (iso) => formatDate(iso, true));
+                const st = deliveryState(d, deliveryApproval(journey, d.key), (iso) => formatDate(iso, true), exec.workflows.find((w) => w.pipeline.id === d.jobId)?.nextSendAt);
                 const ds = DELIVERY_DISPLAY_STATUS[st.key];
                 const Icon = channelIcon(d.channel);
                 const e = channelCount.get(d.channel) === 1 ? engagement.byChannel[d.channel] ?? {} : null;
