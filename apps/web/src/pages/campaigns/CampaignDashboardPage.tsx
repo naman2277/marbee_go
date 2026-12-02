@@ -37,6 +37,7 @@ import {
   ReportsView,
   ScheduleView,
   StatusBanner,
+  STATUS_BANNER_TONE,
   type DashboardView,
 } from '@/components/campaigns/CampaignDashboardView';
 import { useAuth } from '@/contexts/AuthContext';
@@ -47,8 +48,13 @@ import {
   attachPipelines,
   cancelCampaign,
   CampaignLinkMissingError,
+  CAMPAIGN_STATUS_CONFIG,
   campaignCode,
+  campaignStatusReason,
   createCampaignPipeline,
+  launchChecklist,
+  type CheckFix,
+  type CheckItem,
   deriveCampaignStatus,
   detachPipeline,
   duplicateCampaign,
@@ -132,6 +138,7 @@ export function CampaignDashboardPage() {
   const [busyDelivery, setBusyDelivery] = useState<string | null>(null);
   const [settingsMsg, setSettingsMsg] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [focusKey, setFocusKey] = useState<string | null>(null);
   const [formNonce, setFormNonce] = useState(0);
 
   // ─── Data ────────────────────────────────────────────────────────────
@@ -182,7 +189,17 @@ export function CampaignDashboardPage() {
     const legacy = journey ? legacyDeliveries(journey, engagement) : [];
     return legacy.length ? { ...pipelineExec, deliveries: [...pipelineExec.deliveries, ...legacy] } : pipelineExec;
   }, [pipelineExec, journey, engagement]);
-  const status: CampaignStatus = journey ? deriveCampaignStatus(journey, exec.workflows) : 'draft';
+  const status: CampaignStatus = journey ? deriveCampaignStatus(journey, exec.workflows, { deliveries: exec.deliveries }) : 'draft';
+  const checklist = useMemo(() => (journey ? launchChecklist(journey, exec.workflows, { deliveries: exec.deliveries }) : null), [journey, exec]);
+  const onFix = (f: CheckFix) => {
+    if (f.kind === 'tab') go(f.tab);
+    else if (f.kind === 'builder') navigate(pipelineHref(f.jobId, id!));
+    else if (f.kind === 'href') navigate(f.href);
+    else {
+      go('dashboard');
+      setFocusKey(f.key);
+    }
+  };
   const channels = useMemo(() => [...new Set([...exec.deliveries.map((d) => d.channel), ...Object.keys(engagement.byChannel)])], [exec, engagement]);
   const hasLegacyCanvas = useMemo(() => parseCampaignGraph(resolveJourneyVersion(journey)?.canvas_json).nodes.length > 0, [journey]);
 
@@ -202,7 +219,7 @@ export function CampaignDashboardPage() {
     mutationFn: async (action: 'activate' | 'pause' | 'resume' | 'archive' | 'restore' | 'cancel') => {
       if (!journey) return;
       if (action === 'activate') return activateCampaign(journey, tenantId, environment);
-      if (action === 'cancel') return cancelCampaign(journey, tenantId, environment);
+      if (action === 'cancel') return cancelCampaign(journey, tenantId, environment, approver);
       if (action === 'pause' || action === 'resume') return setCampaignPaused(journey, action === 'pause', tenantId, environment);
       return setCampaignArchived(journey, action === 'archive', tenantId, environment);
     },
@@ -409,17 +426,19 @@ export function CampaignDashboardPage() {
                 Discard
               </Button>
             )}
-            <Button
-              type={dirty ? 'submit' : 'button'}
-              form={dirty ? SETTINGS_FORM_ID : undefined}
-              onClick={() => { if (!dirty) go('edit'); }}
-              disabled={saveSettings.isPending}
-              className="text-xs shadow-sm"
-              title={dirty ? 'Save changes' : 'Nothing to save — opens Edit'}
-            >
-              <Save className="mr-1.5 h-3.5 w-3.5" />
-              {saveSettings.isPending ? 'Saving…' : dirty ? 'Save changes' : 'Save'}
-            </Button>
+            {/* Save belongs to the Edit form only — the dashboard is read-only. */}
+            {tab === 'edit' && (
+              <Button
+                type="submit"
+                form={SETTINGS_FORM_ID}
+                disabled={saveSettings.isPending || !dirty}
+                className="text-xs shadow-sm"
+                title={dirty ? 'Save changes' : 'No changes to save'}
+              >
+                <Save className="mr-1.5 h-3.5 w-3.5" />
+                {saveSettings.isPending ? 'Saving…' : dirty ? 'Save changes' : 'Save'}
+              </Button>
+            )}
             <div className="relative">
               <Button variant="secondary" onClick={() => setMoreOpen((v) => !v)} className="px-2.5 text-xs" aria-label="More actions">
                 <MoreHorizontal className="h-4 w-4" />
@@ -428,7 +447,7 @@ export function CampaignDashboardPage() {
                 <>
                   <div className="fixed inset-0 z-30" onClick={() => setMoreOpen(false)} />
                   <div className="absolute right-0 top-11 z-40 w-52 rounded-xl border border-slate-200 bg-white p-1 text-xs font-medium shadow-xl">
-                    {['running', 'scheduled', 'failed'].includes(status) && (
+                    {['sending', 'live', 'scheduled', 'failed'].includes(status) && (
                       <MenuButton icon={<Pause className="h-3.5 w-3.5 text-amber-500" />} label="Pause campaign" onClick={() => { setMoreOpen(false); lifecycle.mutate('pause'); }} />
                     )}
                     <MenuButton icon={<Copy className="h-3.5 w-3.5 text-slate-500" />} label="Duplicate" onClick={() => { setMoreOpen(false); setModalError(''); setDuplicating(true); }} />
@@ -493,13 +512,17 @@ export function CampaignDashboardPage() {
         <CampaignDashboardView
           view={view}
           onViewChange={(v) => go('dashboard', v)}
-          banner={<Banner journey={journey} status={status} busy={lifecycle.isPending} onActivate={() => lifecycle.mutate('activate')} onResume={() => lifecycle.mutate('resume')} onRestore={() => lifecycle.mutate('restore')} onCancel={() => setConfirmCancel(true)} onWorkflows={() => go('targeting')} onEdit={() => go('edit')} />}
+          banner={<Banner journey={journey} status={status} reason={campaignStatusReason(journey, status, exec.workflows, { deliveries: exec.deliveries })} ready={Boolean(checklist?.ready)} next={checklist?.firstOpen ?? null} onFix={onFix} busy={lifecycle.isPending} onActivate={() => lifecycle.mutate('activate')} onResume={() => lifecycle.mutate('resume')} onRestore={() => lifecycle.mutate('restore')} onCancel={() => setConfirmCancel(true)} onWorkflows={() => go('targeting')} onEdit={() => go('edit')} />}
         >
           {view === 'general' && (
             <GeneralView
               journey={journey}
               status={status}
               exec={exec}
+              engagement={engagement}
+              onFix={onFix}
+              focusKey={focusKey}
+              onFocusKey={setFocusKey}
               channels={channels}
               busyKey={busyDelivery}
               docBusy={documents.isPending}
@@ -515,7 +538,7 @@ export function CampaignDashboardPage() {
             />
           )}
           {view === 'schedule' && <ScheduleView journey={journey} exec={exec} />}
-          {view === 'reports' && <ReportsView journey={journey} exec={exec} engagement={engagement} engagementRows={engagementRows} />}
+          {view === 'reports' && <ReportsView journey={journey} status={status} onOverview={() => go('dashboard')} exec={exec} engagement={engagement} engagementRows={engagementRows} />}
         </CampaignDashboardView>
       )}
 
@@ -590,7 +613,7 @@ export function CampaignDashboardPage() {
       {confirmCancel && (
         <Confirm
           title="Cancel the campaign?"
-          body={`"${journey.name}" ends now: running executions are canceled and every workflow schedule is switched off. History is kept; you can re-open it later by changing the end date in Edit.`}
+          body={`"${journey.name}" stops now: running executions are canceled and every workflow schedule is switched off. Messages already sent are not recalled. History is kept; duplicate the campaign to run it again.`}
           confirmLabel={lifecycle.isPending ? 'Canceling…' : 'Cancel the campaign'}
           busy={lifecycle.isPending}
           onClose={() => setConfirmCancel(false)}
@@ -621,9 +644,14 @@ export function CampaignDashboardPage() {
   );
 }
 
+/** One sentence of truth + the one next action. Primary = Launch (only when every check passes) or Resume/Restore. */
 function Banner({
   journey,
   status,
+  reason,
+  ready,
+  next,
+  onFix,
   busy,
   onActivate,
   onResume,
@@ -634,6 +662,10 @@ function Banner({
 }: {
   journey: JourneyRow;
   status: CampaignStatus;
+  reason: string;
+  ready: boolean;
+  next: CheckItem | null;
+  onFix: (f: CheckFix) => void;
   busy: boolean;
   onActivate: () => void;
   onResume: () => void;
@@ -642,53 +674,52 @@ function Banner({
   onWorkflows: () => void;
   onEdit: () => void;
 }) {
-  const cancelBtn = (
-    <Button variant="secondary" onClick={onCancel} disabled={busy} className="text-xs">
-      Cancel the campaign
-    </Button>
+  const launched = journey.status === 'published';
+  const preLaunch = ['draft', 'in_review', 'approved', 'blocked'].includes(status);
+  const cancellable = launched && ['in_review', 'approved', 'blocked', 'scheduled', 'sending', 'live', 'failed'].includes(status);
+  const launchTitle = ready ? 'Launch the campaign' : `Finish the launch checklist first${next ? `: ${next.label}` : ''}`;
+  return (
+    <StatusBanner title={`${CAMPAIGN_STATUS_CONFIG[status].label}.`} text={reason} tone={STATUS_BANNER_TONE[status]}>
+      {preLaunch && next?.fix && (
+        <Button variant="secondary" onClick={() => onFix(next.fix!)} className="text-xs">
+          Next: {next.fixLabel ?? next.label}
+        </Button>
+      )}
+      {preLaunch && !launched && (
+        <Button onClick={onActivate} disabled={busy || !ready} className="text-xs" title={launchTitle}>
+          <Rocket className="mr-1.5 h-3.5 w-3.5" />
+          Launch
+        </Button>
+      )}
+      {status === 'paused' && (
+        <Button onClick={onResume} disabled={busy} className="text-xs">
+          <Play className="mr-1.5 h-3.5 w-3.5" />
+          Resume
+        </Button>
+      )}
+      {status === 'failed' && (
+        <Button variant="secondary" onClick={onWorkflows} className="text-xs">
+          View workflows
+        </Button>
+      )}
+      {status === 'completed' && journey.ends_at && (
+        <Button variant="secondary" onClick={onEdit} className="text-xs">
+          Extend end date
+        </Button>
+      )}
+      {status === 'archived' && (
+        <Button variant="secondary" onClick={onRestore} disabled={busy} className="text-xs">
+          <ArchiveRestore className="mr-1.5 h-3.5 w-3.5" />
+          Restore
+        </Button>
+      )}
+      {(cancellable || status === 'paused') && (
+        <Button variant="ghost" onClick={onCancel} disabled={busy} className="text-xs text-slate-500 hover:text-red-700">
+          Cancel campaign
+        </Button>
+      )}
+    </StatusBanner>
   );
-  switch (status) {
-    case 'draft':
-      return (
-        <StatusBanner text="Draft — activate it when workflows and deliveries are ready.">
-          <Button onClick={onActivate} disabled={busy} className="text-xs"><Rocket className="mr-1.5 h-3.5 w-3.5" />Activate</Button>
-        </StatusBanner>
-      );
-    case 'scheduled':
-      return <StatusBanner tone="sky" text={`Scheduled to start on ${formatDate(journey.starts_at)}.`}>{cancelBtn}</StatusBanner>;
-    case 'running':
-      return (
-        <StatusBanner tone="emerald" text={`Live since ${formatDate(journey.starts_at ?? journey.updated_at ?? journey.created_at)}${journey.ends_at ? ` · ends ${formatDate(journey.ends_at)}` : ''}.`}>
-          {cancelBtn}
-        </StatusBanner>
-      );
-    case 'paused':
-      return (
-        <StatusBanner tone="amber" text="Paused — workflow schedules are switched off.">
-          <Button onClick={onResume} disabled={busy} className="text-xs"><Play className="mr-1.5 h-3.5 w-3.5" />Resume</Button>
-          {cancelBtn}
-        </StatusBanner>
-      );
-    case 'failed':
-      return (
-        <StatusBanner tone="red" text="A workflow execution failed.">
-          <Button variant="secondary" onClick={onWorkflows} className="text-xs">View workflows</Button>
-          {cancelBtn}
-        </StatusBanner>
-      );
-    case 'completed':
-      return (
-        <StatusBanner text={`Ended on ${formatDate(journey.ends_at)}. Move the end date forward to reopen it.`}>
-          <Button variant="secondary" onClick={onEdit} className="text-xs">Extend end date</Button>
-        </StatusBanner>
-      );
-    case 'archived':
-      return (
-        <StatusBanner text="Archived — hidden from active views.">
-          <Button variant="secondary" onClick={onRestore} disabled={busy} className="text-xs"><ArchiveRestore className="mr-1.5 h-3.5 w-3.5" />Restore</Button>
-        </StatusBanner>
-      );
-  }
 }
 
 function MenuButton({ icon, label, onClick, danger }: { icon: React.ReactNode; label: string; onClick: () => void; danger?: boolean }) {
