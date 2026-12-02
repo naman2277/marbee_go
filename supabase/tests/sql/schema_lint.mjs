@@ -27,12 +27,12 @@ const run = async (dir, f) => {
   try { await db.exec(strip(readFileSync(`${dir}/${f}`, 'utf8'))); }
   catch (e) { chainErrors.push(`${dir}/${f}: ${String(e.message).split('\n')[0]}`); try { await db.exec('ROLLBACK'); } catch { /* none */ } }
 };
-for (const f of readdirSync('supabase/sql').filter((f) => /^\d+_.*\.sql$/.test(f) && !/^0[03]_/.test(f)).sort()) await run('supabase/sql', f);
+for (const f of readdirSync('supabase/sql').filter((f) => /^\d+_.*\.sql$/.test(f) && !/^0[03]_/.test(f)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10) || a.localeCompare(b))) await run('supabase/sql', f);
 if (withV2) {
   await db.exec(`SELECT set_config('marbee.copy_legacy', 'false', false);
     CREATE TABLE IF NOT EXISTS extensions.pg_stat_statements (total_exec_time float8, calls bigint, mean_exec_time float8, rows bigint, query text);
     SET search_path = public, extensions;`);
-  for (const f of readdirSync('supabase/sql/v2').filter((f) => /^\d+_.*\.sql$/.test(f) && !/^59_/.test(f)).sort()) await run('supabase/sql/v2', f);
+  for (const f of readdirSync('supabase/sql/v2').filter((f) => /^\d+_.*\.sql$/.test(f) && !/^59_/.test(f)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10) || a.localeCompare(b))) await run('supabase/sql/v2', f);
 }
 
 const q = async (sql) => (await db.query(sql)).rows;

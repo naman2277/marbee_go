@@ -80,7 +80,7 @@ GRANT EXECUTE ON FUNCTION public.do_thing(uuid, …) TO authenticated;      -- o
 
 ## 5. Migration scripts
 
-1. One path: a new numbered file `supabase/sql/NN_<what>.sql` (next free number; check open PRs first).
+1. One path: a new numbered file `supabase/sql/NN_<what>.sql` (next free number, 3 digits from 100 on; check open PRs first). Runner and test harnesses order scripts numerically.
    v2 scale layer: `supabase/sql/v2/NN_*.sql`. Never `supabase/migrations/`.
 2. **Never edit a script after it has been applied anywhere** — the runner reports checksum drift. Fix
    forward with a new script. (A script not yet applied in any environment, e.g. v2 today, may be corrected.)

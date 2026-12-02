@@ -328,6 +328,19 @@ ORDER BY tu.created_at DESC LIMIT 50;
 SELECT jobname, schedule, active FROM cron.job ORDER BY jobname;
 ```
 
+## Smoke test on dev (2026-12-02) and follow-ups
+
+After 99 was applied, a smoke test on dev passed (verified):
+- The public key is refused on the closed functions, and so is a signed-in member.
+- Signed out, a published form loads and submits, and the invite page works.
+- Signed in, 19 member RPCs and 16 screens work.
+
+It also found two older bugs that predate 99 (both reproduced without 99). Both are fixed in `supabase/sql/100_fix_form_name_mapping_and_rtm_usage.sql`, test 12/12:
+- The demo "Contact Us" forms on dev still mapped `name → customers.name` (seeded before sql/13 used `first_name`; the column was dropped in sql/21), so they couldn't submit. 100 remaps every customer-target form from `name` to `first_name`.
+- `rtm_usage_summary` (sql/51) errored on every call because `SUM(bigint)` returns `numeric`. 100 adds `::bigint` casts.
+
+The PGlite test harnesses now sort script names numerically (`100_` used to sort before `11_`).
+
 ## Tooling added
 
 - `supabase/tests/sql/schema_lint.mjs`: the catalog audit above, repeatable (`npm run sql:lint`, `-- --v2`).

@@ -8,7 +8,7 @@ const stub = src.slice(src.indexOf('await db.exec(`') + 15, src.indexOf('`);', s
 const db = new PGlite();
 await db.exec(stub);
 const strip = (s) => s.replace(/CREATE\s+EXTENSION[^;]*;/gi, ';').replace(/^\s*ALTER\s+DEFAULT\s+PRIVILEGES[^;]*;/gim, ';');
-for (const f of readdirSync('supabase/sql').filter((f) => /^\d+_.*\.sql$/.test(f) && !/^0[03]_/.test(f)).sort()) await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8')));
+for (const f of readdirSync('supabase/sql').filter((f) => /^\d+_.*\.sql$/.test(f) && !/^0[03]_/.test(f)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10) || a.localeCompare(b))) await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8')));
 const exists = async (n) => (await db.query(`SELECT to_regclass('public.${n}') IS NOT NULL AS e`)).rows[0].e;
 const gone = ['idx_schema_versions_schema', 'idx_tenant_invites_token', 'idx_data_job_versions_job', 'idx_global_variables_name', 'idx_mb_chatbot_versions_bot'];
 const kept = ['schema_versions_schema_id_version_number_key', 'tenant_invites_token_key', 'data_job_versions_job_id_version_number_key',

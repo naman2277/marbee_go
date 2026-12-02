@@ -18,8 +18,8 @@ await db.exec(`
   ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated, service_role;
   ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role;`);
 const strip = (s) => s.replace(/CREATE\s+EXTENSION[^;]*;/gi, ';').replace(/^\s*ALTER\s+DEFAULT\s+PRIVILEGES[^;]*;/gim, ';');
-const files = readdirSync('supabase/sql').filter((f) => /^\d+_.*\.sql$/.test(f) && !/^0[03]_/.test(f)).sort();
-for (const f of files.filter((f) => f < '99_')) await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8')));
+const files = readdirSync('supabase/sql').filter((f) => /^\d+_.*\.sql$/.test(f) && !/^0[03]_/.test(f)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10) || a.localeCompare(b));
+for (const f of files.filter((f) => parseInt(f, 10) < 99)) await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8')));
 
 const A = 'aaaaaaaa-0000-0000-0000-00000000000a', B = 'bbbbbbbb-0000-0000-0000-00000000000b';
 const RA = 'aaaaaaaa-0000-0000-0000-0000000000a1', RB = 'bbbbbbbb-0000-0000-0000-0000000000b1';

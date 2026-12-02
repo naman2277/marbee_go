@@ -9,14 +9,14 @@ const src = readFileSync('supabase/tests/sql/dryrun_chain.mjs', 'utf8');
 const stub = src.slice(src.indexOf('await db.exec(`') + 15, src.indexOf('`);', src.indexOf('await db.exec(`')));
 const strip = (s) => s.replace(/BEGIN\s+CREATE\s+EXTENSION[^;]*;/gi, 'BEGIN NULL;')
   .replace(/CREATE\s+EXTENSION[^;]*;/gi, ';').replace(/^\s*ALTER\s+DEFAULT\s+PRIVILEGES[^;]*;/gim, ';');
-const core = readdirSync('supabase/sql').filter((f) => /^\d+_.*\.sql$/.test(f) && !/^0[03]_/.test(f)).sort();
+const core = readdirSync('supabase/sql').filter((f) => /^\d+_.*\.sql$/.test(f) && !/^0[03]_/.test(f)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10) || a.localeCompare(b));
 // v2/58 is left out: it does not load on Postgres today (DBA-05); 59 is a load-test seed.
-const v2 = readdirSync('supabase/sql/v2').filter((f) => /^5[2-7]_.*\.sql$/.test(f)).sort();
+const v2 = readdirSync('supabase/sql/v2').filter((f) => /^5[2-7]_.*\.sql$/.test(f)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10) || a.localeCompare(b));
 
 const build = async (with98, withV2) => {
   const db = new PGlite();
   await db.exec(stub);
-  for (const f of core.filter((f) => f < '99_' || (with98 && f.startsWith('99_')))) await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8')));
+  for (const f of core.filter((f) => parseInt(f, 10) < 99 || (with98 && parseInt(f, 10) === 99))) await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8')));
   if (withV2) {
     await db.exec(`SELECT set_config('marbee.copy_legacy', 'false', false);`);
     for (const f of v2) await db.exec(strip(readFileSync(`supabase/sql/v2/${f}`, 'utf8')));
