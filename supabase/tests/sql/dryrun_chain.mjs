@@ -39,7 +39,7 @@ await db.exec(`
 const strip = (sql) => sql
   .replace(/CREATE\s+EXTENSION[^;]*;/gi, '-- (extension skipped in dry-run);')
   .replace(/^\s*ALTER\s+DEFAULT\s+PRIVILEGES[^;]*;/gim, '-- (default privileges skipped);');
-const files = readdirSync(DIR).filter((f) => /^\d+_.*\.sql$/.test(f) && !/^00_/.test(f)).sort();
+const files = readdirSync(DIR).filter((f) => /^\d+_.*\.sql$/.test(f) && !/^00_/.test(f)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10) || a.localeCompare(b));
 const from = process.argv.includes('--from') ? process.argv[process.argv.indexOf('--from') + 1] : null;
 let bad = 0;
 const passes = process.argv.includes('--twice') ? 2 : 1;
@@ -47,7 +47,7 @@ const passes = process.argv.includes('--twice') ? 2 : 1;
 for (let pass = 1; pass <= passes; pass += 1) {
   if (passes > 1) console.log(`\n--- pass ${pass} ---`);
   for (const f of files) {
-    if (from && f < from) continue;
+    if (from && parseInt(f, 10) < parseInt(from, 10)) continue;
     // 03 links a real user by email — not meaningful in a dry-run.
     if (f.startsWith('03_')) { console.log(`skip  ${f} (links a real user by email)`); continue; }
     try {

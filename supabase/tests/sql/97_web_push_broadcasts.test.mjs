@@ -13,8 +13,8 @@ const stub = src.slice(src.indexOf('await db.exec(`') + 15, src.indexOf('`);', s
 const db = new PGlite();
 await db.exec(stub);
 const strip = (s) => s.replace(/CREATE\s+EXTENSION[^;]*;/gi, ';').replace(/^\s*ALTER\s+DEFAULT\s+PRIVILEGES[^;]*;/gim, ';');
-const files = readdirSync('supabase/sql').filter((f) => /^\d+_.*\.sql$/.test(f) && !/^0[03]_/.test(f)).sort();
-for (const f of files.filter((f) => f < '97_')) await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8')));
+const files = readdirSync('supabase/sql').filter((f) => /^\d+_.*\.sql$/.test(f) && !/^0[03]_/.test(f)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10) || a.localeCompare(b));
+for (const f of files.filter((f) => parseInt(f, 10) < 97)) await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8')));
 const s97 = strip(readFileSync('supabase/sql/97_web_push_broadcasts.sql', 'utf8'));
 await db.exec(s97);
 await db.exec(s97);
