@@ -198,6 +198,7 @@ export function CampaignDashboardPage() {
     else {
       go('dashboard');
       setFocusKey(f.key);
+      setTimeout(() => document.getElementById(`delivery-${f.key}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50);
     }
   };
   const channels = useMemo(() => [...new Set([...exec.deliveries.map((d) => d.channel), ...Object.keys(engagement.byChannel)])], [exec, engagement]);
@@ -554,6 +555,8 @@ export function CampaignDashboardPage() {
           onSave={(f) => saveSettings.mutate(f)}
           onArchive={(archived) => lifecycle.mutate(archived ? 'archive' : 'restore')}
           onDelete={() => setConfirmDelete(true)}
+          workflows={exec.workflows}
+          deliveries={exec.deliveries}
         />
       </div>
 

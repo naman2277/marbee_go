@@ -879,6 +879,7 @@ export function ReportsView({
   const revenue = engagementRows
     .filter((e) => e.event === 'converted')
     .reduce((s, e) => s + Number((e as { metadata?: Record<string, unknown> | null }).metadata?.revenue ?? 0), 0);
+  const counted = exec.deliveries.some((d) => d.audience !== null);
   const audience = exec.deliveries.reduce((s, d) => s + Number(d.audience ?? 0), 0);
 
   return (
@@ -910,7 +911,7 @@ export function ReportsView({
       )}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">
-        <KpiCard group="Audience" label="Audience" value={audience || exec.totals.qualified || null} hint={audience ? 'People at the Send steps' : 'Not counted yet'} />
+        <KpiCard group="Audience" label="Audience" value={counted ? audience : null} hint={counted ? 'People at the Send steps' : 'Not counted yet'} />
         <KpiCard group="Delivery" label="Sent" value={sent} tone="indigo" />
         <KpiCard group="Delivery" label="Failed" value={exec.totals.failed + engagement.failed} tone="red" />
         <KpiCard group="Delivery" label="Delivered" value={hasEng ? engagement.delivered : null} tone="sky" hint={hasEng ? pct(engagement.delivered, sent) : 'After sending'} />

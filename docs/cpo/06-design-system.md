@@ -14,7 +14,7 @@
 2. **Studio pattern** for builders (journey, cohort, email, landing, form): left library · centre canvas · right properties · top bar (name, status, undo/redo, test, publish).
 3. **List pattern** for objects: PageHeader → filter bar → table/grid toggle → bulk actions → pagination.
 4. **Every view has four states:** loading (skeleton), empty (what it is + one CTA), error (what happened + retry), success.
-5. **Status language is uniform:** Draft · Scheduled · Live · Paused · Completed · Failed (same colours everywhere).
+5. **Status language is uniform:** Draft · Scheduled · Live · Paused · Completed · Failed (same colours everywhere). Campaigns add the review and truth states In review · Approved · Can't send · Sending · Cancelled (D-029); Live/Sending only once the server has actually sent.
 6. **Progressive disclosure:** advanced settings collapsed; defaults that work.
 7. Accessible: WCAG AA contrast, keyboard reachable, visible focus, labels on icon buttons.
 8. Responsive: desktop-first app (marketers work on laptops); lists and dashboards usable at tablet width; public pages (forms, landing, preference centre) mobile-first.

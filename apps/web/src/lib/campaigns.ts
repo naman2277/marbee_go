@@ -914,8 +914,12 @@ export async function stopDelivery(input: { journey: JourneyRow; delivery: Campa
 /** Cancel the campaign: end it now, stop every workflow schedule, cancel in-flight runs. */
 export async function cancelCampaign(journey: JourneyRow, tenantId: string, environment: string, by?: string) {
   const at = new Date().toISOString();
-  // Recorded so the status reads Cancelled (not Completed) and says who stopped it.
-  await patchCampaignMeta(journey.id, tenantId, environment, (meta) => ({ ...meta, cancelled_at: at, cancelled_by: by }));
+  // Stop the engine first: cancel in-flight runs and switch schedules off.
+  const pipelines = await fetchCampaignPipelines(journey.id).catch(() => [] as PipelineRow[]);
+  await cancelActiveRuns(pipelines.map((p) => p.id));
+  if (pipelines.length) {
+    await updateDataJobs({ schedule_enabled: false, pipeline_status: 'finished' }, (q) => q.eq('campaign_id', journey.id));
+  }
   const { error } = await supabase
     .from('journeys')
     .update({ status: 'published', ends_at: at })
@@ -923,11 +927,8 @@ export async function cancelCampaign(journey: JourneyRow, tenantId: string, envi
     .eq('tenant_id', tenantId)
     .eq('environment', environment);
   if (error) throw error;
-  const pipelines = await fetchCampaignPipelines(journey.id).catch(() => [] as PipelineRow[]);
-  await cancelActiveRuns(pipelines.map((p) => p.id));
-  if (pipelines.length) {
-    await updateDataJobs({ schedule_enabled: false, pipeline_status: 'finished' }, (q) => q.eq('campaign_id', journey.id));
-  }
+  // Recorded last, so "Cancelled" only shows once everything above has stopped.
+  await patchCampaignMeta(journey.id, tenantId, environment, (meta) => ({ ...meta, cancelled_at: at, cancelled_by: by }));
   void logAudit({
     tenantId,
     environment,
