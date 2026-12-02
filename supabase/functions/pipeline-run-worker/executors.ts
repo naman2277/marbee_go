@@ -5,11 +5,13 @@
 // where streaming / object-storage handles slot in later (D2 follow-on).
 //
 // Implemented: source, filter, transform_map, transform_expression, validate,
-// target, target_export, merge_streams, branch_if, transform_split, trigger_*.
+// target, target_export, merge_streams, branch_if, transform_split, trigger_*,
+// action_push (campaign Web Push, gated — see campaign-send.ts).
 // Any other node type returns null from getExecutor() and is marked 'skipped'.
 
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import type { GNode } from './graph.ts';
+import type { GNode, Graph } from './graph.ts';
+import { executeCampaignPush } from './campaign-send.ts';
 
 export type Row = Record<string, unknown>;
 export type Dataset = { rows: Row[]; truncated: boolean };
@@ -22,6 +24,10 @@ export type ExecContext = {
   runStartedAt: string;
   rowCap: number;
   triggerPayload?: Record<string, unknown>;
+  /** The graph being executed (campaign approval checks compare against it). */
+  graph: Graph;
+  /** Run facts the campaign send gate needs. sendAuthorization is set server-side only (sql/101). */
+  run?: { jobId: string; runMode: string; sendAuthorization: { kind?: string } | null };
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string, nodeId?: string, context?: unknown) => Promise<void>;
 };
 
@@ -51,6 +57,8 @@ export type ExecResult = {
   recordsIn: number;
   recordsOut: number;
   recordsFailed: number;
+  /** Extra facts stored on the node run (e.g. push queue breakdown). */
+  checkpoint?: Record<string, unknown>;
 };
 
 const EMPTY: Dataset = { rows: [], truncated: false };
@@ -667,6 +675,8 @@ const EXECUTORS: Record<string, Executor> = {
     await ctx.log(failed ? 'warn' : 'info', `Webhook ${method} ${url} — ${sent} ok, ${failed} failed`, node.id);
     return { out: input, recordsIn: input.rows.length, recordsOut: sent, recordsFailed: failed };
   },
+
+  action_push: (ctx, node, input) => executeCampaignPush(ctx, node, input),
 
   branch_if: async (_c, node, input) => {
     const field = str(node.config.field);

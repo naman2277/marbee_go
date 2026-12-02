@@ -12,6 +12,7 @@ import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supa
 import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 import { buildPlan, parseGraph, type GNode } from './graph.ts';
 import { getExecutor, profileRows, WaitError, type Dataset, type ExecContext } from './executors.ts';
+import { GateError, SkipError } from './campaign-send.ts';
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -51,11 +52,16 @@ serve(async (req) => {
   if (!runId) return json({ error: 'run_id is required' }, 422);
 
   // Load the run + parent job.
-  const { data: run } = await supabase
+  const RUN_COLUMNS = 'id, job_id, tenant_id, environment, version_id, status, run_mode, until_node_id, from_node_id, trigger_source, trigger_payload, stats';
+  let { data: run, error: runErr } = await supabase
     .from('data_job_runs')
-    .select('id, job_id, tenant_id, environment, version_id, status, run_mode, until_node_id, from_node_id, trigger_source, trigger_payload, stats')
+    .select(`${RUN_COLUMNS}, send_authorization`)
     .eq('id', runId)
     .maybeSingle();
+  if (runErr && /send_authorization/.test(runErr.message ?? '')) {
+    // sql/101 not run yet: nothing can be authorised to send.
+    ({ data: run } = await supabase.from('data_job_runs').select(RUN_COLUMNS).eq('id', runId).maybeSingle());
+  }
   if (!run) return json({ error: 'run not found' }, 404);
 
   if (!isService) {
@@ -189,6 +195,12 @@ serve(async (req) => {
     runStartedAt: startedIso,
     rowCap: run.run_mode === 'preview' ? 500 : ROW_CAP,
     triggerPayload: run.trigger_payload ? run.trigger_payload as Record<string, unknown> : undefined,
+    graph,
+    run: {
+      jobId: String(run.job_id),
+      runMode: String(run.run_mode),
+      sendAuthorization: ((run as Record<string, unknown>).send_authorization ?? null) as { kind?: string } | null,
+    },
     log,
   };
 
@@ -270,7 +282,8 @@ serve(async (req) => {
     }
 
     // dry_run / preview: don't touch destinations.
-    if (noWrites && (node.type === 'target' || node.type === 'target_export')) {
+    // Send steps (action_*) and webhooks never fire in a dry run: those runs only count the audience.
+    if (noWrites && (node.type === 'target' || node.type === 'target_export' || node.type === 'target_webhook' || node.type.startsWith('action_'))) {
       outputs.set(nodeId, { default: input, branches: {} });
       await supabase
         .from('data_job_node_runs')
@@ -293,7 +306,7 @@ serve(async (req) => {
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`Node '${node.label}' timed out after ${NODE_TIMEOUT_MS}ms`)), NODE_TIMEOUT_MS)),
         ]);
         outputs.set(nodeId, { default: res.out, branches: res.branches ?? {} });
-        if (node.type.startsWith('target')) processed += res.recordsOut;
+        if (node.type.startsWith('target') || node.type.startsWith('action_')) processed += res.recordsOut;
         totalFailed += res.recordsFailed;
         await supabase
           .from('data_job_node_runs')
@@ -303,7 +316,7 @@ serve(async (req) => {
             records_in: res.recordsIn,
             records_out: res.recordsOut,
             records_failed: res.recordsFailed,
-            checkpoint: { done: true },
+            checkpoint: { done: true, ...(res.checkpoint ?? {}) },
             completed_at: new Date().toISOString(),
           })
           .eq('run_id', runId)
@@ -328,7 +341,22 @@ serve(async (req) => {
             .eq('worker_token', workerToken);
           return json({ status: 'waiting', waiting_node: nodeId, duration_ms: durationMs });
         }
+        if (e instanceof SkipError) {
+          // Not sent, by rule (no authorisation, campaign paused…). The run carries on; nothing counts as sent.
+          outputs.set(nodeId, { default: input, branches: {} });
+          await supabase
+            .from('data_job_node_runs')
+            .update({ state: 'skipped', records_out: 0, error: { message: e.message }, completed_at: new Date().toISOString() })
+            .eq('run_id', runId)
+            .eq('node_id', nodeId)
+            .eq('worker_token', workerToken);
+          await log('warn', e.message, nodeId);
+          perNode.push({ node_id: nodeId, type: node.type, state: 'skipped', ms: Date.now() - startNode });
+          ok = true;
+          break;
+        }
         lastErr = e instanceof Error ? e.message : String(e);
+        if (e instanceof GateError) break; // retrying cannot fix a missing approval
         if (attempt < 3) {
           await supabase.from('data_job_node_runs').update({ state: 'retrying', attempt }).eq('run_id', runId).eq('node_id', nodeId).eq('worker_token', workerToken);
           await log('warn', `Node '${node.label}' failed (attempt ${attempt}): ${lastErr} — retrying`, nodeId);

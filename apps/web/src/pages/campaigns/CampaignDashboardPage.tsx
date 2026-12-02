@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   Archive,
   ArchiveRestore,
+  CalendarClock,
   Copy,
   History,
   LayoutDashboard,
@@ -14,8 +15,8 @@ import {
   Pause,
   Pencil,
   Play,
-  Rocket,
   Save,
+  Send,
   Trash2,
   Workflow,
 } from 'lucide-react';
@@ -47,6 +48,7 @@ import {
   addCampaignDocument,
   attachPipelines,
   cancelCampaign,
+  countDeliveryAudience,
   CampaignLinkMissingError,
   CAMPAIGN_STATUS_CONFIG,
   campaignCode,
@@ -61,6 +63,7 @@ import {
   EMPTY_EXECUTION,
   emptyEngagement,
   fetchAllPipelines,
+  fetchCampaignApprovals,
   fetchCampaignPipelines,
   fetchEngagement,
   fetchExecution,
@@ -72,9 +75,11 @@ import {
   setCampaignPaused,
   setDeliveryApproval,
   setPipelineScheduleEnabled,
+  startCampaignSend,
   stopDelivery,
   summarizeEngagement,
   updateCampaign,
+  withServerApprovals,
   type ApprovalState,
   type CampaignDelivery,
   type CampaignDocument,
@@ -140,9 +145,12 @@ export function CampaignDashboardPage() {
   const [dirty, setDirty] = useState(false);
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const [formNonce, setFormNonce] = useState(0);
+  const [sendDialog, setSendDialog] = useState<null | 'now' | 'schedule'>(null);
+  const [sendAt, setSendAt] = useState('');
+  const [notice, setNotice] = useState('');
 
   // ─── Data ────────────────────────────────────────────────────────────
-  const { data: journey, isLoading, error } = useQuery({
+  const { data: journeyRow, isLoading, error } = useQuery({
     queryKey: ['journey', id, tenantId, environment],
     queryFn: () => fetchJourneyDetail(id!, tenantId, environment),
     enabled: Boolean(id && tenantId),
@@ -155,6 +163,18 @@ export function CampaignDashboardPage() {
     retry: false,
   });
   const linkMissing = pipelinesQuery.error instanceof CampaignLinkMissingError;
+
+  // Approvals the server enforces (sql/101). Until 101 runs, the old settings JSON is shown.
+  const approvalsQuery = useQuery({
+    queryKey: ['campaign-approvals', id],
+    queryFn: () => fetchCampaignApprovals(id!),
+    enabled: Boolean(id),
+  });
+  const journey = useMemo(
+    // Wait for the workflows: without them every approval would look changed (stale) for a moment.
+    () => (journeyRow && pipelinesQuery.data ? withServerApprovals(journeyRow, approvalsQuery.data, pipelinesQuery.data) : journeyRow),
+    [journeyRow, approvalsQuery.data, pipelinesQuery.data],
+  );
 
   const execQuery = useQuery({
     queryKey: ['campaign-execution', id, pipelinesQuery.data?.map((p) => `${p.id}:${p.updated_at}`)],
@@ -195,6 +215,10 @@ export function CampaignDashboardPage() {
     if (f.kind === 'tab') go(f.tab);
     else if (f.kind === 'builder') navigate(pipelineHref(f.jobId, id!));
     else if (f.kind === 'href') navigate(f.href);
+    else if (f.kind === 'count') {
+      const d = exec.deliveries.find((x) => x.key === f.key);
+      if (d) count.mutate(d);
+    }
     else {
       go('dashboard');
       setFocusKey(f.key);
@@ -211,6 +235,7 @@ export function CampaignDashboardPage() {
     queryClient.invalidateQueries({ queryKey: ['campaign-execution', id] });
     queryClient.invalidateQueries({ queryKey: ['campaign-engagement', id] });
     queryClient.invalidateQueries({ queryKey: ['campaign-audit', id] });
+    queryClient.invalidateQueries({ queryKey: ['campaign-approvals', id] });
     queryClient.invalidateQueries({ queryKey: ['campaign-linked-pipelines'] });
   };
   const fail = (e: Error) => setActionError(e.message);
@@ -234,11 +259,38 @@ export function CampaignDashboardPage() {
   const approval = useMutation({
     mutationFn: async ({ d, kind, st }: { d: CampaignDelivery; kind: 'content' | 'targeting' | 'both'; st: ApprovalState['status'] }) => {
       setBusyDelivery(d.key);
-      await setDeliveryApproval({ journey: journey!, delivery: d, kind, status: st, by: approver, tenantId, environment });
+      const workflowJson = pipelinesQuery.data?.find((p) => p.id === d.jobId)?.workflow_json;
+      await setDeliveryApproval({ journey: journey!, delivery: d, workflowJson, kind, status: st, by: approver, tenantId, environment });
     },
     onSettled: () => setBusyDelivery(null),
     onSuccess: refresh,
     onError: fail,
+  });
+
+  const count = useMutation({
+    mutationFn: async (d: CampaignDelivery) => {
+      setBusyDelivery(d.key);
+      await countDeliveryAudience({ delivery: d, tenantId, environment });
+    },
+    onSettled: () => setBusyDelivery(null),
+    onSuccess: () => {
+      setNotice('Counting the audience: a test run that sends nothing. The number appears in a few seconds.');
+      refresh();
+      setTimeout(refresh, 4000);
+    },
+    onError: fail,
+  });
+
+  const sendJobIds = useMemo(() => exec.workflows.filter((w) => w.deliveries.length).map((w) => w.pipeline.id), [exec]);
+  const send = useMutation({
+    mutationFn: (at: string | null) => startCampaignSend({ journey: journey!, jobIds: sendJobIds, sendAt: at, tenantId, environment }),
+    onSuccess: (r) => {
+      setSendDialog(null);
+      setSendAt('');
+      setNotice(r.scheduled ? 'Scheduled. It sends at the time you picked; Cancel campaign stops it.' : 'Sending started on the server. Numbers update as it runs.');
+      refresh();
+    },
+    onError: (e: Error) => setModalError(e.message),
   });
 
   const stop = useMutation({
@@ -495,6 +547,12 @@ export function CampaignDashboardPage() {
         </nav>
       </header>
 
+      {notice && (
+        <div role="status" className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800">
+          {notice}
+          <button onClick={() => setNotice('')} aria-label="Dismiss">✕</button>
+        </div>
+      )}
       {actionError && (
         <div className="flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-semibold text-red-700">
           {actionError}
@@ -513,7 +571,7 @@ export function CampaignDashboardPage() {
         <CampaignDashboardView
           view={view}
           onViewChange={(v) => go('dashboard', v)}
-          banner={<Banner journey={journey} status={status} reason={campaignStatusReason(journey, status, exec.workflows, { deliveries: exec.deliveries })} ready={Boolean(checklist?.ready)} next={checklist?.firstOpen ?? null} onFix={onFix} busy={lifecycle.isPending} onActivate={() => lifecycle.mutate('activate')} onResume={() => lifecycle.mutate('resume')} onRestore={() => lifecycle.mutate('restore')} onCancel={() => setConfirmCancel(true)} onWorkflows={() => go('targeting')} onEdit={() => go('edit')} />}
+          banner={<Banner journey={journey} status={status} reason={campaignStatusReason(journey, status, exec.workflows, { deliveries: exec.deliveries })} ready={Boolean(checklist?.ready)} next={checklist?.firstOpen ?? null} onFix={onFix} busy={lifecycle.isPending || send.isPending} onSendNow={() => { setModalError(''); setSendDialog('now'); }} onSchedule={() => { setModalError(''); setSendDialog('schedule'); }} onResume={() => lifecycle.mutate('resume')} onRestore={() => lifecycle.mutate('restore')} onCancel={() => setConfirmCancel(true)} onWorkflows={() => go('targeting')} onEdit={() => go('edit')} />}
         >
           {view === 'general' && (
             <GeneralView
@@ -613,6 +671,19 @@ export function CampaignDashboardPage() {
       {duplicating && (
         <DuplicateCampaignModal source={journey} busy={duplicate.isPending} error={modalError} onClose={() => setDuplicating(false)} onConfirm={(opts) => duplicate.mutate(opts)} />
       )}
+      {sendDialog && (
+        <SendDialog
+          mode={sendDialog}
+          audience={exec.deliveries.reduce((s, d) => s + Number(d.audience ?? 0), 0)}
+          deliveries={exec.deliveries.filter((d) => d.source !== 'legacy').length}
+          sendAt={sendAt}
+          onSendAt={setSendAt}
+          busy={send.isPending}
+          error={modalError}
+          onClose={() => setSendDialog(null)}
+          onConfirm={() => send.mutate(sendDialog === 'schedule' ? new Date(sendAt).toISOString() : null)}
+        />
+      )}
       {confirmCancel && (
         <Confirm
           title="Cancel the campaign?"
@@ -656,7 +727,8 @@ function Banner({
   next,
   onFix,
   busy,
-  onActivate,
+  onSendNow,
+  onSchedule,
   onResume,
   onRestore,
   onCancel,
@@ -670,7 +742,8 @@ function Banner({
   next: CheckItem | null;
   onFix: (f: CheckFix) => void;
   busy: boolean;
-  onActivate: () => void;
+  onSendNow: () => void;
+  onSchedule: () => void;
   onResume: () => void;
   onRestore: () => void;
   onCancel: () => void;
@@ -680,7 +753,7 @@ function Banner({
   const launched = journey.status === 'published';
   const preLaunch = ['draft', 'in_review', 'approved', 'blocked'].includes(status);
   const cancellable = launched && ['in_review', 'approved', 'blocked', 'scheduled', 'sending', 'live', 'failed'].includes(status);
-  const launchTitle = ready ? 'Launch the campaign' : `Finish the launch checklist first${next ? `: ${next.label}` : ''}`;
+  const blockedTitle = ready ? undefined : `Finish the launch checklist first${next ? `: ${next.label}` : ''}`;
   return (
     <StatusBanner title={`${CAMPAIGN_STATUS_CONFIG[status].label}.`} text={reason} tone={STATUS_BANNER_TONE[status]}>
       {preLaunch && next?.fix && (
@@ -688,11 +761,17 @@ function Banner({
           Next: {next.fixLabel ?? next.label}
         </Button>
       )}
-      {preLaunch && !launched && (
-        <Button onClick={onActivate} disabled={busy || !ready} className="text-xs" title={launchTitle}>
-          <Rocket className="mr-1.5 h-3.5 w-3.5" />
-          Launch
-        </Button>
+      {preLaunch && (
+        <>
+          <Button variant="secondary" onClick={onSchedule} disabled={busy || !ready} className="text-xs" title={blockedTitle ?? 'Pick a date and time to send'}>
+            <CalendarClock className="mr-1.5 h-3.5 w-3.5" />
+            Schedule
+          </Button>
+          <Button onClick={onSendNow} disabled={busy || !ready} className="text-xs" title={blockedTitle ?? 'Send to everyone targeted now'}>
+            <Send className="mr-1.5 h-3.5 w-3.5" />
+            Send now
+          </Button>
+        </>
       )}
       {status === 'paused' && (
         <Button onClick={onResume} disabled={busy} className="text-xs">
@@ -722,6 +801,69 @@ function Banner({
         </Button>
       )}
     </StatusBanner>
+  );
+}
+
+/** Confirm a real send. Shows who it reaches and, for Schedule, a date + time picker. */
+export function SendDialog({
+  mode,
+  audience,
+  deliveries,
+  sendAt,
+  onSendAt,
+  busy,
+  error,
+  onClose,
+  onConfirm,
+}: {
+  mode: 'now' | 'schedule';
+  audience: number;
+  deliveries: number;
+  sendAt: string;
+  onSendAt: (v: string) => void;
+  busy: boolean;
+  error: string;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const toLocal = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const min = toLocal(new Date(Date.now() + 5 * 60_000));
+  const max = toLocal(new Date(Date.now() + 90 * 864e5));
+  const at = sendAt ? new Date(sendAt) : null;
+  const validAt = Boolean(at && !Number.isNaN(at.getTime()) && at.getTime() > Date.now() + 60_000 && at.getTime() < Date.now() + 90 * 864e5);
+  const canConfirm = !busy && (mode === 'now' || validAt);
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true" aria-labelledby="send-dialog-title">
+      <div className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+        <h3 id="send-dialog-title" className="text-base font-bold text-slate-900">{mode === 'now' ? 'Send the campaign now?' : 'Schedule the campaign'}</h3>
+        <p className="text-sm text-slate-600">
+          {deliveries} deliver{deliveries === 1 ? 'y' : 'ies'} to about <strong>{audience.toLocaleString()}</strong> {audience === 1 ? 'person' : 'people'} (last count).
+          Web Push reaches only people with a subscribed browser; exclusions and the daily limit apply. Messages cannot be recalled once sent.
+        </p>
+        {mode === 'schedule' && (
+          <label className="block space-y-1 text-xs font-semibold text-slate-700">
+            Send at (your local time)
+            <input
+              type="datetime-local"
+              value={sendAt}
+              min={min}
+              max={max}
+              onChange={(e) => onSendAt(e.target.value)}
+              className="block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+            />
+            {sendAt && !validAt && <span className="font-normal text-red-600">Pick a time from 5 minutes to 90 days from now.</span>}
+          </label>
+        )}
+        {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">{error}</p>}
+        <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+          <Button variant="ghost" onClick={onClose} disabled={busy} className="text-xs">Back</Button>
+          <Button onClick={onConfirm} disabled={!canConfirm} className="text-xs font-semibold">
+            {busy ? (mode === 'now' ? 'Sending…' : 'Scheduling…') : mode === 'now' ? 'Send now' : 'Schedule send'}
+          </Button>
+        </div>
+      </div>
+    </div>
   );
 }
 

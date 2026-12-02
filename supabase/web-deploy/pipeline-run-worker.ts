@@ -5,7 +5,7 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 
-// ---- pipeline-run-worker/graph.ts ------------------------------------------------------------
+// ---- pipeline-run-worker/graph.ts --------------------------------------------------------------------
 // Pipeline graph parsing + planning (Phase B).
 // Ports the shape produced by apps/web `serializeWorkflowGraph` and the legacy
 // `{ steps: [...] }` seed format.
@@ -117,13 +117,229 @@ function buildPlan(g: Graph): Plan {
   if (order.length < g.nodes.length) errors.push('Workflow graph has a cycle');
   if (g.nodes.length && !g.nodes.some((n) => n.type.startsWith('source') || n.type.startsWith('trigger')))
     errors.push('Add at least one trigger or source node');
-  if (g.nodes.length && !g.nodes.some((n) => n.type.startsWith('target')))
-    errors.push('Add at least one destination node');
+  if (g.nodes.length && !g.nodes.some((n) => n.type.startsWith('target') || n.type.startsWith('action_')))
+    errors.push('Add at least one destination or Send step');
 
   return { order, bySource, byTarget, errors };
 }
 
-// ---- pipeline-run-worker/executors.ts --------------------------------------------------------
+// ---- pipeline-run-worker/approval.ts -----------------------------------------------------------------
+// What a campaign approval covers (D-029 Phase B).
+//
+// content   = the Send step itself (type + config: title, body, links…).
+// targeting = every step upstream of the Send step (trigger, source, filters…) and the edges between them.
+//
+// The app stores this snapshot when someone approves; the worker recomputes it from the graph it is about
+// to execute and refuses to send if the two differ. Labels and canvas positions are left out, so renaming a
+// step does not need a new approval.
+//
+// KEEP IN SYNC with apps/web/src/lib/campaign-approval-snapshot.ts — apps/web/tests/campaign-approval.test.ts
+// asserts both produce identical output.
+
+
+type ApprovalKind = 'content' | 'targeting';
+
+/** JSON with object keys sorted at every level; undefined dropped (as JSON.stringify does). */
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value ?? null);
+  if (Array.isArray(value)) return `[${value.map((v) => (v === undefined ? 'null' : canonicalJson(v))).join(',')}]`;
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).filter((k) => obj[k] !== undefined).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`;
+}
+
+function approvalSnapshot(g: Graph, nodeId: string, kind: ApprovalKind): Record<string, unknown> | null {
+  const byId = new Map(g.nodes.map((n) => [n.id, n]));
+  const node = byId.get(nodeId);
+  if (!node) return null;
+  const pick = (n: { id: string; type: string; config: Record<string, unknown>; disabled: boolean }) => ({
+    id: n.id,
+    type: n.type,
+    config: n.config ?? {},
+    disabled: Boolean(n.disabled),
+  });
+  if (kind === 'content') return { v: 1, node: pick(node) };
+
+  const edges = g.edges.filter((e) => byId.has(e.source) && byId.has(e.target));
+  const upstream = new Set<string>();
+  const stack = [nodeId];
+  while (stack.length) {
+    const t = stack.pop()!;
+    for (const e of edges) {
+      if (e.target === t && !upstream.has(e.source) && e.source !== nodeId) {
+        upstream.add(e.source);
+        stack.push(e.source);
+      }
+    }
+  }
+  const nodes = g.nodes
+    .filter((n) => upstream.has(n.id))
+    .map(pick)
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const keptEdges = edges
+    .filter((e) => upstream.has(e.source) && (upstream.has(e.target) || e.target === nodeId))
+    .map((e) => ({ source: e.source, target: e.target, sourceHandle: e.sourceHandle ?? null }))
+    .sort((a, b) => {
+      const ka = `${a.source}\u0000${a.target}\u0000${a.sourceHandle ?? ''}`;
+      const kb = `${b.source}\u0000${b.target}\u0000${b.sourceHandle ?? ''}`;
+      return ka < kb ? -1 : ka > kb ? 1 : 0;
+    });
+  return { v: 1, nodes, edges: keptEdges };
+}
+
+function snapshotsEqual(a: unknown, b: unknown): boolean {
+  return a !== null && a !== undefined && b !== null && b !== undefined && canonicalJson(a) === canonicalJson(b);
+}
+
+// ---- pipeline-run-worker/campaign-send.ts ------------------------------------------------------------
+// Campaign Send steps (D-029 Phase B). Today: Web Push only, through the existing push outbox
+// (enqueue_web_push_internal → push-worker), so exclusions, the daily cap, idempotency and retries
+// are the same as Web Push broadcasts. Email / SMS / WhatsApp steps still have no executor and are skipped.
+//
+// A step sends only when ALL hold (otherwise nothing is queued):
+//   - the run is a real run (full/resume/partial — dry runs and previews are skipped earlier in index.ts);
+//   - the run carries send_authorization (set only by start_campaign_send — sql/101). Pipeline schedule
+//     runs never send: members can edit a workflow's cron, so a recurring send needs its own approval (later);
+//   - the workflow belongs to a campaign that is not archived, paused, cancelled or ended;
+//   - campaign_approvals has content AND targeting approved for this step, and the graph being executed
+//     matches the approved snapshots exactly (approval.ts).
+
+
+/** The step is not sent; the run carries on (state 'skipped', nothing counted as sent). */
+class SkipError extends Error {
+  constructor(message: string) { super(message); this.name = 'SkipError'; }
+}
+/** The step must not send and retrying will not help (state 'failed', no retries). */
+class GateError extends Error {
+  constructor(message: string) { super(message); this.name = 'GateError'; }
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CHUNK = 50_000; // enqueue_web_push_internal accepts up to 50,000 customers per call
+const cfgText = (v: unknown) => (v === null || v === undefined ? '' : String(v).trim());
+const httpUrl = (v: unknown) => {
+  const s = cfgText(v);
+  return /^https?:\/\//i.test(s) ? s : '';
+};
+
+type Approval = { kind: string; status: string; snapshot: unknown };
+
+async function checkGate(ctx: ExecContext, node: GNode): Promise<{ journeyId: string; deliveryKey: string }> {
+  const run = ctx.run;
+  if (!run?.sendAuthorization) {
+    throw new SkipError('Not sent: campaign messages go out only with Send now or Schedule on the campaign. Test runs and workflow schedules never send.');
+  }
+  const { data: job, error: jobErr } = await ctx.supabase
+    .from('data_jobs')
+    .select('campaign_id')
+    .eq('id', run.jobId)
+    .eq('tenant_id', ctx.tenantId)
+    .maybeSingle();
+  if (jobErr) throw new Error(`Campaign lookup failed: ${jobErr.message}`);
+  if (!job?.campaign_id) throw new SkipError('Not sent: only workflows that belong to a campaign can send.');
+
+  const { data: journey, error: jErr } = await ctx.supabase
+    .from('journeys')
+    .select('id, status, ends_at, settings')
+    .eq('id', job.campaign_id)
+    .eq('tenant_id', ctx.tenantId)
+    .maybeSingle();
+  if (jErr) throw new Error(`Campaign lookup failed: ${jErr.message}`);
+  if (!journey) throw new GateError('Not sent: the campaign was not found.');
+  const meta = ((journey.settings ?? {}) as { campaign?: { cancelled_at?: string } }).campaign ?? {};
+  if (journey.status === 'archived') throw new SkipError('Not sent: the campaign is archived.');
+  if (journey.status === 'paused') throw new SkipError('Not sent: the campaign is paused.');
+  if (meta.cancelled_at) throw new SkipError('Not sent: the campaign was cancelled.');
+  if (journey.ends_at && new Date(String(journey.ends_at)).getTime() < Date.now()) throw new SkipError('Not sent: the campaign has ended.');
+
+  const deliveryKey = `${run.jobId}:${node.id}`;
+  const { data: rows, error: aErr } = await ctx.supabase
+    .from('campaign_approvals')
+    .select('kind, status, snapshot')
+    .eq('journey_id', journey.id)
+    .eq('delivery_key', deliveryKey);
+  if (aErr) throw new Error(`Approval lookup failed: ${aErr.message}`);
+  const byKind = new Map((rows as Approval[] ?? []).map((r) => [r.kind, r]));
+  for (const kind of ['content', 'targeting'] as const) {
+    const a = byKind.get(kind);
+    if (!a || a.status !== 'approved') throw new GateError(`Not sent: the ${kind} of this delivery is not approved.`);
+    if (!snapshotsEqual(a.snapshot, approvalSnapshot(ctx.graph, node.id, kind))) {
+      throw new GateError(`Not sent: the ${kind} changed after it was approved. Approve it again, then send.`);
+    }
+  }
+
+  return { journeyId: String(journey.id), deliveryKey };
+}
+
+async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset): Promise<ExecResult> {
+  const provider = cfgText(node.config.provider) || 'fcm';
+  if (provider === 'apns') throw new GateError('Apple (APNs) push is not supported. Use Web Push.');
+
+  const { journeyId, deliveryKey } = await checkGate(ctx, node);
+
+  const content: Record<string, unknown> = {
+    title: cfgText(node.config.title),
+    body: cfgText(node.config.body),
+    icon_url: httpUrl(node.config.icon) || undefined,
+    image_url: httpUrl(node.config.image) || undefined,
+    click_url: httpUrl(node.config.url) || undefined,
+  };
+  if (!content.title) throw new GateError('Not sent: the push has no title.');
+  if (JSON.stringify(content).includes('{{')) {
+    throw new GateError('Not sent: personalisation like {{first_name}} is not supported in push yet. Remove it and approve again.');
+  }
+  if (input.truncated) {
+    throw new GateError(`Not sent: the audience is larger than ${ctx.rowCap.toLocaleString()} people, the limit for one run. Narrow the targeting.`);
+  }
+
+  const ids: string[] = [];
+  let noId = 0;
+  const seen = new Set<string>();
+  for (const row of input.rows) {
+    const id = cfgText(row.customer_id) || cfgText(row.id);
+    if (!UUID_RE.test(id)) { noId++; continue; }
+    if (!seen.has(id)) { seen.add(id); ids.push(id); }
+  }
+
+  const totals = { queued: 0, devices: 0, excluded: 0, duplicate: 0, capped: 0, no_subscription: 0 };
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const { data, error } = await ctx.supabase.rpc('enqueue_web_push_internal', {
+      p_tenant_id: ctx.tenantId,
+      p_environment: ctx.environment,
+      p_customer_ids: ids.slice(i, i + CHUNK),
+      p_subscriber_ids: [],
+      p_content: content,
+      // Same key on a retry or resume → the outbox never queues a device twice for this run + step.
+      p_idempotency_key: `campaign:${ctx.runId}:${node.id}:${i / CHUNK}`.slice(0, 200),
+      p_journey_id: journeyId,
+      p_delivery_id: deliveryKey,
+      p_delivery_name: node.label,
+      p_provider_id: null,
+    });
+    if (error) throw new Error(`Queueing the push failed: ${error.message}`);
+    const r = (data ?? {}) as Record<string, number>;
+    for (const k of Object.keys(totals) as Array<keyof typeof totals>) totals[k] += Number(r[k] ?? 0);
+  }
+
+  await ctx.log(
+    totals.capped ? 'warn' : 'info',
+    `Web Push queued for ${totals.queued.toLocaleString()} device(s) · ${ids.length.toLocaleString()} customer(s) · ` +
+      `${totals.no_subscription} without a subscription · ${totals.excluded} excluded · ${totals.duplicate} already queued · ` +
+      `${totals.capped} over the daily cap${noId ? ` · ${noId} row(s) without a customer id` : ''}`,
+    node.id,
+    { ...totals, customers: ids.length, no_customer_id: noId },
+  );
+
+  return {
+    out: input,
+    recordsIn: input.rows.length,
+    recordsOut: totals.queued,
+    recordsFailed: totals.capped,
+    checkpoint: { channel: 'web_push', customers: ids.length, no_customer_id: noId, ...totals },
+  };
+}
+
+// ---- pipeline-run-worker/executors.ts ----------------------------------------------------------------
 // Node executors for the Phase B vertical slice.
 //
 // An executor is (ctx, node, input) => Promise<ExecResult>. Input and output are
@@ -131,7 +347,8 @@ function buildPlan(g: Graph): Plan {
 // where streaming / object-storage handles slot in later (D2 follow-on).
 //
 // Implemented: source, filter, transform_map, transform_expression, validate,
-// target, target_export, merge_streams, branch_if, transform_split, trigger_*.
+// target, target_export, merge_streams, branch_if, transform_split, trigger_*,
+// action_push (campaign Web Push, gated — see campaign-send.ts).
 // Any other node type returns null from getExecutor() and is marked 'skipped'.
 
 
@@ -146,6 +363,10 @@ type ExecContext = {
   runStartedAt: string;
   rowCap: number;
   triggerPayload?: Record<string, unknown>;
+  /** The graph being executed (campaign approval checks compare against it). */
+  graph: Graph;
+  /** Run facts the campaign send gate needs. sendAuthorization is set server-side only (sql/101). */
+  run?: { jobId: string; runMode: string; sendAuthorization: { kind?: string } | null };
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string, nodeId?: string, context?: unknown) => Promise<void>;
 };
 
@@ -175,6 +396,8 @@ type ExecResult = {
   recordsIn: number;
   recordsOut: number;
   recordsFailed: number;
+  /** Extra facts stored on the node run (e.g. push queue breakdown). */
+  checkpoint?: Record<string, unknown>;
 };
 
 const EMPTY: Dataset = { rows: [], truncated: false };
@@ -792,6 +1015,8 @@ const EXECUTORS: Record<string, Executor> = {
     return { out: input, recordsIn: input.rows.length, recordsOut: sent, recordsFailed: failed };
   },
 
+  action_push: (ctx, node, input) => executeCampaignPush(ctx, node, input),
+
   branch_if: async (_c, node, input) => {
     const field = str(node.config.field);
     const op = str(node.config.operator) || 'equals';
@@ -865,7 +1090,7 @@ function inferType(values: unknown[]): string {
 
 export { EMPTY };
 
-// ---- pipeline-run-worker/index.ts ------------------------------------------------------------
+// ---- pipeline-run-worker/index.ts --------------------------------------------------------------------
 // Pipeline run worker (Phase B) — turns a queued data_job_run into a real
 // execution: validate -> topological plan -> per-node executors -> node runs,
 // structured logs, checkpoints, final status + stats.
@@ -915,11 +1140,16 @@ serve(async (req) => {
   if (!runId) return json({ error: 'run_id is required' }, 422);
 
   // Load the run + parent job.
-  const { data: run } = await supabase
+  const RUN_COLUMNS = 'id, job_id, tenant_id, environment, version_id, status, run_mode, until_node_id, from_node_id, trigger_source, trigger_payload, stats';
+  let { data: run, error: runErr } = await supabase
     .from('data_job_runs')
-    .select('id, job_id, tenant_id, environment, version_id, status, run_mode, until_node_id, from_node_id, trigger_source, trigger_payload, stats')
+    .select(`${RUN_COLUMNS}, send_authorization`)
     .eq('id', runId)
     .maybeSingle();
+  if (runErr && /send_authorization/.test(runErr.message ?? '')) {
+    // sql/101 not run yet: nothing can be authorised to send.
+    ({ data: run } = await supabase.from('data_job_runs').select(RUN_COLUMNS).eq('id', runId).maybeSingle());
+  }
   if (!run) return json({ error: 'run not found' }, 404);
 
   if (!isService) {
@@ -1053,6 +1283,12 @@ serve(async (req) => {
     runStartedAt: startedIso,
     rowCap: run.run_mode === 'preview' ? 500 : ROW_CAP,
     triggerPayload: run.trigger_payload ? run.trigger_payload as Record<string, unknown> : undefined,
+    graph,
+    run: {
+      jobId: String(run.job_id),
+      runMode: String(run.run_mode),
+      sendAuthorization: ((run as Record<string, unknown>).send_authorization ?? null) as { kind?: string } | null,
+    },
     log,
   };
 
@@ -1134,7 +1370,8 @@ serve(async (req) => {
     }
 
     // dry_run / preview: don't touch destinations.
-    if (noWrites && (node.type === 'target' || node.type === 'target_export')) {
+    // Send steps (action_*) and webhooks never fire in a dry run: those runs only count the audience.
+    if (noWrites && (node.type === 'target' || node.type === 'target_export' || node.type === 'target_webhook' || node.type.startsWith('action_'))) {
       outputs.set(nodeId, { default: input, branches: {} });
       await supabase
         .from('data_job_node_runs')
@@ -1157,7 +1394,7 @@ serve(async (req) => {
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`Node '${node.label}' timed out after ${NODE_TIMEOUT_MS}ms`)), NODE_TIMEOUT_MS)),
         ]);
         outputs.set(nodeId, { default: res.out, branches: res.branches ?? {} });
-        if (node.type.startsWith('target')) processed += res.recordsOut;
+        if (node.type.startsWith('target') || node.type.startsWith('action_')) processed += res.recordsOut;
         totalFailed += res.recordsFailed;
         await supabase
           .from('data_job_node_runs')
@@ -1167,7 +1404,7 @@ serve(async (req) => {
             records_in: res.recordsIn,
             records_out: res.recordsOut,
             records_failed: res.recordsFailed,
-            checkpoint: { done: true },
+            checkpoint: { done: true, ...(res.checkpoint ?? {}) },
             completed_at: new Date().toISOString(),
           })
           .eq('run_id', runId)
@@ -1192,7 +1429,22 @@ serve(async (req) => {
             .eq('worker_token', workerToken);
           return json({ status: 'waiting', waiting_node: nodeId, duration_ms: durationMs });
         }
+        if (e instanceof SkipError) {
+          // Not sent, by rule (no authorisation, campaign paused…). The run carries on; nothing counts as sent.
+          outputs.set(nodeId, { default: input, branches: {} });
+          await supabase
+            .from('data_job_node_runs')
+            .update({ state: 'skipped', records_out: 0, error: { message: e.message }, completed_at: new Date().toISOString() })
+            .eq('run_id', runId)
+            .eq('node_id', nodeId)
+            .eq('worker_token', workerToken);
+          await log('warn', e.message, nodeId);
+          perNode.push({ node_id: nodeId, type: node.type, state: 'skipped', ms: Date.now() - startNode });
+          ok = true;
+          break;
+        }
         lastErr = e instanceof Error ? e.message : String(e);
+        if (e instanceof GateError) break; // retrying cannot fix a missing approval
         if (attempt < 3) {
           await supabase.from('data_job_node_runs').update({ state: 'retrying', attempt }).eq('run_id', runId).eq('node_id', nodeId).eq('worker_token', workerToken);
           await log('warn', `Node '${node.label}' failed (attempt ${attempt}): ${lastErr} — retrying`, nodeId);

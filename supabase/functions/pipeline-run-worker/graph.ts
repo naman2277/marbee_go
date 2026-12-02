@@ -109,8 +109,8 @@ export function buildPlan(g: Graph): Plan {
   if (order.length < g.nodes.length) errors.push('Workflow graph has a cycle');
   if (g.nodes.length && !g.nodes.some((n) => n.type.startsWith('source') || n.type.startsWith('trigger')))
     errors.push('Add at least one trigger or source node');
-  if (g.nodes.length && !g.nodes.some((n) => n.type.startsWith('target')))
-    errors.push('Add at least one destination node');
+  if (g.nodes.length && !g.nodes.some((n) => n.type.startsWith('target') || n.type.startsWith('action_')))
+    errors.push('Add at least one destination or Send step');
 
   return { order, bySource, byTarget, errors };
 }
