@@ -48,6 +48,7 @@ import {
   formatDate,
   setCampaignArchived,
   setCampaignPaused,
+  legacyDeliveries,
   summarizeEngagement,
   type CampaignStatus,
   type CampaignWorkflow,
@@ -224,7 +225,8 @@ export function CampaignsPage() {
       return {
         journey: j,
         code: campaignCode(j),
-        status: deriveCampaignStatus(j, workflows),
+        // Same inputs as the dashboard (pipeline + older-canvas deliveries) so both show the same status.
+        status: deriveCampaignStatus(j, workflows, { deliveries: [...deliveries, ...legacyDeliveries(j, eng)] }),
         owner: j.settings?.campaign_owner || '—',
         type: meta.type || '—',
         workflows,
@@ -836,7 +838,7 @@ function RowMenu({
   );
   const archived = row.status === 'archived';
   const paused = row.status === 'paused';
-  const canPause = ['running', 'scheduled'].includes(row.status);
+  const canPause = ['sending', 'live', 'scheduled'].includes(row.status);
   return (
     <>
       <div className="fixed inset-0 z-30" onClick={onClose} />

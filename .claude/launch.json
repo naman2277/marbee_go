@@ -18,6 +18,21 @@
       "autoPort": false
     },
     {
+      "name": "marbee-web-branch",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "dev",
+        "--prefix",
+        "apps/web",
+        "--",
+        "--port",
+        "5181",
+        "--strictPort"
+      ],
+      "port": 5181
+    },
+    {
       "name": "web-landing",
       "runtimeExecutable": "npm",
       "runtimeArgs": [

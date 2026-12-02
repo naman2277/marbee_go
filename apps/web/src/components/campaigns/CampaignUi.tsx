@@ -10,7 +10,7 @@ export function CampaignStatusBadge({ status, size = 'md' }: { status: CampaignS
         size === 'sm' ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-0.5 text-xs'
       }`}
     >
-      <span className={`h-1.5 w-1.5 rounded-full ${c.dot} ${status === 'running' ? 'animate-pulse' : ''}`} />
+      <span className={`h-1.5 w-1.5 rounded-full ${c.dot} ${status === 'sending' ? 'animate-pulse' : ''}`} />
       {c.label}
     </span>
   );

@@ -32,7 +32,9 @@ import {
   localDateInput,
   normalizeCampaignCode,
   suggestCampaignCode,
+  type CampaignDelivery,
   type CampaignStatus,
+  type CampaignWorkflow,
   type CodeAvailability,
 } from '@/lib/campaigns';
 import type { JourneyRow } from '@/lib/journeys';
@@ -298,10 +300,15 @@ export function SettingsTab({
   onSave,
   onArchive,
   onDelete,
+  workflows = [],
+  deliveries,
 }: {
   journey: JourneyRow;
   tenantId: string;
   status: CampaignStatus;
+  /** Real execution, so the "status after save" preview matches the dashboard. */
+  workflows?: CampaignWorkflow[];
+  deliveries?: CampaignDelivery[];
   formId: string;
   onDirtyChange: (dirty: boolean) => void;
   onSave: (form: SettingsForm) => void;
@@ -330,9 +337,9 @@ export function SettingsTab({
       starts_at: form.startsAt ? new Date(`${form.startsAt}T00:00:00`).toISOString() : null,
       ends_at: form.endsAt ? new Date(`${form.endsAt}T23:59:59`).toISOString() : null,
     };
-    const s = deriveCampaignStatus(next, []);
-    return { status: s, reason: campaignStatusReason(next, s) };
-  }, [journey, form.startsAt, form.endsAt]);
+    const s = deriveCampaignStatus(next, workflows, { deliveries });
+    return { status: s, reason: campaignStatusReason(next, s, workflows, { deliveries }) };
+  }, [journey, form.startsAt, form.endsAt, workflows, deliveries]);
   const datesChanged = form.startsAt !== initial.startsAt || form.endsAt !== initial.endsAt;
 
   const duration = useMemo(() => {
