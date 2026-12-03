@@ -260,3 +260,22 @@ supersede it with a new entry.
   - "Count audience" = a dry run up to the Send step; dry runs now skip every `action_*` and `target_webhook` step.
   Email / SMS / WhatsApp still have no server sender. Spec: `specs/2026-12-02-campaign-launch-flow.md` §Phase B.
 - **Supersedes:** the campaign status model in the 2026-09-29 Campaigns-over-Pipelines work (published ⇒ running).
+
+### D-030 · Delivery lifecycle: prepare and suppress first, send only on Send now
+- **Date:** 2026-12-03 · **Status:** approved by the founder 2026-12-03 ("build it completely proper functional"). Built on `claude/delivery-lifecycle-prototype`; needs SQL 105 and a `pipeline-run-worker` deploy.
+- **Problem:** with D-029 Phase B, a campaign run sends as soon as it reaches the Send step, after content and targeting were approved up front. The founder wants to see the real recipients and who was suppressed and why, then confirm the send there.
+- **Selected:**
+  - A run that reaches a Web Push Send step creates a delivery in `deliveries`, one per run and step, and prepares it:
+    1. one `customer_delivery_log` row per person, marked *Pending confirmation*;
+    2. suppression, in this order: exclusion list, then deleted or merged customers, then people with no active Web Push subscription;
+    3. the delivery becomes *Ready to send*.
+  - Nothing leaves until **Send now** (`send_campaign_delivery`). It needs all of: `journeys.publish`, a live campaign, a Ready delivery, and a content approval snapshot equal to the delivery's content.
+  - Sending reuses the push outbox. A trigger turns each outbox result into Sent, or Failed with a reason, on the person's row.
+  - Each delivery has a full page with three tabs: Content · Targetable audience (configurable customer columns) · Exclusions (grouped by reason).
+  - Spec: `specs/2026-12-03-delivery-lifecycle.md`.
+- **Supersedes (part of D-029 Phase B):**
+  - Targeting approval is retired. The prepared audience plus Send now replace it.
+  - Send now / Schedule on the campaign become **Run now / Schedule run** and no longer need approvals, because a run only prepares.
+  - Content approval stays.
+  - Workflow schedules may now run campaign workflows. They prepare deliveries; they never send.
+- **Cost:** ₹0. **Rollback:** revert, redeploy the worker, and restore `start_campaign_send` from SQL 101.
