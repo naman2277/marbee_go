@@ -11,7 +11,7 @@ import {
 } from './campaign-delivery-lifecycle';
 
 const COLUMNS =
-  'id, tenant_id, environment, campaign_id, run_id, job_id, node_id, delivery_key, name, channel, status, stats, content, content_snapshot, created_at, started_at, ready_at, confirmed_at, confirmed_by_name, cancelled_at, cancelled_by_name, completed_at, error';
+  'id, tenant_id, environment, campaign_id, run_id, job_id, node_id, delivery_key, name, channel, status, stats, content, content_snapshot, created_at, started_at, ready_at, confirmed_at, confirmed_by_name, cancelled_at, cancelled_by_name, completed_at, error, provider_id';
 
 /** Columns, functions or tables from SQL 105 are missing: the app shows the older per-step view only. */
 export function lifecycleNotInstalled(e: { code?: string; message?: string } | null): boolean {

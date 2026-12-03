@@ -61,6 +61,42 @@ async function checkCampaign(ctx: ExecContext): Promise<void> {
   if (journey.ends_at && new Date(String(journey.ends_at)).getTime() < Date.now()) throw new SkipError('Not prepared: the campaign has ended.');
 }
 
+/** The Web Push channel (channel_providers) this step sends through: the one picked on the step, else the
+ *  environment default. Pinned on the delivery at preparation so Send now cannot silently switch channel. */
+async function resolveChannel(ctx: ExecContext, node: GNode): Promise<{ id: string; name: string }> {
+  const picked = cfgText(node.config.provider_id);
+  if (picked && !UUID_RE.test(picked)) throw new GateError('Not prepared: the Web Push channel on this step is not valid. Pick it again.');
+  let q = ctx.supabase
+    .from('channel_providers')
+    .select('id, name, status')
+    .eq('tenant_id', ctx.tenantId)
+    .eq('environment', ctx.environment)
+    .eq('channel', 'web_push');
+  q = picked ? q.eq('id', picked) : q.eq('is_default', true);
+  const { data, error } = await q.limit(1).maybeSingle();
+  if (error) throw new Error(`Channel lookup failed: ${error.message}`);
+  if (!data) {
+    throw new GateError(picked
+      ? 'Not prepared: the Web Push channel picked on this step no longer exists. Pick another channel.'
+      : 'Not prepared: no default Web Push channel in this environment. Pick a channel on the step or set a default in Channels.');
+  }
+  if (data.status && data.status !== 'active') throw new GateError(`Not prepared: the Web Push channel "${data.name}" is disabled.`);
+  return { id: String(data.id), name: String(data.name ?? 'Web Push') };
+}
+
+/** Name of the Web Push template the step was built from (display only; the step's own fields are what is sent). */
+async function templateName(ctx: ExecContext, node: GNode): Promise<{ id: string; name: string } | null> {
+  const id = cfgText(node.config.content_template_id);
+  if (!id || !UUID_RE.test(id)) return null;
+  const { data } = await ctx.supabase
+    .from('content_templates')
+    .select('id, name')
+    .eq('id', id)
+    .eq('tenant_id', ctx.tenantId)
+    .maybeSingle();
+  return { id, name: String(data?.name ?? cfgText(node.config.template_name) ?? 'Template') || 'Template' };
+}
+
 async function rpc<T>(ctx: ExecContext, fn: string, args: Record<string, unknown>): Promise<T> {
   const { data, error } = await ctx.supabase.rpc(fn, args);
   if (error) throw new Error(`${fn} failed: ${error.message}`);
@@ -72,6 +108,8 @@ export async function executeCampaignPush(ctx: ExecContext, node: GNode, input: 
   if (provider === 'apns') throw new GateError('Apple (APNs) push is not supported. Use Web Push.');
 
   await checkCampaign(ctx);
+  const channel = await resolveChannel(ctx, node);
+  const template = await templateName(ctx, node);
 
   const content: Record<string, unknown> = {
     title: cfgText(node.config.title),
@@ -109,7 +147,14 @@ export async function executeCampaignPush(ctx: ExecContext, node: GNode, input: 
     p_name: node.label,
     p_content: JSON.parse(JSON.stringify(content)),
     p_content_snapshot: approvalSnapshot(ctx.graph, node.id, 'content'),
-    p_stats: { rows: input.rows.length, no_customer_id: noId, duplicates },
+    p_stats: {
+      rows: input.rows.length,
+      no_customer_id: noId,
+      duplicates,
+      channel_name: channel.name,
+      ...(template ? { template_id: template.id, template_name: template.name } : {}),
+    },
+    p_provider_id: channel.id,
   });
   const deliveryId = begun.id;
 

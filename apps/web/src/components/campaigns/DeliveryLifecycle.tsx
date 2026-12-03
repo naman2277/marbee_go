@@ -442,6 +442,8 @@ function Stepper({ delivery, counts }: { delivery: CampaignDeliveryRow; counts: 
   );
 }
 
+const str = (v: unknown) => (typeof v === 'string' ? v : '');
+
 function ContentTab({ delivery, approval, builderHref }: { delivery: CampaignDeliveryRow; approval: ContentApproval; builderHref?: string }) {
   const c = delivery.content ?? {};
   const approvalText =
@@ -469,6 +471,8 @@ function ContentTab({ delivery, approval, builderHref }: { delivery: CampaignDel
         <dl className="grid gap-4 text-sm sm:grid-cols-2">
           {(
             [
+              ['Channel', str(delivery.stats?.channel_name) || (delivery.provider_id ? 'Web Push channel' : 'Default Web Push channel')],
+              ['Template', str(delivery.stats?.template_name) || 'None (written on the step)'],
               ['Title', c.title],
               ['Body', c.body],
               ['Click URL', c.click_url],

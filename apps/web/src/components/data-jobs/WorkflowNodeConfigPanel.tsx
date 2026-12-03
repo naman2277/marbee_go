@@ -14,6 +14,7 @@ import { supabase } from '@/lib/supabase';
 import { ExpressionField } from '@/components/data/ExpressionField';
 import type { Node } from 'reactflow';
 import { SendEmailActivityConfigurator } from '@/components/channels/SendEmailActivityConfigurator';
+import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
 import { FilterConditionsEditor, FieldMappingEditor } from '@/components/data-jobs/TransformBuilders';
 
 type Props = {
@@ -253,6 +254,15 @@ export function WorkflowNodeConfigPanel({
       <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
         {stepType === 'action_email' || stepType === 'target_email' || stepType === 'send_email' || stepType === 'email' ? (
           <SendEmailActivityConfigurator
+            activityName={node.data.label}
+            onActivityNameChange={(label) => onUpdate(node.id, { label })}
+            config={config}
+            onChange={(updatedConfig) => onUpdate(node.id, { config: updatedConfig })}
+            tenantId={tenantId}
+            environment={environment}
+          />
+        ) : stepType === 'action_push' ? (
+          <SendPushActivityConfigurator
             activityName={node.data.label}
             onActivityNameChange={(label) => onUpdate(node.id, { label })}
             config={config}

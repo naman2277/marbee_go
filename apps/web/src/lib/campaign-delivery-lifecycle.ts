@@ -39,6 +39,8 @@ export type CampaignDeliveryRow = {
   cancelled_by_name: string | null;
   completed_at: string | null;
   error: string | null;
+  /** Web Push channel (channel_providers.id) pinned at preparation; null = environment default. */
+  provider_id?: string | null;
 };
 
 /** One row of campaign_delivery_counts(). reason/rule only for excluded / failed rows. */

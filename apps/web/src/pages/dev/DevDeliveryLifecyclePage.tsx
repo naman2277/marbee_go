@@ -1,11 +1,13 @@
 import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
 import { DeliveriesLifecyclePanel, DeliveryDetailView, SendNowDialog, type DeliveryTab } from '@/components/campaigns/DeliveryLifecycle';
 import { foldDeliveryCounts, type CampaignDeliveryRow, type DeliveryCountRow } from '@/lib/campaign-delivery-lifecycle';
 import type { RecipientPage, RecipientQuery, RecipientRow } from '@/lib/campaign-deliveries-api';
 
 /*
  * Dev harness (D-030): the real delivery lifecycle components with sample data. Nothing talks to the server.
- * ?screen=overview | confirm | content | audience | exclusions   &phase=after (after Send now)
+ * ?screen=overview | confirm | content | audience | exclusions | push-step   &phase=after (after Send now)
  */
 
 const now = Date.now();
@@ -25,7 +27,7 @@ function delivery(i: number, name: string, status: string, extra: Partial<Campai
     name,
     channel: 'web_push',
     status,
-    stats: {},
+    stats: { channel_name: 'Shop website (Firebase)', template_name: 'Diwali sale — push' },
     content: {
       title: 'Diwali sale is live 🪔',
       body: 'Up to 40% off sitewide. Today only.',
@@ -124,9 +126,55 @@ function fakeLoader(phase: 'before' | 'after') {
   };
 }
 
+const DEV_TENANT = '00000000-0000-0000-0000-000000000001';
+
+function seedPushStep(qc: ReturnType<typeof useQueryClient>) {
+  const p = (id: string, name: string, isDefault: boolean, status: 'active' | 'disabled') => ({
+    id, tenantId: DEV_TENANT, environment: 'production', channel: 'web_push' as const, providerType: 'firebase', name,
+    config: {}, credentials: {}, status, isDefault, createdAt: at(9000), updatedAt: at(9000),
+  });
+  qc.setQueryData(['channel-providers', DEV_TENANT, 'production', 'web_push'], [
+    p(uuid(901), 'Shop website (Firebase)', true, 'active'),
+    p(uuid(902), 'Blog (Firebase)', false, 'active'),
+    p(uuid(903), 'Old staging site', false, 'disabled'),
+  ]);
+  const t = (i: number, name: string, status: 'draft' | 'published', content: Record<string, string>) => ({
+    id: uuid(i), tenant_id: DEV_TENANT, environment: 'production', name, slug: name.toLowerCase().replace(/W+/g, '-'),
+    channel: 'web_push', content, settings: {}, status, created_at: at(5000), updated_at: at(5000),
+  });
+  qc.setQueryData(['content-templates', DEV_TENANT, 'production'], [
+    t(911, 'Diwali sale — push', 'published', { title: 'Diwali sale is live 🪔', body: 'Up to 40% off sitewide. Today only.', action_url: 'https://shop.example.com/diwali', icon_url: '', image_url: '' }),
+    t(912, 'Back in stock', 'draft', { title: 'It is back!', body: 'The item on your wishlist is back in stock.', action_url: 'https://shop.example.com/wishlist' }),
+  ]);
+}
+
+function DevPushStep() {
+  const qc = useQueryClient();
+  const [seeded] = useState(() => { seedPushStep(qc); return true; });
+  const [label, setLabel] = useState('Diwali — Push');
+  const [config, setConfig] = useState<Record<string, unknown>>({ provider: 'web', provider_id: '', content_template_id: '', title: '', body: '', icon: '', image: '', url: '' });
+  if (!seeded) return null;
+  return (
+    <div className="grid gap-6 lg:grid-cols-[420px_minmax(0,1fr)]">
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <SendPushActivityConfigurator activityName={label} onActivityNameChange={setLabel} config={config} onChange={setConfig} tenantId={DEV_TENANT} environment="production" />
+      </div>
+      <pre className="h-fit overflow-auto rounded-2xl bg-slate-900 p-4 text-[11px] text-emerald-200">{JSON.stringify(config, null, 2)}</pre>
+    </div>
+  );
+}
+
 export function DevDeliveryLifecyclePage() {
   const params = new URLSearchParams(window.location.search);
   const screen = params.get('screen') ?? 'overview';
+  if (screen === 'push-step') {
+    return (
+      <div className="min-h-screen bg-slate-50 p-6">
+        <p className="mb-4 inline-block rounded-full bg-amber-100 px-3 py-1 text-[11px] font-semibold text-amber-800">Dev harness · Web Push Send step · sample channels and templates</p>
+        <DevPushStep />
+      </div>
+    );
+  }
   const phase: 'before' | 'after' = params.get('phase') === 'after' ? 'after' : 'before';
   const [tab, setTab] = useState<DeliveryTab>(screen === 'audience' || screen === 'exclusions' ? screen : 'content');
   const [dialog, setDialog] = useState(screen === 'confirm');

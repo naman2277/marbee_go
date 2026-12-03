@@ -30,7 +30,8 @@ ALTER TABLE public.deliveries
   ADD COLUMN IF NOT EXISTS confirmed_at      TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS cancelled_by_name TEXT,
   ADD COLUMN IF NOT EXISTS cancelled_at      TIMESTAMPTZ,
-  ADD COLUMN IF NOT EXISTS error             TEXT;
+  ADD COLUMN IF NOT EXISTS error             TEXT,
+  ADD COLUMN IF NOT EXISTS provider_id       UUID REFERENCES public.channel_providers(id) ON DELETE SET NULL;  -- Web Push channel picked on the Send step
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_deliveries_run_node ON public.deliveries (run_id, node_id) WHERE run_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_deliveries_campaign_created ON public.deliveries (campaign_id, created_at DESC) WHERE kind = 'campaign';
@@ -77,6 +78,8 @@ CREATE TRIGGER trg_protect_delivery_log_rows
 
 -- ---- 3. Preparation (pipeline-run-worker, service_role only) --------------------
 
+DROP FUNCTION IF EXISTS public.campaign_delivery_begin(UUID, TEXT, UUID, UUID, TEXT, TEXT, JSONB, JSONB, JSONB);  -- earlier draft of 105
+
 -- Creates the delivery for (run, step), or restarts an unfinished preparation of it (a retried step).
 -- A delivery already ready/sending/sent/cancelled is returned as is: a retry never prepares or sends twice.
 CREATE OR REPLACE FUNCTION public.campaign_delivery_begin(
@@ -88,7 +91,8 @@ CREATE OR REPLACE FUNCTION public.campaign_delivery_begin(
   p_name             TEXT,
   p_content          JSONB,
   p_content_snapshot JSONB,
-  p_stats            JSONB DEFAULT '{}'
+  p_stats            JSONB DEFAULT '{}',
+  p_provider_id      UUID DEFAULT NULL
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -110,6 +114,12 @@ BEGIN
     RAISE EXCEPTION 'run does not belong to this workflow' USING ERRCODE = 'check_violation';
   END IF;
 
+  IF p_provider_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM public.channel_providers
+    WHERE id = p_provider_id AND tenant_id = p_tenant_id AND environment = p_environment AND channel = 'web_push') THEN
+    RAISE EXCEPTION 'That Web Push channel is not part of this workspace' USING ERRCODE = 'check_violation';
+  END IF;
+
   PERFORM pg_advisory_xact_lock(hashtextextended('campaign_delivery:' || p_run_id::text || ':' || p_node_id, 0));
   SELECT id, status INTO v_d FROM public.deliveries WHERE run_id = p_run_id AND node_id = p_node_id FOR UPDATE;
 
@@ -121,18 +131,18 @@ BEGIN
     DELETE FROM public.customer_delivery_log WHERE delivery_id = v_d.id;
     UPDATE public.deliveries
     SET status = 'preparing', name = left(p_name, 200), content = p_content, content_snapshot = p_content_snapshot,
-        stats = coalesce(p_stats, '{}'), started_at = NOW(), completed_at = NULL, error = NULL
+        stats = coalesce(p_stats, '{}'), provider_id = p_provider_id, started_at = NOW(), completed_at = NULL, error = NULL
     WHERE id = v_d.id;
     RETURN jsonb_build_object('id', v_d.id, 'status', 'preparing', 'restarted', TRUE);
   END IF;
 
   INSERT INTO public.deliveries
     (tenant_id, environment, campaign_id, journey_id, channel, provider, status, stats, kind, run_id, job_id, node_id,
-     delivery_key, name, content, content_snapshot, started_at)
+     delivery_key, name, content, content_snapshot, provider_id, started_at)
   VALUES
     (p_tenant_id, p_environment, v_campaign, v_campaign, 'web_push', 'firebase', 'preparing', coalesce(p_stats, '{}'),
      'campaign', p_run_id, p_job_id, p_node_id, p_job_id::text || ':' || p_node_id, left(p_name, 200), p_content,
-     p_content_snapshot, NOW())
+     p_content_snapshot, p_provider_id, NOW())
   RETURNING id INTO v_d;
   RETURN jsonb_build_object('id', v_d.id, 'status', 'preparing');
 END;
@@ -261,7 +271,7 @@ DO $$
 DECLARE f TEXT;
 BEGIN
   FOREACH f IN ARRAY ARRAY[
-    'public.campaign_delivery_begin(UUID, TEXT, UUID, UUID, TEXT, TEXT, JSONB, JSONB, JSONB)',
+    'public.campaign_delivery_begin(UUID, TEXT, UUID, UUID, TEXT, TEXT, JSONB, JSONB, JSONB, UUID)',
     'public.campaign_delivery_add_recipients(UUID, UUID[])',
     'public.campaign_delivery_mark_suppressing(UUID)',
     'public.campaign_delivery_suppress(UUID)',
@@ -311,7 +321,7 @@ BEGIN
     END IF;
     v_result := public.enqueue_web_push_internal(
       v_d.tenant_id, v_d.environment, v_ids, '{}'::UUID[], v_d.content, v_key,
-      v_d.campaign_id, v_d.delivery_key, v_d.name, NULL);
+      v_d.campaign_id, v_d.delivery_key, v_d.name, v_d.provider_id);   -- NULL = the environment default channel
     v_capped := coalesce((v_result->>'capped')::int, 0);
 
     -- Queued (at least one device of theirs is in the outbox under this delivery's key).
@@ -501,6 +511,17 @@ BEGIN
     WHERE journey_id = v_d.campaign_id AND delivery_key = v_d.delivery_key AND kind = 'content'
       AND status = 'approved' AND snapshot = v_d.content_snapshot) THEN
     RAISE EXCEPTION 'Approve the content of this delivery first (or approve it again: it changed after approval)'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  -- The channel picked on the step must still exist and be enabled (otherwise the push would fail or fall back).
+  IF v_d.provider_id IS NULL AND (v_d.stats ? 'channel_name') THEN
+    RAISE EXCEPTION 'The Web Push channel "%" was deleted. Pick another channel on the step and run the workflow again.', v_d.stats->>'channel_name'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_d.provider_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM public.channel_providers WHERE id = v_d.provider_id AND tenant_id = v_d.tenant_id AND status = 'active') THEN
+    RAISE EXCEPTION 'The Web Push channel "%" is disabled. Enable it in Channels first.', coalesce(v_d.stats->>'channel_name', 'Web Push')
       USING ERRCODE = 'check_violation';
   END IF;
 

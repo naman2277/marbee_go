@@ -98,3 +98,14 @@ send there.
 4. After Send now, rows end Sent (reason "Sent") or Failed (with a reason), and the delivery ends Sent.
 5. A member cannot change a delivery or its log rows through the API.
 6. Configure columns shows customer fields, and the choice is remembered per browser.
+
+## Addendum (2026-12-04): Web Push step picks a channel and a template
+
+- The Web Push Send step (`action_push`) has its own setup screen (`SendPushActivityConfigurator`), like Email:
+  - **Channel**: your Web Push channels (`channel_providers`, channel `web_push`) in this environment; empty = the default channel.
+  - **Template**: Web Push templates; picking one copies its message into the step, where it can still be edited.
+  - Removed: the Apple/FCM provider dropdown (Apple was always refused) and the unused "Token field".
+- The worker resolves the channel at preparation (picked, else default; must exist and be enabled) and pins it on the delivery (`deliveries.provider_id`). It also records the channel and template names in `stats`.
+- Send now refuses if that channel was deleted or disabled since. Dispatch passes `provider_id` to `enqueue_web_push_internal`, so the push worker uses that channel's Firebase project.
+- The step's channel and template are part of its config, which is part of the content approval snapshot. Changing either after approval needs approval again.
+- Screenshot: `mockups/delivery-lifecycle/6-web-push-step-channel-template.jpg`. Dev harness: `/dev/delivery-lifecycle?screen=push-step`.
