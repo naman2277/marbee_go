@@ -15,7 +15,10 @@ type GNode = {
   type: string;
   label: string;
   config: Record<string, unknown>;
+  /** Disabled: the step does not run, and neither does anything that only it leads to (the branch ends here). */
   disabled: boolean;
+  /** "Pause before running": the run pauses when it reaches this step; Resume runs it. */
+  pauseBefore?: boolean;
 };
 
 type GEdge = {
@@ -48,6 +51,7 @@ function parseGraph(raw: unknown): Graph {
         label: String(data.label ?? n.id),
         config: (data.config ?? {}) as Record<string, unknown>,
         disabled: Boolean(data.disabled),
+        pauseBefore: Boolean(data.pauseBefore),
       };
     });
     const edges: GEdge[] = ((g.edges as Array<Record<string, unknown>>) ?? []).map((e) => ({
@@ -66,6 +70,7 @@ function parseGraph(raw: unknown): Graph {
       label: String(s.label ?? s.id),
       config: (s.config ?? {}) as Record<string, unknown>,
       disabled: Boolean(s.disabled),
+      pauseBefore: Boolean(s.pauseBefore),
     }));
     const edges: GEdge[] = nodes.slice(1).map((s, i) => ({
       source: nodes[i].id,
@@ -121,6 +126,26 @@ function buildPlan(g: Graph): Plan {
     errors.push('Add at least one destination or Send step');
 
   return { order, bySource, byTarget, errors };
+}
+
+/**
+ * Steps the run will not reach: disabled steps, plus every step whose inputs all come from steps
+ * that are not reached (so a disabled step ends its branch, and a linear workflow finishes there).
+ * A step with no inputs (a source) is reached unless it is disabled itself.
+ */
+function unreachedNodes(graph: Graph, order: string[]): Map<string, string> {
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const incoming = new Map<string, string[]>();
+  for (const e of graph.edges) push(incoming, e.target, e.source);
+  const out = new Map<string, string>(); // node id -> the disabled step that cut it off
+  for (const id of order) {
+    const n = byId.get(id);
+    if (!n) continue;
+    if (n.disabled) { out.set(id, n.label); continue; }
+    const parents = (incoming.get(id) ?? []).filter((p) => byId.has(p));
+    if (parents.length && parents.every((p) => out.has(p))) out.set(id, out.get(parents[0])!);
+  }
+  return out;
 }
 
 // ---- pipeline-run-worker/approval.ts -----------------------------------------------------------------
@@ -1187,17 +1212,9 @@ serve(async (req) => {
   const runId = String(body.run_id ?? '');
   if (!runId) return json({ error: 'run_id is required' }, 422);
 
-  // Load the run + parent job.
-  const RUN_COLUMNS = 'id, job_id, tenant_id, environment, version_id, status, run_mode, until_node_id, from_node_id, trigger_source, trigger_payload, stats';
-  let { data: run, error: runErr } = await supabase
-    .from('data_job_runs')
-    .select(`${RUN_COLUMNS}, send_authorization`)
-    .eq('id', runId)
-    .maybeSingle();
-  if (runErr && /send_authorization/.test(runErr.message ?? '')) {
-    // sql/101 not run yet: nothing can be authorised to send.
-    ({ data: run } = await supabase.from('data_job_runs').select(RUN_COLUMNS).eq('id', runId).maybeSingle());
-  }
+  // Load the run + parent job. '*' so optional columns (send_authorization: sql/101, paused_node_id: sql/106)
+  // are simply absent when their script has not been run yet.
+  const { data: run } = await supabase.from('data_job_runs').select('*').eq('id', runId).maybeSingle();
   if (!run) return json({ error: 'run not found' }, 404);
 
   if (!isService) {
@@ -1310,6 +1327,26 @@ serve(async (req) => {
     return json({ status: 'failed', errors });
   }
 
+  // Resume after Pause (sql/106): continue from the step the run paused at, with what earlier steps produced.
+  const pausedAt = run.paused_node_id ? String(run.paused_node_id) : '';
+  const statePath = `${run.tenant_id}/${runId}/pause-state.json`;   // derived here, never read from the row
+  type PauseState = {
+    outputs: Record<string, { default: Dataset; branches: Record<string, Dataset> }>;
+    done: string[];
+    per_node: Array<Record<string, unknown>>;
+    processed: number;
+    total_failed: number;
+  };
+  let restored: PauseState | null = null;
+  if (pausedAt) {
+    const { data: blob, error: dlErr } = await supabase.storage.from('data-artifacts').download(statePath);
+    if (dlErr || !blob) throw new Error(`Cannot resume: the saved state of this run is missing (${dlErr?.message ?? 'not found'})`);
+    restored = JSON.parse(await blob.text()) as PauseState;
+    await supabase.from('data_job_runs').update({ paused_node_id: null, paused_at: null, pause_reason: null })
+      .eq('id', runId).eq('worker_token', workerToken);
+    await log('info', `Resumed at '${graph.nodes.find((n) => n.id === pausedAt)?.label ?? pausedAt}' · ${restored.done.length} step(s) already done`, pausedAt);
+  }
+
   // Resume support: if this run was previously waiting, skip nodes before the waiting node.
   const isResume = Boolean(body.resume);
   const resumeFromNodeId = isResume ? (run.stats as Record<string, unknown>)?.waiting_node_id as string | undefined : undefined;
@@ -1318,7 +1355,7 @@ serve(async (req) => {
     const idx = plan.order.indexOf(resumeFromNodeId);
     if (idx > 0) plan.order = plan.order.slice(idx);
     await log('info', `Resuming run from node '${resumeFromNodeId}' · ${plan.order.length} node(s) remaining`);
-  } else {
+  } else if (!restored) {
     await log('info', `Run started · ${graph.nodes.length} node(s) · mode ${run.run_mode}`);
   }
 
@@ -1348,17 +1385,77 @@ serve(async (req) => {
   let canceled = false;
   let totalFailed = 0;
   let processed = 0;
+  const done = new Set<string>();
+  if (restored) {
+    for (const [k, v] of Object.entries(restored.outputs ?? {})) outputs.set(k, v);
+    restored.done.forEach((d) => done.add(d));
+    perNode.push(...(restored.per_node ?? []));
+    processed = Number(restored.processed ?? 0);
+    totalFailed = Number(restored.total_failed ?? 0);
+  }
+
+  // Disabled steps end their branch: they and the steps only they lead to are not run.
+  const unreached = unreachedNodes(graph, plan.order);
+
+  /** Save what the run has produced so far and park it before `nodeId`. */
+  const park = async (nodeId: string, reason: 'requested' | 'step') => {
+    const pending = new Set(plan.order.filter((id) => !done.has(id)));
+    const keep: PauseState['outputs'] = {};
+    for (const [src, val] of outputs) {
+      if ((plan.bySource.get(src) ?? []).some((e) => pending.has(e.target))) keep[src] = val;
+    }
+    const state: PauseState = { outputs: keep, done: [...done], per_node: perNode, processed, total_failed: totalFailed };
+    const { error: upErr } = await supabase.storage
+      .from('data-artifacts')
+      .upload(statePath, new Blob([JSON.stringify(state)], { type: 'application/json' }), { upsert: true, contentType: 'application/json' });
+    if (upErr) throw new Error(`Could not save the run state to pause it: ${upErr.message}`);
+    const label = nodeById.get(nodeId)?.label ?? nodeId;
+    const { data: parked } = await supabase.rpc('park_pipeline_run', {
+      p_run_id: runId,
+      p_worker_token: workerToken,
+      p_node_id: nodeId,
+      p_reason: reason,
+      p_stats: { per_node: perNode, paused_before: label, duration_ms: Date.now() - startedAt },
+    });
+    if (parked !== true) throw new Error('Pipeline worker lease is no longer active');
+    await supabase.from('data_job_node_runs').upsert(
+      { run_id: runId, node_id: nodeId, node_type: nodeById.get(nodeId)?.type ?? '', node_label: label, worker_token: workerToken, state: 'queued', attempt: 0 },
+      { onConflict: 'run_id,node_id' },
+    );
+    await log('info', reason === 'step' ? `Paused before '${label}' (this step is set to pause). Press Resume to run it.` : `Paused before '${label}'. Press Resume to continue.`, nodeId);
+    return json({ status: 'paused', paused_node: nodeId });
+  };
 
   for (const nodeId of plan.order) {
     const node = nodeById.get(nodeId) as GNode;
+    if (done.has(nodeId)) continue;   // finished before a pause
 
-    // Honour a cancel requested mid-run.
-    await touch({ current_node_id: nodeId, current_node_index: plan.order.indexOf(nodeId) });
-    const { data: cur } = await supabase.from('data_job_runs').select('status').eq('id', runId).maybeSingle();
+    // Stop / Pause are checked between steps (a running step always finishes first).
+    const { data: cur } = await supabase
+      .from('data_job_runs')
+      .select('*')
+      .eq('id', runId)
+      .maybeSingle();
     if (cur?.status === 'canceled') {
       canceled = true;
+      await log('warn', `Stopped before '${node.label}'`, nodeId);
+      await supabase
+        .from('data_job_runs')
+        .update({
+          completed_at: new Date().toISOString(),
+          records_processed: processed,
+          records_failed: totalFailed,
+          stats: { duration_ms: Date.now() - startedAt, nodes: plan.order.length, per_node: perNode, stopped_before: node.label },
+        })
+        .eq('id', runId)
+        .eq('status', 'canceled');
       break;
     }
+    if (!unreached.has(nodeId)) {
+      if ((cur as Record<string, unknown> | null)?.pause_requested_at) return await park(nodeId, 'requested');
+      if (node.pauseBefore && nodeId !== pausedAt) return await park(nodeId, 'step');
+    }
+    await touch({ current_node_id: nodeId, current_node_index: plan.order.indexOf(nodeId) });
 
     // Gather inputs from incoming edges.
     const incoming = plan.byTarget.get(nodeId) ?? [];
@@ -1389,16 +1486,17 @@ serve(async (req) => {
       { onConflict: 'run_id,node_id' },
     );
 
-    if (node.disabled) {
-      outputs.set(nodeId, { default: input, branches: {} });
+    if (unreached.has(nodeId)) {
       await supabase
         .from('data_job_node_runs')
-        .update({ state: 'skipped', records_out: input.rows.length, completed_at: new Date().toISOString() })
+        .update({ state: 'skipped', records_out: 0, completed_at: new Date().toISOString() })
         .eq('run_id', runId)
         .eq('node_id', nodeId)
         .eq('worker_token', workerToken);
-      await log('info', `'${node.label}' is disabled — input passed through`, nodeId);
+      const cut = unreached.get(nodeId);
+      await log('info', node.disabled ? `'${node.label}' is disabled: the workflow ends here on this path` : `'${node.label}' not run: it comes after the disabled step '${cut}'`, nodeId);
       perNode.push({ node_id: nodeId, type: node.type, state: 'skipped', ms: 0 });
+      done.add(nodeId);
       continue;
     }
 
@@ -1414,6 +1512,7 @@ serve(async (req) => {
         .eq('worker_token', workerToken);
       await log('warn', `No executor for '${node.type}' — input passed through`, nodeId);
       perNode.push({ node_id: nodeId, type: node.type, state: 'skipped', ms: 0 });
+      done.add(nodeId);
       continue;
     }
 
@@ -1428,6 +1527,7 @@ serve(async (req) => {
         .eq('node_id', nodeId);
       await log('info', `${run.run_mode} — skipped write node '${node.label}'`, nodeId);
       perNode.push({ node_id: nodeId, type: node.type, state: 'skipped', ms: 0 });
+      done.add(nodeId);
       continue;
     }
 
@@ -1513,6 +1613,7 @@ serve(async (req) => {
       perNode.push({ node_id: nodeId, type: node.type, state: 'failed', ms: Date.now() - startNode });
       break;
     }
+    done.add(nodeId);
   }
 
   // Preview mode: snapshot the last executed node's rows + column profile so

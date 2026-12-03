@@ -2,10 +2,9 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
-  ArrowLeft, ArrowRight, Play, Pause, Square, Save, Plus, Trash2, X, Zap,
+  ArrowLeft, ArrowRight, Play, Pause, Square, Save, Settings2, Plus, Trash2, X, Zap,
   CheckCircle2, XCircle, Loader2,
   Maximize2, Minimize2, Search,
-  Rocket, FlaskConical,
   ChevronDown, History, GitBranch, UploadCloud,
   AlertTriangle, RotateCcw, Clock, Table2, Filter as FilterIcon,
   Circle, Activity, Copy, FileSpreadsheet, Pause as PauseIcon,
@@ -23,7 +22,9 @@ import {
   parseWorkflowGraph, serializeWorkflowGraph, JOB_TYPES,
 } from '@/lib/data-jobs';
 import type { WorkflowNodeData } from '@/lib/data-jobs';
-import { useStartPipelineRun, usePublishPipelineVersion, usePipelineVersions, type PipelineVersion } from '@/lib/pipeline-runs';
+import { useStartPipelineRun, usePipelineVersions, useLatestPipelineRun, usePipelineRunControls, type PipelineVersion } from '@/lib/pipeline-runs';
+import { WorkflowRunControls, isRunActive, runPhase } from '@/components/data-jobs/WorkflowRunControls';
+import { canonicalJson } from '@/lib/campaign-approval-snapshot';
 import type { PipelineRunMode } from '@/lib/pipeline-runs';
 import { diffPipelineSnapshots, useRestorePipelineVersion } from '@/lib/pipeline-versions';
 import { PipelineDiffView } from '@/components/data/PipelineDiffView';
@@ -51,6 +52,8 @@ type CanvasNode = {
   x: number;
   y: number;
   disabled?: boolean;
+  /** Run control: the run pauses when it reaches this step (D-031). */
+  pauseBefore?: boolean;
   outputColumns?: string[];
   lastStatus?: 'success' | 'failed';
   lastExecutionTimeMs?: number;
@@ -76,6 +79,7 @@ function rfToCanvas(rfNodes: Node<WorkflowNodeData>[], rfEdges: Edge[]): { nodes
     x: n.position?.x ?? 0,
     y: n.position?.y ?? 0,
     disabled: n.data.disabled,
+    pauseBefore: Boolean((n.data as { pauseBefore?: boolean }).pauseBefore),
     outputColumns: (n.data as Record<string, unknown>).outputColumns as string[] | undefined,
   }));
   const edges: CanvasEdge[] = rfEdges.map((e, idx) => ({
@@ -98,6 +102,7 @@ function canvasToRf(nodes: CanvasNode[], edges: CanvasEdge[]): { rfNodes: Node<W
       stepType: n.stepType,
       config: n.config,
       disabled: n.disabled,
+      ...(n.pauseBefore ? { pauseBefore: true } : {}),
       ...(n.outputColumns ? { outputColumns: n.outputColumns } : {}),
     } as WorkflowNodeData,
   }));
@@ -422,6 +427,8 @@ export function DataJobDetailPage() {
   const { tenantId, environment, displayName, user } = useAuth();
   const queryClient = useQueryClient();
   const canvasRef = useRef<HTMLDivElement>(null);
+  const autosaveBaselineRef = useRef(false);
+  const graphLoadedForRef = useRef<string | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -465,6 +472,8 @@ export function DataJobDetailPage() {
 
   // Edge data preview (right-click)
   const [edgeDataPreview, setEdgeDataPreview] = useState<{ edgeId: string; screenX: number; screenY: number } | null>(null);
+  // Step right-click menu: how a run treats this step (D-031).
+  const [stepMenu, setStepMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null);
   const [edgeDataModal, setEdgeDataModal] = useState<{ fromNodeId: string; toNodeId: string; fromHandle?: string } | null>(null);
   const [dataModalPage, setDataModalPage] = useState(0);
   const [dataModalSort, setDataModalSort] = useState<{ col: string; dir: 'asc' | 'desc' } | null>(null);
@@ -508,7 +517,7 @@ export function DataJobDetailPage() {
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   // Test mode
-  const [testMode, setTestMode] = useState(true);
+  // Test mode (browser simulation) is retired from the toolbar: runs always execute on the server (D-031).
   const [liveStatus, setLiveStatusRaw] = useState<LiveStatus>(() => {
     if (!id) return 'draft';
     try {
@@ -528,11 +537,21 @@ export function DataJobDetailPage() {
     });
   }, [id]);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
-  const [, setLastSavedAt] = useState<string | null>(null);
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [scheduleTriggered, setScheduleTriggered] = useState(false);
 
+  // Workflows with a trigger step keep the listening on/off model (liveStatus). All others are driven by
+  // the latest server run: Start / Pause / Resume / Stop (D-031).
+  const hasTriggerStep = nodes.some((n) => n.stepType.startsWith('trigger_'));
+  const latestRunQ = useLatestPipelineRun(id);
+  const latestRun = latestRunQ.data ?? null;
+  const runControls = usePipelineRunControls(id);
+  const serverRunActive = isRunActive(latestRun);
+
   // Canvas is read-only while pipeline is running or paused
-  const isRunning = liveStatus === 'started' || liveStatus === 'start_requested' || liveStatus === 'paused' || liveStatus === 'stop_requested';
+  const isRunning = hasTriggerStep
+    ? liveStatus === 'started' || liveStatus === 'start_requested' || liveStatus === 'paused' || liveStatus === 'stop_requested'
+    : serverRunActive;
 
   // Live ticker for schedule countdown (ticks every second)
   const [currentTime, setCurrentTime] = useState<number>(Date.now());
@@ -609,9 +628,13 @@ export function DataJobDetailPage() {
       }
       return;
     }
+    // Load the graph once per workflow. Later refetches (e.g. after an autosave) must not overwrite
+    // what is on the canvas, or edits made while a save was in flight would be lost.
+    const firstLoad = graphLoadedForRef.current !== id;
+    graphLoadedForRef.current = id ?? null;
     // Prefer localStorage draft if newer than DB
-    let useDb = true;
-    if (id) {
+    let useDb = firstLoad;
+    if (id && firstLoad) {
       try {
         const draft = localStorage.getItem(`data_job_draft_${id}`);
         if (draft) {
@@ -630,13 +653,13 @@ export function DataJobDetailPage() {
       const nodeIds = new Set(cn.map((n) => n.id));
       setNodes(cn);
       setEdges(ce.filter((e) => nodeIds.has(e.fromId) && nodeIds.has(e.toId)));
+      autosaveBaselineRef.current = true;   // the graph just loaded from the database is the saved one
     }
     setScheduleCron(job.schedule_cron ?? '');
     setScheduleTz(job.schedule_tz ?? 'UTC');
     const ac = (job.alert_config ?? {}) as { on?: string[]; webhook?: string };
     setAlertWebhook(ac.webhook ?? '');
     setAlertOn(Array.isArray(ac.on) ? ac.on : ['failed']);
-    setTestMode(job.status !== 'active');
     // Initialize pipeline status from DB (authoritative source)
     const dbStatus = (job as Record<string, unknown>).pipeline_status as LiveStatus | undefined;
     if (dbStatus && ['draft', 'started', 'paused', 'finished'].includes(dbStatus)) {
@@ -772,7 +795,6 @@ export function DataJobDetailPage() {
   });
 
   const startRun = useStartPipelineRun();
-  const publishVersion = usePublishPipelineVersion(id);
 
   const runJob = useMutation({
     mutationFn: async (opts: { mode: PipelineRunMode; untilNodeId?: string | null }) => {
@@ -788,17 +810,49 @@ export function DataJobDetailPage() {
       });
     },
     onSuccess: (run) => {
-      setRunMsg('Run queued');
+      // Stay in the builder: the toolbar follows the run (Pause / Stop), and the run page is one click away (D-031).
+      queryClient.setQueryData(['pipeline-latest-run', id], run);
+      queryClient.invalidateQueries({ queryKey: ['pipeline-latest-run', id] });
       queryClient.invalidateQueries({ queryKey: ['data-job-runs', id] });
-      // A campaign workflow prepares deliveries: go back to the campaign, where they appear with Send now (D-030).
-      if (parentCampaignId) {
-        queryClient.invalidateQueries({ queryKey: ['campaign-deliveries', parentCampaignId] });
-        navigate(`/campaigns/${parentCampaignId}?run=${run.id}`);
-        return;
-      }
-      navigate(`/data/runs/${run.id}`);
+      if (parentCampaignId) queryClient.invalidateQueries({ queryKey: ['campaign-deliveries', parentCampaignId] });
+      setRunError('');
+      setRunMsg(parentCampaignId ? 'Started. A Send step prepares its delivery on the campaign; nothing is sent until Send now.' : '');
+      if (parentCampaignId) setTimeout(() => setRunMsg(''), 8000);
     },
+    onError: (e: Error) => setRunError(e.message),
   });
+
+  // Toolbar run-control errors (Start / Pause / Resume / Stop).
+  const [runError, setRunError] = useState('');
+  const control = (m: { mutate: (id: string, o?: { onError?: (e: Error) => void; onSuccess?: () => void }) => void }) => {
+    if (!latestRun) return;
+    setRunError('');
+    m.mutate(latestRun.id, { onError: (e: Error) => setRunError(e.message) });
+  };
+
+  // Autosave: 1.5 s after the last change (only when the graph really changed, and never while a run is active).
+  const graphKey = useMemo(() => {
+    const { rfNodes, rfEdges } = canvasToRf(nodes, edges);
+    return canonicalJson({ n: rfNodes.map((n) => ({ id: n.id, p: n.position, d: n.data })), e: rfEdges });
+  }, [nodes, edges]);
+  const savedKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!job) return;
+    if (autosaveBaselineRef.current || savedKeyRef.current === null) {
+      autosaveBaselineRef.current = false;
+      savedKeyRef.current = graphKey;
+      setHasUnsavedChanges(false);
+      return;
+    }
+    if (graphKey === savedKeyRef.current || isRunning) return;
+    const t = setTimeout(() => {
+      if (saveWorkflow.isPending) return;
+      const key = graphKey;
+      saveWorkflow.mutate(undefined, { onSuccess: () => { savedKeyRef.current = key; } });
+    }, 1500);
+    return () => clearTimeout(t);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [graphKey, job, isRunning]);
 
 
   // ─── Canvas pan ─────────────────────────────────────────────────────
@@ -1656,36 +1710,9 @@ export function DataJobDetailPage() {
             </span>
           )}
 
-          {/* Test / Live toggle */}
-          <div className="flex items-center bg-gray-100 p-0.5 rounded-xl border border-gray-200 shadow-inner">
-            <button
-              onClick={() => { if (!isRunning) { setTestMode(true); setLiveStatus('draft'); } }}
-              disabled={isRunning}
-              className={cn('flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-lg transition-all duration-200',
-                testMode
-                  ? 'bg-amber-500 text-white shadow-sm ring-1 ring-amber-600/20'
-                  : 'text-gray-600 hover:text-gray-900 hover:bg-gray-200/60',
-                isRunning && 'opacity-50 cursor-not-allowed')}>
-              <FlaskConical className="w-3.5 h-3.5" />
-              <span>Test</span>
-            </button>
-            <button
-              onClick={() => { if (!isRunning) { setTestMode(false); } }}
-              disabled={isRunning}
-              className={cn('flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-lg transition-all duration-200',
-                !testMode
-                  ? 'bg-emerald-600 text-white shadow-sm ring-1 ring-emerald-700/20'
-                  : 'text-gray-600 hover:text-gray-900 hover:bg-gray-200/60',
-                isRunning && 'opacity-50 cursor-not-allowed')}>
-              <Rocket className="w-3.5 h-3.5" />
-              <span>Live</span>
-            </button>
-          </div>
-
-          <div className="w-px h-6 bg-gray-200" />
-
-          {/* ── Execution controls ── */}
-          {!isEmailStudioOpen && (!testMode ? (
+          {/* ── Run controls (D-031) ── */}
+          {!isEmailStudioOpen && (hasTriggerStep ? (
+            /* Trigger workflows: Start = listen for the trigger, Pause/Stop = stop listening. */
             <div className="flex items-center gap-1.5 bg-slate-900 p-1 rounded-xl shadow-md border border-slate-800 flex-shrink-0">
               {/* Start / Resume */}
               <button
@@ -1759,18 +1786,19 @@ export function DataJobDetailPage() {
               </button>
             </div>
           ) : (
-            /* Test mode run button */
-            <button onClick={() => runTest().then(() => {
-              const hasRecurringSchedule = nodes.some(n => n.stepType === 'trigger_schedule' && RECURRING_FREQUENCIES.has(((n.config as Record<string, string>).frequency) || 'daily'));
-              if (!hasRecurringSchedule) setLiveStatus('finished');
-            })} disabled={executing || nodes.length === 0}
-              className={cn('flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold rounded-xl transition-all duration-150 shadow-md active:scale-95',
-                executing
-                  ? 'bg-amber-100 text-amber-700 cursor-wait'
-                  : 'bg-gradient-to-r from-amber-500 to-orange-500 text-white hover:from-amber-600 hover:to-orange-600 shadow-amber-500/25')}>
-              {executing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5 fill-current" />}
-              <span>{executing ? 'Running…' : 'Run Test'}</span>
-            </button>
+            <WorkflowRunControls
+              run={latestRun}
+              stepLabel={(sid) => (sid ? nodes.find((n) => n.id === sid)?.label ?? null : null)}
+              canStart={errors === 0 && nodes.length > 0}
+              startBlockedReason={nodes.length === 0 ? 'Add steps first' : `Fix ${errors} error${errors === 1 ? '' : 's'} first`}
+              starting={runJob.isPending}
+              busy={runControls.pause.isPending || runControls.resume.isPending || runControls.stop.isPending}
+              error={runError}
+              onStart={() => { setRunError(''); runJob.mutate({ mode: 'full' }); }}
+              onPause={() => control(runControls.pause)}
+              onResume={() => control(runControls.resume)}
+              onStop={() => { if (runPhase(latestRun) === 'paused' || window.confirm('Stop this run? The step that is running finishes, then nothing else runs.')) control(runControls.stop); }}
+            />
           ))}
 
           <div className="w-px h-6 bg-gray-200" />
@@ -1797,53 +1825,26 @@ export function DataJobDetailPage() {
 
           <div className="w-px h-6 bg-gray-200" />
 
-          {/* Publish version snapshot */}
+          {/* Save: changes autosave 1.5 s after you stop editing; Save writes now. Runs publish a version on Start. */}
+          <span className="whitespace-nowrap text-[11px] text-gray-500" aria-live="polite">
+            {saveWorkflow.isPending ? 'Saving…'
+              : savedKeyRef.current !== null && graphKey !== savedKeyRef.current ? (isRunning ? 'Unsaved · saves when the run ends' : 'Unsaved changes')
+              : lastSavedAt ? `Saved ${new Date(lastSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+              : 'All changes saved'}
+          </span>
           <button
-            onClick={async () => {
-              try {
-                await saveWorkflow.mutateAsync();
-                const vNum = await publishVersion.mutateAsync('Version snapshot');
-                setSaveMsg(`Published v${vNum}`);
-                setTimeout(() => setSaveMsg(''), 3000);
-              } catch (err) {
-                console.warn('Publish version snapshot DB:', err);
-                const currentSnap = {
-                  id: `v-${Date.now()}`,
-                  job_id: id!,
-                  version_number: (job?.current_version ?? 0) + 1,
-                  snapshot: { graph: serializeWorkflowGraph(canvasToRf(nodes, edges).rfNodes, canvasToRf(nodes, edges).rfEdges) },
-                  change_notes: 'Version snapshot',
-                  published_at: new Date().toISOString(),
-                };
-                try {
-                  const existing = localStorage.getItem(`data_job_versions_${id}`);
-                  const list = existing ? JSON.parse(existing) : [];
-                  localStorage.setItem(`data_job_versions_${id}`, JSON.stringify([currentSnap, ...list]));
-                } catch {}
-                setSaveMsg(`Published v${currentSnap.version_number}`);
-                setTimeout(() => setSaveMsg(''), 3000);
-              }
-              setHasUnsavedChanges(false);
-            }}
-            disabled={isRunning}
-            className={cn('flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-md transition-colors',
-              isRunning
-                ? 'bg-gray-200 text-gray-400 cursor-not-allowed'
-                : 'bg-indigo-600 text-white hover:bg-indigo-700')}>
-            <UploadCloud className="w-3 h-3" /> Publish
-          </button>
-
-          {/* Save button */}
-          <button onClick={() => { saveWorkflow.mutate(); setHasUnsavedChanges(false); setLastSavedAt(new Date().toISOString()); }} disabled={saveWorkflow.isPending || isRunning}
+            onClick={() => { const key = graphKey; saveWorkflow.mutate(undefined, { onSuccess: () => { savedKeyRef.current = key; } }); }}
+            disabled={saveWorkflow.isPending || isRunning}
+            title={isRunning ? 'Editing is locked while a run is active' : 'Save now'}
             className={cn('flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-md transition-colors',
               isRunning
                 ? 'bg-gray-100 text-gray-400 cursor-not-allowed'
-                : hasUnsavedChanges
+                : savedKeyRef.current !== null && graphKey !== savedKeyRef.current
                 ? 'bg-indigo-600 text-white hover:bg-indigo-700'
-                : 'bg-gray-100 text-gray-500 hover:bg-gray-200'
+                : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
             )}>
-            <Save className="w-3 h-3" />
-            {hasUnsavedChanges ? 'Save *' : 'Saved'}
+            {saveWorkflow.isPending ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
+            Save
           </button>
         </div>
 
@@ -2082,14 +2083,28 @@ export function DataJobDetailPage() {
                   ? `${node.label}\nRows in: ${(node.lastOutput as Record<string, unknown>).rows_in ?? 0} · Out: ${(node.lastOutput as Record<string, unknown>).rows_out ?? 0} · Errors: ${(node.lastOutput as Record<string, unknown>).rows_error ?? 0}${node.lastExecutionTimeMs ? `\nExecution: ${node.lastExecutionTimeMs}ms` : ''}`
                   : undefined;
 
+                // Live server run (D-031): the step running now, and the step a paused run waits before.
+                const runStats = (latestRun?.stats ?? {}) as { current_node_id?: string };
+                const isServerCurrent = !hasTriggerStep && (latestRun?.status === 'running' || runPhase(latestRun) === 'stopping') && runStats.current_node_id === node.id;
+                const isServerPaused = !hasTriggerStep && latestRun?.status === 'paused' && latestRun.paused_node_id === node.id;
+
                 return (
                   <div key={node.id}
-                    className={`absolute select-none group ${node.disabled ? 'opacity-50' : ''}`}
+                    className={cn('absolute select-none group rounded-xl', node.disabled && 'opacity-50',
+                      isServerCurrent && 'ring-4 ring-emerald-400/70 animate-pulse',
+                      isServerPaused && 'ring-4 ring-amber-400')}
                     style={{ left: node.x, top: node.y, width: NODE_W, height: NODE_H }}
                     title={nodeTooltip}
-                    onMouseDown={(e) => handleNodeMouseDown(e, node.id)}
+                    onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSelectedNode(node.id); setStepMenu({ nodeId: node.id, x: e.clientX, y: e.clientY }); }}
+                    onMouseDown={(e) => { if (e.button !== 0) return; handleNodeMouseDown(e, node.id); }}
                     onMouseUp={() => handleNodeMouseUp(node.id)}
                     onDoubleClick={(e) => { e.stopPropagation(); setSelectedNode(node.id); setInspectorOpen(true); setInspectorTab('params'); }}>
+                    {(node.disabled || node.pauseBefore || isServerPaused) && (
+                      <span className={cn('pointer-events-none absolute -top-2.5 right-2 z-10 inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide shadow-sm',
+                        node.disabled ? 'border-slate-300 bg-slate-100 text-slate-600' : 'border-amber-300 bg-amber-100 text-amber-800')}>
+                        {node.disabled ? <><Square className="h-2 w-2 fill-current" /> Disabled · ends here</> : isServerPaused ? <><Pause className="h-2 w-2 fill-current" /> Paused here</> : <><Pause className="h-2 w-2 fill-current" /> Pauses here</>}
+                      </span>
+                    )}
 
                     {isScheduler ? (
                       <div className={cn('w-full h-full rounded-xl border-2 transition-all bg-white overflow-hidden cursor-move hover:shadow-md relative group/sched', blinkClass, nodeBorder)}
@@ -2310,6 +2325,51 @@ export function DataJobDetailPage() {
                 </svg>
               </div>
             )}
+
+            {/* Step right-click menu: Enabled / Enabled, pause before running / Disabled (D-031) */}
+            {stepMenu && (() => {
+              const n = nodes.find((x) => x.id === stepMenu.nodeId);
+              if (!n) return null;
+              const mode = n.disabled ? 'disabled' : n.pauseBefore ? 'pause' : 'enabled';
+              const setMode = (m: 'enabled' | 'pause' | 'disabled') => {
+                setNodes((prev) => prev.map((x) => (x.id === n.id ? { ...x, disabled: m === 'disabled', pauseBefore: m === 'pause' } : x)));
+                setStepMenu(null);
+              };
+              const opts: Array<{ id: 'enabled' | 'pause' | 'disabled'; title: string; sub: string; Icon: typeof Play; tone: string }> = [
+                { id: 'enabled', title: 'Enabled', sub: 'Runs normally', Icon: Play, tone: 'text-emerald-600' },
+                { id: 'pause', title: 'Enabled, pause before running', sub: 'The run reaches this step and pauses. Resume runs it.', Icon: Pause, tone: 'text-amber-600' },
+                { id: 'disabled', title: 'Disabled', sub: 'Not run. The workflow finishes here on this path.', Icon: Square, tone: 'text-slate-500' },
+              ];
+              return (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setStepMenu(null)} onContextMenu={(e) => { e.preventDefault(); setStepMenu(null); }} />
+                  <div role="menu" aria-label={`Run settings for ${n.label}`}
+                    className="fixed z-50 w-72 overflow-hidden rounded-xl border border-gray-200 bg-white py-1 shadow-2xl"
+                    style={{ left: Math.min(stepMenu.x, window.innerWidth - 300), top: Math.min(stepMenu.y, window.innerHeight - 260) }}>
+                    <p className="truncate border-b border-gray-100 px-3 pb-1.5 pt-1 text-[10px] font-bold uppercase tracking-wider text-gray-400">{n.label}</p>
+                    {opts.map((o) => (
+                      <button key={o.id} role="menuitemradio" aria-checked={mode === o.id} disabled={isRunning}
+                        onClick={() => setMode(o.id)}
+                        title={isRunning ? 'Stop or finish the run to change this' : undefined}
+                        className={cn('flex w-full items-start gap-2.5 px-3 py-2 text-left hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50', mode === o.id && 'bg-indigo-50/60')}>
+                        <o.Icon className={cn('mt-0.5 h-3.5 w-3.5 shrink-0 fill-current', o.tone)} />
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-xs font-semibold text-gray-800">{o.title}</span>
+                          <span className="block text-[11px] leading-snug text-gray-500">{o.sub}</span>
+                        </span>
+                        {mode === o.id && <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600" />}
+                      </button>
+                    ))}
+                    <div className="mt-1 border-t border-gray-100 pt-1">
+                      <button onClick={() => { setSelectedNode(n.id); setInspectorOpen(true); setInspectorTab('params'); setStepMenu(null); }}
+                        className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs text-gray-700 hover:bg-indigo-50">
+                        <Settings2 className="h-3.5 w-3.5 text-gray-500" /> Open settings
+                      </button>
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
 
             {/* Edge right-click context menu */}
             {edgeDataPreview && (() => {
@@ -3816,11 +3876,17 @@ function PipelineInspectorParams({
       )}
 
       <div className="border-t border-gray-100 pt-3">
-        <label className="flex items-center gap-2 text-xs text-gray-600 cursor-pointer">
-          <input type="checkbox" checked={!!node.disabled} onChange={(e) => updateField('disabled', e.target.checked)}
-            className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500" />
-          Disabled (skip during execution)
-        </label>
+        <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-gray-400">When a run reaches this step</p>
+        <select
+          aria-label="When a run reaches this step"
+          value={node.disabled ? 'disabled' : node.pauseBefore ? 'pause' : 'enabled'}
+          onChange={(e) => onChange({ ...node, disabled: e.target.value === 'disabled', pauseBefore: e.target.value === 'pause' })}
+          className="w-full rounded-md border border-gray-200 px-2 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500/40">
+          <option value="enabled">Enabled: run it</option>
+          <option value="pause">Enabled, pause before running</option>
+          <option value="disabled">Disabled: the workflow finishes here</option>
+        </select>
+        <p className="mt-1 text-[10px] text-gray-400">Also on the step’s right-click menu.</p>
       </div>
     </div>
   );

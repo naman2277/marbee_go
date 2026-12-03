@@ -7,7 +7,10 @@ export type GNode = {
   type: string;
   label: string;
   config: Record<string, unknown>;
+  /** Disabled: the step does not run, and neither does anything that only it leads to (the branch ends here). */
   disabled: boolean;
+  /** "Pause before running": the run pauses when it reaches this step; Resume runs it. */
+  pauseBefore?: boolean;
 };
 
 export type GEdge = {
@@ -40,6 +43,7 @@ export function parseGraph(raw: unknown): Graph {
         label: String(data.label ?? n.id),
         config: (data.config ?? {}) as Record<string, unknown>,
         disabled: Boolean(data.disabled),
+        pauseBefore: Boolean(data.pauseBefore),
       };
     });
     const edges: GEdge[] = ((g.edges as Array<Record<string, unknown>>) ?? []).map((e) => ({
@@ -58,6 +62,7 @@ export function parseGraph(raw: unknown): Graph {
       label: String(s.label ?? s.id),
       config: (s.config ?? {}) as Record<string, unknown>,
       disabled: Boolean(s.disabled),
+      pauseBefore: Boolean(s.pauseBefore),
     }));
     const edges: GEdge[] = nodes.slice(1).map((s, i) => ({
       source: nodes[i].id,
@@ -113,4 +118,24 @@ export function buildPlan(g: Graph): Plan {
     errors.push('Add at least one destination or Send step');
 
   return { order, bySource, byTarget, errors };
+}
+
+/**
+ * Steps the run will not reach: disabled steps, plus every step whose inputs all come from steps
+ * that are not reached (so a disabled step ends its branch, and a linear workflow finishes there).
+ * A step with no inputs (a source) is reached unless it is disabled itself.
+ */
+export function unreachedNodes(graph: Graph, order: string[]): Map<string, string> {
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const incoming = new Map<string, string[]>();
+  for (const e of graph.edges) push(incoming, e.target, e.source);
+  const out = new Map<string, string>(); // node id -> the disabled step that cut it off
+  for (const id of order) {
+    const n = byId.get(id);
+    if (!n) continue;
+    if (n.disabled) { out.set(id, n.label); continue; }
+    const parents = (incoming.get(id) ?? []).filter((p) => byId.has(p));
+    if (parents.length && parents.every((p) => out.has(p))) out.set(id, out.get(parents[0])!);
+  }
+  return out;
 }

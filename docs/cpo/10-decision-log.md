@@ -279,3 +279,31 @@ supersede it with a new entry.
   - Content approval stays.
   - Workflow schedules may now run campaign workflows. They prepare deliveries; they never send.
 - **Cost:** ₹0. **Rollback:** revert, redeploy the worker, and restore `start_campaign_send` from SQL 101.
+
+### D-031 · Workflow run controls: autosave, Start / Pause / Stop on the server, per-step run modes
+- **Date:** 2026-12-04 · **Status:** requested by the founder 2026-12-04 ("Revamp and change the start pause and stop button properly"). Built on `claude/workflow-run-controls`, stacked on D-030. Needs SQL 106 and a `pipeline-run-worker` deploy.
+- **Problem:**
+  - The workflow toolbar mixed several things: a Test/Live toggle, a Publish button and Save.
+  - Its Pause and Stop only changed state in the browser. A real server run could not be paused, and Stop did not stop it.
+- **Selected:**
+  - **Toolbar:** autosave plus Save, and Start · Pause · Stop. The Test/Live toggle and Publish are gone.
+    - Autosave runs 1.5 s after the last change, and only when the graph actually changed.
+    - Start saves, publishes a new version only if the workflow changed since the last one, and queues a server run. You stay in the builder.
+  - **Pause and Stop are cooperative**, checked between steps. The step that is running always finishes first, because stopping a step halfway could leave a half-done write or send.
+    - On Pause, the worker saves what the run has produced so far to `data-artifacts/<tenant>/<run>/pause-state.json`. The path is derived on the server and never read from the row.
+    - Resume continues from that step.
+    - Stop cancels a queued, running or paused run.
+  - **Step modes**, on right-click or in the step's settings:
+    - *Enabled*.
+    - *Enabled, pause before running*: the run reaches the step and pauses, and Resume runs it.
+    - *Disabled*: the step does not run, nor does anything that only it leads to, so the workflow finishes there on that path.
+  - **This changes what Disabled means.** Before, a disabled step passed its input through and the steps after it still ran. **Existing workflows with a disabled step will now stop at that step.**
+  - Workflows with a trigger step keep their listen on/off Start/Pause/Stop unchanged.
+- **Why:** Non-negotiable #2: the server is the runtime, so Pause and Stop must act on the real run, not the browser.
+- **Risk:**
+  - Pause state can be large, up to the 50k-row cap per step output. It is stored once per pause and overwritten on the next.
+  - A paused run does not count as active for the scheduled-run overlap check (TD-36).
+- **Rollback:**
+  1. Re-deploy the previous `pipeline-run-worker`.
+  2. The SQL 106 columns and functions are additive and can stay.
+  3. Paused runs can be stopped with `stop_pipeline_run`.
