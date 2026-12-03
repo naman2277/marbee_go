@@ -412,6 +412,163 @@ async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset
   };
 }
 
+// ---- pipeline-run-worker/read-schema.ts --------------------------------------------------------------
+// Read Schema ("Query") step — the pure parts, import-free so Node tests can load them.
+//
+// The builder's Read Schema inspector saves:
+//   { schema, table_name, selected_fields[], filter_group, sort_field, sort_order, limit, offset,
+//     deduplicate, deduplicate_field, on_empty }
+// filter_group is a nested AND/OR tree: { logic, conditions: (Condition | Group)[] },
+// Condition = { field, operator, value, valueType }. Operators mirror ReadSchemaInspector.tsx and
+// apps/web/src/lib/pipeline-engine.ts (the browser preview), so a run returns what the preview showed.
+
+type Row = Record<string, unknown>;
+type FilterCondition = { field?: string; operator?: string; value?: unknown; valueType?: string };
+type FilterGroup = { logic?: string; conditions?: Array<FilterCondition | FilterGroup> };
+
+const DAY = 86_400_000;
+const DATE_PRESETS = ['today', 'yesterday', 'last_7_days', 'last_30_days', 'last_90_days', 'this_month', 'last_month'];
+
+const isGroup = (c: FilterCondition | FilterGroup): c is FilterGroup =>
+  !!c && typeof c === 'object' && Array.isArray((c as FilterGroup).conditions);
+
+function fieldValue(row: Row, field: string): unknown {
+  let cur: unknown = row;
+  for (const p of field.split('.')) {
+    if (cur === null || cur === undefined || typeof cur !== 'object') return undefined;
+    cur = (cur as Record<string, unknown>)[p];
+  }
+  return cur;
+}
+
+const toTime = (v: unknown) => new Date(String(v ?? '')).getTime();
+const empty = (v: unknown) => v === null || v === undefined || String(v) === '';
+
+/** True when the group has at least one condition with a field (an empty filter keeps every row). */
+function hasConditions(group: FilterGroup | null | undefined): boolean {
+  if (!group || !Array.isArray(group.conditions)) return false;
+  return group.conditions.some((c) => (isGroup(c) ? hasConditions(c) : Boolean(c?.field)));
+}
+
+function matchCondition(row: Row, c: FilterCondition, now: number, resolve: (v: string) => string): boolean {
+  if (!c.field) return true; // a blank row in the editor filters nothing
+  const v = fieldValue(row, c.field);
+  const op = c.operator || 'equals';
+  const raw = c.valueType && c.valueType !== 'static' ? resolve(String(c.value ?? '')) : String(c.value ?? '');
+  const s = empty(v) ? '' : String(v);
+  const n = Number(v);
+
+  switch (op) {
+    case 'is_empty': return empty(v);
+    case 'is_not_empty': return !empty(v);
+    case 'is_true': return v === true || s === 'true';
+    case 'is_false': return v === false || s === 'false';
+    case 'in_last':
+    case 'in_next': {
+      const [amt, unit] = raw.split(/\s+/);
+      const k = unit === 'hours' ? 3_600_000 : unit === 'weeks' ? 7 * DAY : unit === 'months' ? 30 * DAY : DAY;
+      const ms = (parseInt(amt || '30', 10) || 30) * k;
+      const t = toTime(v);
+      if (Number.isNaN(t)) return false;
+      return op === 'in_last' ? t >= now - ms && t <= now : t >= now && t <= now + ms;
+    }
+  }
+
+  // Date presets (Today, Last 7 days …), computed in UTC on the server.
+  if (DATE_PRESETS.includes(raw)) {
+    const t = toTime(v);
+    if (Number.isNaN(t)) return false;
+    const d = new Date(now);
+    const sod = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+    const som = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+    const solm = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1);
+    switch (raw) {
+      case 'today': return t >= sod && t < sod + DAY;
+      case 'yesterday': return t >= sod - DAY && t < sod;
+      case 'last_7_days': return t >= sod - 7 * DAY && t <= now;
+      case 'last_30_days': return t >= sod - 30 * DAY && t <= now;
+      case 'last_90_days': return t >= sod - 90 * DAY && t <= now;
+      case 'this_month': return t >= som && t <= now;
+      case 'last_month': return t >= solm && t < som;
+    }
+  }
+
+  const list = () => raw.split(',').map((x) => x.trim()).filter((x) => x !== '');
+  switch (op) {
+    case 'equals': case 'eq': return s === raw;
+    case 'not_equals': case 'ne': return s !== raw;
+    case 'contains': return s.toLowerCase().includes(raw.toLowerCase());
+    case 'not_contains': return !s.toLowerCase().includes(raw.toLowerCase());
+    case 'starts_with': return s.toLowerCase().startsWith(raw.toLowerCase());
+    case 'ends_with': return s.toLowerCase().endsWith(raw.toLowerCase());
+    case 'in': return list().includes(s);
+    case 'not_in': return !list().includes(s);
+    case 'gt': return !empty(v) && n > Number(raw);
+    case 'gte': return !empty(v) && n >= Number(raw);
+    case 'lt': return !empty(v) && n < Number(raw);
+    case 'lte': return !empty(v) && n <= Number(raw);
+    case 'before': return toTime(v) < toTime(raw);
+    case 'after': return toTime(v) > toTime(raw);
+    case 'between': {
+      const [lo, hi] = raw.split(',').map((x) => x.trim());
+      if (empty(v)) return false;
+      // Numbers compare as numbers; anything else (dates) as times, the upper day inclusive.
+      if (!Number.isNaN(Number(lo)) && !Number.isNaN(Number(hi)) && lo !== '' && hi !== '' && !Number.isNaN(n)) {
+        return n >= Number(lo) && n <= Number(hi);
+      }
+      const t = toTime(v);
+      const a = lo ? toTime(lo) : -Infinity;
+      const b = hi ? toTime(hi) + (/^\d{4}-\d{2}-\d{2}$/.test(hi) ? DAY - 1 : 0) : Infinity;
+      return !Number.isNaN(t) && t >= a && t <= b;
+    }
+    default:
+      throw new Error(`Filter operator "${op}" is not supported`);
+  }
+}
+
+/** Does this row pass the Read Schema filter tree? */
+function matchesFilter(
+  row: Row,
+  group: FilterGroup | FilterCondition,
+  now: number = Date.now(),
+  resolve: (v: string) => string = (v) => v,
+): boolean {
+  if (!isGroup(group)) return matchCondition(row, group, now, resolve);
+  const items = (group.conditions ?? []).filter((c) => (isGroup(c) ? hasConditions(c) : Boolean(c?.field)));
+  if (!items.length) return true;
+  return group.logic === 'or'
+    ? items.some((c) => matchesFilter(row, c, now, resolve))
+    : items.every((c) => matchesFilter(row, c, now, resolve));
+}
+
+/** A column name that is safe to pass to PostgREST order(). */
+const safeColumn = (c: unknown): string | null => {
+  const s = String(c ?? '').trim();
+  return /^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(s) ? s : null;
+};
+
+/** A schema key (slug / name / table) that is safe inside a PostgREST or() filter. */
+const safeSchemaKey = (k: unknown): string | null => {
+  const s = String(k ?? '').trim();
+  return /^[A-Za-z0-9_][A-Za-z0-9_ -]{0,99}$/.test(s) ? s : null;
+};
+
+/** Built-in schemas are 'active', custom ones 'published' once their table exists; drafts have no table. */
+const schemaReadable = (status: unknown): boolean => status === 'active' || status === 'published';
+
+/** Keep only the selected fields (none selected = every field). */
+function pickFields(rows: Row[], fields: unknown): Row[] {
+  const f = Array.isArray(fields) ? fields.map(String).filter(Boolean) : [];
+  if (!f.length) return rows;
+  return rows.map((r) => {
+    const o: Row = {};
+    for (const k of f) if (k in r) o[k] = r[k];
+    // Keep the record id so later steps (and deliveries) can still identify the person.
+    if ('id' in r && !('id' in o)) o.id = r.id;
+    return o;
+  });
+}
+
 // ---- pipeline-run-worker/executors.ts ----------------------------------------------------------------
 // Node executors for the Phase B vertical slice.
 //
@@ -424,6 +581,11 @@ async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset
 // action_push (campaign Web Push, gated — see campaign-send.ts).
 // Any other node type returns null from getExecutor() and is marked 'skipped'.
 
+
+/** Read Schema pages through the table (PostgREST returns at most ~1000 rows per request). */
+const SOURCE_PAGE = 1000;
+/** Most records one Read Schema step will look at, filtered or not. */
+const SOURCE_SCAN_CAP = 250_000;
 
 type Row = Record<string, unknown>;
 type Dataset = { rows: Row[]; truncated: boolean };
@@ -486,21 +648,31 @@ function lines(v: unknown): string[] {
     .filter(Boolean);
 }
 
-async function resolveTable(ctx: ExecContext, ref: unknown): Promise<string> {
-  const key = str(ref).trim();
-  if (!key) throw new Error('No schema selected');
+/**
+ * Schema key (slug, name or table) → its table in this workspace + environment.
+ * Reads accept built-in schemas ('active') and published custom ones; writes stay published-only.
+ */
+async function resolveTable(ctx: ExecContext, ref: unknown, mode: 'read' | 'write' = 'read'): Promise<string> {
+  const raw = str(ref).trim();
+  if (!raw) throw new Error('No schema selected. Open the step and pick a schema.');
+  const key = safeSchemaKey(raw);
+  if (!key) throw new Error(`Schema "${raw}" is not a valid schema name`);
   const { data, error } = await ctx.supabase
     .from('schema_definitions')
-    .select('table_name, status, slug, name, tenant_id, environment')
+    .select('table_name, status, slug, name')
     .eq('tenant_id', ctx.tenantId)
     .eq('environment', ctx.environment)
-    .or(`slug.eq.${key},name.eq.${key},table_name.eq.${key}`)
-    .maybeSingle();
+    .or(`slug.eq."${key}",name.eq."${key}",table_name.eq."${key}"`)
+    .limit(5);
   if (error) throw new Error(`Schema lookup failed: ${error.message}`);
-  if (!data) throw new Error(`Schema "${key}" not found in this workspace`);
-  if (!data.table_name || data.status !== 'published')
-    throw new Error(`Schema "${key}" has no published table — publish it first`);
-  return data.table_name as string;
+  const list = (data ?? []) as Array<{ table_name: string | null; status: string; slug: string; name: string }>;
+  const def = list.find((d) => d.slug === key) ?? list.find((d) => d.table_name === key) ?? list[0];
+  if (!def) throw new Error(`Schema "${key}" was not found in this workspace (${ctx.environment})`);
+  const ok = mode === 'write' ? def.status === 'published' : schemaReadable(def.status);
+  if (!def.table_name || !ok) {
+    throw new Error(`Schema "${def.name || key}" has no published table yet (status: ${def.status}). Publish it first.`);
+  }
+  return def.table_name;
 }
 
 function compare(op: string, left: unknown, right: string): boolean {
@@ -676,18 +848,75 @@ const EXECUTORS: Record<string, Executor> = {
     return passthrough(input);
   },
 
+  // Read Schema ("Query"): reads the schema's records page by page and applies the step's filter
+  // tree, sort, offset, max records, dedupe and field selection — what the builder preview shows.
   source: async (ctx, node) => {
-    const table = await resolveTable(ctx, node.config.schema);
-    const { data, error } = await ctx.supabase
-      .from(table)
-      .select('*')
-      .eq('tenant_id', ctx.tenantId)
-      .eq('environment', ctx.environment)
-      .limit(ctx.rowCap);
-    if (error) throw new Error(`Read ${table} failed: ${error.message}`);
-    const rows = (data ?? []) as Row[];
-    await ctx.log('info', `Read ${rows.length} row(s) from ${table}`, node.id);
-    return { out: { rows, truncated: rows.length >= ctx.rowCap }, recordsIn: 0, recordsOut: rows.length, recordsFailed: 0 };
+    const c = node.config;
+    const table = await resolveTable(ctx, str(c.schema) || str(c.table_name));
+    const group = (c.filter_group ?? null) as FilterGroup | null;
+    const filtering = hasConditions(group);
+    const sortCol = safeColumn(c.sort_field);
+    if (str(c.sort_field) && !sortCol) throw new Error(`Sort field "${str(c.sort_field)}" is not a valid column`);
+    const ascending = str(c.sort_order) === 'asc';
+    const wanted = Math.min(Math.max(1, Number(c.limit) || ctx.rowCap), ctx.rowCap);
+    const offset = Math.max(0, Number(c.offset) || 0);
+    const dedupeOn = c.deduplicate === true ? safeColumn(c.deduplicate_field) : null;
+    const resolve = (v: string) => resolveTemplate(v, { runId: ctx.runId, startedAt: ctx.runStartedAt });
+    const now = Date.now();
+
+    const kept: Row[] = [];
+    const seen = new Set<string>();
+    let scanned = 0;
+    let skipped = 0;
+    let exhausted = false;
+    for (let from = 0; kept.length < wanted; from += SOURCE_PAGE) {
+      if (scanned >= SOURCE_SCAN_CAP) break;
+      let q = ctx.supabase.from(table).select('*').eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment);
+      if (sortCol) q = q.order(sortCol, { ascending, nullsFirst: false });
+      q = q.order('id', { ascending: true }).range(from, from + SOURCE_PAGE - 1);
+      const { data, error } = await q;
+      if (error) {
+        if (sortCol && /column/i.test(error.message)) throw new Error(`Read ${table} failed: sort field "${sortCol}" does not exist`);
+        throw new Error(`Read ${table} failed: ${error.message}`);
+      }
+      const page = (data ?? []) as Row[];
+      scanned += page.length;
+      for (const row of page) {
+        if (filtering && !matchesFilter(row, group!, now, resolve)) continue;
+        if (dedupeOn) {
+          const k = str(row[dedupeOn]);
+          if (seen.has(k)) continue;
+          seen.add(k);
+        }
+        if (skipped < offset) { skipped++; continue; }
+        kept.push(row);
+        if (kept.length >= wanted) break;
+      }
+      if (page.length < SOURCE_PAGE) { exhausted = true; break; }
+    }
+
+    const rows = pickFields(kept, c.selected_fields);
+    const truncated = !exhausted && kept.length >= wanted;
+    const parts = [`Read ${scanned.toLocaleString()} record(s) from ${table}`];
+    if (filtering) parts.push(`${kept.length.toLocaleString()} matched the filter`);
+    if (offset) parts.push(`first ${offset} skipped`);
+    if (kept.length >= wanted && wanted < ctx.rowCap) parts.push(`stopped at the max of ${wanted.toLocaleString()}`);
+    await ctx.log('info', parts.join(' · '), node.id);
+    if (!exhausted && kept.length < wanted && scanned >= SOURCE_SCAN_CAP) {
+      await ctx.log('warn', `Stopped scanning after ${SOURCE_SCAN_CAP.toLocaleString()} records: narrow the filter or raise the limit with support. Later records were not checked.`, node.id);
+    }
+    if (!rows.length) {
+      await ctx.log('warn', filtering ? 'No records matched the filter, so the steps after this one get nobody.' : `${table} has no records in ${ctx.environment}.`, node.id);
+    }
+    return { out: { rows, truncated }, recordsIn: scanned, recordsOut: rows.length, recordsFailed: 0 };
+  },
+
+  // These steps have no server engine yet. Fail clearly instead of passing on nobody.
+  source_query: async () => {
+    throw new Error('The SQL Query step cannot run on the server yet. Use Read Schema with filters instead.');
+  },
+  source_db_query: async () => {
+    throw new Error('The Database Query step cannot run on the server yet. Use Read Schema, or a connector sync into a schema, instead.');
   },
 
   filter: async (ctx, node, input) => {
@@ -1003,7 +1232,7 @@ const EXECUTORS: Record<string, Executor> = {
   },
 
   target: async (ctx, node, input) => {
-    const table = await resolveTable(ctx, node.config.schema);
+    const table = await resolveTable(ctx, node.config.schema, 'write');
     const matchKey = str(node.config.match_key) || 'id';
     const rows = input.rows.map((r) => ({ ...r, tenant_id: ctx.tenantId, environment: ctx.environment }));
     let written = 0;

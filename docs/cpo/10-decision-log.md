@@ -307,3 +307,15 @@ supersede it with a new entry.
   1. Re-deploy the previous `pipeline-run-worker`.
   2. The SQL 106 columns and functions are additive and can stay.
   3. Paused runs can be stopped with `stop_pipeline_run`.
+- **Addendum (2026-12-04): the Query step now runs on the server.** The founder reported that the Query activity returned no results and no delivery was prepared.
+  - **What was wrong with the server's Read Schema step:**
+    - It ignored the step's filters, sort, offset, max records, dedupe and selected fields.
+    - It read at most one PostgREST page, about 1,000 rows.
+    - It refused the built-in schemas such as Customer and Web Push Subscriber, because their status is `active`, not `published`.
+    - "SQL Query" and "Database Query" had no executor, so they were skipped silently and passed on nobody.
+  - **What it does now:**
+    - It pages through up to 250,000 records and applies the filter tree with the same operators as the builder preview.
+    - It reads built-in and published schemas; writes still need a published schema.
+    - It logs how many records matched.
+    - "SQL Query" and "Database Query" now fail with a clear message.
+  - **Ships with the same worker redeploy.** Code is in `supabase/functions/pipeline-run-worker/read-schema.ts`; tests are in `apps/web/tests/read-schema-filter.test.ts`.
