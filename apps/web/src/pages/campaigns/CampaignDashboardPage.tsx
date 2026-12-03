@@ -3,25 +3,19 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  ArrowLeft,
   Archive,
   ArchiveRestore,
   CalendarClock,
   Copy,
   History,
-  LayoutDashboard,
-  ListOrdered,
-  Megaphone,
   MoreHorizontal,
   Pause,
-  Pencil,
   Play,
-  Save,
   Send,
   Trash2,
-  Workflow,
 } from 'lucide-react';
 import { Button } from '@/components/ui';
-import { Breadcrumbs, CampaignStatusBadge } from '@/components/campaigns/CampaignUi';
 import { DuplicateCampaignModal } from '@/components/campaigns/DuplicateCampaignModal';
 import {
   AttachWorkflowModal,
@@ -33,12 +27,13 @@ import {
 } from '@/components/campaigns/CampaignTabs';
 import { SettingsTab, type SettingsForm } from '@/components/campaigns/CampaignSettingsForm';
 import {
-  CampaignDashboardView,
-  GeneralView,
+  CampaignDetailsAside,
+  CampaignHeader,
+  OverviewView,
   ReportsView,
-  ScheduleView,
   StatusBanner,
   STATUS_BANNER_TONE,
+  type CampaignTab,
   type DashboardView,
 } from '@/components/campaigns/CampaignDashboardView';
 import { useAuth } from '@/contexts/AuthContext';
@@ -51,7 +46,6 @@ import {
   countDeliveryAudience,
   CampaignLinkMissingError,
   CAMPAIGN_STATUS_CONFIG,
-  campaignCode,
   campaignStatusReason,
   createCampaignPipeline,
   launchChecklist,
@@ -67,7 +61,6 @@ import {
   fetchCampaignPipelines,
   fetchEngagement,
   fetchExecution,
-  formatDate,
   legacyDeliveries,
   openCampaignDocument,
   removeCampaignDocument,
@@ -88,7 +81,7 @@ import {
 import { parseCampaignGraph } from '@/lib/campaign-graph';
 import { deleteJourney, fetchJourneyDetail, resolveJourneyVersion, type JourneyRow } from '@/lib/journeys';
 
-type TabId = 'dashboard' | 'edit' | 'targeting' | 'logs';
+type TabId = CampaignTab;
 
 const SETTINGS_FORM_ID = 'campaign-settings-form';
 
@@ -122,11 +115,12 @@ export function CampaignDashboardPage() {
   const resolved = resolveTab(params.get('tab'));
   const tab = resolved.tab;
   const viewParam = params.get('view') as DashboardView | null;
-  const view: DashboardView = viewParam && ['general', 'schedule', 'reports'].includes(viewParam) ? viewParam : resolved.view ?? 'general';
+  // Older ?view=general|schedule links land on the overview.
+  const view: DashboardView = viewParam === 'reports' ? 'reports' : resolved.view ?? 'overview';
   const go = (t: TabId, v?: DashboardView) => {
     const next: Record<string, string> = {};
     if (t !== 'dashboard') next.tab = t;
-    if (t === 'dashboard' && v && v !== 'general') next.view = v;
+    if (t === 'dashboard' && v === 'reports') next.view = v;
     setParams(next, { replace: true });
   };
 
@@ -142,7 +136,7 @@ export function CampaignDashboardPage() {
   const [busyPipeline, setBusyPipeline] = useState<string | null>(null);
   const [busyDelivery, setBusyDelivery] = useState<string | null>(null);
   const [settingsMsg, setSettingsMsg] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
-  const [dirty, setDirty] = useState(false);
+  const [, setDirty] = useState(false);
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const [formNonce, setFormNonce] = useState(0);
   const [sendDialog, setSendDialog] = useState<null | 'now' | 'schedule'>(null);
@@ -191,10 +185,10 @@ export function CampaignDashboardPage() {
     refetchInterval: 60_000,
   });
 
-  const { data: audit } = useQuery({
+  const { data: audit, isLoading: auditLoading } = useQuery({
     queryKey: ['campaign-audit', id, tenantId, environment],
     queryFn: () => fetchResourceAuditLogs(tenantId, environment, 'journey', id!, 1, 100),
-    enabled: Boolean(id && tenantId && tab === 'logs'),
+    enabled: Boolean(id && tenantId && (tab === 'logs' || tab === 'edit')),
   });
 
   const allPipelines = useQuery({
@@ -225,7 +219,6 @@ export function CampaignDashboardPage() {
       setTimeout(() => document.getElementById(`delivery-${f.key}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50);
     }
   };
-  const channels = useMemo(() => [...new Set([...exec.deliveries.map((d) => d.channel), ...Object.keys(engagement.byChannel)])], [exec, engagement]);
   const hasLegacyCanvas = useMemo(() => parseCampaignGraph(resolveJourneyVersion(journey)?.canvas_json).nodes.length > 0, [journey]);
 
   const refresh = () => {
@@ -435,117 +428,50 @@ export function CampaignDashboardPage() {
     );
   }
 
-  const tabs: { id: TabId; label: string; icon: typeof LayoutDashboard }[] = [
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'edit', label: 'Edit', icon: Pencil },
-    { id: 'targeting', label: 'Targeting & workflows', icon: Workflow },
-    { id: 'logs', label: 'Logs', icon: ListOrdered },
-  ];
-  const crumbTab = tab === 'dashboard' ? null : tabs.find((t) => t.id === tab)!.label;
+  const moreMenu = (
+    <div className="relative">
+      <Button variant="secondary" onClick={() => setMoreOpen((v) => !v)} className="h-[38px] px-2.5 text-xs" aria-label="More actions">
+        <MoreHorizontal className="h-4 w-4" />
+      </Button>
+      {moreOpen && (
+        <>
+          <div className="fixed inset-0 z-30" onClick={() => setMoreOpen(false)} />
+          <div className="absolute right-0 top-11 z-40 w-52 rounded-xl border border-slate-200 bg-white p-1 text-xs font-medium shadow-xl">
+            {['sending', 'live', 'scheduled', 'failed'].includes(status) && (
+              <MenuButton icon={<Pause className="h-3.5 w-3.5 text-amber-500" />} label="Pause campaign" onClick={() => { setMoreOpen(false); lifecycle.mutate('pause'); }} />
+            )}
+            <MenuButton icon={<Copy className="h-3.5 w-3.5 text-slate-500" />} label="Duplicate" onClick={() => { setMoreOpen(false); setModalError(''); setDuplicating(true); }} />
+            {hasLegacyCanvas && (
+              <Link to={`/campaigns/${journey.id}/legacy`} className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-slate-700 hover:bg-slate-50" onClick={() => setMoreOpen(false)}>
+                <History className="h-3.5 w-3.5 text-slate-500" /> Open legacy canvas
+              </Link>
+            )}
+            <MenuButton
+              icon={status === 'archived' ? <ArchiveRestore className="h-3.5 w-3.5 text-slate-500" /> : <Archive className="h-3.5 w-3.5 text-slate-500" />}
+              label={status === 'archived' ? 'Restore' : 'Archive'}
+              onClick={() => { setMoreOpen(false); lifecycle.mutate(status === 'archived' ? 'restore' : 'archive'); }}
+            />
+            <div className="my-1 border-t border-slate-100" />
+            <MenuButton danger icon={<Trash2 className="h-3.5 w-3.5" />} label="Delete campaign" onClick={() => { setMoreOpen(false); setConfirmDelete(true); }} />
+          </div>
+        </>
+      )}
+    </div>
+  );
 
   return (
     <div className="space-y-6">
-      {/* ── Page header ── */}
-      <header className="space-y-4">
-        <Breadcrumbs
-          items={[
-            { label: 'Campaigns', to: '/campaigns' },
-            { label: journey.name, to: crumbTab ? `/campaigns/${journey.id}` : undefined },
-            ...(crumbTab ? [{ label: crumbTab }] : []),
-          ]}
-        />
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div className="flex min-w-0 items-start gap-3.5">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-sm shadow-indigo-500/20">
-              <Megaphone className="h-5 w-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="truncate text-xl font-semibold tracking-tight text-slate-900">{journey.name}</h1>
-                <CampaignStatusBadge status={status} size="sm" />
-              </div>
-              <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
-                <span className="font-mono text-slate-400">{campaignCode(journey)}</span>
-                {journey.settings?.campaign_owner && (<><span className="text-slate-300">•</span><span>{journey.settings.campaign_owner}</span></>)}
-                {(journey.starts_at || journey.ends_at) && (<><span className="text-slate-300">•</span><span>{formatDate(journey.starts_at)} → {formatDate(journey.ends_at)}</span></>)}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-2">
-            {settingsMsg && <span className={`text-xs font-medium ${settingsMsg.tone === 'ok' ? 'text-emerald-600' : 'text-red-600'}`}>{settingsMsg.text}</span>}
-            {dirty && (
-              <Button variant="ghost" onClick={() => { setFormNonce((n) => n + 1); setDirty(false); }} className="text-xs">
-                Discard
-              </Button>
-            )}
-            {/* Save belongs to the Edit form only — the dashboard is read-only. */}
-            {tab === 'edit' && (
-              <Button
-                type="submit"
-                form={SETTINGS_FORM_ID}
-                disabled={saveSettings.isPending || !dirty}
-                className="text-xs shadow-sm"
-                title={dirty ? 'Save changes' : 'No changes to save'}
-              >
-                <Save className="mr-1.5 h-3.5 w-3.5" />
-                {saveSettings.isPending ? 'Saving…' : dirty ? 'Save changes' : 'Save'}
-              </Button>
-            )}
-            <div className="relative">
-              <Button variant="secondary" onClick={() => setMoreOpen((v) => !v)} className="px-2.5 text-xs" aria-label="More actions">
-                <MoreHorizontal className="h-4 w-4" />
-              </Button>
-              {moreOpen && (
-                <>
-                  <div className="fixed inset-0 z-30" onClick={() => setMoreOpen(false)} />
-                  <div className="absolute right-0 top-11 z-40 w-52 rounded-xl border border-slate-200 bg-white p-1 text-xs font-medium shadow-xl">
-                    {['sending', 'live', 'scheduled', 'failed'].includes(status) && (
-                      <MenuButton icon={<Pause className="h-3.5 w-3.5 text-amber-500" />} label="Pause campaign" onClick={() => { setMoreOpen(false); lifecycle.mutate('pause'); }} />
-                    )}
-                    <MenuButton icon={<Copy className="h-3.5 w-3.5 text-slate-500" />} label="Duplicate" onClick={() => { setMoreOpen(false); setModalError(''); setDuplicating(true); }} />
-                    {hasLegacyCanvas && (
-                      <Link to={`/campaigns/${journey.id}/legacy`} className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-slate-700 hover:bg-slate-50" onClick={() => setMoreOpen(false)}>
-                        <History className="h-3.5 w-3.5 text-slate-500" /> Open legacy canvas
-                      </Link>
-                    )}
-                    <MenuButton
-                      icon={status === 'archived' ? <ArchiveRestore className="h-3.5 w-3.5 text-slate-500" /> : <Archive className="h-3.5 w-3.5 text-slate-500" />}
-                      label={status === 'archived' ? 'Restore' : 'Archive'}
-                      onClick={() => { setMoreOpen(false); lifecycle.mutate(status === 'archived' ? 'restore' : 'archive'); }}
-                    />
-                    <div className="my-1 border-t border-slate-100" />
-                    <MenuButton danger icon={<Trash2 className="h-3.5 w-3.5" />} label="Delete campaign" onClick={() => { setMoreOpen(false); setConfirmDelete(true); }} />
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Underline tabs — overflow-y hidden so a sideways scroll never shows vertical arrows */}
-        <nav className="flex gap-6 overflow-x-auto overflow-y-hidden border-b border-slate-200 [scrollbar-width:none]">
-          {tabs.map((t) => {
-            const active = tab === t.id;
-            return (
-              <button
-                key={t.id}
-                onClick={() => go(t.id)}
-                className={`relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap pb-2.5 pt-1 text-sm font-medium transition-colors ${
-                  active ? 'text-slate-900' : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                <t.icon className={`h-4 w-4 ${active ? 'text-indigo-600' : 'text-slate-400'}`} />
-                {t.label}
-                {t.id === 'targeting' && exec.workflows.length > 0 && (
-                  <span className="rounded-full bg-slate-100 px-1.5 text-[10px] font-semibold text-slate-500">{exec.workflows.length}</span>
-                )}
-                {active && <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-indigo-600" />}
-              </button>
-            );
-          })}
-        </nav>
-      </header>
+      <CampaignHeader
+        journey={journey}
+        status={status}
+        exec={exec}
+        engagement={engagement}
+        tab={tab}
+        onTab={(t) => go(t)}
+        reportOpen={tab === 'dashboard' && view === 'reports'}
+        onReport={() => go('dashboard', view === 'reports' ? 'overview' : 'reports')}
+        actions={moreMenu}
+      />
 
       {notice && (
         <div role="status" className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800">
@@ -566,42 +492,37 @@ export function CampaignDashboardPage() {
         </div>
       )}
 
-      {/* ── Dashboard ── */}
-      {tab === 'dashboard' && (
-        <CampaignDashboardView
-          view={view}
-          onViewChange={(v) => go('dashboard', v)}
+      {/* ── Overview / Report ── */}
+      {tab === 'dashboard' && view === 'overview' && (
+        <OverviewView
+          journey={journey}
+          status={status}
+          exec={exec}
+          engagement={engagement}
           banner={<Banner journey={journey} status={status} reason={campaignStatusReason(journey, status, exec.workflows, { deliveries: exec.deliveries })} ready={Boolean(checklist?.ready)} next={checklist?.firstOpen ?? null} onFix={onFix} busy={lifecycle.isPending || send.isPending} onSendNow={() => { setModalError(''); setSendDialog('now'); }} onSchedule={() => { setModalError(''); setSendDialog('schedule'); }} onResume={() => lifecycle.mutate('resume')} onRestore={() => lifecycle.mutate('restore')} onCancel={() => setConfirmCancel(true)} onWorkflows={() => go('targeting')} onEdit={() => go('edit')} />}
-        >
-          {view === 'general' && (
-            <GeneralView
-              journey={journey}
-              status={status}
-              exec={exec}
-              engagement={engagement}
-              onFix={onFix}
-              focusKey={focusKey}
-              onFocusKey={setFocusKey}
-              channels={channels}
-              busyKey={busyDelivery}
-              docBusy={documents.isPending}
-              approver={approver}
-              refreshing={execQuery.isFetching}
-              onRefresh={refresh}
-              onEdit={() => go('edit')}
-              onUploadDocument={(file) => documents.mutate({ kind: 'add', file })}
-              onRemoveDocument={(doc) => documents.mutate({ kind: 'remove', doc })}
-              onOpenDocument={(doc) => openCampaignDocument(doc).catch(fail)}
-              onApproval={(d, kind, st) => approval.mutate({ d, kind, st })}
-              onStop={(d) => setConfirmStop(d)}
-            />
-          )}
-          {view === 'schedule' && <ScheduleView journey={journey} exec={exec} />}
-          {view === 'reports' && <ReportsView journey={journey} status={status} onOverview={() => go('dashboard')} exec={exec} engagement={engagement} engagementRows={engagementRows} />}
-        </CampaignDashboardView>
+          checklist={checklist ?? { items: [], ready: false }}
+          onFix={onFix}
+          focusKey={focusKey}
+          onFocusKey={setFocusKey}
+          busyKey={busyDelivery}
+          approver={approver}
+          refreshing={execQuery.isFetching}
+          updatedAt={execQuery.dataUpdatedAt}
+          onRefresh={refresh}
+          onApproval={(d, kind, st) => approval.mutate({ d, kind, st })}
+          onStop={(d) => setConfirmStop(d)}
+        />
+      )}
+      {tab === 'dashboard' && view === 'reports' && (
+        <div className="space-y-4">
+          <button onClick={() => go('dashboard')} className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-slate-800">
+            <ArrowLeft className="h-3.5 w-3.5" /> Back to overview
+          </button>
+          <ReportsView journey={journey} status={status} onOverview={() => go('dashboard')} exec={exec} engagement={engagement} engagementRows={engagementRows} />
+        </div>
       )}
 
-      {/* ── Edit ── */}
+      {/* ── Campaign Details ── */}
       <div hidden={tab !== 'edit'}>
         <SettingsTab
           key={`${journey.updated_at}:${formNonce}`}
@@ -611,10 +532,25 @@ export function CampaignDashboardPage() {
           formId={SETTINGS_FORM_ID}
           onDirtyChange={setDirty}
           onSave={(f) => saveSettings.mutate(f)}
+          onDiscard={() => { setFormNonce((n) => n + 1); setDirty(false); }}
+          saving={saveSettings.isPending}
+          saveMessage={settingsMsg}
           onArchive={(archived) => lifecycle.mutate(archived ? 'archive' : 'restore')}
           onDelete={() => setConfirmDelete(true)}
           workflows={exec.workflows}
           deliveries={exec.deliveries}
+          aside={
+            <CampaignDetailsAside
+              journey={journey}
+              audit={audit?.logs ?? []}
+              auditLoading={auditLoading}
+              docBusy={documents.isPending}
+              onViewActivity={() => go('logs')}
+              onUploadDocument={(file) => documents.mutate({ kind: 'add', file })}
+              onRemoveDocument={(doc) => documents.mutate({ kind: 'remove', doc })}
+              onOpenDocument={(doc) => openCampaignDocument(doc).catch(fail)}
+            />
+          }
         />
       </div>
 
