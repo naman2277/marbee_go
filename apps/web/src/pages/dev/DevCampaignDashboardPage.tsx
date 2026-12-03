@@ -1,32 +1,32 @@
 import { useMemo, useState } from 'react';
 import {
-  CampaignDashboardView,
-  GeneralView,
+  CampaignDetailsAside,
+  CampaignHeader,
+  OverviewView,
   ReportsView,
-  ScheduleView,
   StatusBanner,
   STATUS_BANNER_TONE,
+  type CampaignTab,
   type DashboardView,
 } from '@/components/campaigns/CampaignDashboardView';
-import { CalendarClock, Megaphone, Send } from 'lucide-react';
+import { CalendarClock, MoreHorizontal, Send } from 'lucide-react';
 import { Button } from '@/components/ui';
-import { CampaignStatusBadge } from '@/components/campaigns/CampaignUi';
+import type { AuditLog } from '@/lib/audit';
 import { SettingsTab } from '@/components/campaigns/CampaignSettingsForm';
 import { SendDialog } from '@/pages/campaigns/CampaignDashboardPage';
 import {
   CAMPAIGN_STATUS_CONFIG,
   CAMPAIGN_WORKFLOW_TEMPLATES,
-  campaignCode,
   campaignStatusReason,
   deriveCampaignStatus,
   emptyEngagement,
   foldExecution,
-  formatDate,
   launchChecklist,
   templateWorkflowJsonFor,
   type ApprovalState,
   type CampaignDelivery,
   type CampaignMeta,
+  type EngagementSummary,
   type NodeRunRow,
   type PipelineRow,
   type RunRow,
@@ -37,7 +37,7 @@ import type { JourneyRow } from '@/lib/journeys';
  * Dev harness — campaign Dashboard with sample data, no auth / DB.
  * ?scenario= nn (default, the founder's screenshot) | new | approved | skipped | sending | live | failed | cancelled
  *            | push-ready | push-scheduled | push-sent   (Web Push, D-029 Phase B)
- * ?tab=edit shows the Edit form.
+ * ?tab=edit opens Campaign Details; ?view=reports opens the report.
  */
 
 const SCENARIOS = ['nn', 'new', 'approved', 'skipped', 'sending', 'live', 'failed', 'cancelled', 'push-ready', 'push-scheduled', 'push-sent'] as const;
@@ -58,7 +58,7 @@ const pushApproved = { approvals: { 'job-push:s3': approvedBoth } };
 
 const nr = (run: string, node: string, type: string, i: number, o: number, f = 0, state = 'succeeded'): NodeRunRow => ({ run_id: run, node_id: node, node_type: type, node_label: node, state, records_in: i, records_out: o, records_failed: f, completed_at: day(-1, 12) });
 
-function scenarioData(s: Scenario): { exec: ReturnType<typeof foldExecution>; journey: Partial<JourneyRow>; meta: CampaignMeta } {
+function scenarioData(s: Scenario): { exec: ReturnType<typeof foldExecution>; journey: Partial<JourneyRow>; meta: CampaignMeta; engagement?: EngagementSummary } {
   switch (s) {
     case 'new':
       return { exec: foldExecution([], [], []), journey: { status: 'draft' }, meta: {} };
@@ -103,7 +103,7 @@ function scenarioData(s: Scenario): { exec: ReturnType<typeof foldExecution>; jo
     case 'push-sent': {
       // Send now ran: the push step queued 3,980 devices, 230 people had no subscription.
       const runs: RunRow[] = [{ id: 'r9', job_id: 'job-push', status: 'succeeded', run_mode: 'full', trigger_source: 'manual', started_at: day(0, 9), completed_at: day(0, 9), records_processed: 3980 }];
-      return { exec: foldExecution([pushPipeline()], runs, [nr('r9', 's2', 'source', 0, 4210), nr('r9', 's3', 'action_push', 4210, 3980)]), journey: { status: 'published' }, meta: pushApproved };
+      return { exec: foldExecution([pushPipeline()], runs, [nr('r9', 's2', 'source', 0, 4210), nr('r9', 's3', 'action_push', 4210, 3980)]), journey: { status: 'published', starts_at: day(-2), ends_at: day(28) }, meta: pushApproved, engagement: { ...emptyEngagement(), delivered: 3912, opened: 0, clicked: 486, converted: 37, byChannel: { push: { delivered: 3912, clicked: 486, converted: 37 }, web_push: { delivered: 3912, clicked: 486, converted: 37 } } } };
     }
     case 'cancelled':
       return { exec: foldExecution([emailPipeline()], [], []), journey: { status: 'published', ends_at: day(-1) }, meta: { cancelled_at: day(-1), cancelled_by: 'Naman' } };
@@ -116,10 +116,11 @@ function scenarioData(s: Scenario): { exec: ReturnType<typeof foldExecution>; jo
 export function DevCampaignDashboardPage() {
   const params = new URLSearchParams(window.location.search);
   const scenario = (SCENARIOS as readonly string[]).includes(params.get('scenario') ?? '') ? (params.get('scenario') as Scenario) : 'nn';
-  const editTab = params.get('tab') === 'edit';
+  const [tab, setTab] = useState<CampaignTab>(params.get('tab') === 'edit' ? 'edit' : 'dashboard');
   const data = useMemo(() => scenarioData(scenario), [scenario]);
   const exec = data.exec;
-  const [view, setView] = useState<DashboardView>((params.get('view') as DashboardView) || 'general');
+  const engagement = data.engagement ?? emptyEngagement();
+  const [view, setView] = useState<DashboardView>(params.get('view') === 'reports' ? 'reports' : 'overview');
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const [sendDialog, setSendDialog] = useState<null | 'now' | 'schedule'>(null);
   const [sendAt, setSendAt] = useState('');
@@ -176,86 +177,85 @@ export function DevCampaignDashboardPage() {
           </a>
         ))}
       </div>
-      {/* Mirrors the real page header (CampaignDashboardPage) for visual review. */}
-      <header className="mb-6 space-y-4">
-        <div className="flex items-start gap-3.5">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-sm"><Megaphone className="h-5 w-5" /></div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-xl font-semibold tracking-tight text-slate-900">{journey.name}</h1>
-              <CampaignStatusBadge status={status} size="sm" />
-            </div>
-            <p className="mt-1 text-xs text-slate-500">
-              <span className="font-mono text-slate-400">{campaignCode(journey)}</span> • {journey.settings?.campaign_owner}
-              {(journey.starts_at || journey.ends_at) && ` • ${formatDate(journey.starts_at)} → ${formatDate(journey.ends_at)}`}
-            </p>
-          </div>
-        </div>
-        <nav className="flex gap-6 border-b border-slate-200">
-          {['Dashboard', 'Edit', 'Targeting & workflows', 'Logs'].map((t, i) => (
-            <span key={t} className={`relative pb-2.5 pt-1 text-sm font-medium ${i === 0 ? 'text-slate-900' : 'text-slate-500'}`}>
-              {t}
-              {i === 0 && <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-indigo-600" />}
-            </span>
-          ))}
-        </nav>
-      </header>
-      {editTab ? (
-        <SettingsTab
+      <div className="space-y-6">
+        <CampaignHeader
           journey={journey}
-          tenantId="dev"
           status={status}
-          formId="dev-settings"
-          onDirtyChange={() => undefined}
-          onSave={(f) => alert(`Would save: ${f.code} · ${f.startsAt} → ${f.endsAt}`)}
-          onArchive={() => undefined}
-          onDelete={() => undefined}
+          exec={exec}
+          engagement={engagement}
+          tab={tab}
+          onTab={(t) => { setTab(t); setView('overview'); }}
+          reportOpen={tab === 'dashboard' && view === 'reports'}
+          onReport={() => { setTab('dashboard'); setView(view === 'reports' ? 'overview' : 'reports'); }}
+          actions={<Button variant="secondary" className="h-[38px] px-2.5 text-xs" aria-label="More actions"><MoreHorizontal className="h-4 w-4" /></Button>}
         />
-      ) : (
-        <CampaignDashboardView
-          view={view}
-          onViewChange={setView}
-          banner={
-            <StatusBanner title={`${CAMPAIGN_STATUS_CONFIG[status].label}.`} tone={STATUS_BANNER_TONE[status]} text={campaignStatusReason(journey, status, exec.workflows, { deliveries: exec.deliveries })}>
-              {checklist.firstOpen?.fix && ['draft', 'in_review', 'approved', 'blocked'].includes(status) && (
-                <Button variant="secondary" className="text-xs">Next: {checklist.firstOpen.fixLabel ?? checklist.firstOpen.label}</Button>
-              )}
-              {['draft', 'in_review', 'approved', 'blocked'].includes(status) && (
-                <>
-                  <Button variant="secondary" disabled={!checklist.ready} onClick={() => setSendDialog('schedule')} className="text-xs"><CalendarClock className="mr-1.5 h-3.5 w-3.5" />Schedule</Button>
-                  <Button disabled={!checklist.ready} onClick={() => setSendDialog('now')} className="text-xs"><Send className="mr-1.5 h-3.5 w-3.5" />Send now</Button>
-                </>
-              )}
-            </StatusBanner>
-          }
-        >
-          {view === 'general' && (
-            <GeneralView
-              journey={journey}
-              status={status}
-              exec={exec}
-              engagement={emptyEngagement()}
-              channels={[...new Set(exec.deliveries.map((d) => d.channel))]}
-              busyKey={null}
-              docBusy={false}
-              approver="Dev user"
-              refreshing={false}
-              focusKey={focusKey}
-              onFocusKey={setFocusKey}
-              onFix={(f) => console.info('fix', f)}
-              onRefresh={() => undefined}
-              onEdit={() => undefined}
-              onUploadDocument={() => undefined}
-              onOpenDocument={() => undefined}
-              onRemoveDocument={() => undefined}
-              onApproval={approve}
-              onStop={() => undefined}
-            />
-          )}
-          {view === 'schedule' && <ScheduleView journey={journey} exec={exec} />}
-          {view === 'reports' && <ReportsView journey={journey} status={status} onOverview={() => setView('general')} exec={exec} engagement={emptyEngagement()} engagementRows={[]} />}
-        </CampaignDashboardView>
-      )}
+        {tab === 'edit' ? (
+          <SettingsTab
+            journey={journey}
+            tenantId="dev"
+            status={status}
+            formId="dev-settings"
+            onDirtyChange={() => undefined}
+            onSave={(f) => alert(`Would save: ${f.code} · ${f.startsAt} → ${f.endsAt}`)}
+            onArchive={() => undefined}
+            onDelete={() => undefined}
+            workflows={exec.workflows}
+            deliveries={exec.deliveries}
+            aside={
+              <CampaignDetailsAside
+                journey={journey}
+                audit={SAMPLE_AUDIT}
+                docBusy={false}
+                onViewActivity={() => setTab('logs')}
+                onUploadDocument={() => undefined}
+                onOpenDocument={() => undefined}
+                onRemoveDocument={() => undefined}
+              />
+            }
+          />
+        ) : tab === 'dashboard' && view === 'reports' ? (
+          <ReportsView journey={journey} status={status} onOverview={() => setView('overview')} exec={exec} engagement={engagement} engagementRows={[]} />
+        ) : tab === 'dashboard' ? (
+          <OverviewView
+            journey={journey}
+            status={status}
+            exec={exec}
+            engagement={engagement}
+            checklist={checklist}
+            banner={
+              <StatusBanner title={`${CAMPAIGN_STATUS_CONFIG[status].label}.`} tone={STATUS_BANNER_TONE[status]} text={campaignStatusReason(journey, status, exec.workflows, { deliveries: exec.deliveries })}>
+                {checklist.firstOpen?.fix && ['draft', 'in_review', 'approved', 'blocked'].includes(status) && (
+                  <Button variant="secondary" className="text-xs">Next: {checklist.firstOpen.fixLabel ?? checklist.firstOpen.label}</Button>
+                )}
+                {['draft', 'in_review', 'approved', 'blocked'].includes(status) && (
+                  <>
+                    <Button variant="secondary" disabled={!checklist.ready} onClick={() => setSendDialog('schedule')} className="text-xs"><CalendarClock className="mr-1.5 h-3.5 w-3.5" />Schedule</Button>
+                    <Button disabled={!checklist.ready} onClick={() => setSendDialog('now')} className="text-xs"><Send className="mr-1.5 h-3.5 w-3.5" />Send now</Button>
+                  </>
+                )}
+              </StatusBanner>
+            }
+            busyKey={null}
+            approver="Dev user"
+            refreshing={false}
+            updatedAt={Date.now()}
+            focusKey={focusKey}
+            onFocusKey={setFocusKey}
+            onFix={(f) => console.info('fix', f)}
+            onRefresh={() => undefined}
+            onApproval={approve}
+            onStop={() => undefined}
+          />
+        ) : (
+          <p className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">This tab uses live data; open a real campaign to see it.</p>
+        )}
+      </div>
     </div>
   );
 }
+
+const SAMPLE_AUDIT: AuditLog[] = [
+  { id: 'a1', tenant_id: 't', environment: 'production', user_id: 'u1', action: 'update', resource_type: 'journey', resource_id: 'c1', metadata: { summary: 'Approved content & targeting for delivery "Push"' }, created_at: day(-1, 11), user_name: 'Naman' },
+  { id: 'a2', tenant_id: 't', environment: 'production', user_id: 'u1', action: 'update', resource_type: 'journey', resource_id: 'c1', metadata: { summary: 'Extended end date' }, created_at: day(-2, 15), user_name: 'Naman' },
+  { id: 'a3', tenant_id: 't', environment: 'production', user_id: 'u1', action: 'create', resource_type: 'journey', resource_id: 'c1', metadata: { summary: 'Campaign created' }, created_at: day(-3, 9), user_name: 'Naman' },
+];
