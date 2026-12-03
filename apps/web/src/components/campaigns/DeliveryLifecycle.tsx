@@ -1,0 +1,862 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import {
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Columns3,
+  Download,
+  ExternalLink,
+  FileText,
+  Filter,
+  Globe,
+  Link2,
+  Loader2,
+  RefreshCw,
+  Search,
+  Send,
+  Users,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { Button } from '@/components/ui';
+import {
+  ACTIVE_STAGES,
+  DELIVERY_STAGE,
+  RECIPIENT_STATUS,
+  STAGE_STEPS,
+  deliveryNote,
+  deliveryStage,
+  emptyCounts,
+  exclusionsByReason,
+  recipientStatus,
+  sendProgress,
+  type CampaignDeliveryRow,
+  type DeliveryCounts,
+  type DeliveryStage,
+  type RecipientStatus,
+} from '@/lib/campaign-delivery-lifecycle';
+import type { RecipientPage, RecipientQuery, RecipientRow } from '@/lib/campaign-deliveries-api';
+
+const fmtWhen = (iso: string) =>
+  new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const n = (v: number | undefined | null) => (v === undefined || v === null ? '—' : v.toLocaleString());
+
+export function DeliveryStagePill({ status }: { status: string }) {
+  const st = deliveryStage(status);
+  const s = DELIVERY_STAGE[st];
+  const Icon = st === 'preparing' || st === 'sending' ? Loader2 : st === 'suppressing' ? Filter : st === 'ready' ? CheckCircle2 : st === 'sent' ? Check : st === 'failed' ? XCircle : X;
+  return (
+    <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset ${s.pill}`} title={s.hint}>
+      <Icon className={`h-3 w-3 ${st === 'preparing' || st === 'sending' ? 'animate-spin' : ''}`} />
+      {s.label}
+    </span>
+  );
+}
+
+function RecipientPill({ status }: { status: string }) {
+  const s = RECIPIENT_STATUS[recipientStatus(status)];
+  return <span className={`inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset ${s.pill}`}>{s.label}</span>;
+}
+
+function Panel({ title, sub, action, children, flush }: { title?: React.ReactNode; sub?: React.ReactNode; action?: React.ReactNode; children: React.ReactNode; flush?: boolean }) {
+  return (
+    <section className="rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+      {title && (
+        <header className="flex flex-wrap items-start justify-between gap-2 px-5 pt-4">
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
+            {sub && <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">{sub}</p>}
+          </div>
+          {action}
+        </header>
+      )}
+      <div className={flush ? 'pt-3' : 'px-5 pb-5 pt-3'}>{children}</div>
+    </section>
+  );
+}
+
+const shortId = (id: string) => `DLV-${id.replace(/-/g, '').slice(0, 6).toUpperCase()}`;
+
+// ─── Overview: the prepared deliveries of a campaign ───────────────────
+
+export function DeliveriesLifecyclePanel({
+  deliveries,
+  counts,
+  workflowName,
+  hrefFor,
+  busyId,
+  canSend,
+  onSend,
+  onRefresh,
+  refreshing,
+}: {
+  deliveries: CampaignDeliveryRow[];
+  counts: Map<string, DeliveryCounts>;
+  workflowName: (d: CampaignDeliveryRow) => string;
+  hrefFor: (d: CampaignDeliveryRow) => string;
+  busyId: string | null;
+  canSend: boolean;
+  onSend: (d: CampaignDeliveryRow) => void;
+  onRefresh: () => void;
+  refreshing: boolean;
+}) {
+  const [showAll, setShowAll] = useState(false);
+  const visible = showAll ? deliveries : deliveries.slice(0, 8);
+  const waiting = deliveries.filter((d) => deliveryStage(d.status) === 'ready').length;
+  return (
+    <Panel
+      flush
+      title="Deliveries"
+      sub={
+        waiting
+          ? `${waiting} ready and waiting for Send now. Open one to check who gets it and who was excluded.`
+          : 'A delivery appears when a workflow run reaches its Send step. It is prepared and checked against exclusions before anyone can send it.'
+      }
+      action={
+        <button onClick={onRefresh} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700" title="Refresh" aria-label="Refresh deliveries">
+          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+        </button>
+      }
+    >
+      {!deliveries.length ? (
+        <p className="border-t border-slate-100 px-5 py-8 text-center text-xs text-slate-500">
+          No deliveries yet. Run the workflows (Run now) and each Send step prepares one here. Nothing is sent before you press Send now.
+        </p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[900px] text-xs">
+            <thead>
+              <tr className="border-y border-slate-100 bg-slate-50/70 text-left text-[11px] font-semibold text-slate-500">
+                <th className="py-2.5 pl-5 pr-3">Delivery</th>
+                <th className="px-3 py-2.5">Status</th>
+                <th className="px-3 py-2.5 text-right">Targeted</th>
+                <th className="px-3 py-2.5 text-right">Excluded</th>
+                <th className="px-3 py-2.5 text-right">To send</th>
+                <th className="px-3 py-2.5 text-right">Sent</th>
+                <th className="px-3 py-2.5 text-right">Failed</th>
+                <th className="py-2.5 pl-3 pr-5 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((d) => {
+                const c = counts.get(d.id) ?? emptyCounts();
+                const st = deliveryStage(d.status);
+                const prepared = st !== 'preparing' && st !== 'suppressing';
+                return (
+                  <tr key={d.id} className={`border-t border-slate-100 ${st === 'ready' ? 'bg-sky-50/40' : ''}`}>
+                    <td className="py-3 pl-5 pr-3">
+                      <span className="flex items-center gap-2.5">
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600"><Globe className="h-4 w-4" /></span>
+                        <span className="min-w-0">
+                          <Link to={hrefFor(d)} className="block truncate text-[13px] font-semibold text-slate-900 hover:text-indigo-700">{d.name || 'Web Push'}</Link>
+                          <span className="block truncate text-[11px] text-slate-400">
+                            {workflowName(d)} · Web Push · <span className="font-mono">{shortId(d.id)}</span>
+                          </span>
+                        </span>
+                      </span>
+                    </td>
+                    <td className="px-3 py-3">
+                      <DeliveryStagePill status={d.status} />
+                      <span className="mt-1 block max-w-[260px] truncate text-[11px] text-slate-500">{deliveryNote(d, c, fmtWhen)}</span>
+                      {st === 'sending' && (
+                        <span className="mt-1 block h-1 w-36 overflow-hidden rounded-full bg-slate-100">
+                          <span className="block h-full rounded-full bg-emerald-500" style={{ width: `${sendProgress(c)}%` }} />
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono text-slate-700">{c.targeted ? n(c.targeted) : '—'}</td>
+                    <td className={`px-3 py-3 text-right font-mono ${c.excluded ? 'text-amber-700' : 'text-slate-300'}`}>{prepared ? n(c.excluded) : '—'}</td>
+                    <td className={`px-3 py-3 text-right font-mono ${prepared ? 'text-slate-900' : 'text-slate-300'}`}>{prepared ? n(c.targetable) : '—'}</td>
+                    <td className={`px-3 py-3 text-right font-mono ${c.sent ? 'text-slate-700' : 'text-slate-300'}`}>{c.sent ? n(c.sent) : '—'}</td>
+                    <td className={`px-3 py-3 text-right font-mono ${c.failed ? 'text-red-700' : 'text-slate-300'}`}>{c.failed ? n(c.failed) : '—'}</td>
+                    <td className="py-3 pl-3 pr-5 text-right">
+                      {st === 'ready' && canSend ? (
+                        <span className="inline-flex items-center gap-2">
+                          <Link to={hrefFor(d)} className="text-xs font-semibold text-slate-600 hover:text-indigo-700">Review</Link>
+                          <Button onClick={() => onSend(d)} disabled={busyId === d.id || !c.targetable} className="text-xs" title={c.targetable ? 'Send to everyone targetable now' : 'Nobody is left to send to'}>
+                            {busyId === d.id ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Send className="mr-1.5 h-3.5 w-3.5" />}
+                            Send now
+                          </Button>
+                        </span>
+                      ) : (
+                        <Link to={hrefFor(d)} className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-indigo-700">
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          Open
+                        </Link>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {deliveries.length > 8 && (
+            <button onClick={() => setShowAll((v) => !v)} className="w-full border-t border-slate-100 py-2 text-[11px] font-semibold text-slate-500 hover:text-slate-800">
+              {showAll ? 'Show fewer' : `Show all ${deliveries.length}`}
+            </button>
+          )}
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+// ─── Send now confirmation ─────────────────────────────────────────────
+
+export function SendNowDialog({
+  delivery,
+  counts,
+  busy,
+  error,
+  onClose,
+  onConfirm,
+}: {
+  delivery: CampaignDeliveryRow;
+  counts: DeliveryCounts;
+  busy: boolean;
+  error: string;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true" aria-labelledby="send-now-title" onKeyDown={(e) => e.key === 'Escape' && !busy && onClose()}>
+      <div className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+        <div className="flex items-start gap-3">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600"><Send className="h-5 w-5" /></span>
+          <div className="min-w-0">
+            <h3 id="send-now-title" className="text-base font-bold text-slate-900">Send &ldquo;{delivery.name || 'Web Push'}&rdquo; now?</h3>
+            <p className="mt-0.5 font-mono text-[11px] text-slate-400">{shortId(delivery.id)} · Web Push</p>
+          </div>
+        </div>
+        <dl className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-3 text-center">
+          <div><dt className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Targeted</dt><dd className="font-mono text-sm font-semibold text-slate-800">{n(counts.targeted)}</dd></div>
+          <div><dt className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Excluded</dt><dd className="font-mono text-sm font-semibold text-amber-700">{n(counts.excluded)}</dd></div>
+          <div><dt className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Will receive</dt><dd className="font-mono text-sm font-semibold text-slate-900">{n(counts.pending)}</dd></div>
+        </dl>
+        <p className="text-sm text-slate-600">
+          The push goes to {counts.pending.toLocaleString()} {counts.pending === 1 ? 'person' : 'people'} now, on every subscribed browser they have. The daily Web Push limit still applies. Messages can&apos;t be recalled once sent. Your name is recorded in Activity.
+        </p>
+        {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">{error}</p>}
+        <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+          <Button variant="ghost" onClick={onClose} disabled={busy} className="text-xs">No, go back</Button>
+          <Button autoFocus onClick={onConfirm} disabled={busy || !counts.pending} className="text-xs font-semibold">
+            {busy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Send className="mr-1.5 h-3.5 w-3.5" />}
+            {busy ? 'Sending…' : 'Yes, send now'}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── One delivery, opened in full ──────────────────────────────────────
+
+export type DeliveryTab = 'content' | 'audience' | 'exclusions';
+export type ContentApproval = { status: 'approved' | 'pending' | 'rejected' | 'changed'; by?: string; at?: string };
+
+export function DeliveryDetailView({
+  delivery,
+  counts,
+  campaignName,
+  campaignHref,
+  workflowName,
+  runHref,
+  builderHref,
+  approval,
+  canSend,
+  busy,
+  tab,
+  onTab,
+  onSend,
+  onCancel,
+  loadRecipients,
+  exportCsv,
+}: {
+  delivery: CampaignDeliveryRow;
+  counts: DeliveryCounts;
+  campaignName: string;
+  campaignHref: string;
+  workflowName: string;
+  runHref?: string;
+  builderHref?: string;
+  approval: ContentApproval;
+  canSend: boolean;
+  busy: boolean;
+  tab: DeliveryTab;
+  onTab: (t: DeliveryTab) => void;
+  onSend: () => void;
+  onCancel: () => void;
+  loadRecipients: (q: RecipientQuery) => Promise<RecipientPage>;
+  exportCsv?: (q: Omit<RecipientQuery, 'limit' | 'offset'>, columns: string[]) => Promise<void>;
+}) {
+  const st = deliveryStage(delivery.status);
+  const ready = st === 'ready';
+  const sendBlock = !canSend
+    ? 'You need permission to publish campaigns to send.'
+    : approval.status === 'changed'
+      ? 'The message changed after it was approved. Approve the content again on the campaign, then send.'
+      : approval.status !== 'approved'
+        ? 'Approve the content of this Send step on the campaign first.'
+        : !counts.pending
+          ? 'Nobody is left to send to.'
+          : null;
+
+  return (
+    <div className="space-y-6">
+      <Link to={campaignHref} className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-slate-800">
+        <ArrowLeft className="h-3.5 w-3.5" /> Back to campaign
+      </Link>
+      <div className="space-y-4">
+        <nav className="flex flex-wrap items-center gap-1 text-xs text-slate-500" aria-label="Breadcrumb">
+          <Link to="/campaigns" className="font-medium hover:text-slate-800">Campaigns</Link>
+          <ChevronRight className="h-3 w-3 text-slate-300" />
+          <Link to={campaignHref} className="font-medium hover:text-slate-800">{campaignName}</Link>
+          <ChevronRight className="h-3 w-3 text-slate-300" />
+          <span className="font-semibold text-slate-800">{shortId(delivery.id)}</span>
+        </nav>
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-2xl font-semibold tracking-tight text-slate-900">{delivery.name || 'Web Push'}</h1>
+              <DeliveryStagePill status={delivery.status} />
+            </div>
+            <p className="mt-1.5 text-xs text-slate-500">
+              Delivery ID: <span className="font-mono font-medium text-slate-700">{shortId(delivery.id)}</span> · Web Push · Workflow: {workflowName}
+              {runHref && (
+                <>
+                  {' · '}
+                  <Link to={runHref} className="font-mono hover:text-indigo-700">RUN-{(delivery.run_id ?? '').replace(/-/g, '').slice(0, 6).toUpperCase()}</Link>
+                </>
+              )}
+              {' · '}
+              {deliveryNote(delivery, counts, fmtWhen)}
+            </p>
+          </div>
+          {ready && (
+            <div className="flex shrink-0 flex-col items-end gap-1.5">
+              <div className="flex items-center gap-2">
+                <Button variant="ghost" onClick={onCancel} disabled={busy || !canSend} className="text-xs text-slate-500 hover:text-red-700">Cancel delivery</Button>
+                <Button onClick={onSend} disabled={busy || Boolean(sendBlock)} className="text-xs" title={sendBlock ?? 'Send to everyone targetable now'}>
+                  {busy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Send className="mr-1.5 h-3.5 w-3.5" />}
+                  Send now
+                </Button>
+              </div>
+              {sendBlock && <p className="max-w-xs text-right text-[11px] text-amber-700">{sendBlock}</p>}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <Stepper delivery={delivery} counts={counts} />
+
+      {st === 'failed' && delivery.error && (
+        <p className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">{delivery.error}</p>
+      )}
+
+      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+        <Kpi label="Targeted" value={n(counts.targeted)} sub="Reached this Send step" />
+        <Kpi label="Excluded" value={n(counts.excluded)} sub={counts.targeted ? `${((counts.excluded / counts.targeted) * 100).toFixed(1)}% removed by ${exclusionsByReason(counts).length} rule${exclusionsByReason(counts).length === 1 ? '' : 's'}` : 'Applied while preparing'} tone={counts.excluded ? 'text-amber-700' : undefined} />
+        <Kpi label="Targetable" value={n(counts.targetable)} sub={ready ? 'Will receive the push' : 'Passed every exclusion rule'} />
+        {st === 'ready' || st === 'preparing' || st === 'suppressing' ? (
+          <Kpi label="Pending confirmation" value={n(counts.pending)} sub="Waiting for Send now" />
+        ) : (
+          <Kpi label="Sent" value={n(counts.sent)} sub={counts.failed ? `${counts.failed.toLocaleString()} failed · ${sendProgress(counts)}% done` : `${sendProgress(counts)}% done`} tone={counts.failed ? undefined : 'text-emerald-700'} />
+        )}
+      </div>
+
+      <nav className="inline-flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1" role="tablist" aria-label="Delivery">
+        {(
+          [
+            { id: 'content', label: 'Content', icon: FileText, count: undefined },
+            { id: 'audience', label: 'Targetable audience', icon: Users, count: counts.targetable },
+            { id: 'exclusions', label: 'Exclusions', icon: Filter, count: counts.excluded },
+          ] as const
+        ).map((t) => (
+          <button
+            key={t.id}
+            role="tab"
+            aria-selected={tab === t.id}
+            onClick={() => onTab(t.id)}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-indigo-500 ${tab === t.id ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:bg-white/70'}`}
+          >
+            <t.icon className="h-3.5 w-3.5" />
+            {t.label}
+            {t.count !== undefined && <span className={`rounded-full px-1.5 text-[10px] ${tab === t.id ? 'bg-white/20 text-white' : 'bg-white text-slate-500'}`}>{t.count.toLocaleString()}</span>}
+          </button>
+        ))}
+      </nav>
+
+      {tab === 'content' && <ContentTab delivery={delivery} approval={approval} builderHref={builderHref} />}
+      {tab === 'audience' && <AudienceTab deliveryId={delivery.id} counts={counts} stage={st} loadRecipients={loadRecipients} exportCsv={exportCsv} />}
+      {tab === 'exclusions' && <ExclusionsTab deliveryId={delivery.id} counts={counts} loadRecipients={loadRecipients} exportCsv={exportCsv} />}
+    </div>
+  );
+}
+
+function Kpi({ label, value, sub, tone }: { label: string; value: string; sub: string; tone?: string }) {
+  return (
+    <div className="rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+      <p className="text-xs font-semibold text-slate-700">{label}</p>
+      <p className={`mt-2 text-[28px] font-semibold leading-none tracking-tight tabular-nums ${tone ?? 'text-slate-900'}`}>{value}</p>
+      <p className="mt-2 text-[11px] text-slate-500">{sub}</p>
+    </div>
+  );
+}
+
+function Stepper({ delivery, counts }: { delivery: CampaignDeliveryRow; counts: DeliveryCounts }) {
+  const st = deliveryStage(delivery.status);
+  // Where a cancelled / failed delivery stopped.
+  const reached: DeliveryStage = st === 'cancelled' ? 'ready' : st === 'failed' ? (delivery.ready_at ? 'ready' : 'suppressing') : st;
+  const idx = STAGE_STEPS.indexOf(reached);
+  const detail: Partial<Record<DeliveryStage, string>> = {
+    preparing: delivery.started_at ? `${fmtWhen(delivery.started_at)} · ${counts.targeted.toLocaleString()} rows` : undefined,
+    suppressing: delivery.ready_at ? `${counts.excluded.toLocaleString()} excluded` : undefined,
+    ready: delivery.confirmed_at ? `${delivery.confirmed_by_name ?? 'Confirmed'} · ${fmtWhen(delivery.confirmed_at)}` : undefined,
+    sending: delivery.confirmed_at ? `${(counts.sent + counts.failed).toLocaleString()} done` : undefined,
+    sent: delivery.completed_at && st === 'sent' ? `${fmtWhen(delivery.completed_at)} · ${counts.failed.toLocaleString()} failed` : undefined,
+  };
+  return (
+    <ol className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200/80 bg-white px-5 py-3.5 text-xs shadow-[0_1px_2px_rgba(15,23,42,0.04)]" aria-label="Delivery progress">
+      {STAGE_STEPS.map((s, i) => {
+        const done = i < idx || (i === idx && st === 'sent');
+        const current = i === idx && st !== 'sent';
+        const stopped = current && (st === 'cancelled' || st === 'failed');
+        return (
+          <li key={s} className="flex items-center gap-2" aria-current={current ? 'step' : undefined}>
+            <span className={`flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold ${done ? 'bg-emerald-600 text-white' : stopped ? 'bg-red-500 text-white' : current ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-400'}`}>
+              {done ? <Check className="h-3.5 w-3.5" /> : stopped ? <X className="h-3.5 w-3.5" /> : i + 1}
+            </span>
+            <span className={`font-semibold ${current || done ? 'text-slate-900' : 'text-slate-400'}`}>
+              {stopped ? DELIVERY_STAGE[st].label : DELIVERY_STAGE[s].label}
+            </span>
+            {(done || current) && detail[s] && <span className="font-mono text-[10px] text-slate-400">{detail[s]}</span>}
+            {i < STAGE_STEPS.length - 1 && <ChevronRight className="h-3.5 w-3.5 text-slate-300" />}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function ContentTab({ delivery, approval, builderHref }: { delivery: CampaignDeliveryRow; approval: ContentApproval; builderHref?: string }) {
+  const c = delivery.content ?? {};
+  const approvalText =
+    approval.status === 'approved'
+      ? `Approved${approval.by ? ` by ${approval.by}` : ''}${approval.at ? ` · ${fmtWhen(approval.at)}` : ''}`
+      : approval.status === 'changed'
+        ? 'Changed after approval: approve it again before sending'
+        : approval.status === 'rejected'
+          ? `Rejected${approval.by ? ` by ${approval.by}` : ''}`
+          : 'Not approved yet';
+  const host = (() => {
+    try {
+      return c.click_url ? new URL(c.click_url).host : 'your website';
+    } catch {
+      return 'your website';
+    }
+  })();
+  return (
+    <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_380px]">
+      <Panel
+        title="Message"
+        sub="Exactly what every targetable person receives, as captured when the delivery was prepared."
+        action={builderHref ? <Link to={builderHref} className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800"><ExternalLink className="h-3.5 w-3.5" /> Open in builder</Link> : undefined}
+      >
+        <dl className="grid gap-4 text-sm sm:grid-cols-2">
+          {(
+            [
+              ['Title', c.title],
+              ['Body', c.body],
+              ['Click URL', c.click_url],
+              ['Icon', c.icon_url],
+              ['Image', c.image_url],
+              ['Content approval', approvalText],
+            ] as const
+          ).map(([k, v]) => (
+            <div key={k} className="min-w-0">
+              <dt className="text-[11px] font-medium text-slate-400">{k}</dt>
+              <dd className={`mt-0.5 break-words ${k === 'Content approval' && approval.status !== 'approved' ? 'font-semibold text-amber-700' : 'text-slate-800'}`}>{v || <span className="text-slate-400">—</span>}</dd>
+            </div>
+          ))}
+        </dl>
+      </Panel>
+      <Panel title="Preview" sub="How it looks in Chrome on a desktop">
+        <div className="rounded-2xl bg-slate-100 p-4">
+          <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+            <div className="flex items-center gap-2 text-[11px] text-slate-500"><Globe className="h-3.5 w-3.5" /> {host} · now</div>
+            <div className="mt-2 flex gap-3">
+              {c.icon_url ? (
+                <img src={c.icon_url} alt="" className="h-10 w-10 shrink-0 rounded-lg object-cover" referrerPolicy="no-referrer" />
+              ) : (
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">{(c.title ?? 'M').slice(0, 1).toUpperCase()}</div>
+              )}
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-slate-900">{c.title || 'Untitled'}</p>
+                {c.body && <p className="text-xs text-slate-600">{c.body}</p>}
+              </div>
+            </div>
+            {c.image_url && <img src={c.image_url} alt="" className="mt-3 max-h-40 w-full rounded-lg object-cover" referrerPolicy="no-referrer" />}
+          </div>
+        </div>
+      </Panel>
+    </div>
+  );
+}
+
+// ─── Recipient tables (log rows + customer columns) ─────────────────────
+
+const COLUMNS_KEY = 'marbee.delivery.columns';
+const DEFAULT_COLUMNS = ['email', 'city'];
+const HIDDEN_FIELDS = new Set(['id', 'first_name', 'last_name', 'middle_name', 'title', 'created_at', 'updated_at']);
+
+function readColumns(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(COLUMNS_KEY) ?? 'null');
+    return Array.isArray(v) && v.every((x) => typeof x === 'string') ? v.slice(0, 12) : DEFAULT_COLUMNS;
+  } catch {
+    return DEFAULT_COLUMNS;
+  }
+}
+
+const label = (k: string) => k.replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase()).replace(/\bDob\b/, 'Date of birth');
+
+function cell(v: unknown): string {
+  if (v === null || v === undefined || v === '') return '—';
+  if (typeof v === 'boolean') return v ? 'Yes' : 'No';
+  if (typeof v === 'object') return JSON.stringify(v);
+  return String(v);
+}
+
+function customerName(r: RecipientRow): string {
+  const c = r.customer ?? {};
+  const name = [c.first_name, c.last_name].filter((x) => typeof x === 'string' && x.trim()).join(' ');
+  return name || String(c.email ?? c.mobile ?? 'Unknown customer');
+}
+
+const PAGE = 50;
+
+function useRecipients(deliveryId: string, q: Omit<RecipientQuery, 'limit' | 'offset'>, page: number, load: (q: RecipientQuery) => Promise<RecipientPage>, live: boolean) {
+  return useQuery({
+    queryKey: ['delivery-recipients', deliveryId, q.view, q.status ?? null, q.reason ?? null, q.search ?? '', page],
+    queryFn: () => load({ ...q, limit: PAGE, offset: page * PAGE }),
+    placeholderData: (prev) => prev,
+    refetchInterval: live ? 5000 : false,
+  });
+}
+
+function ColumnPicker({ columns, onChange, available }: { columns: string[]; onChange: (c: string[]) => void; available: string[] }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [open]);
+  const fields = [...new Set([...available, ...columns])].filter((k) => !HIDDEN_FIELDS.has(k)).sort();
+  return (
+    <div className="relative" ref={ref}>
+      <Button variant="secondary" onClick={() => setOpen((v) => !v)} className="text-xs" aria-expanded={open}>
+        <Columns3 className="mr-1.5 h-3.5 w-3.5" />
+        Configure columns
+      </Button>
+      {open && (
+        <div className="absolute right-0 top-full z-20 mt-2 w-80 rounded-xl border border-slate-200 bg-white p-3 shadow-xl">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Delivery log (always shown)</p>
+          <p className="mt-1 text-[11px] text-slate-600">Customer · Status · Reason · Message ID · Updated</p>
+          <div className="my-3 border-t border-slate-100" />
+          <p className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400"><Link2 className="h-3 w-3" /> From customer profile</p>
+          <p className="mt-0.5 text-[10px] text-slate-400">Linked by customer_id → customers</p>
+          {fields.length ? (
+            <ul className="mt-2 grid max-h-64 grid-cols-2 gap-1 overflow-y-auto">
+              {fields.map((k) => (
+                <li key={k}>
+                  <label className="flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-xs text-slate-700 hover:bg-slate-50">
+                    <input
+                      type="checkbox"
+                      checked={columns.includes(k)}
+                      onChange={() => onChange(columns.includes(k) ? columns.filter((x) => x !== k) : [...columns, k].slice(0, 12))}
+                      className="accent-indigo-600"
+                    />
+                    <span className="truncate">{label(k)}</span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-2 text-[11px] text-slate-400">Fields appear once rows are loaded.</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RecipientTable({
+  deliveryId,
+  view,
+  status,
+  reason,
+  live,
+  loadRecipients,
+  exportCsv,
+  toolbar,
+  showReasonAsPill,
+}: {
+  deliveryId: string;
+  view: 'targetable' | 'excluded';
+  status?: string | null;
+  reason?: string | null;
+  live: boolean;
+  loadRecipients: (q: RecipientQuery) => Promise<RecipientPage>;
+  exportCsv?: (q: Omit<RecipientQuery, 'limit' | 'offset'>, columns: string[]) => Promise<void>;
+  toolbar?: React.ReactNode;
+  showReasonAsPill?: boolean;
+}) {
+  const [search, setSearch] = useState('');
+  const [term, setTerm] = useState('');
+  const [page, setPage] = useState(0);
+  const [columns, setColumnsState] = useState<string[]>(readColumns);
+  const [exporting, setExporting] = useState(false);
+  const setColumns = (c: string[]) => {
+    setColumnsState(c);
+    try {
+      localStorage.setItem(COLUMNS_KEY, JSON.stringify(c));
+    } catch {
+      /* private mode: the choice just isn't remembered */
+    }
+  };
+  useEffect(() => setPage(0), [status, reason, term]);
+  useEffect(() => {
+    const t = setTimeout(() => setTerm(search), 350);
+    return () => clearTimeout(t);
+  }, [search]);
+  const q = { view, status, reason, search: term };
+  const { data, isLoading, error, isFetching } = useRecipients(deliveryId, q, page, loadRecipients, live);
+  const rows = data?.rows ?? [];
+  const total = data?.total ?? 0;
+  const available = useMemo(() => {
+    const keys = new Set<string>();
+    for (const r of rows) Object.keys(r.customer ?? {}).forEach((k) => keys.add(k));
+    return [...keys];
+  }, [rows]);
+  const pages = Math.max(1, Math.ceil(total / PAGE));
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-center justify-between gap-2 px-5 pb-3">
+        <div className="flex flex-wrap items-center gap-1.5">{toolbar}</div>
+        <div className="flex items-center gap-1.5">
+          <div className="relative">
+            <Search className="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Find a customer…" aria-label="Find a customer" className="w-44 rounded-lg border border-slate-200 py-1 pl-7 pr-2 text-xs focus:border-indigo-400 focus:outline-none" />
+          </div>
+          <ColumnPicker columns={columns} onChange={setColumns} available={available} />
+          {exportCsv && (
+            <Button
+              variant="secondary"
+              className="text-xs"
+              disabled={exporting || !total}
+              onClick={async () => {
+                setExporting(true);
+                try {
+                  await exportCsv(q, columns);
+                } finally {
+                  setExporting(false);
+                }
+              }}
+            >
+              {exporting ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Download className="mr-1.5 h-3.5 w-3.5" />}
+              Export CSV
+            </Button>
+          )}
+        </div>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[900px] text-xs">
+          <thead>
+            <tr className="border-y border-slate-100 bg-slate-50/70 text-left text-[11px] font-semibold text-slate-500">
+              <th className="py-2.5 pl-5 pr-3">Customer</th>
+              {columns.map((k) => (
+                <th key={k} className="px-3 py-2.5">
+                  <span className="inline-flex items-center gap-1">{label(k)}<Link2 className="h-3 w-3 text-indigo-400" aria-label="from the customer profile" /></span>
+                </th>
+              ))}
+              <th className="px-3 py-2.5">Status</th>
+              <th className="px-3 py-2.5">Reason</th>
+              {view === 'excluded' ? <th className="px-3 py-2.5">Rule</th> : <th className="px-3 py-2.5">Message ID</th>}
+              <th className="py-2.5 pl-3 pr-5 text-right">Updated</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {rows.map((r) => {
+              const s = recipientStatus(r.status);
+              return (
+                <tr key={r.log_id}>
+                  <td className="py-2.5 pl-5 pr-3">
+                    {r.customer_id ? (
+                      <Link to={`/customers/${r.customer_id}`} className="block text-[13px] font-medium text-slate-900 hover:text-indigo-700">{customerName(r)}</Link>
+                    ) : (
+                      <span className="block text-[13px] font-medium text-slate-900">{customerName(r)}</span>
+                    )}
+                    <span className="font-mono text-[10px] text-slate-400">{r.customer_id ?? '—'}</span>
+                  </td>
+                  {columns.map((k) => (
+                    <td key={k} className="max-w-[220px] truncate px-3 py-2.5 text-slate-600">{cell(r.customer?.[k])}</td>
+                  ))}
+                  <td className="px-3 py-2.5"><RecipientPill status={r.status} /></td>
+                  <td className={`px-3 py-2.5 ${s === 'failed' ? 'font-medium text-red-700' : s === 'sent' ? 'text-emerald-700' : s === 'excluded' ? 'text-amber-800' : 'text-slate-500'}`}>
+                    {showReasonAsPill && r.reason ? <span className="inline-block rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">{r.reason}</span> : r.reason ?? '—'}
+                  </td>
+                  {view === 'excluded' ? (
+                    <td className="px-3 py-2.5 text-slate-600">{r.rule ?? '—'}</td>
+                  ) : (
+                    <td className="px-3 py-2.5 font-mono text-[11px] text-slate-500">{r.message_id ? r.message_id.slice(0, 13) : '—'}</td>
+                  )}
+                  <td className="whitespace-nowrap py-2.5 pl-3 pr-5 text-right font-mono text-[11px] text-slate-500">{r.updated_at ? fmtWhen(r.updated_at) : '—'}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        {isLoading && <p className="flex items-center justify-center gap-2 py-8 text-xs text-slate-400"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading…</p>}
+        {error && <p className="px-5 py-6 text-center text-xs text-red-700">{(error as Error).message}</p>}
+        {!isLoading && !error && !rows.length && <p className="px-5 py-8 text-center text-xs text-slate-400">{term ? 'Nobody matches that search.' : 'Nobody here.'}</p>}
+      </div>
+      <div className="flex items-center justify-between border-t border-slate-100 px-5 py-2.5 text-[11px] text-slate-400">
+        <span>
+          {total ? `Showing ${(page * PAGE + 1).toLocaleString()}–${Math.min(total, page * PAGE + rows.length).toLocaleString()} of ${total.toLocaleString()}` : ''}
+          {live && ' · updates live'}
+          {isFetching && !isLoading && <Loader2 className="ml-1.5 inline h-3 w-3 animate-spin" />}
+        </span>
+        {pages > 1 && (
+          <span className="flex items-center gap-1">
+            <button onClick={() => setPage((p) => Math.max(0, p - 1))} disabled={page === 0} className="rounded p-1 hover:bg-slate-100 disabled:opacity-40" aria-label="Previous page"><ChevronLeft className="h-3.5 w-3.5" /></button>
+            <span>Page {page + 1} of {pages.toLocaleString()}</span>
+            <button onClick={() => setPage((p) => Math.min(pages - 1, p + 1))} disabled={page >= pages - 1} className="rounded p-1 hover:bg-slate-100 disabled:opacity-40" aria-label="Next page"><ChevronRight className="h-3.5 w-3.5" /></button>
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AudienceTab({
+  deliveryId,
+  counts,
+  stage,
+  loadRecipients,
+  exportCsv,
+}: {
+  deliveryId: string;
+  counts: DeliveryCounts;
+  stage: DeliveryStage;
+  loadRecipients: (q: RecipientQuery) => Promise<RecipientPage>;
+  exportCsv?: (q: Omit<RecipientQuery, 'limit' | 'offset'>, columns: string[]) => Promise<void>;
+}) {
+  const [status, setStatus] = useState<RecipientStatus | null>(null);
+  const chips = (['pending', 'sending', 'sent', 'failed', 'cancelled'] as const).filter((s) => counts[s] > 0);
+  return (
+    <Panel
+      flush
+      title="Targetable audience"
+      sub="One row per person in this delivery's log. Pending confirmation until Send now, then Sent (reason “Sent”) or Failed with the reason, once the send is tried."
+    >
+      <RecipientTable
+        deliveryId={deliveryId}
+        view="targetable"
+        status={status}
+        live={ACTIVE_STAGES.has(stage)}
+        loadRecipients={loadRecipients}
+        exportCsv={exportCsv}
+        toolbar={
+          <>
+            <button onClick={() => setStatus(null)} className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${status === null ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>
+              All · {counts.targetable.toLocaleString()}
+            </button>
+            {chips.map((s) => (
+              <button
+                key={s}
+                onClick={() => setStatus(s)}
+                className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 ring-inset ${status === s ? 'bg-slate-900 text-white ring-slate-900' : RECIPIENT_STATUS[s].pill}`}
+              >
+                {RECIPIENT_STATUS[s].label} · {counts[s].toLocaleString()}
+              </button>
+            ))}
+          </>
+        }
+      />
+      {counts.failedByReason.length > 0 && (
+        <div className="border-t border-slate-100 px-5 py-3">
+          <p className="text-[11px] font-semibold text-slate-500">Why sends failed</p>
+          <ul className="mt-1.5 flex flex-wrap gap-1.5">
+            {counts.failedByReason.map((f) => (
+              <li key={f.reason} className="rounded-full bg-red-50 px-2.5 py-1 text-[11px] font-medium text-red-700 ring-1 ring-inset ring-red-200">
+                {f.reason} · {f.n.toLocaleString()}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+function ExclusionsTab({
+  deliveryId,
+  counts,
+  loadRecipients,
+  exportCsv,
+}: {
+  deliveryId: string;
+  counts: DeliveryCounts;
+  loadRecipients: (q: RecipientQuery) => Promise<RecipientPage>;
+  exportCsv?: (q: Omit<RecipientQuery, 'limit' | 'offset'>, columns: string[]) => Promise<void>;
+}) {
+  const groups = exclusionsByReason(counts);
+  const [reason, setReason] = useState<string | null>(null);
+  return (
+    <div className="grid gap-5 lg:grid-cols-[340px_minmax(0,1fr)]">
+      <Panel title="Excluded, by reason" sub={`${counts.excluded.toLocaleString()} ${counts.excluded === 1 ? 'person' : 'people'} removed before sending`}>
+        {groups.length ? (
+          <ul className="space-y-2">
+            {groups.map((g) => {
+              const share = counts.excluded ? (g.n / counts.excluded) * 100 : 0;
+              const on = reason === g.reason;
+              return (
+                <li key={g.reason}>
+                  <button
+                    onClick={() => setReason(on ? null : g.reason)}
+                    aria-pressed={on}
+                    className={`w-full rounded-xl px-3 py-2.5 text-left transition-colors ${on ? 'bg-amber-50 ring-1 ring-amber-200' : 'hover:bg-slate-50'}`}
+                  >
+                    <span className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-800">{g.reason}</span>
+                      <span className="font-mono text-xs font-semibold text-slate-900">{g.n.toLocaleString()}</span>
+                    </span>
+                    <span className="mt-1.5 block h-1.5 overflow-hidden rounded-full bg-slate-100">
+                      <span className="block h-full rounded-full bg-amber-400" style={{ width: `${share}%` }} />
+                    </span>
+                    <span className="mt-1 flex justify-between gap-2 text-[10px] text-slate-500">
+                      <span className="truncate">Rule: {g.rules.length ? g.rules.join(', ') : '—'}</span>
+                      <span>{share.toFixed(1)}%</span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="text-xs text-slate-500">Nobody was excluded.</p>
+        )}
+      </Panel>
+      <Panel flush title="Excluded customers" sub={reason ? `Filtered: ${reason}. Click it again to show every reason.` : 'All reasons. Pick a reason on the left to narrow the list.'}>
+        <RecipientTable deliveryId={deliveryId} view="excluded" reason={reason} live={false} loadRecipients={loadRecipients} exportCsv={exportCsv} showReasonAsPill />
+      </Panel>
+    </div>
+  );
+}

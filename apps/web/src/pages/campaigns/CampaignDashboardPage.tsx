@@ -12,7 +12,6 @@ import {
   MoreHorizontal,
   Pause,
   Play,
-  Send,
   Trash2,
 } from 'lucide-react';
 import { Button } from '@/components/ui';
@@ -36,6 +35,10 @@ import {
   type DashboardView,
 } from '@/components/campaigns/CampaignDashboardView';
 import { useAuth } from '@/contexts/AuthContext';
+import { DeliveriesLifecyclePanel, SendNowDialog } from '@/components/campaigns/DeliveryLifecycle';
+import { fetchCampaignDeliveries, sendCampaignDelivery } from '@/lib/campaign-deliveries-api';
+import { ACTIVE_STAGES, deliveryStage, emptyCounts, overlayDeliveries, type CampaignDeliveryRow } from '@/lib/campaign-delivery-lifecycle';
+import { PERMISSIONS } from '@/lib/permissions';
 import { fetchResourceAuditLogs } from '@/lib/audit';
 import {
   activateCampaign,
@@ -108,7 +111,8 @@ export function CampaignDashboardPage() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { tenantId, environment, displayName, user } = useAuth();
+  const { tenantId, environment, displayName, user, hasPermission } = useAuth();
+  const canSend = hasPermission(PERMISSIONS.JOURNEYS_PUBLISH);
   const approver = displayName || user?.email || 'User';
 
   const resolved = resolveTab(params.get('tab'));
@@ -141,6 +145,7 @@ export function CampaignDashboardPage() {
   const [sendDialog, setSendDialog] = useState<null | 'now' | 'schedule'>(null);
   const [sendAt, setSendAt] = useState('');
   const [notice, setNotice] = useState('');
+  const [sendTarget, setSendTarget] = useState<CampaignDeliveryRow | null>(null);
 
   // ─── Data ────────────────────────────────────────────────────────────
   const { data: journeyRow, isLoading, error } = useQuery({
@@ -196,12 +201,38 @@ export function CampaignDashboardPage() {
     enabled: attaching,
   });
 
+  // Prepared deliveries (D-030, SQL 105). Polls fast while one is being prepared or sent.
+  const deliveriesQuery = useQuery({
+    queryKey: ['campaign-deliveries', id],
+    queryFn: () => fetchCampaignDeliveries(id!),
+    enabled: Boolean(id),
+    refetchInterval: (q) => (q.state.data?.deliveries.some((d) => ACTIVE_STAGES.has(deliveryStage(d.status))) ? 4000 : 20_000),
+  });
+  const prepared = deliveriesQuery.data;
+
   const engagement = useMemo(() => summarizeEngagement(engagementRows)[id ?? ''] ?? emptyEngagement(), [engagementRows, id]);
   // Deliveries fill in automatically: pipeline Send activities + send steps on the older campaign canvas.
+  // Prepared deliveries replace the step's run numbers (preparing is not sending; sent/failed come from the people's rows).
   const exec = useMemo(() => {
+    let base = pipelineExec;
+    if (prepared?.deliveries.length) {
+      const workflows = base.workflows.map((w) => ({ ...w, deliveries: overlayDeliveries(w.deliveries, prepared.deliveries, prepared.counts) }));
+      const deliveries = workflows.flatMap((w) => w.deliveries);
+      base = {
+        ...base,
+        workflows,
+        deliveries,
+        totals: {
+          ...base.totals,
+          targeted: deliveries.reduce((s, d) => s + d.targeted, 0),
+          sent: deliveries.reduce((s, d) => s + d.sent, 0),
+          failed: deliveries.reduce((s, d) => s + d.failed, 0),
+        },
+      };
+    }
     const legacy = journey ? legacyDeliveries(journey, engagement) : [];
-    return legacy.length ? { ...pipelineExec, deliveries: [...pipelineExec.deliveries, ...legacy] } : pipelineExec;
-  }, [pipelineExec, journey, engagement]);
+    return legacy.length ? { ...base, deliveries: [...base.deliveries, ...legacy] } : base;
+  }, [pipelineExec, prepared, journey, engagement]);
   const status: CampaignStatus = journey ? deriveCampaignStatus(journey, exec.workflows, { deliveries: exec.deliveries }) : 'draft';
   const checklist = useMemo(() => (journey ? launchChecklist(journey, exec.workflows, { deliveries: exec.deliveries }) : null), [journey, exec]);
   const onFix = (f: CheckFix) => {
@@ -225,6 +256,7 @@ export function CampaignDashboardPage() {
     queryClient.invalidateQueries({ queryKey: ['journeys'] });
     queryClient.invalidateQueries({ queryKey: ['campaign-pipelines', id] });
     queryClient.invalidateQueries({ queryKey: ['campaign-execution', id] });
+    queryClient.invalidateQueries({ queryKey: ['campaign-deliveries', id] });
     queryClient.invalidateQueries({ queryKey: ['campaign-engagement', id] });
     queryClient.invalidateQueries({ queryKey: ['campaign-audit', id] });
     queryClient.invalidateQueries({ queryKey: ['campaign-approvals', id] });
@@ -279,7 +311,7 @@ export function CampaignDashboardPage() {
     onSuccess: (r) => {
       setSendDialog(null);
       setSendAt('');
-      setNotice(r.scheduled ? 'Scheduled. It sends at the time you picked; Cancel campaign stops it.' : 'Sending started on the server. Numbers update as it runs.');
+      setNotice(r.scheduled ? 'Scheduled. The workflows run at the time you picked and prepare the deliveries; nothing is sent before your Send now.' : 'Running on the server. Each delivery appears below as it is prepared; review it and press Send now.');
       refresh();
     },
     onError: (e: Error) => setModalError(e.message),
@@ -296,6 +328,16 @@ export function CampaignDashboardPage() {
     },
     onSuccess: refresh,
     onError: fail,
+  });
+
+  const sendNow = useMutation({
+    mutationFn: (d: CampaignDeliveryRow) => sendCampaignDelivery(d.id),
+    onSuccess: (r) => {
+      setSendTarget(null);
+      setNotice(`Sending to ${r.targetable.toLocaleString()} ${r.targetable === 1 ? 'person' : 'people'}. Each person's status updates as the push goes out.`);
+      refresh();
+    },
+    onError: (e: Error) => setModalError(e.message),
   });
 
   const documents = useMutation({
@@ -510,6 +552,31 @@ export function CampaignDashboardPage() {
           onRefresh={refresh}
           onApproval={(d, kind, st) => approval.mutate({ d, kind, st })}
           onStop={(d) => setConfirmStop(d)}
+          deliveriesPanel={
+            prepared?.installed ? (
+              <DeliveriesLifecyclePanel
+                deliveries={prepared.deliveries}
+                counts={prepared.counts}
+                workflowName={(d) => exec.workflows.find((w) => w.pipeline.id === d.job_id)?.pipeline.name ?? 'Workflow'}
+                hrefFor={(d) => `/campaigns/${journey.id}/deliveries/${d.id}`}
+                busyId={sendNow.isPending ? sendNow.variables?.id ?? null : null}
+                canSend={canSend}
+                onSend={(d) => { setModalError(''); setSendTarget(d); }}
+                onRefresh={refresh}
+                refreshing={deliveriesQuery.isFetching}
+              />
+            ) : null
+          }
+        />
+      )}
+      {sendTarget && (
+        <SendNowDialog
+          delivery={sendTarget}
+          counts={prepared?.counts.get(sendTarget.id) ?? emptyCounts()}
+          busy={sendNow.isPending}
+          error={modalError}
+          onClose={() => setSendTarget(null)}
+          onConfirm={() => sendNow.mutate(sendTarget)}
         />
       )}
       {tab === 'dashboard' && view === 'reports' && (
@@ -681,7 +748,7 @@ function Banner({
 }) {
   const launched = journey.status === 'published';
   const preLaunch = ['draft', 'in_review', 'approved', 'blocked'].includes(status);
-  const cancellable = launched && ['in_review', 'approved', 'blocked', 'scheduled', 'sending', 'live', 'failed'].includes(status);
+  const cancellable = launched && ['in_review', 'approved', 'blocked', 'scheduled', 'awaiting_send', 'sending', 'live', 'failed'].includes(status);
   const blockedTitle = ready ? undefined : `Finish the launch checklist first${next ? `: ${next.label}` : ''}`;
   return (
     <StatusBanner title={`${CAMPAIGN_STATUS_CONFIG[status].label}.`} text={reason} tone={STATUS_BANNER_TONE[status]}>
@@ -692,13 +759,13 @@ function Banner({
       )}
       {preLaunch && (
         <>
-          <Button variant="secondary" onClick={onSchedule} disabled={busy || !ready} className="text-xs" title={blockedTitle ?? 'Pick a date and time to send'}>
+          <Button variant="secondary" onClick={onSchedule} disabled={busy || !ready} className="text-xs" title={blockedTitle ?? 'Pick a date and time to run the workflows'}>
             <CalendarClock className="mr-1.5 h-3.5 w-3.5" />
-            Schedule
+            Schedule run
           </Button>
-          <Button onClick={onSendNow} disabled={busy || !ready} className="text-xs" title={blockedTitle ?? 'Send to everyone targeted now'}>
-            <Send className="mr-1.5 h-3.5 w-3.5" />
-            Send now
+          <Button onClick={onSendNow} disabled={busy || !ready} className="text-xs" title={blockedTitle ?? 'Run the workflows now: each Send step prepares a delivery that waits for your Send now'}>
+            <Play className="mr-1.5 h-3.5 w-3.5" />
+            Run now
           </Button>
         </>
       )}
@@ -733,7 +800,7 @@ function Banner({
   );
 }
 
-/** Confirm a real send. Shows who it reaches and, for Schedule, a date + time picker. */
+/** Confirm a campaign run (Run now / Schedule run). A run only prepares deliveries; Send now on each one sends (D-030). */
 export function SendDialog({
   mode,
   audience,
@@ -765,14 +832,14 @@ export function SendDialog({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true" aria-labelledby="send-dialog-title">
       <div className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
-        <h3 id="send-dialog-title" className="text-base font-bold text-slate-900">{mode === 'now' ? 'Send the campaign now?' : 'Schedule the campaign'}</h3>
+        <h3 id="send-dialog-title" className="text-base font-bold text-slate-900">{mode === 'now' ? 'Run the campaign workflows now?' : 'Schedule the campaign run'}</h3>
         <p className="text-sm text-slate-600">
-          {deliveries} deliver{deliveries === 1 ? 'y' : 'ies'} to about <strong>{audience.toLocaleString()}</strong> {audience === 1 ? 'person' : 'people'} (last count).
-          Web Push reaches only people with a subscribed browser; exclusions and the daily limit apply. Messages cannot be recalled once sent.
+          {deliveries} Send step{deliveries === 1 ? '' : 's'}, about <strong>{audience.toLocaleString()}</strong> {audience === 1 ? 'person' : 'people'} (last count).
+          The run prepares each delivery and applies the exclusions. <strong>Nothing is sent yet:</strong> you review each delivery on the Overview and press Send now.
         </p>
         {mode === 'schedule' && (
           <label className="block space-y-1 text-xs font-semibold text-slate-700">
-            Send at (your local time)
+            Run at (your local time)
             <input
               type="datetime-local"
               value={sendAt}
@@ -788,7 +855,7 @@ export function SendDialog({
         <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
           <Button variant="ghost" onClick={onClose} disabled={busy} className="text-xs">Back</Button>
           <Button onClick={onConfirm} disabled={!canConfirm} className="text-xs font-semibold">
-            {busy ? (mode === 'now' ? 'Sending…' : 'Scheduling…') : mode === 'now' ? 'Send now' : 'Schedule send'}
+            {busy ? (mode === 'now' ? 'Starting…' : 'Scheduling…') : mode === 'now' ? 'Run now' : 'Schedule run'}
           </Button>
         </div>
       </div>
