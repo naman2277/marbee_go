@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   ChevronRight,
+  Columns3,
   Download,
   ExternalLink,
   FileBarChart,
@@ -12,6 +13,7 @@ import {
   Globe,
   History,
   LayoutDashboard,
+  Link2,
   Loader2,
   MoreHorizontal,
   Search,
@@ -66,15 +68,6 @@ const EXCLUDED = [
   { name: 'Sneha Kulkarni', id: 'CUS-40312', email: 'sneha.k@example.com', reason: 'No active browser subscription', rule: 'Channel reachability' },
   { name: 'Vikram Rao', id: 'CUS-18820', email: 'vikram.r@example.com', reason: 'Duplicate device', rule: 'One message per device' },
   { name: 'Isha Kapoor', id: 'CUS-22714', email: 'isha.k@example.com', reason: 'No active browser subscription', rule: 'Channel reachability' },
-];
-
-const AUDIENCE = [
-  { name: 'Ananya Iyer', id: 'CUS-10442', email: 'ananya.i@example.com', city: 'Bengaluru', segment: 'Loyal buyers', devices: 2 },
-  { name: 'Kabir Singh', id: 'CUS-20877', email: 'kabir.s@example.com', city: 'Delhi', segment: 'Loyal buyers', devices: 1 },
-  { name: 'Meera Joshi', id: 'CUS-31055', email: 'meera.j@example.com', city: 'Pune', segment: 'Loyal buyers', devices: 1 },
-  { name: 'Arjun Reddy', id: 'CUS-12093', email: 'arjun.r@example.com', city: 'Hyderabad', segment: 'Loyal buyers', devices: 3 },
-  { name: 'Diya Shah', id: 'CUS-27740', email: 'diya.s@example.com', city: 'Ahmedabad', segment: 'Loyal buyers', devices: 1 },
-  { name: 'Neel Banerjee', id: 'CUS-33105', email: 'neel.b@example.com', city: 'Kolkata', segment: 'Loyal buyers', devices: 2 },
 ];
 
 const n = (v?: number) => (v === undefined ? '—' : v.toLocaleString());
@@ -266,7 +259,7 @@ function OverviewScreen({ confirm, onOpen }: { confirm: boolean; onOpen: () => v
 
 type DTab = 'content' | 'audience' | 'exclusions';
 
-function DeliveryScreen({ initial, onBack }: { initial: DTab; onBack: () => void }) {
+function DeliveryScreen({ initial, phase, onBack }: { initial: DTab; phase: Phase; onBack: () => void }) {
   const [tab, setTab] = useState<DTab>(initial);
   const total = EXCLUSION_GROUPS.reduce((s, g) => s + g.count, 0);
   const steps: Stage[] = ['preparing', 'suppressing', 'ready', 'sending', 'sent'];
@@ -276,27 +269,27 @@ function DeliveryScreen({ initial, onBack }: { initial: DTab; onBack: () => void
       <Header
         crumbs={['Campaigns', 'CMP-2026-DIWALI', 'Deliveries', 'DLV-1042']}
         title="Diwali offer"
-        badge={<StagePill stage="ready" />}
+        badge={<StagePill stage={phase === 'after' ? 'sent' : 'ready'} />}
         meta={
           <>
             Delivery ID: <span className="font-mono font-medium text-slate-700">DLV-1042</span> · Web Push · Workflow: Diwali — Loyal buyers · Run <span className="font-mono">RUN-8F21A0</span> · Prepared Dec 3, 09:02
           </>
         }
-        right={<Button className="text-xs"><Send className="mr-1.5 h-3.5 w-3.5" />Deliver</Button>}
+        right={phase === 'before' ? <Button className="text-xs"><Send className="mr-1.5 h-3.5 w-3.5" />Deliver</Button> : undefined}
       />
 
       {/* Lifecycle stepper */}
       <ol className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200/80 bg-white px-5 py-3.5 text-xs shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
         {steps.map((s, i) => {
-          const done = i < 2;
-          const current = i === 2;
+          const done = phase === 'after' || i < 2;
+          const current = phase === 'before' && i === 2;
           return (
             <li key={s} className="flex items-center gap-2">
               <span className={`flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold ${done ? 'bg-emerald-600 text-white' : current ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-400'}`}>
                 {done ? <Check className="h-3.5 w-3.5" /> : i + 1}
               </span>
               <span className={`font-semibold ${current ? 'text-slate-900' : done ? 'text-slate-700' : 'text-slate-400'}`}>{STAGE[s].label}</span>
-              {done && <span className="font-mono text-[10px] text-slate-400">{i === 0 ? '09:00 · 48,920 rows' : '09:02 · 4,450 excluded'}</span>}
+              {done && <span className="font-mono text-[10px] text-slate-400">{['09:00 · 48,920 rows', '09:02 · 4,450 excluded', '09:05 · Naman confirmed', '09:05 · 44,470 tried', '09:07 · 558 failed'][i]}</span>}
               {i < steps.length - 1 && <ChevronRight className="h-3.5 w-3.5 text-slate-300" />}
             </li>
           );
@@ -371,43 +364,7 @@ function DeliveryScreen({ initial, onBack }: { initial: DTab; onBack: () => void
         </div>
       )}
 
-      {tab === 'audience' && (
-        <Panel
-          flush
-          title="Targetable audience"
-          sub="People who passed every exclusion rule and will receive this delivery."
-          action={
-            <div className="flex items-center gap-1.5">
-              <div className="relative"><Search className="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" /><input placeholder="Find a customer…" className="w-44 rounded-lg border border-slate-200 py-1 pl-7 pr-2 text-xs" /></div>
-              <Button variant="secondary" className="text-xs"><Download className="mr-1.5 h-3.5 w-3.5" />Export CSV</Button>
-            </div>
-          }
-        >
-          <table className="w-full text-xs">
-            <thead>
-              <tr className="border-y border-slate-100 bg-slate-50/70 text-left text-[11px] font-semibold text-slate-500">
-                <th className="py-2.5 pl-5 pr-3">Customer</th>
-                <th className="px-3 py-2.5">Email</th>
-                <th className="px-3 py-2.5">City</th>
-                <th className="px-3 py-2.5">Segment</th>
-                <th className="py-2.5 pl-3 pr-5 text-right">Devices</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {AUDIENCE.map((a) => (
-                <tr key={a.id}>
-                  <td className="py-2.5 pl-5 pr-3"><span className="block text-[13px] font-medium text-slate-900">{a.name}</span><span className="font-mono text-[10px] text-slate-400">{a.id}</span></td>
-                  <td className="px-3 py-2.5 text-slate-600">{a.email}</td>
-                  <td className="px-3 py-2.5 text-slate-600">{a.city}</td>
-                  <td className="px-3 py-2.5 text-slate-600">{a.segment}</td>
-                  <td className="py-2.5 pl-3 pr-5 text-right font-mono text-slate-700">{a.devices}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <p className="border-t border-slate-100 px-5 py-2.5 text-[11px] text-slate-400">Showing 6 of 44,470 · Page 1 of 7,412</p>
-        </Panel>
-      )}
+      {tab === 'audience' && <AudienceLog phase={phase} />}
 
       {tab === 'exclusions' && (
         <div className="grid gap-5 lg:grid-cols-[360px_minmax(0,1fr)]">
@@ -459,6 +416,137 @@ function DeliveryScreen({ initial, onBack }: { initial: DTab; onBack: () => void
   );
 }
 
+// ─── Targetable audience = this delivery's rows in customer_delivery_log ─
+
+type Phase = 'before' | 'after';
+type LogStatus = 'pending' | 'sent' | 'failed';
+
+const LOG_STATUS: Record<LogStatus, { label: string; pill: string }> = {
+  pending: { label: 'Pending confirmation', pill: 'bg-sky-50 text-sky-800 ring-sky-200' },
+  sent: { label: 'Sent', pill: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
+  failed: { label: 'Failed', pill: 'bg-red-50 text-red-700 ring-red-200' },
+};
+
+type LogRow = {
+  name: string;
+  customerId: string;
+  device: string;
+  messageId: string;
+  after: { status: LogStatus; reason: string; at: string };
+  profile: Record<string, string>;
+};
+
+const LOG_ROWS: LogRow[] = [
+  { name: 'Ananya Iyer', customerId: 'CUS-10442', device: 'Chrome · Windows', messageId: 'wp_7f3a91c2', after: { status: 'sent', reason: 'Sent', at: '09:05:12' }, profile: { email: 'ananya.i@example.com', mobile: '+91 98450 11223', city: 'Bengaluru', state: 'Karnataka', country: 'India', gender: 'Female', dob: '1994-03-11', consent_web_push: 'Yes' } },
+  { name: 'Kabir Singh', customerId: 'CUS-20877', device: 'Edge · Windows', messageId: 'wp_1b84e0d7', after: { status: 'failed', reason: 'Subscription expired (410 Gone)', at: '09:05:12' }, profile: { email: 'kabir.s@example.com', mobile: '+91 98110 44551', city: 'Delhi', state: 'Delhi', country: 'India', gender: 'Male', dob: '1990-07-02', consent_web_push: 'Yes' } },
+  { name: 'Meera Joshi', customerId: 'CUS-31055', device: 'Chrome · Android', messageId: 'wp_c29d5a10', after: { status: 'sent', reason: 'Sent', at: '09:05:13' }, profile: { email: 'meera.j@example.com', mobile: '+91 98220 77310', city: 'Pune', state: 'Maharashtra', country: 'India', gender: 'Female', dob: '1997-12-24', consent_web_push: 'Yes' } },
+  { name: 'Arjun Reddy', customerId: 'CUS-12093', device: 'Firefox · macOS', messageId: 'wp_5e60b4f8', after: { status: 'sent', reason: 'Sent', at: '09:05:13' }, profile: { email: 'arjun.r@example.com', mobile: '+91 99490 33018', city: 'Hyderabad', state: 'Telangana', country: 'India', gender: 'Male', dob: '1988-05-19', consent_web_push: 'Yes' } },
+  { name: 'Diya Shah', customerId: 'CUS-27740', device: 'Chrome · Windows', messageId: 'wp_0aa7c3e1', after: { status: 'failed', reason: 'Push service rejected payload (400)', at: '09:05:14' }, profile: { email: 'diya.s@example.com', mobile: '+91 98250 66042', city: 'Ahmedabad', state: 'Gujarat', country: 'India', gender: 'Female', dob: '1999-09-08', consent_web_push: 'Yes' } },
+  { name: 'Neel Banerjee', customerId: 'CUS-33105', device: 'Safari · macOS', messageId: 'wp_93f2d6b5', after: { status: 'sent', reason: 'Sent', at: '09:05:14' }, profile: { email: 'neel.b@example.com', mobile: '+91 98300 12876', city: 'Kolkata', state: 'West Bengal', country: 'India', gender: 'Male', dob: '1992-01-30', consent_web_push: 'Yes' } },
+];
+
+const PROFILE_FIELDS = [
+  { key: 'email', label: 'Email' },
+  { key: 'mobile', label: 'Mobile' },
+  { key: 'city', label: 'City' },
+  { key: 'state', label: 'State' },
+  { key: 'country', label: 'Country' },
+  { key: 'gender', label: 'Gender' },
+  { key: 'dob', label: 'Date of birth' },
+  { key: 'consent_web_push', label: 'Web Push consent' },
+];
+
+function AudienceLog({ phase }: { phase: Phase }) {
+  const [cols, setCols] = useState<string[]>(['email', 'city']);
+  const [picker, setPicker] = useState(false);
+  const [filter, setFilter] = useState<LogStatus | 'all'>('all');
+  const rows = LOG_ROWS.map((r) => ({ ...r, cur: phase === 'before' ? { status: 'pending' as LogStatus, reason: 'Waiting for Deliver', at: '09:02:41' } : r.after }));
+  const shown = rows.filter((r) => filter === 'all' || r.cur.status === filter);
+  const counts =
+    phase === 'before'
+      ? [{ id: 'pending' as const, n: '44,470' }]
+      : [
+          { id: 'sent' as const, n: '43,912' },
+          { id: 'failed' as const, n: '558' },
+        ];
+  const toggle = (k: string) => setCols((c) => (c.includes(k) ? c.filter((x) => x !== k) : [...c, k]));
+  return (
+    <Panel
+      flush
+      title="Targetable audience"
+      sub="One row per person in this delivery's log (customer_delivery_log). Each row's status follows the delivery: Pending confirmation until Deliver, then Sent or Failed after the send is tried."
+      action={
+        <div className="relative flex items-center gap-1.5">
+          <div className="relative"><Search className="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" /><input placeholder="Find a customer…" className="w-44 rounded-lg border border-slate-200 py-1 pl-7 pr-2 text-xs" /></div>
+          <Button variant="secondary" onClick={() => setPicker((p) => !p)} className="text-xs" aria-expanded={picker}><Columns3 className="mr-1.5 h-3.5 w-3.5" />Configure columns</Button>
+          <Button variant="secondary" className="text-xs"><Download className="mr-1.5 h-3.5 w-3.5" />Export CSV</Button>
+          {picker && (
+            <div className="absolute right-0 top-full z-20 mt-2 w-72 rounded-xl border border-slate-200 bg-white p-3 shadow-xl">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Delivery log (always shown)</p>
+              <p className="mt-1 text-[11px] text-slate-600">Customer · Device · Status · Reason · Message ID · Updated</p>
+              <div className="my-3 border-t border-slate-100" />
+              <p className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400"><Link2 className="h-3 w-3" /> From customer profile</p>
+              <p className="mt-0.5 text-[10px] text-slate-400">Linked by customer_id → customers</p>
+              <ul className="mt-2 grid grid-cols-2 gap-1">
+                {PROFILE_FIELDS.map((f) => (
+                  <li key={f.key}>
+                    <label className="flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-xs text-slate-700 hover:bg-slate-50">
+                      <input type="checkbox" checked={cols.includes(f.key)} onChange={() => toggle(f.key)} className="accent-indigo-600" />
+                      {f.label}
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      }
+    >
+      <div className="flex flex-wrap items-center gap-1.5 px-5 pb-3">
+        <button onClick={() => setFilter('all')} className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${filter === 'all' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'}`}>All · 44,470</button>
+        {counts.map((c) => (
+          <button key={c.id} onClick={() => setFilter(c.id)} className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 ring-inset ${filter === c.id ? 'bg-slate-900 text-white ring-slate-900' : LOG_STATUS[c.id].pill}`}>
+            {LOG_STATUS[c.id].label} · {c.n}
+          </button>
+        ))}
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[960px] text-xs">
+          <thead>
+            <tr className="border-y border-slate-100 bg-slate-50/70 text-left text-[11px] font-semibold text-slate-500">
+              <th className="py-2.5 pl-5 pr-3">Customer</th>
+              {cols.map((k) => (
+                <th key={k} className="px-3 py-2.5"><span className="inline-flex items-center gap-1">{PROFILE_FIELDS.find((f) => f.key === k)?.label}<Link2 className="h-3 w-3 text-indigo-400" /></span></th>
+              ))}
+              <th className="px-3 py-2.5">Device</th>
+              <th className="px-3 py-2.5">Status</th>
+              <th className="px-3 py-2.5">Reason</th>
+              <th className="px-3 py-2.5">Message ID</th>
+              <th className="py-2.5 pl-3 pr-5 text-right">Updated</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {shown.map((r) => (
+              <tr key={r.customerId}>
+                <td className="py-2.5 pl-5 pr-3"><span className="block text-[13px] font-medium text-slate-900">{r.name}</span><span className="font-mono text-[10px] text-slate-400">{r.customerId}</span></td>
+                {cols.map((k) => (
+                  <td key={k} className="px-3 py-2.5 text-slate-600">{r.profile[k]}</td>
+                ))}
+                <td className="px-3 py-2.5 text-slate-600">{r.device}</td>
+                <td className="px-3 py-2.5"><span className={`inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset ${LOG_STATUS[r.cur.status].pill}`}>{LOG_STATUS[r.cur.status].label}</span></td>
+                <td className={`px-3 py-2.5 ${r.cur.status === 'failed' ? 'font-medium text-red-700' : r.cur.status === 'sent' ? 'text-emerald-700' : 'text-slate-400'}`}>{r.cur.reason}</td>
+                <td className="px-3 py-2.5 font-mono text-[11px] text-slate-500">{phase === 'before' ? '—' : r.messageId}</td>
+                <td className="py-2.5 pl-3 pr-5 text-right font-mono text-[11px] text-slate-500">{r.cur.at}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="border-t border-slate-100 px-5 py-2.5 text-[11px] text-slate-400">Showing {shown.length} of 44,470 · updates live while the delivery is sending</p>
+    </Panel>
+  );
+}
+
 export function DevDeliveryLifecyclePage() {
   const params = new URLSearchParams(window.location.search);
   const screen = params.get('screen') ?? 'overview';
@@ -469,7 +557,7 @@ export function DevDeliveryLifecyclePage() {
       {view === 'overview' ? (
         <OverviewScreen confirm={screen === 'confirm'} onOpen={() => setView('content')} />
       ) : (
-        <DeliveryScreen initial={view} onBack={() => setView('overview')} />
+        <DeliveryScreen initial={view} phase={params.get('phase') === 'after' ? 'after' : 'before'} onBack={() => setView('overview')} />
       )}
     </div>
   );
