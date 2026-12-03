@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -145,6 +145,18 @@ export function CampaignDashboardPage() {
   const [sendDialog, setSendDialog] = useState<null | 'now' | 'schedule'>(null);
   const [sendAt, setSendAt] = useState('');
   const [notice, setNotice] = useState('');
+  // Arrived from the workflow builder's Run (?run=<id>): say what happens next, then drop the marker.
+  const startedRunId = params.get('run');
+  useEffect(() => {
+    if (!startedRunId) return;
+    setNotice('Workflow run started. Its delivery appears under Deliveries below as it is prepared; nothing is sent until you press Send now.');
+    setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete('run');
+      next.delete('view');
+      return next;
+    }, { replace: true });
+  }, [startedRunId, setParams]);
   const [sendTarget, setSendTarget] = useState<CampaignDeliveryRow | null>(null);
 
   // ─── Data ────────────────────────────────────────────────────────────

@@ -23,13 +23,18 @@ export function RunDetailPage() {
     enabled: Boolean(run),
     queryFn: async () => {
       const [{ data: job }, versionRes] = await Promise.all([
-        supabase.from('data_jobs').select('id, name, workflow_json').eq('id', run!.job_id).maybeSingle(),
+        supabase.from('data_jobs').select('id, name, workflow_json, campaign_id').eq('id', run!.job_id).maybeSingle(),
         run!.version_id
           ? supabase.from('data_job_versions').select('snapshot').eq('id', run!.version_id).maybeSingle()
           : Promise.resolve({ data: null }),
       ]);
       const snapshotGraph = (versionRes.data?.snapshot as { graph?: unknown } | undefined)?.graph;
+      const campaignId = (job as { campaign_id?: string | null } | null)?.campaign_id ?? null;
+      const campaign = campaignId
+        ? (await supabase.from('journeys').select('id, name').eq('id', campaignId).maybeSingle()).data as { id: string; name: string } | null
+        : null;
       return {
+        campaign,
         jobName: job?.name ?? 'Pipeline',
         graph: snapshotGraph ?? job?.workflow_json ?? null,
       };
@@ -98,10 +103,19 @@ export function RunDetailPage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <Link to="/data/runs" className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600">
+          <Link
+            to={ctx.data?.campaign ? `/campaigns/${ctx.data.campaign.id}` : '/data/runs'}
+            title={ctx.data?.campaign ? `Back to ${ctx.data.campaign.name}` : 'Back to Job Center'}
+            className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+          >
             <ArrowLeft className="h-5 w-5" />
           </Link>
           <div>
+            {ctx.data?.campaign && (
+              <Link to={`/campaigns/${ctx.data.campaign.id}`} className="mb-0.5 inline-block text-xs font-semibold text-indigo-600 hover:underline">
+                ← Campaign: {ctx.data.campaign.name}
+              </Link>
+            )}
             <h1 className="text-xl font-bold text-slate-900">{ctx.data?.jobName ?? 'Pipeline run'}</h1>
             <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
               <StatusPill status={run.status} />

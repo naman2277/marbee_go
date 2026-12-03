@@ -790,6 +790,12 @@ export function DataJobDetailPage() {
     onSuccess: (run) => {
       setRunMsg('Run queued');
       queryClient.invalidateQueries({ queryKey: ['data-job-runs', id] });
+      // A campaign workflow prepares deliveries: go back to the campaign, where they appear with Send now (D-030).
+      if (parentCampaignId) {
+        queryClient.invalidateQueries({ queryKey: ['campaign-deliveries', parentCampaignId] });
+        navigate(`/campaigns/${parentCampaignId}?run=${run.id}`);
+        return;
+      }
       navigate(`/data/runs/${run.id}`);
     },
   });
