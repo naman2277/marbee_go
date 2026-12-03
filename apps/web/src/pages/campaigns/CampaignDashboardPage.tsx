@@ -19,7 +19,6 @@ import { Button } from '@/components/ui';
 import { DuplicateCampaignModal } from '@/components/campaigns/DuplicateCampaignModal';
 import {
   AttachWorkflowModal,
-  AudienceTab,
   CreateWorkflowModal,
   LogsTab,
   pipelineHref,
@@ -571,12 +570,6 @@ export function CampaignDashboardPage() {
               }
             }}
           />
-          {exec.workflows.length > 0 && (
-            <div>
-              <h3 className="mb-3 text-sm font-semibold text-slate-900">Targeting</h3>
-              <AudienceTab campaignId={journey.id} exec={exec} linkMissing={linkMissing} />
-            </div>
-          )}
         </div>
       )}
 

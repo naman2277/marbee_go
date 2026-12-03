@@ -16,7 +16,6 @@ import {
   Plus,
   Search,
   Unlink,
-  User,
   X,
   XCircle,
 } from 'lucide-react';
@@ -451,9 +450,9 @@ type WorkflowLayout = 'tiles' | 'list';
 const LAYOUT_KEY = 'marbee.campaign.workflows.layout';
 function readLayout(): WorkflowLayout {
   try {
-    return localStorage.getItem(LAYOUT_KEY) === 'list' ? 'list' : 'tiles';
+    return localStorage.getItem(LAYOUT_KEY) === 'tiles' ? 'tiles' : 'list';
   } catch {
-    return 'tiles';
+    return 'list';
   }
 }
 
@@ -765,89 +764,6 @@ export function DeliveriesTab({
 
 function Num({ v, tone }: { v: number | null; tone?: string }) {
   return <td className={`px-3 py-2.5 text-right font-mono text-xs tabular-nums ${tone ?? 'text-slate-700'}`}>{v === null ? '—' : compactNumber(v)}</td>;
-}
-
-// ─── Audience ──────────────────────────────────────────────────────────
-
-const AUDIENCE_STEP_LABELS: Record<string, string> = {
-  source: 'Read schema',
-  source_query: 'SQL query',
-  source_connector: 'Connector',
-  source_file: 'File',
-  source_db_query: 'Database query',
-  decision_suppression: 'Suppression list',
-  decision_freq_cap: 'Frequency cap',
-  transform_dedupe: 'Deduplicate',
-  decision_eligibility: 'Eligibility',
-  filter: 'Filter',
-  decision_audience: 'Audience split',
-};
-
-export function AudienceTab({ campaignId, exec, linkMissing }: { campaignId: string; exec: CampaignExecution; linkMissing: boolean }) {
-  if (linkMissing) return <LinkMissingNote />;
-  if (!exec.workflows.length) return <EmptyNote icon={User} title="No audience yet" hint="Audience comes from the targeting activities in this campaign's workflows." />;
-  return (
-    <div className="space-y-4">
-      {exec.workflows.map((w) => {
-        const lastNodes = w.lastRun ? exec.nodeRuns.filter((n) => n.run_id === w.lastRun!.id) : [];
-        const steps = lastNodes.length
-          ? lastNodes.filter((n) => AUDIENCE_STEP_LABELS[n.node_type])
-          : [];
-        return (
-          <SectionCard
-            key={w.pipeline.id}
-            title={w.pipeline.name}
-            action={
-              <Link to={pipelineHref(w.pipeline.id, campaignId)} className="text-xs font-semibold text-indigo-600 hover:text-indigo-800">
-                Edit targeting →
-              </Link>
-            }
-          >
-            <div className="mb-4 grid grid-cols-3 gap-3">
-              <MiniStat label="Qualified" value={w.qualified} />
-              <MiniStat label="Suppressed" value={w.suppressed} tone="text-amber-700" />
-              <MiniStat label="Sent to deliveries" value={w.deliveries.reduce((s, d) => s + (d.status === 'not_run' ? 0 : d.targeted), 0)} />
-            </div>
-            {steps.length ? (
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="text-left text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    <th className="pb-2">Activity</th>
-                    <th className="pb-2">Type</th>
-                    <th className="pb-2 text-right">In</th>
-                    <th className="pb-2 text-right">Out</th>
-                    <th className="pb-2 text-right">Removed</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {steps.map((n) => (
-                    <tr key={n.node_id}>
-                      <td className="py-2 font-medium text-slate-800">{n.node_label || n.node_id}</td>
-                      <td className="py-2 text-slate-500">{AUDIENCE_STEP_LABELS[n.node_type]}</td>
-                      <td className="py-2 text-right font-mono">{compactNumber(n.records_in)}</td>
-                      <td className="py-2 text-right font-mono">{compactNumber(n.records_out)}</td>
-                      <td className="py-2 text-right font-mono text-amber-700">{n.node_type.startsWith('source') ? '—' : compactNumber(Math.max(0, n.records_in - n.records_out))}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : (
-              <p className="text-xs text-slate-500">{w.lastRun ? 'The last run recorded no targeting activities.' : 'Run the workflow to see audience counts per activity.'}</p>
-            )}
-          </SectionCard>
-        );
-      })}
-    </div>
-  );
-}
-
-function MiniStat({ label, value, tone }: { label: string; value: number; tone?: string }) {
-  return (
-    <div className="rounded-xl bg-slate-50 p-3">
-      <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">{label}</p>
-      <p className={`mt-0.5 text-lg font-bold tabular-nums ${tone ?? 'text-slate-900'}`}>{compactNumber(value)}</p>
-    </div>
-  );
 }
 
 // ─── Reports ───────────────────────────────────────────────────────────
