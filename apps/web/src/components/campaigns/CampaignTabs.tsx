@@ -8,7 +8,9 @@ import {
   ExternalLink,
   Filter,
   GitBranch,
+  LayoutGrid,
   Link2,
+  List,
   Pause,
   Play,
   Plus,
@@ -282,6 +284,15 @@ export function WorkflowsTab({
   onToggleSchedule: (w: CampaignWorkflow, enabled: boolean) => void;
   onDetach: (w: CampaignWorkflow) => void;
 }) {
+  const [layout, setLayout] = useState<WorkflowLayout>(readLayout);
+  const pickLayout = (l: WorkflowLayout) => {
+    setLayout(l);
+    try {
+      localStorage.setItem(LAYOUT_KEY, l);
+    } catch {
+      /* private mode: the choice just isn't remembered */
+    }
+  };
   if (linkMissing) return <LinkMissingNote />;
   const actions = (
     <>
@@ -296,20 +307,47 @@ export function WorkflowsTab({
   if (!exec.workflows.length) {
     return <EmptyNote title="No workflows yet" hint="Workflows are Pipelines. Create one from a campaign template, or attach pipelines you already built." action={actions} />;
   }
+  const n = exec.workflows.length;
   return (
     <div className="space-y-4">
-      <div className="flex justify-end gap-2">{actions}</div>
-      <div className="grid gap-4 lg:grid-cols-2">
-        {exec.workflows.map((w) => {
-          const p = w.pipeline;
-          const ps = PIPELINE_STATUS[p.pipeline_status ?? 'draft'] ?? PIPELINE_STATUS.draft;
-          const scheduled = Boolean(p.schedule_cron);
-          const scheduleOn = scheduled && p.schedule_enabled !== false;
-          return (
-            <div key={p.id} className="rounded-2xl border border-slate-200/80 bg-white shadow-xs">
-              <div className="h-1 rounded-t-2xl bg-gradient-to-r from-indigo-500 via-purple-500 to-emerald-500 opacity-80" />
-              <div className="space-y-3.5 p-4">
-                <div className="flex items-start justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <p className="text-sm font-semibold text-slate-900">
+            {n} workflow{n === 1 ? '' : 's'}
+          </p>
+          <div className="inline-flex rounded-lg bg-slate-100 p-0.5" role="radiogroup" aria-label="Workflow layout">
+            {(
+              [
+                { id: 'tiles', label: 'Tiles', icon: LayoutGrid },
+                { id: 'list', label: 'List', icon: List },
+              ] as const
+            ).map((o) => (
+              <button
+                key={o.id}
+                role="radio"
+                aria-checked={layout === o.id}
+                onClick={() => pickLayout(o.id)}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-indigo-500 ${
+                  layout === o.id ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <o.icon className="h-3.5 w-3.5" />
+                {o.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="flex gap-2">{actions}</div>
+      </div>
+
+      {layout === 'tiles' ? (
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {exec.workflows.map((w) => {
+            const p = w.pipeline;
+            const ps = PIPELINE_STATUS[p.pipeline_status ?? 'draft'] ?? PIPELINE_STATUS.draft;
+            return (
+              <div key={p.id} className="flex flex-col rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+                <div className="flex-1 space-y-3.5 p-4">
                   <div className="min-w-0">
                     <Link to={pipelineHref(p.id, campaignId)} className="block truncate text-sm font-semibold text-slate-900 hover:text-indigo-700">
                       {p.name}
@@ -322,52 +360,157 @@ export function WorkflowsTab({
                       ))}
                     </div>
                   </div>
+                  <dl className="grid grid-cols-3 gap-x-4 gap-y-2 rounded-xl bg-slate-50/80 p-3 text-xs">
+                    <Metric label="Last run" value={w.lastRun ? formatDate(w.lastRun.started_at ?? w.lastRun.queued_at, true) : 'Never'} valueCls={w.lastRun ? RUN_STATUS[w.lastRun.status] : undefined} sub={w.lastRun?.status} />
+                    <Metric label="Next run" value={nextRunLabel(w)} />
+                    <Metric label="Runs" value={String(w.runsCount)} />
+                    <Metric label="Records processed" value={compactNumber(w.processed)} />
+                    <Metric label="Qualified" value={compactNumber(w.qualified)} />
+                    <Metric label="Deliveries" value={String(w.deliveries.length)} />
+                  </dl>
                 </div>
-                <dl className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-xl bg-slate-50/80 p-3 text-xs sm:grid-cols-3">
-                  <Metric label="Last run" value={w.lastRun ? formatDate(w.lastRun.started_at ?? w.lastRun.queued_at, true) : 'Never'} valueCls={w.lastRun ? RUN_STATUS[w.lastRun.status] : undefined} sub={w.lastRun?.status} />
-                  <Metric label="Next run" value={scheduleOn ? formatDate(p.next_run_at, true) : scheduled ? 'Schedule off' : 'Manual'} />
-                  <Metric label="Runs" value={String(w.runsCount)} />
-                  <Metric label="Records processed" value={compactNumber(w.processed)} />
-                  <Metric label="Qualified" value={compactNumber(w.qualified)} />
-                  <Metric label="Deliveries" value={String(w.deliveries.length)} />
-                </dl>
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/60 px-4 py-2 text-xs">
-                <div className="flex items-center gap-3">
-                  <Link to={pipelineHref(p.id, campaignId)} className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:text-indigo-800">
-                    <ExternalLink className="h-3.5 w-3.5" /> Open
-                  </Link>
-                  {w.lastRun && (
-                    <Link to={`/data/runs/${w.lastRun.id}`} className="font-semibold text-slate-600 hover:text-slate-900">
-                      View execution
-                    </Link>
-                  )}
-                </div>
-                <div className="flex items-center gap-1">
-                  {scheduled && (
-                    <button
-                      disabled={busyId === p.id}
-                      onClick={() => onToggleSchedule(w, !scheduleOn)}
-                      className="inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold text-slate-600 hover:bg-white disabled:opacity-50"
-                    >
-                      {scheduleOn ? <Pause className="h-3.5 w-3.5 text-amber-500" /> : <Play className="h-3.5 w-3.5 text-emerald-600" />}
-                      {scheduleOn ? 'Pause' : 'Resume'}
-                    </button>
-                  )}
-                  <button
-                    disabled={busyId === p.id}
-                    onClick={() => onDetach(w)}
-                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold text-slate-500 hover:bg-white hover:text-red-600 disabled:opacity-50"
-                    title="Remove from campaign (the pipeline is kept)"
-                  >
-                    <Unlink className="h-3.5 w-3.5" /> Detach
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-b-2xl border-t border-slate-100 bg-slate-50/60 px-4 py-2 text-xs">
+                  <WorkflowLinks w={w} campaignId={campaignId} />
+                  <WorkflowButtons w={w} busy={busyId === p.id} onToggleSchedule={onToggleSchedule} onDetach={onDetach} />
                 </div>
               </div>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="overflow-x-auto rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+          <table className="w-full min-w-[860px] text-xs">
+            <thead>
+              <tr className="border-b border-slate-100 bg-slate-50/70 text-left text-[11px] font-semibold text-slate-500">
+                <th className="py-2.5 pl-5 pr-3">Workflow</th>
+                <th className="px-3 py-2.5">Status</th>
+                <th className="px-3 py-2.5">Last run</th>
+                <th className="px-3 py-2.5">Next run</th>
+                <th className="px-3 py-2.5 text-right">Runs</th>
+                <th className="px-3 py-2.5 text-right">Processed</th>
+                <th className="px-3 py-2.5 text-right">Qualified</th>
+                <th className="px-3 py-2.5 text-right">Deliveries</th>
+                <th className="py-2.5 pl-3 pr-5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {exec.workflows.map((w) => {
+                const p = w.pipeline;
+                const ps = PIPELINE_STATUS[p.pipeline_status ?? 'draft'] ?? PIPELINE_STATUS.draft;
+                return (
+                  <tr key={p.id} className="hover:bg-slate-50/70">
+                    <td className="max-w-[320px] py-3 pl-5 pr-3">
+                      <Link to={pipelineHref(p.id, campaignId)} className="block truncate text-[13px] font-semibold text-slate-900 hover:text-indigo-700">
+                        {p.name}
+                      </Link>
+                      <span className="mt-1 flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono text-[10px] text-slate-400">#{p.id.slice(0, 8)}</span>
+                        {w.deliveries.map((d) => (
+                          <ChannelChip key={d.key} channel={d.channel} label={d.channelLabel} />
+                        ))}
+                      </span>
+                    </td>
+                    <td className="px-3 py-3">
+                      <Pill cls={ps.cls}>{ps.label}</Pill>
+                    </td>
+                    <td className="px-3 py-3">
+                      {w.lastRun ? (
+                        <>
+                          <span className="block font-mono text-slate-700">{formatDate(w.lastRun.started_at ?? w.lastRun.queued_at, true)}</span>
+                          <span className={`text-[10px] capitalize ${RUN_STATUS[w.lastRun.status] ?? 'text-slate-500'}`}>{w.lastRun.status}</span>
+                        </>
+                      ) : (
+                        <span className="text-slate-400">Never</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-3 text-slate-700">{nextRunLabel(w)}</td>
+                    <td className="px-3 py-3 text-right font-mono text-slate-700">{w.runsCount}</td>
+                    <td className="px-3 py-3 text-right font-mono text-slate-700">{compactNumber(w.processed)}</td>
+                    <td className="px-3 py-3 text-right font-mono text-slate-700">{compactNumber(w.qualified)}</td>
+                    <td className="px-3 py-3 text-right font-mono text-slate-700">{w.deliveries.length}</td>
+                    <td className="py-3 pl-3 pr-5">
+                      <div className="flex items-center justify-end gap-1">
+                        <Link to={pipelineHref(p.id, campaignId)} className="inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold text-indigo-600 hover:bg-indigo-50" title="Open in the Pipeline builder">
+                          <ExternalLink className="h-3.5 w-3.5" /> Open
+                        </Link>
+                        <WorkflowButtons w={w} busy={busyId === p.id} onToggleSchedule={onToggleSchedule} onDetach={onDetach} />
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+type WorkflowLayout = 'tiles' | 'list';
+const LAYOUT_KEY = 'marbee.campaign.workflows.layout';
+function readLayout(): WorkflowLayout {
+  try {
+    return localStorage.getItem(LAYOUT_KEY) === 'list' ? 'list' : 'tiles';
+  } catch {
+    return 'tiles';
+  }
+}
+
+function nextRunLabel(w: CampaignWorkflow): string {
+  const p = w.pipeline;
+  if (!p.schedule_cron) return 'Manual';
+  return p.schedule_enabled !== false ? formatDate(p.next_run_at, true) : 'Schedule off';
+}
+
+function WorkflowLinks({ w, campaignId }: { w: CampaignWorkflow; campaignId: string }) {
+  return (
+    <div className="flex items-center gap-3">
+      <Link to={pipelineHref(w.pipeline.id, campaignId)} className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:text-indigo-800">
+        <ExternalLink className="h-3.5 w-3.5" /> Open
+      </Link>
+      {w.lastRun && (
+        <Link to={`/data/runs/${w.lastRun.id}`} className="font-semibold text-slate-600 hover:text-slate-900">
+          View execution
+        </Link>
+      )}
+    </div>
+  );
+}
+
+function WorkflowButtons({
+  w,
+  busy,
+  onToggleSchedule,
+  onDetach,
+}: {
+  w: CampaignWorkflow;
+  busy: boolean;
+  onToggleSchedule: (w: CampaignWorkflow, enabled: boolean) => void;
+  onDetach: (w: CampaignWorkflow) => void;
+}) {
+  const scheduled = Boolean(w.pipeline.schedule_cron);
+  const scheduleOn = scheduled && w.pipeline.schedule_enabled !== false;
+  return (
+    <div className="flex items-center gap-1">
+      {scheduled && (
+        <button
+          disabled={busy}
+          onClick={() => onToggleSchedule(w, !scheduleOn)}
+          className="inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold text-slate-600 hover:bg-white disabled:opacity-50"
+        >
+          {scheduleOn ? <Pause className="h-3.5 w-3.5 text-amber-500" /> : <Play className="h-3.5 w-3.5 text-emerald-600" />}
+          {scheduleOn ? 'Pause' : 'Resume'}
+        </button>
+      )}
+      <button
+        disabled={busy}
+        onClick={() => onDetach(w)}
+        className="inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold text-slate-500 hover:bg-white hover:text-red-600 disabled:opacity-50"
+        title="Remove from campaign (the pipeline is kept)"
+      >
+        <Unlink className="h-3.5 w-3.5" /> Detach
+      </button>
     </div>
   );
 }

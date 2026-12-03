@@ -12,6 +12,7 @@ import {
 import { CalendarClock, MoreHorizontal, Send } from 'lucide-react';
 import { Button } from '@/components/ui';
 import type { AuditLog } from '@/lib/audit';
+import { WorkflowsTab } from '@/components/campaigns/CampaignTabs';
 import { SettingsTab } from '@/components/campaigns/CampaignSettingsForm';
 import { SendDialog } from '@/pages/campaigns/CampaignDashboardPage';
 import {
@@ -246,6 +247,8 @@ export function DevCampaignDashboardPage() {
             onApproval={approve}
             onStop={() => undefined}
           />
+        ) : tab === 'targeting' ? (
+          <WorkflowsTab campaignId={journey.id} exec={exec} linkMissing={false} busyId={null} onCreate={() => undefined} onAttach={() => undefined} onToggleSchedule={() => undefined} onDetach={() => undefined} />
         ) : (
           <p className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">This tab uses live data; open a real campaign to see it.</p>
         )}
