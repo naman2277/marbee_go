@@ -319,3 +319,25 @@ supersede it with a new entry.
     - It logs how many records matched.
     - "SQL Query" and "Database Query" now fail with a clear message.
   - **Ships with the same worker redeploy.** Code is in `supabase/functions/pipeline-run-worker/read-schema.ts`; tests are in `apps/web/tests/read-schema-filter.test.ts`.
+
+### D-032 · One workflow builder: Campaign and Journey kinds, 44 steps, one server engine
+- **Date:** 2026-12-05 · **Status:** Proposed. The direction is the founder's (the reviewed step inventory, 2026-12-05); the step-by-step wording in the spec is awaiting the founder's confirmation. Target: live 31 Dec 2026.
+- **Problem:** four builders and four engines, a preview that differs from the real run, and 52 of 79 steps doing nothing on the server.
+- **Selected:**
+  - One builder, with a workflow kind: `campaign` or `journey`. The palette shows only that kind's steps.
+  - 44 steps; 30 are removed or merged.
+  - One engine: the server worker. The preview runs on the server too, so it equals the real run.
+  - Each step's panel shows the columns arriving on its incoming transitions.
+  - Steps can have several named outputs, including Exclusions outputs.
+  - Waits and Batch save their records.
+  - One delivery lifecycle for every channel: Draft → Validating → Suppressing → Preparing → Send now → Sending → Finished.
+  - Legacy canvases, Automations and the browser engines are retired.
+  - Spec: `specs/2026-12-05-workflow-nodes-v2.md`.
+- **Supersedes:** the browser test engine (`pipeline-engine.ts`), the legacy campaign and journey engines, and the parts of D-030 that apply only to Web Push (they are generalised to every channel).
+- **Founder actions:**
+  - Phase 0 merges and deploys.
+  - AWS SES production access.
+  - SMS and WhatsApp provider accounts.
+  - Confirm spec §3.
+- **Cost:** ₹0 for the build. Channel providers and AI usage are billed per use; each gets its own entry when chosen.
+- **Rollback:** each phase is its own PR, and its SQL only adds. Legacy code is deleted only after sign-off.
