@@ -14,7 +14,7 @@ export const REMOVED_STEPS: readonly string[] = [
   'action_crm',
   'flow_loop', 'flow_sub_workflow',
   'monitor_log', 'monitor_track', 'monitor_profile', 'monitor_status', 'monitor_alert',
-  'target', 'target_export', 'target_connector', 'target_webhook', 'target_email',
+  'target_export', 'target_connector', 'target_webhook', 'target_email',
   'validate', 'validate_schema', 'validate_anomaly',
   'branch_if',
 ];
@@ -28,6 +28,7 @@ export const MERGED_STEPS: Readonly<Record<string, string>> = {
   decision_ab_test: 'filter',
   flow_parallel: 'transform_split',
   flow_merge: 'merge_streams',
+  target: 'action_db_write', // Write Schema → Database Write (same schema + match key settings)
 };
 
 /** Display names of the steps that merged steps now live in. */
@@ -36,6 +37,7 @@ export const MERGE_TARGET_LABELS: Readonly<Record<string, string>> = {
   filter: 'Filter',
   transform_split: 'Split Stream',
   merge_streams: 'Merge Streams',
+  action_db_write: 'Database Write',
 };
 
 /** Steps shown only in one kind of workflow. Every other live step shows in both. */

@@ -348,3 +348,8 @@ supersede it with a new entry.
   - **Blocking.** An enabled removed or merged step blocks Start, and the worker refuses it.
   - **Change to decision 8.** Merged steps are not converted automatically, because their settings don't map. They show "Merged into X: replace it" instead.
   - **Rename.** "Manual Trigger" is now **Start**.
+  - **Database Write runs on the server.** Before this it had no server code, so removing Write Schema would have left schema imports with no step that writes.
+    - Modes: Upsert/Merge, Insert only, Update only.
+    - It is tenant-safe: existing rows are matched only inside the workspace and updated by their own id. New rows are plain inserts, and an upstream `id` is dropped unless the match key is `id`.
+    - The old Write Schema step now shows "Merged into Database Write: replace it".
+    - The pre-deploy check (`sql/tools/check_retired_steps.sql`, run 2026-12-05) found 3 workflows that still use retired steps, none scheduled: "Imprt New" (Write Schema) and two "jkjkjjkj" test workflows.

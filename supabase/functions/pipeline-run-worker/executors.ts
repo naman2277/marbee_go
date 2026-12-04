@@ -682,6 +682,74 @@ const EXECUTORS: Record<string, Executor> = {
     return { out: { rows: input.rows, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: written, recordsFailed: 0 };
   },
 
+  // Database Write (D-032: replaces the removed Write Schema step). Tenant-safe by construction:
+  // existing rows are found by match key inside this tenant only, then updated by their own id;
+  // new rows are plain inserts (a clash errors, it never overwrites). tenant_id/environment come from the run.
+  action_db_write: async (ctx, node, input) => {
+    const table = await resolveTable(ctx, node.config.schema, 'write');
+    const matchKey = safeColumn(node.config.match_key) ?? 'id';
+    const mode = str(node.config.mode) || 'upsert';
+    if (!['upsert', 'merge', 'insert', 'update'].includes(mode)) throw new Error(`Unknown write mode '${mode}'`);
+    const batchSize = Math.min(1000, Math.max(1, Number(node.config.batch_size) || 500));
+    const LOOKUP = 200; // keys per lookup request (keeps the URL short)
+    let inserted = 0, updated = 0, skipped = 0;
+
+    for (let i = 0; i < input.rows.length; i += batchSize) {
+      const batch = input.rows.slice(i, i + batchSize).map((r) => {
+        const row: Row = { ...r, tenant_id: ctx.tenantId, environment: ctx.environment };
+        if (matchKey !== 'id') delete row.id; // an id from an upstream table must not address this one
+        return row;
+      });
+      const keyOf = (r: Row) => {
+        const v = r[matchKey];
+        return v === null || v === undefined || v === '' ? null : String(v);
+      };
+      const keys = [...new Set(batch.map(keyOf).filter((k): k is string => k !== null))];
+      const existing = new Map<string, string>(); // match key -> id of this tenant's row
+      for (let k = 0; k < keys.length; k += LOOKUP) {
+        const { data, error } = await ctx.supabase
+          .from(table)
+          .select(matchKey === 'id' ? 'id' : `id, ${matchKey}`)
+          .eq('tenant_id', ctx.tenantId)
+          .in(matchKey, keys.slice(k, k + LOOKUP));
+        if (error) throw new Error(`Look up ${table}.${matchKey} failed: ${error.message}`);
+        for (const r of (data ?? []) as Row[]) existing.set(String(r[matchKey]), String(r.id));
+      }
+
+      // The same key twice in one batch: the last row wins, the earlier ones are skipped.
+      const lastIndex = new Map<string, number>();
+      batch.forEach((r, idx) => { const k = keyOf(r); if (k !== null) lastIndex.set(k, idx); });
+      const toUpdate: Row[] = [];
+      const toInsert: Row[] = [];
+      for (const [idx, r] of batch.entries()) {
+        const key = keyOf(r);
+        if (key !== null && lastIndex.get(key) !== idx) { skipped++; continue; }
+        const id = key === null ? undefined : existing.get(key);
+        if (id) {
+          if (mode === 'insert') skipped++;
+          else toUpdate.push({ ...r, id });
+        } else if (mode === 'update') {
+          skipped++;
+        } else {
+          toInsert.push(r);
+        }
+      }
+      if (toUpdate.length) {
+        const { error } = await ctx.supabase.from(table).upsert(toUpdate, { onConflict: 'id', ignoreDuplicates: false, defaultToNull: false });
+        if (error) throw new Error(`Update ${table} failed: ${error.message}`);
+        updated += toUpdate.length;
+      }
+      if (toInsert.length) {
+        const { error } = await ctx.supabase.from(table).insert(toInsert, { defaultToNull: false });
+        if (error) throw new Error(`Insert into ${table} failed: ${error.message}`);
+        inserted += toInsert.length;
+      }
+      await ctx.log('debug', `${table}: ${inserted} inserted, ${updated} updated, ${skipped} skipped so far`, node.id);
+    }
+    await ctx.log('info', `Database Write → ${table} (${mode} on ${matchKey}): ${inserted} inserted, ${updated} updated, ${skipped} skipped`, node.id);
+    return { out: { rows: input.rows, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: inserted + updated, recordsFailed: 0 };
+  },
+
   target_export: async (ctx, node, input) => {
     const format = str(node.config.format) || 'csv';
     const { text, columns } = await csvFromRows(input.rows);
