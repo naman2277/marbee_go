@@ -87,6 +87,9 @@ function lines(v: unknown): string[] {
  * Schema key (slug, name or table) → its table in this workspace + environment.
  * Reads accept built-in schemas ('active') and published custom ones; writes stay published-only.
  */
+/** Built-in schemas a workflow may write to (customer import, event import, suppression list). */
+const WRITABLE_BUILTIN_SCHEMAS = new Set(['customer', 'events', 'exclusion']);
+
 async function resolveTable(ctx: ExecContext, ref: unknown, mode: 'read' | 'write' = 'read'): Promise<string> {
   const raw = str(ref).trim();
   if (!raw) throw new Error('No schema selected. Open the step and pick a schema.');
@@ -103,7 +106,11 @@ async function resolveTable(ctx: ExecContext, ref: unknown, mode: 'read' | 'writ
   const list = (data ?? []) as Array<{ table_name: string | null; status: string; slug: string; name: string }>;
   const def = list.find((d) => d.slug === key) ?? list.find((d) => d.table_name === key) ?? list[0];
   if (!def) throw new Error(`Schema "${key}" was not found in this workspace (${ctx.environment})`);
-  const ok = mode === 'write' ? def.status === 'published' : schemaReadable(def.status);
+  // Writes: custom schemas once published, plus the few built-in schemas that hold the tenant's own
+  // imported data. Other built-ins (deliveries, decisioning, loyalty, …) are system-managed: read only.
+  const ok = mode === 'write'
+    ? def.status === 'published' || (WRITABLE_BUILTIN_SCHEMAS.has(def.slug) && schemaReadable(def.status))
+    : schemaReadable(def.status);
   if (!def.table_name || !ok) {
     throw new Error(`Schema "${def.name || key}" has no published table yet (status: ${def.status}). Publish it first.`);
   }

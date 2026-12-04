@@ -352,4 +352,10 @@ supersede it with a new entry.
     - Modes: Upsert/Merge, Insert only, Update only.
     - It is tenant-safe: existing rows are matched only inside the workspace and updated by their own id. New rows are plain inserts, and an upstream `id` is dropped unless the match key is `id`.
     - The old Write Schema step now shows "Merged into Database Write: replace it".
+    - Built-in schemas `customer`, `events` and `exclusion` are writable, for customer, event and suppression-list imports. Other built-ins are system-managed and stay read-only.
+  - **Live test on dev (2026-12-05) found the server worker has never run there.**
+    - The worker's claim/lease functions and columns existed only in the stale `supabase/migrations/` folder, so every server run stayed "queued".
+    - **sql/108** adds them and cancels runs that have been queued for more than 1 hour, so 2-day-old sends never fire.
+    - SQL 101 and 105 have not run on dev either.
+    - `sql/tools/check_worker_setup.sql` checks the Vault secrets and cron jobs the sweep needs.
     - The pre-deploy check (`sql/tools/check_retired_steps.sql`, run 2026-12-05) found 3 workflows that still use retired steps, none scheduled: "Imprt New" (Write Schema) and two "jkjkjjkj" test workflows.

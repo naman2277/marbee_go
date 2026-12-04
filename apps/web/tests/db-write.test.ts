@@ -7,7 +7,7 @@ import { getExecutor } from '../../../supabase/functions/pipeline-run-worker/exe
 
 type Row = Record<string, unknown>;
 
-function fakeDb(seed: Row[]) {
+function fakeDb(seed: Row[], def: Row = { table_name: 't_people', status: 'published', slug: 'people', name: 'People' }) {
   const rows = seed.map((r) => ({ ...r }));
   const calls: string[] = [];
   let nextId = 100;
@@ -24,7 +24,7 @@ function fakeDb(seed: Row[]) {
     limit() { return this; }
     then(res: (v: unknown) => void) {
       if (this.table === 'schema_definitions') {
-        return res({ data: [{ table_name: 't_people', status: 'published', slug: 'people', name: 'People' }], error: null });
+        return res({ data: [def], error: null });
       }
       if (this.op === 'select') return res({ data: rows.filter((r) => this.filters.every((f) => f(r))), error: null });
       if (this.op === 'insert') {
@@ -106,4 +106,12 @@ test('match on id: an id from another workspace is inserted fresh-or-fails, neve
   const db = seed();
   await assert.rejects(run(db, { schema: 'people', mode: 'upsert', match_key: 'id' }, [{ id: 'b1', email: 'evil@x.in' }]), /duplicate key/);
   assert.equal(db.rows.find((x) => x.id === 'b1')!.email, 'b@x.in');
+});
+
+test('built-in customer schema is writable; other built-ins (system-managed) are refused', async () => {
+  const ok = fakeDb([], { table_name: 'customers', status: 'active', slug: 'customer', name: 'Customer' });
+  const r = await run(ok, { schema: 'customer', mode: 'upsert', match_key: 'email' }, [{ email: 'n@x.in' }]);
+  assert.equal(r.recordsOut, 1);
+  const no = fakeDb([], { table_name: 'decision_items', status: 'active', slug: 'decision_items', name: 'Decision Items' });
+  await assert.rejects(run(no, { schema: 'decision_items', mode: 'upsert', match_key: 'id' }, [{ id: 'x' }]), /no published table/);
 });
