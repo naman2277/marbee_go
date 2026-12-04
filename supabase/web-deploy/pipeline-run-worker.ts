@@ -15,7 +15,10 @@ type GNode = {
   type: string;
   label: string;
   config: Record<string, unknown>;
+  /** Disabled: the step does not run, and neither does anything that only it leads to (the branch ends here). */
   disabled: boolean;
+  /** "Pause before running": the run pauses when it reaches this step; Resume runs it. */
+  pauseBefore?: boolean;
 };
 
 type GEdge = {
@@ -48,6 +51,7 @@ function parseGraph(raw: unknown): Graph {
         label: String(data.label ?? n.id),
         config: (data.config ?? {}) as Record<string, unknown>,
         disabled: Boolean(data.disabled),
+        pauseBefore: Boolean(data.pauseBefore),
       };
     });
     const edges: GEdge[] = ((g.edges as Array<Record<string, unknown>>) ?? []).map((e) => ({
@@ -66,6 +70,7 @@ function parseGraph(raw: unknown): Graph {
       label: String(s.label ?? s.id),
       config: (s.config ?? {}) as Record<string, unknown>,
       disabled: Boolean(s.disabled),
+      pauseBefore: Boolean(s.pauseBefore),
     }));
     const edges: GEdge[] = nodes.slice(1).map((s, i) => ({
       source: nodes[i].id,
@@ -121,6 +126,26 @@ function buildPlan(g: Graph): Plan {
     errors.push('Add at least one destination or Send step');
 
   return { order, bySource, byTarget, errors };
+}
+
+/**
+ * Steps the run will not reach: disabled steps, plus every step whose inputs all come from steps
+ * that are not reached (so a disabled step ends its branch, and a linear workflow finishes there).
+ * A step with no inputs (a source) is reached unless it is disabled itself.
+ */
+function unreachedNodes(graph: Graph, order: string[]): Map<string, string> {
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const incoming = new Map<string, string[]>();
+  for (const e of graph.edges) push(incoming, e.target, e.source);
+  const out = new Map<string, string>(); // node id -> the disabled step that cut it off
+  for (const id of order) {
+    const n = byId.get(id);
+    if (!n) continue;
+    if (n.disabled) { out.set(id, n.label); continue; }
+    const parents = (incoming.get(id) ?? []).filter((p) => byId.has(p));
+    if (parents.length && parents.every((p) => out.has(p))) out.set(id, out.get(parents[0])!);
+  }
+  return out;
 }
 
 // ---- pipeline-run-worker/approval.ts -----------------------------------------------------------------
@@ -387,6 +412,163 @@ async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset
   };
 }
 
+// ---- pipeline-run-worker/read-schema.ts --------------------------------------------------------------
+// Read Schema ("Query") step — the pure parts, import-free so Node tests can load them.
+//
+// The builder's Read Schema inspector saves:
+//   { schema, table_name, selected_fields[], filter_group, sort_field, sort_order, limit, offset,
+//     deduplicate, deduplicate_field, on_empty }
+// filter_group is a nested AND/OR tree: { logic, conditions: (Condition | Group)[] },
+// Condition = { field, operator, value, valueType }. Operators mirror ReadSchemaInspector.tsx and
+// apps/web/src/lib/pipeline-engine.ts (the browser preview), so a run returns what the preview showed.
+
+type Row = Record<string, unknown>;
+type FilterCondition = { field?: string; operator?: string; value?: unknown; valueType?: string };
+type FilterGroup = { logic?: string; conditions?: Array<FilterCondition | FilterGroup> };
+
+const DAY = 86_400_000;
+const DATE_PRESETS = ['today', 'yesterday', 'last_7_days', 'last_30_days', 'last_90_days', 'this_month', 'last_month'];
+
+const isGroup = (c: FilterCondition | FilterGroup): c is FilterGroup =>
+  !!c && typeof c === 'object' && Array.isArray((c as FilterGroup).conditions);
+
+function fieldValue(row: Row, field: string): unknown {
+  let cur: unknown = row;
+  for (const p of field.split('.')) {
+    if (cur === null || cur === undefined || typeof cur !== 'object') return undefined;
+    cur = (cur as Record<string, unknown>)[p];
+  }
+  return cur;
+}
+
+const toTime = (v: unknown) => new Date(String(v ?? '')).getTime();
+const empty = (v: unknown) => v === null || v === undefined || String(v) === '';
+
+/** True when the group has at least one condition with a field (an empty filter keeps every row). */
+function hasConditions(group: FilterGroup | null | undefined): boolean {
+  if (!group || !Array.isArray(group.conditions)) return false;
+  return group.conditions.some((c) => (isGroup(c) ? hasConditions(c) : Boolean(c?.field)));
+}
+
+function matchCondition(row: Row, c: FilterCondition, now: number, resolve: (v: string) => string): boolean {
+  if (!c.field) return true; // a blank row in the editor filters nothing
+  const v = fieldValue(row, c.field);
+  const op = c.operator || 'equals';
+  const raw = c.valueType && c.valueType !== 'static' ? resolve(String(c.value ?? '')) : String(c.value ?? '');
+  const s = empty(v) ? '' : String(v);
+  const n = Number(v);
+
+  switch (op) {
+    case 'is_empty': return empty(v);
+    case 'is_not_empty': return !empty(v);
+    case 'is_true': return v === true || s === 'true';
+    case 'is_false': return v === false || s === 'false';
+    case 'in_last':
+    case 'in_next': {
+      const [amt, unit] = raw.split(/\s+/);
+      const k = unit === 'hours' ? 3_600_000 : unit === 'weeks' ? 7 * DAY : unit === 'months' ? 30 * DAY : DAY;
+      const ms = (parseInt(amt || '30', 10) || 30) * k;
+      const t = toTime(v);
+      if (Number.isNaN(t)) return false;
+      return op === 'in_last' ? t >= now - ms && t <= now : t >= now && t <= now + ms;
+    }
+  }
+
+  // Date presets (Today, Last 7 days …), computed in UTC on the server.
+  if (DATE_PRESETS.includes(raw)) {
+    const t = toTime(v);
+    if (Number.isNaN(t)) return false;
+    const d = new Date(now);
+    const sod = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+    const som = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+    const solm = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1);
+    switch (raw) {
+      case 'today': return t >= sod && t < sod + DAY;
+      case 'yesterday': return t >= sod - DAY && t < sod;
+      case 'last_7_days': return t >= sod - 7 * DAY && t <= now;
+      case 'last_30_days': return t >= sod - 30 * DAY && t <= now;
+      case 'last_90_days': return t >= sod - 90 * DAY && t <= now;
+      case 'this_month': return t >= som && t <= now;
+      case 'last_month': return t >= solm && t < som;
+    }
+  }
+
+  const list = () => raw.split(',').map((x) => x.trim()).filter((x) => x !== '');
+  switch (op) {
+    case 'equals': case 'eq': return s === raw;
+    case 'not_equals': case 'ne': return s !== raw;
+    case 'contains': return s.toLowerCase().includes(raw.toLowerCase());
+    case 'not_contains': return !s.toLowerCase().includes(raw.toLowerCase());
+    case 'starts_with': return s.toLowerCase().startsWith(raw.toLowerCase());
+    case 'ends_with': return s.toLowerCase().endsWith(raw.toLowerCase());
+    case 'in': return list().includes(s);
+    case 'not_in': return !list().includes(s);
+    case 'gt': return !empty(v) && n > Number(raw);
+    case 'gte': return !empty(v) && n >= Number(raw);
+    case 'lt': return !empty(v) && n < Number(raw);
+    case 'lte': return !empty(v) && n <= Number(raw);
+    case 'before': return toTime(v) < toTime(raw);
+    case 'after': return toTime(v) > toTime(raw);
+    case 'between': {
+      const [lo, hi] = raw.split(',').map((x) => x.trim());
+      if (empty(v)) return false;
+      // Numbers compare as numbers; anything else (dates) as times, the upper day inclusive.
+      if (!Number.isNaN(Number(lo)) && !Number.isNaN(Number(hi)) && lo !== '' && hi !== '' && !Number.isNaN(n)) {
+        return n >= Number(lo) && n <= Number(hi);
+      }
+      const t = toTime(v);
+      const a = lo ? toTime(lo) : -Infinity;
+      const b = hi ? toTime(hi) + (/^\d{4}-\d{2}-\d{2}$/.test(hi) ? DAY - 1 : 0) : Infinity;
+      return !Number.isNaN(t) && t >= a && t <= b;
+    }
+    default:
+      throw new Error(`Filter operator "${op}" is not supported`);
+  }
+}
+
+/** Does this row pass the Read Schema filter tree? */
+function matchesFilter(
+  row: Row,
+  group: FilterGroup | FilterCondition,
+  now: number = Date.now(),
+  resolve: (v: string) => string = (v) => v,
+): boolean {
+  if (!isGroup(group)) return matchCondition(row, group, now, resolve);
+  const items = (group.conditions ?? []).filter((c) => (isGroup(c) ? hasConditions(c) : Boolean(c?.field)));
+  if (!items.length) return true;
+  return group.logic === 'or'
+    ? items.some((c) => matchesFilter(row, c, now, resolve))
+    : items.every((c) => matchesFilter(row, c, now, resolve));
+}
+
+/** A column name that is safe to pass to PostgREST order(). */
+const safeColumn = (c: unknown): string | null => {
+  const s = String(c ?? '').trim();
+  return /^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(s) ? s : null;
+};
+
+/** A schema key (slug / name / table) that is safe inside a PostgREST or() filter. */
+const safeSchemaKey = (k: unknown): string | null => {
+  const s = String(k ?? '').trim();
+  return /^[A-Za-z0-9_][A-Za-z0-9_ -]{0,99}$/.test(s) ? s : null;
+};
+
+/** Built-in schemas are 'active', custom ones 'published' once their table exists; drafts have no table. */
+const schemaReadable = (status: unknown): boolean => status === 'active' || status === 'published';
+
+/** Keep only the selected fields (none selected = every field). */
+function pickFields(rows: Row[], fields: unknown): Row[] {
+  const f = Array.isArray(fields) ? fields.map(String).filter(Boolean) : [];
+  if (!f.length) return rows;
+  return rows.map((r) => {
+    const o: Row = {};
+    for (const k of f) if (k in r) o[k] = r[k];
+    // Keep the record id so later steps (and deliveries) can still identify the person.
+    if ('id' in r && !('id' in o)) o.id = r.id;
+    return o;
+  });
+}
+
 // ---- pipeline-run-worker/executors.ts ----------------------------------------------------------------
 // Node executors for the Phase B vertical slice.
 //
@@ -399,6 +581,11 @@ async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset
 // action_push (campaign Web Push, gated — see campaign-send.ts).
 // Any other node type returns null from getExecutor() and is marked 'skipped'.
 
+
+/** Read Schema pages through the table (PostgREST returns at most ~1000 rows per request). */
+const SOURCE_PAGE = 1000;
+/** Most records one Read Schema step will look at, filtered or not. */
+const SOURCE_SCAN_CAP = 250_000;
 
 type Row = Record<string, unknown>;
 type Dataset = { rows: Row[]; truncated: boolean };
@@ -461,21 +648,31 @@ function lines(v: unknown): string[] {
     .filter(Boolean);
 }
 
-async function resolveTable(ctx: ExecContext, ref: unknown): Promise<string> {
-  const key = str(ref).trim();
-  if (!key) throw new Error('No schema selected');
+/**
+ * Schema key (slug, name or table) → its table in this workspace + environment.
+ * Reads accept built-in schemas ('active') and published custom ones; writes stay published-only.
+ */
+async function resolveTable(ctx: ExecContext, ref: unknown, mode: 'read' | 'write' = 'read'): Promise<string> {
+  const raw = str(ref).trim();
+  if (!raw) throw new Error('No schema selected. Open the step and pick a schema.');
+  const key = safeSchemaKey(raw);
+  if (!key) throw new Error(`Schema "${raw}" is not a valid schema name`);
   const { data, error } = await ctx.supabase
     .from('schema_definitions')
-    .select('table_name, status, slug, name, tenant_id, environment')
+    .select('table_name, status, slug, name')
     .eq('tenant_id', ctx.tenantId)
     .eq('environment', ctx.environment)
-    .or(`slug.eq.${key},name.eq.${key},table_name.eq.${key}`)
-    .maybeSingle();
+    .or(`slug.eq."${key}",name.eq."${key}",table_name.eq."${key}"`)
+    .limit(5);
   if (error) throw new Error(`Schema lookup failed: ${error.message}`);
-  if (!data) throw new Error(`Schema "${key}" not found in this workspace`);
-  if (!data.table_name || data.status !== 'published')
-    throw new Error(`Schema "${key}" has no published table — publish it first`);
-  return data.table_name as string;
+  const list = (data ?? []) as Array<{ table_name: string | null; status: string; slug: string; name: string }>;
+  const def = list.find((d) => d.slug === key) ?? list.find((d) => d.table_name === key) ?? list[0];
+  if (!def) throw new Error(`Schema "${key}" was not found in this workspace (${ctx.environment})`);
+  const ok = mode === 'write' ? def.status === 'published' : schemaReadable(def.status);
+  if (!def.table_name || !ok) {
+    throw new Error(`Schema "${def.name || key}" has no published table yet (status: ${def.status}). Publish it first.`);
+  }
+  return def.table_name;
 }
 
 function compare(op: string, left: unknown, right: string): boolean {
@@ -651,18 +848,75 @@ const EXECUTORS: Record<string, Executor> = {
     return passthrough(input);
   },
 
+  // Read Schema ("Query"): reads the schema's records page by page and applies the step's filter
+  // tree, sort, offset, max records, dedupe and field selection — what the builder preview shows.
   source: async (ctx, node) => {
-    const table = await resolveTable(ctx, node.config.schema);
-    const { data, error } = await ctx.supabase
-      .from(table)
-      .select('*')
-      .eq('tenant_id', ctx.tenantId)
-      .eq('environment', ctx.environment)
-      .limit(ctx.rowCap);
-    if (error) throw new Error(`Read ${table} failed: ${error.message}`);
-    const rows = (data ?? []) as Row[];
-    await ctx.log('info', `Read ${rows.length} row(s) from ${table}`, node.id);
-    return { out: { rows, truncated: rows.length >= ctx.rowCap }, recordsIn: 0, recordsOut: rows.length, recordsFailed: 0 };
+    const c = node.config;
+    const table = await resolveTable(ctx, str(c.schema) || str(c.table_name));
+    const group = (c.filter_group ?? null) as FilterGroup | null;
+    const filtering = hasConditions(group);
+    const sortCol = safeColumn(c.sort_field);
+    if (str(c.sort_field) && !sortCol) throw new Error(`Sort field "${str(c.sort_field)}" is not a valid column`);
+    const ascending = str(c.sort_order) === 'asc';
+    const wanted = Math.min(Math.max(1, Number(c.limit) || ctx.rowCap), ctx.rowCap);
+    const offset = Math.max(0, Number(c.offset) || 0);
+    const dedupeOn = c.deduplicate === true ? safeColumn(c.deduplicate_field) : null;
+    const resolve = (v: string) => resolveTemplate(v, { runId: ctx.runId, startedAt: ctx.runStartedAt });
+    const now = Date.now();
+
+    const kept: Row[] = [];
+    const seen = new Set<string>();
+    let scanned = 0;
+    let skipped = 0;
+    let exhausted = false;
+    for (let from = 0; kept.length < wanted; from += SOURCE_PAGE) {
+      if (scanned >= SOURCE_SCAN_CAP) break;
+      let q = ctx.supabase.from(table).select('*').eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment);
+      if (sortCol) q = q.order(sortCol, { ascending, nullsFirst: false });
+      q = q.order('id', { ascending: true }).range(from, from + SOURCE_PAGE - 1);
+      const { data, error } = await q;
+      if (error) {
+        if (sortCol && /column/i.test(error.message)) throw new Error(`Read ${table} failed: sort field "${sortCol}" does not exist`);
+        throw new Error(`Read ${table} failed: ${error.message}`);
+      }
+      const page = (data ?? []) as Row[];
+      scanned += page.length;
+      for (const row of page) {
+        if (filtering && !matchesFilter(row, group!, now, resolve)) continue;
+        if (dedupeOn) {
+          const k = str(row[dedupeOn]);
+          if (seen.has(k)) continue;
+          seen.add(k);
+        }
+        if (skipped < offset) { skipped++; continue; }
+        kept.push(row);
+        if (kept.length >= wanted) break;
+      }
+      if (page.length < SOURCE_PAGE) { exhausted = true; break; }
+    }
+
+    const rows = pickFields(kept, c.selected_fields);
+    const truncated = !exhausted && kept.length >= wanted;
+    const parts = [`Read ${scanned.toLocaleString()} record(s) from ${table}`];
+    if (filtering) parts.push(`${kept.length.toLocaleString()} matched the filter`);
+    if (offset) parts.push(`first ${offset} skipped`);
+    if (kept.length >= wanted && wanted < ctx.rowCap) parts.push(`stopped at the max of ${wanted.toLocaleString()}`);
+    await ctx.log('info', parts.join(' · '), node.id);
+    if (!exhausted && kept.length < wanted && scanned >= SOURCE_SCAN_CAP) {
+      await ctx.log('warn', `Stopped scanning after ${SOURCE_SCAN_CAP.toLocaleString()} records: narrow the filter or raise the limit with support. Later records were not checked.`, node.id);
+    }
+    if (!rows.length) {
+      await ctx.log('warn', filtering ? 'No records matched the filter, so the steps after this one get nobody.' : `${table} has no records in ${ctx.environment}.`, node.id);
+    }
+    return { out: { rows, truncated }, recordsIn: scanned, recordsOut: rows.length, recordsFailed: 0 };
+  },
+
+  // These steps have no server engine yet. Fail clearly instead of passing on nobody.
+  source_query: async () => {
+    throw new Error('The SQL Query step cannot run on the server yet. Use Read Schema with filters instead.');
+  },
+  source_db_query: async () => {
+    throw new Error('The Database Query step cannot run on the server yet. Use Read Schema, or a connector sync into a schema, instead.');
   },
 
   filter: async (ctx, node, input) => {
@@ -978,7 +1232,7 @@ const EXECUTORS: Record<string, Executor> = {
   },
 
   target: async (ctx, node, input) => {
-    const table = await resolveTable(ctx, node.config.schema);
+    const table = await resolveTable(ctx, node.config.schema, 'write');
     const matchKey = str(node.config.match_key) || 'id';
     const rows = input.rows.map((r) => ({ ...r, tenant_id: ctx.tenantId, environment: ctx.environment }));
     let written = 0;
@@ -1187,17 +1441,9 @@ serve(async (req) => {
   const runId = String(body.run_id ?? '');
   if (!runId) return json({ error: 'run_id is required' }, 422);
 
-  // Load the run + parent job.
-  const RUN_COLUMNS = 'id, job_id, tenant_id, environment, version_id, status, run_mode, until_node_id, from_node_id, trigger_source, trigger_payload, stats';
-  let { data: run, error: runErr } = await supabase
-    .from('data_job_runs')
-    .select(`${RUN_COLUMNS}, send_authorization`)
-    .eq('id', runId)
-    .maybeSingle();
-  if (runErr && /send_authorization/.test(runErr.message ?? '')) {
-    // sql/101 not run yet: nothing can be authorised to send.
-    ({ data: run } = await supabase.from('data_job_runs').select(RUN_COLUMNS).eq('id', runId).maybeSingle());
-  }
+  // Load the run + parent job. '*' so optional columns (send_authorization: sql/101, paused_node_id: sql/106)
+  // are simply absent when their script has not been run yet.
+  const { data: run } = await supabase.from('data_job_runs').select('*').eq('id', runId).maybeSingle();
   if (!run) return json({ error: 'run not found' }, 404);
 
   if (!isService) {
@@ -1310,6 +1556,26 @@ serve(async (req) => {
     return json({ status: 'failed', errors });
   }
 
+  // Resume after Pause (sql/106): continue from the step the run paused at, with what earlier steps produced.
+  const pausedAt = run.paused_node_id ? String(run.paused_node_id) : '';
+  const statePath = `${run.tenant_id}/${runId}/pause-state.json`;   // derived here, never read from the row
+  type PauseState = {
+    outputs: Record<string, { default: Dataset; branches: Record<string, Dataset> }>;
+    done: string[];
+    per_node: Array<Record<string, unknown>>;
+    processed: number;
+    total_failed: number;
+  };
+  let restored: PauseState | null = null;
+  if (pausedAt) {
+    const { data: blob, error: dlErr } = await supabase.storage.from('data-artifacts').download(statePath);
+    if (dlErr || !blob) throw new Error(`Cannot resume: the saved state of this run is missing (${dlErr?.message ?? 'not found'})`);
+    restored = JSON.parse(await blob.text()) as PauseState;
+    await supabase.from('data_job_runs').update({ paused_node_id: null, paused_at: null, pause_reason: null })
+      .eq('id', runId).eq('worker_token', workerToken);
+    await log('info', `Resumed at '${graph.nodes.find((n) => n.id === pausedAt)?.label ?? pausedAt}' · ${restored.done.length} step(s) already done`, pausedAt);
+  }
+
   // Resume support: if this run was previously waiting, skip nodes before the waiting node.
   const isResume = Boolean(body.resume);
   const resumeFromNodeId = isResume ? (run.stats as Record<string, unknown>)?.waiting_node_id as string | undefined : undefined;
@@ -1318,7 +1584,7 @@ serve(async (req) => {
     const idx = plan.order.indexOf(resumeFromNodeId);
     if (idx > 0) plan.order = plan.order.slice(idx);
     await log('info', `Resuming run from node '${resumeFromNodeId}' · ${plan.order.length} node(s) remaining`);
-  } else {
+  } else if (!restored) {
     await log('info', `Run started · ${graph.nodes.length} node(s) · mode ${run.run_mode}`);
   }
 
@@ -1348,17 +1614,77 @@ serve(async (req) => {
   let canceled = false;
   let totalFailed = 0;
   let processed = 0;
+  const done = new Set<string>();
+  if (restored) {
+    for (const [k, v] of Object.entries(restored.outputs ?? {})) outputs.set(k, v);
+    restored.done.forEach((d) => done.add(d));
+    perNode.push(...(restored.per_node ?? []));
+    processed = Number(restored.processed ?? 0);
+    totalFailed = Number(restored.total_failed ?? 0);
+  }
+
+  // Disabled steps end their branch: they and the steps only they lead to are not run.
+  const unreached = unreachedNodes(graph, plan.order);
+
+  /** Save what the run has produced so far and park it before `nodeId`. */
+  const park = async (nodeId: string, reason: 'requested' | 'step') => {
+    const pending = new Set(plan.order.filter((id) => !done.has(id)));
+    const keep: PauseState['outputs'] = {};
+    for (const [src, val] of outputs) {
+      if ((plan.bySource.get(src) ?? []).some((e) => pending.has(e.target))) keep[src] = val;
+    }
+    const state: PauseState = { outputs: keep, done: [...done], per_node: perNode, processed, total_failed: totalFailed };
+    const { error: upErr } = await supabase.storage
+      .from('data-artifacts')
+      .upload(statePath, new Blob([JSON.stringify(state)], { type: 'application/json' }), { upsert: true, contentType: 'application/json' });
+    if (upErr) throw new Error(`Could not save the run state to pause it: ${upErr.message}`);
+    const label = nodeById.get(nodeId)?.label ?? nodeId;
+    const { data: parked } = await supabase.rpc('park_pipeline_run', {
+      p_run_id: runId,
+      p_worker_token: workerToken,
+      p_node_id: nodeId,
+      p_reason: reason,
+      p_stats: { per_node: perNode, paused_before: label, duration_ms: Date.now() - startedAt },
+    });
+    if (parked !== true) throw new Error('Pipeline worker lease is no longer active');
+    await supabase.from('data_job_node_runs').upsert(
+      { run_id: runId, node_id: nodeId, node_type: nodeById.get(nodeId)?.type ?? '', node_label: label, worker_token: workerToken, state: 'queued', attempt: 0 },
+      { onConflict: 'run_id,node_id' },
+    );
+    await log('info', reason === 'step' ? `Paused before '${label}' (this step is set to pause). Press Resume to run it.` : `Paused before '${label}'. Press Resume to continue.`, nodeId);
+    return json({ status: 'paused', paused_node: nodeId });
+  };
 
   for (const nodeId of plan.order) {
     const node = nodeById.get(nodeId) as GNode;
+    if (done.has(nodeId)) continue;   // finished before a pause
 
-    // Honour a cancel requested mid-run.
-    await touch({ current_node_id: nodeId, current_node_index: plan.order.indexOf(nodeId) });
-    const { data: cur } = await supabase.from('data_job_runs').select('status').eq('id', runId).maybeSingle();
+    // Stop / Pause are checked between steps (a running step always finishes first).
+    const { data: cur } = await supabase
+      .from('data_job_runs')
+      .select('*')
+      .eq('id', runId)
+      .maybeSingle();
     if (cur?.status === 'canceled') {
       canceled = true;
+      await log('warn', `Stopped before '${node.label}'`, nodeId);
+      await supabase
+        .from('data_job_runs')
+        .update({
+          completed_at: new Date().toISOString(),
+          records_processed: processed,
+          records_failed: totalFailed,
+          stats: { duration_ms: Date.now() - startedAt, nodes: plan.order.length, per_node: perNode, stopped_before: node.label },
+        })
+        .eq('id', runId)
+        .eq('status', 'canceled');
       break;
     }
+    if (!unreached.has(nodeId)) {
+      if ((cur as Record<string, unknown> | null)?.pause_requested_at) return await park(nodeId, 'requested');
+      if (node.pauseBefore && nodeId !== pausedAt) return await park(nodeId, 'step');
+    }
+    await touch({ current_node_id: nodeId, current_node_index: plan.order.indexOf(nodeId) });
 
     // Gather inputs from incoming edges.
     const incoming = plan.byTarget.get(nodeId) ?? [];
@@ -1389,16 +1715,17 @@ serve(async (req) => {
       { onConflict: 'run_id,node_id' },
     );
 
-    if (node.disabled) {
-      outputs.set(nodeId, { default: input, branches: {} });
+    if (unreached.has(nodeId)) {
       await supabase
         .from('data_job_node_runs')
-        .update({ state: 'skipped', records_out: input.rows.length, completed_at: new Date().toISOString() })
+        .update({ state: 'skipped', records_out: 0, completed_at: new Date().toISOString() })
         .eq('run_id', runId)
         .eq('node_id', nodeId)
         .eq('worker_token', workerToken);
-      await log('info', `'${node.label}' is disabled — input passed through`, nodeId);
+      const cut = unreached.get(nodeId);
+      await log('info', node.disabled ? `'${node.label}' is disabled: the workflow ends here on this path` : `'${node.label}' not run: it comes after the disabled step '${cut}'`, nodeId);
       perNode.push({ node_id: nodeId, type: node.type, state: 'skipped', ms: 0 });
+      done.add(nodeId);
       continue;
     }
 
@@ -1414,6 +1741,7 @@ serve(async (req) => {
         .eq('worker_token', workerToken);
       await log('warn', `No executor for '${node.type}' — input passed through`, nodeId);
       perNode.push({ node_id: nodeId, type: node.type, state: 'skipped', ms: 0 });
+      done.add(nodeId);
       continue;
     }
 
@@ -1428,6 +1756,7 @@ serve(async (req) => {
         .eq('node_id', nodeId);
       await log('info', `${run.run_mode} — skipped write node '${node.label}'`, nodeId);
       perNode.push({ node_id: nodeId, type: node.type, state: 'skipped', ms: 0 });
+      done.add(nodeId);
       continue;
     }
 
@@ -1513,6 +1842,7 @@ serve(async (req) => {
       perNode.push({ node_id: nodeId, type: node.type, state: 'failed', ms: Date.now() - startNode });
       break;
     }
+    done.add(nodeId);
   }
 
   // Preview mode: snapshot the last executed node's rows + column profile so
