@@ -265,7 +265,7 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('trigger_webhook',    'Webhook Trigger',  'Triggers', 'Start when an HTTP webhook is received',          'webhook',        ['http','event']),
   n('trigger_event',      'Event Trigger',    'Triggers', 'Start when a platform event fires',               'event_trigger',  ['realtime','event'], { popular: true }),
   n('trigger_api',        'API Trigger',      'Triggers', 'Start via REST API call',                         'api_trigger',    ['rest','programmatic']),
-  n('trigger_manual',     'Manual Trigger',   'Triggers', 'Start manually with optional input data',         'manual_trigger', ['manual','test']),
+  n('trigger_manual',     'Start',            'Triggers', 'First step of a campaign; Start or the schedule begins here', 'manual_trigger', ['manual','test']),
   n('trigger_file',       'File Arrival',     'Triggers', 'Start when a file lands in storage or SFTP',      'file_trigger',   ['sftp','s3','file']),
   n('trigger_form',       'Form Submission',  'Triggers', 'Start when a form is submitted by a visitor',     'form_trigger',   ['form','input','submission']),
   n('trigger_chat',       'Chat Submission',  'Triggers', 'Start when a message is received on chatbot',     'chat_trigger',   ['chatbot','message','bot']),

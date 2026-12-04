@@ -341,3 +341,10 @@ supersede it with a new entry.
   - Confirm spec §3.
 - **Cost:** ₹0 for the build. Channel providers and AI usage are billed per use; each gets its own entry when chosen.
 - **Rollback:** each phase is its own PR, and its SQL only adds. Legacy code is deleted only after sign-off.
+- **Phase 1a (2026-12-05, branch `claude/workflow-v2-foundation`):**
+  - **Step catalog.** `supabase/functions/pipeline-run-worker/step-catalog.ts`, with an identical web copy at `apps/web/src/lib/workflow-catalog.ts`. A test fails if the two copies differ.
+  - **Palette by kind.** The palette shows only the kind's steps: Campaign 41, Journey 42, 44 live steps in all.
+  - **Kind.** It is saved in `data_jobs.workflow_kind` (sql/107). Until 107 runs, the kind is inferred. Workflows that no campaign owns get a Campaign/Journey switch.
+  - **Blocking.** An enabled removed or merged step blocks Start, and the worker refuses it.
+  - **Change to decision 8.** Merged steps are not converted automatically, because their settings don't map. They show "Merged into X: replace it" instead.
+  - **Rename.** "Manual Trigger" is now **Start**.

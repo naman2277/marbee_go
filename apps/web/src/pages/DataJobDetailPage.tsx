@@ -31,6 +31,7 @@ import { PipelineDiffView } from '@/components/data/PipelineDiffView';
 import { fetchForms, getFormPublicUrl } from '@/lib/forms';
 import type { MarbeeForm } from '@/lib/forms';
 import { validatePipeline, summarizeIssues } from '@/lib/pipeline-validation';
+import { stepAllowedIn, workflowKindOf, type WorkflowKind } from '@/lib/workflow-catalog';
 import type { PipelineIssue } from '@/lib/pipeline-validation';
 import { cronNext } from '@/lib/cron';
 import { CronEditor } from '@/components/data/CronEditor';
@@ -608,6 +609,25 @@ export function DataJobDetailPage() {
     },
     enabled: Boolean(parentCampaignId),
   });
+  // Workflow kind (D-032): decides which steps the palette offers. Campaign-owned workflows are always campaigns.
+  const [kindOverride, setKindOverride] = useState<WorkflowKind | null>(null);
+  useEffect(() => { setKindOverride(null); }, [id]);
+  const savedKind = useMemo<WorkflowKind>(() => {
+    const j = job as Record<string, unknown> | null | undefined;
+    let types: string[] = [];
+    try { types = parseWorkflowGraph(j?.workflow_json).nodes.map((n) => String(n.data?.stepType ?? '')); } catch { types = []; }
+    return workflowKindOf({ workflow_kind: j?.workflow_kind, campaign_id: parentCampaignId }, types);
+  }, [job, parentCampaignId]);
+  const workflowKind: WorkflowKind = parentCampaignId ? 'campaign' : (kindOverride ?? savedKind);
+  const changeKind = async (kind: WorkflowKind) => {
+    if (parentCampaignId || kind === workflowKind) return;
+    setKindOverride(kind);
+    if (!id) return;
+    // Needs sql/107 (data_jobs.workflow_kind). Before it runs, the choice holds for this visit only.
+    const { error } = await supabase.from('data_jobs').update({ workflow_kind: kind }).eq('id', id);
+    if (error) console.warn('workflow_kind not saved (run sql/107):', error.message);
+    else queryClient.invalidateQueries({ queryKey: ['data-job', id] });
+  };
   const backHref = parentCampaign ? `/campaigns/${parentCampaign.id}?tab=workflows` : '/data/jobs';
 
   useEffect(() => {
@@ -733,9 +753,15 @@ export function DataJobDetailPage() {
   // Run validation whenever graph changes + mark unsaved
   useEffect(() => {
     const { rfNodes, rfEdges } = canvasToRf(nodes, edges);
-    setIssues(validatePipeline(rfNodes, rfEdges));
+    setIssues(validatePipeline(rfNodes, rfEdges, workflowKind));
     if (job) setHasUnsavedChanges(true);
-  }, [nodes, edges]);
+  }, [nodes, edges]); // eslint-disable-line react-hooks/exhaustive-deps -- a kind switch must not mark the graph unsaved
+
+  // Re-check (without marking unsaved) when the workflow kind changes.
+  useEffect(() => {
+    const { rfNodes, rfEdges } = canvasToRf(nodes, edges);
+    setIssues(validatePipeline(rfNodes, rfEdges, workflowKind));
+  }, [workflowKind]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const { errors, warnings } = summarizeIssues(issues);
 
@@ -1551,16 +1577,20 @@ export function DataJobDetailPage() {
   const filteredPalette = useMemo(() => {
     const grouped = NODE_CATEGORIES.map((cat) => ({
       category: cat,
-      items: NODE_PALETTE.filter((n) => n.category === cat),
-    }));
+      items: NODE_PALETTE.filter((n) => n.category === cat && stepAllowedIn(n.type, workflowKind)),
+    })).filter((g) => g.items.length > 0);
     if (!paletteSearch) return grouped;
     const q = paletteSearch.toLowerCase();
     return grouped.map((g) => ({
       ...g,
       items: g.items.filter((i) => i.label.toLowerCase().includes(q) || i.description.toLowerCase().includes(q) || i.tags.some((t) => t.includes(q))),
     })).filter((g) => g.items.length > 0);
-  }, [paletteSearch]);
+  }, [paletteSearch, workflowKind]);
 
+  const filteredPaletteCount = useMemo(
+    () => NODE_PALETTE.filter((n) => stepAllowedIn(n.type, workflowKind)).length,
+    [workflowKind],
+  );
   const selectedNodeData = nodes.find((n) => n.id === selectedNode);
   const runDisabled = runJob.isPending || startRun.isPending || errors > 0;
 
@@ -1866,11 +1896,23 @@ export function DataJobDetailPage() {
             <div className="w-64 bg-white border-r border-gray-200 flex flex-col flex-shrink-0 z-10 shadow-lg">
               <div className="p-3 border-b border-gray-100">
                 <span className="text-sm font-medium text-gray-700">Add Node</span>
+                <div className="mt-2 grid grid-cols-2 gap-1 rounded-md bg-gray-100 p-0.5" role="radiogroup" aria-label="Workflow kind">
+                  {(['campaign', 'journey'] as const).map((k) => (
+                    <button key={k} type="button" role="radio" aria-checked={workflowKind === k}
+                      disabled={Boolean(parentCampaignId) && k !== 'campaign'}
+                      onClick={() => changeKind(k)}
+                      title={parentCampaignId && k === 'journey' ? 'This workflow belongs to a campaign' : undefined}
+                      className={cn('rounded px-2 py-1 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40',
+                        workflowKind === k ? 'bg-white text-indigo-700 shadow-sm' : 'text-gray-500 hover:text-gray-700')}>
+                      {k === 'campaign' ? 'Campaign' : 'Journey'}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div className="px-3 py-2">
                 <div className="relative">
                   <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" />
-                  <input value={paletteSearch} onChange={(e) => setPaletteSearch(e.target.value)} placeholder="Search 80 nodes…"
+                  <input value={paletteSearch} onChange={(e) => setPaletteSearch(e.target.value)} placeholder={`Search ${filteredPaletteCount} steps…`}
                     className="w-full pl-7 pr-2 py-1.5 text-xs border border-gray-200 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500/40" />
                 </div>
               </div>

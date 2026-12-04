@@ -5,10 +5,108 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 
+// ---- pipeline-run-worker/step-catalog.ts -------------------------------------------------------------
+// Workflow step catalog (D-032, spec docs/cpo/specs/2026-12-05-workflow-nodes-v2.md §3).
+// Import-free so Node tests load it. The web app keeps an identical copy in
+// apps/web/src/lib/workflow-catalog.ts; tests/workflow-catalog.test.ts fails if they drift.
+
+type WorkflowKind = 'campaign' | 'journey';
+type ShowIn = 'campaign' | 'journey' | 'both';
+
+/** Steps the founder removed or parked. A workflow with one of these (enabled) cannot start. */
+const REMOVED_STEPS: readonly string[] = [
+  'trigger_event', 'trigger_api',
+  'source_query', 'source_db_query',
+  'transform_map', 'transform_rename', 'transform_calculate', 'transform_expression', 'enrich_lookup',
+  'ai_extract', 'ai_recommend',
+  'action_crm',
+  'flow_loop', 'flow_sub_workflow',
+  'monitor_log', 'monitor_track', 'monitor_profile', 'monitor_status', 'monitor_alert',
+  'target', 'target_export', 'target_connector', 'target_webhook', 'target_email',
+  'validate', 'validate_schema', 'validate_anomaly',
+  'branch_if',
+];
+
+/** Steps folded into another step. Their settings do not carry over, so the user re-adds the new step. */
+const MERGED_STEPS: Readonly<Record<string, string>> = {
+  source_api_graphql: 'source_api',
+  source_storage: 'source_api',
+  decision_condition: 'filter',
+  decision_audience: 'filter',
+  decision_ab_test: 'filter',
+  flow_parallel: 'transform_split',
+  flow_merge: 'merge_streams',
+};
+
+/** Display names of the steps that merged steps now live in. */
+const MERGE_TARGET_LABELS: Readonly<Record<string, string>> = {
+  source_api: 'HTTP Request',
+  filter: 'Filter',
+  transform_split: 'Split Stream',
+  merge_streams: 'Merge Streams',
+};
+
+/** Steps shown only in one kind of workflow. Every other live step shows in both. */
+const SHOW_IN_ONLY: Readonly<Record<string, ShowIn>> = {
+  trigger_schedule: 'campaign',
+  trigger_manual: 'campaign',
+  trigger_webhook: 'journey',
+  trigger_form: 'journey',
+  trigger_chat: 'journey',
+};
+
+function isRetiredStep(type: string): boolean {
+  return REMOVED_STEPS.includes(type) || Object.prototype.hasOwnProperty.call(MERGED_STEPS, type);
+}
+
+function stepShowIn(type: string): ShowIn {
+  return SHOW_IN_ONLY[type] ?? 'both';
+}
+
+function stepAllowedIn(type: string, kind: WorkflowKind): boolean {
+  if (isRetiredStep(type)) return false;
+  const s = stepShowIn(type);
+  return s === 'both' || s === kind;
+}
+
+/** Errors that stop a run: enabled steps that were removed or merged. Disabled steps never run, so they pass. */
+function retiredStepErrors(
+  nodes: ReadonlyArray<{ type: string; label: string; disabled?: boolean }>,
+  labelOf: (type: string) => string = (t) => MERGE_TARGET_LABELS[t] ?? t,
+): string[] {
+  const out: string[] = [];
+  for (const n of nodes) {
+    if (n.disabled) continue;
+    if (REMOVED_STEPS.includes(n.type)) {
+      out.push(`"${n.label}" uses a step that was removed. Replace it or delete it.`);
+    } else if (Object.prototype.hasOwnProperty.call(MERGED_STEPS, n.type)) {
+      out.push(`"${n.label}" uses a step that was merged into ${labelOf(MERGED_STEPS[n.type])}. Replace it with ${labelOf(MERGED_STEPS[n.type])}.`);
+    }
+  }
+  return out;
+}
+
+/**
+ * A workflow's kind: the saved `data_jobs.workflow_kind` (sql/107) when set; before that column exists,
+ * a workflow owned by a campaign is a campaign, one started by a Webhook/Form/Chat trigger is a journey,
+ * and anything else is a campaign.
+ */
+function workflowKindOf(
+  job: { workflow_kind?: unknown; campaign_id?: unknown } | null | undefined,
+  stepTypes: readonly string[] = [],
+): WorkflowKind {
+  const saved = job?.workflow_kind;
+  if (saved === 'campaign' || saved === 'journey') return saved;
+  if (job?.campaign_id) return 'campaign';
+  if (stepTypes.some((t) => SHOW_IN_ONLY[t] === 'journey')) return 'journey';
+  return 'campaign';
+}
+
 // ---- pipeline-run-worker/graph.ts --------------------------------------------------------------------
 // Pipeline graph parsing + planning (Phase B).
 // Ports the shape produced by apps/web `serializeWorkflowGraph` and the legacy
 // `{ steps: [...] }` seed format.
+
 
 type GNode = {
   id: string;
@@ -124,6 +222,8 @@ function buildPlan(g: Graph): Plan {
     errors.push('Add at least one trigger or source node');
   if (g.nodes.length && !g.nodes.some((n) => n.type.startsWith('target') || n.type.startsWith('action_')))
     errors.push('Add at least one destination or Send step');
+  // D-032: removed and merged steps have no engine code any more; refuse them instead of skipping them.
+  errors.push(...retiredStepErrors(g.nodes));
 
   return { order, bySource, byTarget, errors };
 }
@@ -576,9 +676,10 @@ function pickFields(rows: Row[], fields: unknown): Row[] {
 // in-memory row batches for the slice; the interface is deliberately the seam
 // where streaming / object-storage handles slot in later (D2 follow-on).
 //
-// Implemented: source, filter, transform_map, transform_expression, validate,
+// Implemented: source (Read Schema: filters, sort, offset, limit, dedupe, fields), filter, transform_map, transform_expression, validate,
 // target, target_export, merge_streams, branch_if, transform_split, trigger_*,
 // action_push (campaign Web Push, gated — see campaign-send.ts).
+// source_query / source_db_query fail with a clear message (no server engine yet).
 // Any other node type returns null from getExecutor() and is marked 'skipped'.
 
 

@@ -27,7 +27,7 @@ The founder's direction (sheet "Sheet1"): **one workflow builder for the whole p
 | 5 | **Campaign** = one run moves the whole population step by step. **Journey** = one run per person (or per payload), started by a Webhook, Form or Chat event, or entered in bulk by Read Schema. Same worker for both. | Matches the "Show in" split: Webhook, Form and Chat are Journey triggers; Schedule and Start are Campaign. |
 | 6 | **Waits, Batch cadence and Pause all save the records between steps** to storage (the D-031 pause-state mechanism), and a cron sweep resumes them. | Fixes the bug where a long Wait loses everyone. |
 | 7 | **One delivery lifecycle for every channel** (Email, SMS, WhatsApp, Web Push): Draft → Validating → Suppressing → Preparing → **Send now** → Sending → Finished. A channel without a connected account stops at Validating with a clear reason. | Founder's wording for all four Send steps. Generalises D-030. |
-| 8 | **Removed steps** disappear from the palette. A saved workflow that still has one shows the step as "Removed: replace it" and cannot be started. Merged steps open as the step they were merged into. | Founder marked 30 steps Remove, Park or Merge. |
+| 8 | **Removed steps** disappear from the palette. A saved workflow that still has one shows the step as "Removed: replace it" and cannot be started. Merged steps show "Merged into X: replace it" and also block Start; their settings don't carry over, so they are replaced, not converted (changed 2026-12-05, Phase 1a). A disabled removed step does not block. The worker refuses the same steps. | Founder marked 30 steps Remove, Park or Merge. |
 
 ## 3. The 44 steps: what each will do
 

@@ -1,5 +1,6 @@
 import type { Edge, Node } from 'reactflow';
 import type { WorkflowNodeData } from '@/lib/data-jobs';
+import { MERGED_STEPS, MERGE_TARGET_LABELS, REMOVED_STEPS, stepShowIn, type WorkflowKind } from '@/lib/workflow-catalog';
 
 /* ================================================================
    Phase D — pipeline validation engine. Runs client-side on the
@@ -68,6 +69,7 @@ const isBlank = (v: unknown) =>
 export function validatePipeline(
   nodes: Node<WorkflowNodeData>[],
   edges: Edge[],
+  kind?: WorkflowKind,
 ): PipelineIssue[] {
   const issues: PipelineIssue[] = [];
   const add = (level: PipelineIssueLevel, message: string, n?: Node<WorkflowNodeData>) =>
@@ -82,6 +84,22 @@ export function validatePipeline(
   const active = nodes.filter((n) => !n.data.disabled);
   const hasSource = active.some((n) => type(n).startsWith('source') || type(n).startsWith('trigger'));
   if (!hasSource) issues.push({ level: 'error', message: 'Add at least one enabled trigger or source node' });
+
+  // Removed / merged steps (D-032): an enabled one blocks Start, and the server refuses it too.
+  for (const n of active) {
+    const t = type(n);
+    if (REMOVED_STEPS.includes(t)) {
+      add('error', `"${n.data.label}" uses a step that was removed. Replace it or delete it.`, n);
+    } else if (Object.prototype.hasOwnProperty.call(MERGED_STEPS, t)) {
+      const into = MERGE_TARGET_LABELS[MERGED_STEPS[t]] ?? MERGED_STEPS[t];
+      add('error', `"${n.data.label}" uses a step that was merged into ${into}. Replace it with ${into}.`, n);
+    } else if (kind) {
+      const showIn = stepShowIn(t);
+      if (showIn !== 'both' && showIn !== kind) {
+        add('warn', `"${n.data.label}" is a ${showIn} step, but this is a ${kind} workflow`, n);
+      }
+    }
+  }
 
   // Connectivity.
   const inbound = new Map<string, number>();

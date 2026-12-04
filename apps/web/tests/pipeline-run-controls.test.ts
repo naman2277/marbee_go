@@ -1,12 +1,12 @@
 // Run: node --test apps/web/tests/pipeline-run-controls.test.ts
-// The worker's graph module is import-free, so Node can load it directly.
+// The worker's graph module imports only local .ts files, so Node can load it directly.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildPlan, parseGraph, unreachedNodes } from '../../../supabase/functions/pipeline-run-worker/graph.ts';
 
 const graph = (nodes: Array<[string, Record<string, unknown>?]>, edges: Array<[string, string]>) =>
   parseGraph({
-    nodes: nodes.map(([id, data]) => ({ id, data: { stepType: 'transform_map', label: id, ...(data ?? {}) } })),
+    nodes: nodes.map(([id, data]) => ({ id, data: { stepType: 'filter', label: id, ...(data ?? {}) } })),
     edges: edges.map(([source, target]) => ({ source, target })),
   });
 
