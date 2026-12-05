@@ -65,6 +65,8 @@ export async function fetchDelivery(id: string): Promise<CampaignDeliveryRow | n
 export type RecipientRow = {
   log_id: string;
   customer_id: string | null;
+  /** Set for an anonymous Web Push device row (sql/111): the delivery reaches that browser, not a person. */
+  subscriber_id?: string | null;
   status: string;
   reason: string | null;
   rule: string | null;
@@ -72,6 +74,8 @@ export type RecipientRow = {
   updated_at: string | null;
   /** The customers row (minus tenant/environment), or null if the profile no longer exists. */
   customer: Record<string, unknown> | null;
+  /** Browser details of a device row (never the push token). */
+  device?: { browser?: string | null; os?: string | null; device?: string | null; ecid?: string | null; last_seen?: string | null } | null;
 };
 
 export type RecipientQuery = {
@@ -126,10 +130,24 @@ export async function exportRecipientsCsv(deliveryId: string, q: Omit<RecipientQ
     const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
     return `"${safe.replace(/"/g, '""')}"`;
   };
-  const head = ['customer_id', ...columns, 'status', 'reason', 'rule', 'message_id', 'updated_at'];
+  const head = ['customer_id', 'device_id', ...columns, 'status', 'reason', 'rule', 'message_id', 'updated_at'];
   const lines = [head.map(esc).join(',')];
   for (const r of out) {
-    lines.push([r.customer_id, ...columns.map((c) => r.customer?.[c]), r.status, r.reason, r.rule, r.message_id, r.updated_at].map(esc).join(','));
+    lines.push([r.customer_id, r.subscriber_id ?? '', ...columns.map((c) => r.customer?.[c]), r.status, r.reason, r.rule, r.message_id, r.updated_at].map(esc).join(','));
   }
   return lines.join('\n');
+}
+
+export type PushContent = { title: string; body: string; click_url: string; icon_url: string; image_url: string };
+
+/** Configure message (sql/112): updates the Send step in its workflow and the prepared delivery together,
+ *  and resets the step's approval (the new message must be approved again before Send now). */
+export async function updateDeliveryContent(deliveryId: string, content: PushContent): Promise<void> {
+  const { error } = await supabase.rpc('update_campaign_delivery_content', { p_delivery_id: deliveryId, p_content: content });
+  if (error) {
+    if (/update_campaign_delivery_content|PGRST202|schema cache/i.test(`${error.code ?? ''} ${error.message}`)) {
+      throw new Error('Configuring the message needs database script 112. Ask an admin to run supabase/sql/112_delivery_configure_message.sql.');
+    }
+    throw new Error(error.message);
+  }
 }

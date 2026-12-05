@@ -12,6 +12,7 @@ import {
   fetchDeliveryCounts,
   fetchRecipients,
   sendCampaignDelivery,
+  updateDeliveryContent,
   type RecipientQuery,
 } from '@/lib/campaign-deliveries-api';
 import { ACTIVE_STAGES, deliveryStage, emptyCounts } from '@/lib/campaign-delivery-lifecycle';
@@ -26,6 +27,7 @@ export function CampaignDeliveryPage() {
   const [params, setParams] = useSearchParams();
   const { tenantId, environment, hasPermission } = useAuth();
   const canSend = hasPermission(PERMISSIONS.JOURNEYS_PUBLISH);
+  const canEdit = hasPermission(PERMISSIONS.JOURNEYS_WRITE);
   const queryClient = useQueryClient();
   const tabParam = params.get('tab');
   const tab: DeliveryTab = tabParam === 'audience' || tabParam === 'exclusions' ? tabParam : 'content';
@@ -148,6 +150,14 @@ export function CampaignDeliveryPage() {
         onCancel={() => { setError(''); setDialog('cancel'); }}
         loadRecipients={(q) => fetchRecipients(delivery.id, q)}
         exportCsv={download}
+        canEdit={canEdit}
+        onSaveContent={async (content) => {
+          await updateDeliveryContent(delivery.id, content);
+          setNotice('Message saved on the delivery and its workflow. Approve it again before Send now.');
+          refresh();
+          queryClient.invalidateQueries({ queryKey: ['campaign-approvals', id] });
+          queryClient.invalidateQueries({ queryKey: ['campaign-pipelines', id] });
+        }}
       />
       {dialog === 'send' && (
         <SendNowDialog delivery={delivery} counts={counts} busy={send.isPending} error={error} onClose={() => setDialog(null)} onConfirm={() => send.mutate()} />

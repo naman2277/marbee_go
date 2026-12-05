@@ -30,8 +30,6 @@ import {
   CampaignHeader,
   OverviewView,
   ReportsView,
-  StatusBanner,
-  STATUS_BANNER_TONE,
   type CampaignTab,
   type DashboardView,
 } from '@/components/campaigns/CampaignDashboardView';
@@ -50,10 +48,8 @@ import {
   cancelCampaign,
   countDeliveryAudience,
   CampaignLinkMissingError,
-  CAMPAIGN_STATUS_CONFIG,
   campaignAttention,
   deliveryApproval,
-  campaignStatusReason,
   createCampaignPipeline,
   launchChecklist,
   type CheckFix,
@@ -560,7 +556,12 @@ export function CampaignDashboardPage() {
         onTab={(t) => go(t)}
         reportOpen={tab === 'dashboard' && view === 'reports'}
         onReport={() => go('dashboard', view === 'reports' ? 'overview' : 'reports')}
-        actions={moreMenu}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            {tab === 'dashboard' && <CampaignActions journey={journey} status={status} attention={campaignAttention(journey, exec.workflows, { deliveries: exec.deliveries })} ready={Boolean(checklist?.ready)} next={checklist?.firstOpen ?? null} onFix={onFix} busy={lifecycle.isPending || send.isPending} onSendNow={() => { setModalError(''); setSendDialog('now'); }} onSchedule={() => { setModalError(''); setSendDialog('schedule'); }} onResume={() => lifecycle.mutate('resume')} onRestore={() => lifecycle.mutate('restore')} onCancel={() => setConfirmCancel(true)} onWorkflows={() => go('targeting')} onEdit={() => go('edit')} />}
+            {moreMenu}
+          </div>
+        }
       />
 
       {notice && (
@@ -588,7 +589,7 @@ export function CampaignDashboardPage() {
           status={status}
           exec={exec}
           engagement={engagement}
-          banner={<Banner journey={journey} status={status} reason={campaignStatusReason(journey, status, exec.workflows, { deliveries: exec.deliveries })} attention={campaignAttention(journey, exec.workflows, { deliveries: exec.deliveries })} ready={Boolean(checklist?.ready)} next={checklist?.firstOpen ?? null} onFix={onFix} busy={lifecycle.isPending || send.isPending} onSendNow={() => { setModalError(''); setSendDialog('now'); }} onSchedule={() => { setModalError(''); setSendDialog('schedule'); }} onResume={() => lifecycle.mutate('resume')} onRestore={() => lifecycle.mutate('restore')} onCancel={() => setConfirmCancel(true)} onWorkflows={() => go('targeting')} onEdit={() => go('edit')} />}
+          banner={null}
           checklist={checklist ?? { items: [], ready: false }}
           onFix={onFix}
           onFocusKey={setFocusKey}
@@ -769,10 +770,10 @@ export function CampaignDashboardPage() {
 }
 
 /** One sentence of truth + the one next action. Primary = Launch (only when every check passes) or Resume/Restore. */
-function Banner({
+/** Campaign actions beside the header (the status bar was removed; status shows as the header badge). */
+function CampaignActions({
   journey,
   status,
-  reason,
   attention,
   ready,
   next,
@@ -788,7 +789,6 @@ function Banner({
 }: {
   journey: JourneyRow;
   status: CampaignStatus;
-  reason: string;
   /** Workflow / delivery problems: shown beside the campaign status, never as it (D-033). */
   attention: { kind: 'failed' | 'awaiting_send' | 'approval'; text: string } | null;
   ready: boolean;
@@ -810,7 +810,7 @@ function Banner({
   const cancellable = launched && (status === 'scheduled' || status === 'live');
   const blockedTitle = ready ? undefined : `Finish the launch checklist first${next ? `: ${next.label}` : ''}`;
   return (
-    <StatusBanner title={`${CAMPAIGN_STATUS_CONFIG[status].label}.`} text={attention ? `${reason} Needs attention: ${attention.text}` : reason} tone={attention?.kind === 'failed' ? 'red' : attention ? 'amber' : STATUS_BANNER_TONE[status]}>
+    <>
       {preLaunch && next?.fix && (
         <Button variant="secondary" onClick={() => onFix(next.fix!)} className="text-xs">
           Next: {next.fixLabel ?? next.label}
@@ -855,7 +855,7 @@ function Banner({
           Cancel campaign
         </Button>
       )}
-    </StatusBanner>
+    </>
   );
 }
 

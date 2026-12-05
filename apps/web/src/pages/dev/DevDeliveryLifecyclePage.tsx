@@ -235,6 +235,8 @@ export function DevDeliveryLifecyclePage() {
           onCancel={() => undefined}
           loadRecipients={fakeLoader(phase)}
           exportCsv={async () => undefined}
+          canEdit
+          onSaveContent={async () => { await new Promise((r) => setTimeout(r, 400)); }}
         />
       )}
       {dialog && <SendNowDialog delivery={main} counts={counts.get(main.id)!} busy={false} error="" onClose={() => setDialog(false)} onConfirm={() => setDialog(false)} />}

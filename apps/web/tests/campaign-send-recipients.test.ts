@@ -11,21 +11,26 @@ const C2 = '22222222-2222-2222-2222-222222222222';
 const D1 = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
 const D2 = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';
 
-test('device rows: only customer_id counts, never the device id', () => {
+test('device rows: linked devices go by customer; anonymous devices by device id, never as a customer', () => {
+  const D3 = '99999999-9999-9999-9999-999999999999';
   const r = recipientIds([
     { id: D1, customer_id: null, fcm_token: 'x' },
     { id: D2, customer_id: C1, fcm_token: 'y' },
     { id: 'ffffffff-ffff-ffff-ffff-ffffffffffff', customer_id: C1.toUpperCase(), fcm_token: 'z' },
-    { id: '99999999-9999-9999-9999-999999999999', customer_id: '', fcm_token: 'w' },
+    { id: D3, customer_id: '', fcm_token: 'w' },
+    { id: D1, customer_id: null },
+    { id: 'nope', customer_id: null },
   ]);
   assert.deepEqual(r.ids, [C1]);
-  assert.equal(r.noId, 2);
-  assert.equal(r.duplicates, 1);
+  assert.deepEqual(r.deviceIds, [D1, D3]);
+  assert.equal(r.noId, 1);
+  assert.equal(r.duplicates, 2);
 });
 
 test('customers rows (no customer_id column): the row id is the customer id', () => {
   const r = recipientIds([{ id: C1, email: 'a@x.io' }, { id: C2 }, { id: C1 }, { id: 'not-a-uuid' }]);
   assert.deepEqual(r.ids, [C1, C2]);
+  assert.deepEqual(r.deviceIds, []);
   assert.equal(r.noId, 1);
   assert.equal(r.duplicates, 1);
 });

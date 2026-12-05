@@ -227,7 +227,7 @@ export type SkippedRows = { reason: string; rule: string; n: number };
 export function skippedRows(stats: Record<string, unknown> | null | undefined): SkippedRows[] {
   const num = (k: string) => Math.max(0, Math.floor(Number(stats?.[k]) || 0));
   return [
-    { reason: 'No customer profile (anonymous device)', rule: 'Customer profile', n: num('no_customer_id') },
+    { reason: 'No customer or Web Push device', rule: 'Customer profile', n: num('no_customer_id') },
     { reason: 'Not a customer of this workspace', rule: 'Customer profile', n: num('not_a_customer') },
     { reason: 'Duplicate row', rule: 'One message per person', n: num('duplicates') },
   ].filter((r) => r.n > 0);

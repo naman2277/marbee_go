@@ -18,6 +18,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  SlidersHorizontal,
   Users,
   X,
   XCircle,
@@ -42,7 +43,7 @@ import {
   type DeliveryStage,
   type RecipientStatus,
 } from '@/lib/campaign-delivery-lifecycle';
-import type { RecipientPage, RecipientQuery, RecipientRow } from '@/lib/campaign-deliveries-api';
+import type { PushContent, RecipientPage, RecipientQuery, RecipientRow } from '@/lib/campaign-deliveries-api';
 
 const fmtWhen = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -344,6 +345,8 @@ export function DeliveryDetailView({
   onCancel,
   loadRecipients,
   exportCsv,
+  canEdit = false,
+  onSaveContent,
 }: {
   delivery: CampaignDeliveryRow;
   counts: DeliveryCounts;
@@ -361,6 +364,10 @@ export function DeliveryDetailView({
   onCancel: () => void;
   loadRecipients: (q: RecipientQuery) => Promise<RecipientPage>;
   exportCsv?: (q: Omit<RecipientQuery, 'limit' | 'offset'>, columns: string[]) => Promise<void>;
+  /** Member may edit campaigns (journeys.write): Configure message. */
+  canEdit?: boolean;
+  /** Saves a new message on the Send step and this prepared delivery (sql/112); approval resets. */
+  onSaveContent?: (c: PushContent) => Promise<void>;
 }) {
   const st = deliveryStage(delivery.status);
   const ready = st === 'ready';
@@ -432,7 +439,7 @@ export function DeliveryDetailView({
       )}
 
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-        <Kpi label="Targeted" value={n(rows)} sub={skippedN ? `Rows from the workflow · ${counts.targeted.toLocaleString()} known ${counts.targeted === 1 ? 'customer' : 'customers'}` : 'Reached this Send step'} />
+        <Kpi label="Targeted" value={n(rows)} sub={skippedN ? `Rows from the workflow · ${counts.targeted.toLocaleString()} ${counts.targeted === 1 ? 'recipient' : 'recipients'}` : 'Reached this Send step'} />
         <Kpi label="Excluded" value={n(excludedAll)} sub={rows ? `${((excludedAll / rows) * 100).toFixed(1)}% removed by ${ruleCount} rule${ruleCount === 1 ? '' : 's'}` : 'Applied while preparing'} tone={excludedAll ? 'text-amber-700' : undefined} />
         <Kpi label="Targetable" value={n(counts.targetable)} sub={ready ? 'Will receive the push' : 'Passed every exclusion rule'} />
         {st === 'ready' || st === 'preparing' || st === 'suppressing' ? (
@@ -464,7 +471,7 @@ export function DeliveryDetailView({
         ))}
       </nav>
 
-      {tab === 'content' && <ContentTab delivery={delivery} counts={counts} approval={approval} builderHref={builderHref} />}
+      {tab === 'content' && <ContentTab delivery={delivery} counts={counts} approval={approval} builderHref={builderHref} canEdit={canEdit} onSaveContent={onSaveContent} />}
       {tab === 'audience' && <AudienceTab deliveryId={delivery.id} counts={counts} stage={st} loadRecipients={loadRecipients} exportCsv={exportCsv} />}
       {tab === 'exclusions' && <ExclusionsTab deliveryId={delivery.id} counts={counts} skipped={skipped} loadRecipients={loadRecipients} exportCsv={exportCsv} />}
     </div>
@@ -518,8 +525,31 @@ function Stepper({ delivery, counts }: { delivery: CampaignDeliveryRow; counts: 
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 
-function ContentTab({ delivery, counts, approval, builderHref }: { delivery: CampaignDeliveryRow; counts: DeliveryCounts; approval: ContentApproval; builderHref?: string }) {
+function ContentTab({
+  delivery,
+  counts,
+  approval,
+  builderHref,
+  canEdit,
+  onSaveContent,
+}: {
+  delivery: CampaignDeliveryRow;
+  counts: DeliveryCounts;
+  approval: ContentApproval;
+  builderHref?: string;
+  canEdit?: boolean;
+  onSaveContent?: (c: PushContent) => Promise<void>;
+}) {
   const c = delivery.content ?? {};
+  const [configuring, setConfiguring] = useState(false);
+  const editable = deliveryStage(delivery.status) === 'ready';
+  const configureBlock = !onSaveContent
+    ? null
+    : !canEdit
+      ? 'You need permission to edit campaigns.'
+      : !editable
+        ? 'Only a delivery that is ready to send can be changed. Change the Send step in the workflow for the next run.'
+        : null;
   const approvalText =
     approval.status === 'approved'
       ? `Approved${approval.by ? ` by ${approval.by}` : ''}${approval.at ? ` · ${fmtWhen(approval.at)}` : ''}`
@@ -542,6 +572,15 @@ function ContentTab({ delivery, counts, approval, builderHref }: { delivery: Cam
         sub="Exactly what every targetable person receives, as captured when the delivery was prepared."
         action={builderHref ? <Link to={builderHref} className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800"><ExternalLink className="h-3.5 w-3.5" /> Open in builder</Link> : undefined}
       >
+        {onSaveContent && (
+          <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-3 py-2.5">
+            <Button variant="secondary" onClick={() => setConfiguring(true)} disabled={Boolean(configureBlock)} className="text-xs" title={configureBlock ?? 'Edit title, body, link, icon and image'}>
+              <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" />
+              Configure message
+            </Button>
+            <span className="text-[11px] text-slate-500">{configureBlock ?? 'Changes the Send step in the workflow too. The new message must be approved again before Send now.'}</span>
+          </div>
+        )}
         <dl className="grid gap-4 text-sm sm:grid-cols-2">
           {(
             [
@@ -584,6 +623,126 @@ function ContentTab({ delivery, counts, approval, builderHref }: { delivery: Cam
       </Panel>
       <DeliveryDetailsPanel delivery={delivery} counts={counts} approval={approval} />
       </div>
+      {configuring && onSaveContent && (
+        <ConfigureMessageDialog
+          initial={{ title: c.title ?? '', body: c.body ?? '', click_url: c.click_url ?? '', icon_url: c.icon_url ?? '', image_url: c.image_url ?? '' }}
+          onClose={() => setConfiguring(false)}
+          onSave={async (next) => {
+            await onSaveContent(next);
+            setConfiguring(false);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+const isHttp = (v: string) => !v || /^https?:\/\/\S+$/i.test(v);
+
+/** Configure message: the whole push (title, body, link, icon, image) with a live preview. */
+function ConfigureMessageDialog({ initial, onClose, onSave }: { initial: PushContent; onClose: () => void; onSave: (c: PushContent) => Promise<void> }) {
+  const [v, setV] = useState<PushContent>(initial);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const set = (k: keyof PushContent) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setV((p) => ({ ...p, [k]: e.target.value }));
+  const t = { title: v.title.trim(), body: v.body.trim(), click_url: v.click_url.trim(), icon_url: v.icon_url.trim(), image_url: v.image_url.trim() };
+  const problem = !t.title
+    ? 'Add a title.'
+    : t.title.length > 200 || t.body.length > 1000
+      ? 'Title is limited to 200 characters and body to 1,000.'
+      : ![t.click_url, t.icon_url, t.image_url].every(isHttp)
+        ? 'Links and images must start with http:// or https://'
+        : /\{\{/.test(Object.values(t).join(''))
+          ? 'Personalisation like {{first_name}} is not supported in push yet.'
+          : null;
+  const changed = JSON.stringify(t) !== JSON.stringify({ title: initial.title.trim(), body: initial.body.trim(), click_url: initial.click_url.trim(), icon_url: initial.icon_url.trim(), image_url: initial.image_url.trim() });
+  const host = (() => {
+    try {
+      return t.click_url ? new URL(t.click_url).host : 'your website';
+    } catch {
+      return 'your website';
+    }
+  })();
+  const save = async () => {
+    if (problem || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await onSave(t);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+    }
+  };
+  const field = 'mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100';
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true" aria-labelledby="configure-message-title">
+      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+        <div className="flex items-start justify-between gap-4 border-b border-slate-100 px-6 py-4">
+          <div>
+            <h3 id="configure-message-title" className="text-base font-bold text-slate-900">Configure message</h3>
+            <p className="mt-0.5 text-xs text-slate-500">Saved to this delivery and to the Send step in its workflow. It must be approved again before Send now.</p>
+          </div>
+          <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label="Close"><X className="h-4 w-4" /></button>
+        </div>
+        <div className="grid flex-1 gap-6 overflow-y-auto px-6 py-5 lg:grid-cols-[minmax(0,1fr)_340px]">
+          <div className="space-y-4">
+            <label className="block text-xs font-semibold text-slate-700">
+              <span className="flex justify-between">Title <span className={`font-normal ${t.title.length > 200 ? 'text-red-600' : 'text-slate-400'}`}>{t.title.length}/200</span></span>
+              <input value={v.title} onChange={set('title')} className={field} placeholder="Special offer for you" autoFocus />
+            </label>
+            <label className="block text-xs font-semibold text-slate-700">
+              <span className="flex justify-between">Body <span className={`font-normal ${t.body.length > 1000 ? 'text-red-600' : 'text-slate-400'}`}>{t.body.length}/1000</span></span>
+              <textarea value={v.body} onChange={set('body')} rows={4} className={field} placeholder="Short message shown under the title" />
+            </label>
+            <label className="block text-xs font-semibold text-slate-700">
+              Click URL <span className="font-normal text-slate-400">· where a click opens</span>
+              <input value={v.click_url} onChange={set('click_url')} className={`${field} ${isHttp(t.click_url) ? '' : 'border-red-300'}`} placeholder="https://example.com/offer" inputMode="url" />
+            </label>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="block text-xs font-semibold text-slate-700">
+                Icon URL
+                <input value={v.icon_url} onChange={set('icon_url')} className={`${field} ${isHttp(t.icon_url) ? '' : 'border-red-300'}`} placeholder="https://…/icon.png" inputMode="url" />
+              </label>
+              <label className="block text-xs font-semibold text-slate-700">
+                Image URL <span className="font-normal text-slate-400">· large picture</span>
+                <input value={v.image_url} onChange={set('image_url')} className={`${field} ${isHttp(t.image_url) ? '' : 'border-red-300'}`} placeholder="https://…/banner.jpg" inputMode="url" />
+              </label>
+            </div>
+          </div>
+          <div>
+            <p className="text-xs font-semibold text-slate-700">Preview</p>
+            <p className="text-[11px] text-slate-500">Chrome on a desktop</p>
+            <div className="mt-2 rounded-2xl bg-slate-100 p-4">
+              <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+                <div className="flex items-center gap-2 text-[11px] text-slate-500"><Globe className="h-3.5 w-3.5" /> {host} · now</div>
+                <div className="mt-2 flex gap-3">
+                  {t.icon_url && isHttp(t.icon_url) ? (
+                    <img src={t.icon_url} alt="" className="h-10 w-10 shrink-0 rounded-lg object-cover" referrerPolicy="no-referrer" />
+                  ) : (
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">{(t.title || 'M').slice(0, 1).toUpperCase()}</div>
+                  )}
+                  <div className="min-w-0">
+                    <p className="break-words text-sm font-semibold text-slate-900">{t.title || 'Untitled'}</p>
+                    {t.body && <p className="break-words text-xs text-slate-600">{t.body}</p>}
+                  </div>
+                </div>
+                {t.image_url && isHttp(t.image_url) && <img src={t.image_url} alt="" className="mt-3 max-h-40 w-full rounded-lg object-cover" referrerPolicy="no-referrer" />}
+              </div>
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-6 py-3">
+          <p className={`text-xs ${error ? 'font-semibold text-red-700' : problem ? 'text-amber-700' : 'text-slate-500'}`}>{error || problem || (changed ? 'Ready to save.' : 'No changes yet.')}</p>
+          <div className="flex gap-2">
+            <Button variant="ghost" onClick={onClose} disabled={busy} className="text-xs">Cancel</Button>
+            <Button onClick={save} disabled={busy || Boolean(problem) || !changed} className="text-xs font-semibold">
+              {busy && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+              Save message
+            </Button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -595,7 +754,7 @@ function DeliveryDetailsPanel({ delivery, counts, approval }: { delivery: Campai
   const skippedN = skippedRows(delivery.stats).reduce((a, r) => a + r.n, 0);
   const items: Array<[string, string]> = [
     ['Prepared', at(delivery.ready_at ?? delivery.started_at ?? delivery.created_at)],
-    ['Rows from the workflow', `${workflowRows(delivery.stats, counts).toLocaleString()}${skippedN ? ` · ${skippedN.toLocaleString()} not a known customer` : ''}`],
+    ['Rows from the workflow', `${workflowRows(delivery.stats, counts).toLocaleString()}${Number(delivery.stats?.devices) ? ` · ${Number(delivery.stats?.devices).toLocaleString()} anonymous devices` : ''}${skippedN ? ` · ${skippedN.toLocaleString()} not added` : ''}`],
     [
       'Content approved',
       approval.status === 'approved'
@@ -651,6 +810,11 @@ function cell(v: unknown): string {
 }
 
 function customerName(r: RecipientRow): string {
+  if (r.subscriber_id && !r.customer_id) {
+    const d = r.device ?? {};
+    const what = [d.browser, d.os].filter((x) => typeof x === 'string' && x.trim()).join(' on ');
+    return `Anonymous device${what ? ` · ${what}` : ''}`;
+  }
   const c = r.customer ?? {};
   const name = [c.first_name, c.last_name].filter((x) => typeof x === 'string' && x.trim()).join(' ');
   return name || String(c.email ?? c.mobile ?? 'Unknown customer');
@@ -822,7 +986,7 @@ function RecipientTable({
                     ) : (
                       <span className="block text-[13px] font-medium text-slate-900">{customerName(r)}</span>
                     )}
-                    <span className="font-mono text-[10px] text-slate-400">{r.customer_id ?? '—'}</span>
+                    <span className="font-mono text-[10px] text-slate-400">{r.customer_id ?? (r.subscriber_id ? `device ${r.subscriber_id}` : '—')}</span>
                   </td>
                   {columns.map((k) => (
                     <td key={k} className="max-w-[220px] truncate px-3 py-2.5 text-slate-600">{cell(r.customer?.[k])}</td>
@@ -977,7 +1141,7 @@ function ExclusionsTab({
         {skipped.length > 0 && (
           <div className={groups.length ? 'mt-4 border-t border-slate-100 pt-3' : ''}>
             <p className="text-[11px] font-semibold text-slate-700">Not added to the delivery</p>
-            <p className="mt-0.5 text-[10px] text-slate-500">Rows from the workflow with no customer to send to. Campaign push reaches known customers only.</p>
+            <p className="mt-0.5 text-[10px] text-slate-500">Rows from the workflow that are neither a customer nor an active Web Push device of this workspace, or repeat an earlier row.</p>
             <ul className="mt-2 space-y-1.5">
               {skipped.map((r) => (
                 <li key={r.reason} className="rounded-xl bg-slate-50 px-3 py-2">

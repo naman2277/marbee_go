@@ -371,3 +371,13 @@ supersede it with a new entry.
   - **Delete workflow** in the builder and the Workflows tab. Refused while a run is active or scheduled, or a delivery it prepared waits for Send now. Runs, versions, logs and approvals go with it (ON DELETE CASCADE); deliveries and who-got-what stay (no foreign key to the workflow).
   - The canvas opens at 100%, centred (smaller only if the steps do not fit); a zoom the user picks is remembered per workflow until Fit View.
 - **Risk / rollback:** front-end only; revert the commit. Campaign list counts by status change meaning (fewer statuses).
+
+## D-034 · Campaign Web Push reaches anonymous devices; a prepared message can be configured (2026-12-05)
+- **Context:** a browser gets a push token when it allows notifications, usually before anyone logs in, so most `web_push_subscribers` rows have no customer. A delivery held one row per customer (D-030), so a workflow targeting subscribers reached only linked devices (27 rows → 1 recipient), and the dropped rows were invisible.
+- **Decision (CEO request, CTO approved):**
+  - A delivery row is a customer (all their devices) **or** an anonymous device (`customer_delivery_log.subscriber_id`, customer_id NULL). Same lifecycle, same Send now, approval, daily cap and idempotency (outbox key per delivery + device). Exclusion lists and profile checks apply to customer rows; device rows are checked for an active, granted subscription. sql/111.
+  - Rows that are neither (and duplicates) are counted on the delivery and listed on its Exclusions tab, so every workflow row is accounted for.
+  - **Configure message** on a Ready delivery edits title / body / link / icon / image in a popup. One server function (sql/112) updates the Send step in the workflow and the prepared delivery together and resets the step's approval; Send now needs a new approval.
+  - The campaign status bar is removed; its actions (Run now, Schedule run, Resume, Restore, Cancel) sit in the campaign header.
+- **Risk:** anonymous devices have no exclusion list (exclusions are per customer). Deploy order: sql/111 → sql/112 → redeploy pipeline-run-worker (the worker falls back to the old behaviour if 111 is missing).
+- **Rollback:** re-run the matching blocks of sql/105 and 110; `DROP FUNCTION update_campaign_delivery_content`; revert the commit. The new column can stay.

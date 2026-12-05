@@ -421,24 +421,36 @@ async function rpc<T>(ctx: ExecContext, fn: string, args: Record<string, unknown
   return data as T;
 }
 
-/** The customer ids a Send step targets, one per person.
- *  A row's own `id` is a customer id only when the row has no `customer_id` column (a customers row).
- *  Rows that have the column but leave it empty — e.g. anonymous Web Push devices — have no person
- *  behind them and are counted in `noId`; their `id` is a device id and must never be used. */
-function recipientIds(rows: Record<string, unknown>[]): { ids: string[]; noId: number; duplicates: number } {
+/** Who a Send step targets (D-034).
+ *  - `ids`: customer ids, one per person. A row's own `id` is a customer id only when the row has no
+ *    `customer_id` column (a customers row).
+ *  - `deviceIds`: rows that have a `customer_id` column but leave it empty — anonymous Web Push devices
+ *    (web_push_subscribers). Their `id` is a device id: it is never used as a customer id, only offered to
+ *    campaign_delivery_add_devices, which keeps it only if it is an anonymous device of this workspace.
+ *  - `noId`: rows with neither. */
+function recipientIds(rows: Record<string, unknown>[]): { ids: string[]; deviceIds: string[]; noId: number; duplicates: number } {
   const ids: string[] = [];
+  const deviceIds: string[] = [];
   let noId = 0;
   let duplicates = 0;
   const seen = new Set<string>();
+  const seenDevice = new Set<string>();
   for (const row of rows) {
-    const raw = Object.prototype.hasOwnProperty.call(row, 'customer_id') ? row.customer_id : row.id;
-    const id = cfgText(raw).toLowerCase();
-    if (!UUID_RE.test(id)) { noId++; continue; }
-    if (seen.has(id)) { duplicates++; continue; }
-    seen.add(id);
-    ids.push(id);
+    const hasCustomerCol = Object.prototype.hasOwnProperty.call(row, 'customer_id');
+    const id = cfgText(hasCustomerCol ? row.customer_id : row.id).toLowerCase();
+    if (UUID_RE.test(id)) {
+      if (seen.has(id)) { duplicates++; continue; }
+      seen.add(id);
+      ids.push(id);
+      continue;
+    }
+    const device = hasCustomerCol ? cfgText(row.id).toLowerCase() : '';
+    if (!UUID_RE.test(device)) { noId++; continue; }
+    if (seenDevice.has(device)) { duplicates++; continue; }
+    seenDevice.add(device);
+    deviceIds.push(device);
   }
-  return { ids, noId, duplicates };
+  return { ids, deviceIds, noId, duplicates };
 }
 
 async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset): Promise<ExecResult> {
@@ -464,7 +476,8 @@ async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset
     throw new GateError(`Not prepared: the audience is larger than ${ctx.rowCap.toLocaleString()} people, the limit for one run. Narrow the targeting.`);
   }
 
-  const { ids, noId, duplicates } = recipientIds(input.rows);
+  const { ids, deviceIds, noId: noIdRows, duplicates } = recipientIds(input.rows);
+  let noId = noIdRows;
 
   const stats: Record<string, unknown> = {
     rows: input.rows.length,
@@ -503,13 +516,29 @@ async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset
     // Ids the delivery skipped (sql/110): not a customer of this workspace, e.g. deleted since the audience was read.
     // Kept on the delivery so its Exclusions tab accounts for every row the workflow passed in.
     notACustomer = Math.max(0, ids.length - added);
-    if (notACustomer) {
+    // Anonymous Web Push devices (no customer profile): one recipient row per device (sql/111).
+    let devicesAdded = 0;
+    for (let i = 0; i < deviceIds.length; i += CHUNK) {
+      const { data, error } = await ctx.supabase.rpc('campaign_delivery_add_devices', { p_delivery_id: deliveryId, p_subscriber_ids: deviceIds.slice(i, i + CHUNK) });
+      if (error) {
+        // sql/111 not run yet: keep the old behaviour (devices are counted, not sent to) instead of failing.
+        if (/campaign_delivery_add_devices|PGRST202|42883/i.test(`${error.code ?? ''} ${error.message}`)) {
+          await ctx.log('warn', 'Anonymous devices were not added: run supabase/sql/111 to let campaigns reach them.', node.id);
+          break;
+        }
+        throw new Error(`campaign_delivery_add_devices failed: ${error.message}`);
+      }
+      devicesAdded += Number(data) || 0;
+    }
+    // Rows that are neither a customer nor an anonymous device of this workspace.
+    noId += deviceIds.length - devicesAdded;
+    if (notACustomer || devicesAdded || noId !== noIdRows) {
       const { error: statsErr } = await ctx.supabase
         .from('deliveries')
-        .update({ stats: { ...stats, not_a_customer: notACustomer } })
+        .update({ stats: { ...stats, no_customer_id: noId, not_a_customer: notACustomer, devices: devicesAdded } })
         .eq('id', deliveryId)
         .eq('tenant_id', ctx.tenantId);
-      if (statsErr) await ctx.log('warn', `Could not record ${notACustomer} skipped row(s) on the delivery: ${statsErr.message}`, node.id);
+      if (statsErr) await ctx.log('warn', `Could not record row counts on the delivery: ${statsErr.message}`, node.id);
     }
     await rpc<null>(ctx, 'campaign_delivery_mark_suppressing', { p_delivery_id: deliveryId });
     counts = await rpc<{ targeted: number; excluded: number; targetable: number }>(ctx, 'campaign_delivery_suppress', { p_delivery_id: deliveryId });
@@ -522,7 +551,7 @@ async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset
   await ctx.log(
     'info',
     `Delivery ready to send: ${counts.targetable.toLocaleString()} of ${counts.targeted.toLocaleString()} people ` +
-      `(${counts.excluded.toLocaleString()} excluded${noId ? ` · ${noId} row(s) with no known customer, e.g. anonymous devices` : ''}` +
+      `(${counts.excluded.toLocaleString()} excluded${noId ? ` · ${noId} row(s) with no customer or active device` : ''}` +
       `${notACustomer ? ` · ${notACustomer} id(s) not a customer of this workspace` : ''}` +
       `${duplicates ? ` · ${duplicates} duplicate row(s)` : ''}). Nothing is sent until someone presses Send now on the campaign.`,
     node.id,
