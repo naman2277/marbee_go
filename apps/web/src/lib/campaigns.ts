@@ -419,7 +419,7 @@ export function foldExecution(pipelines: PipelineRow[], runs: RunRow[], nodeRuns
   }
 
   const workflows: CampaignWorkflow[] = pipelines.map((pipeline) => {
-    const graph = getWorkflowGraph({ id: pipeline.id, workflow_json: pipeline.workflow_json });
+    const graph = getWorkflowGraph({ id: pipeline.id, workflow_json: pipeline.workflow_json, updated_at: pipeline.updated_at });
     const jobRuns = runsByJob.get(pipeline.id) ?? [];
     // Preview / dry-run runs never send: they count the audience only (D-029).
     const realRuns = jobRuns.filter((r) => !isPreviewRun(r) && r.status !== 'scheduled');

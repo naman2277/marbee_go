@@ -109,7 +109,7 @@ export function CampaignDeliveryPage() {
   const step: SendStep | null | undefined = !pipelinesQ.data
     ? undefined
     : (() => {
-        const graph = workflow ? getWorkflowGraph({ id: workflow.id, workflow_json: workflow.workflow_json }) : undefined;
+        const graph = workflow ? getWorkflowGraph({ id: workflow.id, workflow_json: workflow.workflow_json, updated_at: workflow.updated_at }) : undefined;
         const node = graph?.nodes.find((n) => n.id === delivery.node_id);
         if (!graph || !node) return null;
         // Personalise offers the columns of the steps feeding this one (saved when they last ran) and those the

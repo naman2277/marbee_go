@@ -257,14 +257,18 @@ export function validateWorkflow(nodes: Node<WorkflowNodeData>[], edges: Edge[])
   return { ok: messages.length === 0, messages };
 }
 
-/** Parse workflow graph with local draft fallback */
-export function getWorkflowGraph(j: { id: string; workflow_json: unknown }): WorkflowGraph {
+/** The workflow graph. A local draft (kept by the builder) wins only when it is newer than the saved workflow,
+ *  so a change saved elsewhere (another browser, Configure message on a campaign) is not hidden by it. */
+export function getWorkflowGraph(j: { id: string; workflow_json: unknown; updated_at?: unknown }): WorkflowGraph {
   let json = j.workflow_json;
   try {
     const draft = localStorage.getItem(`data_job_draft_${j.id}`);
     if (draft) {
       const parsed = JSON.parse(draft);
-      if (parsed.workflow_json) json = parsed.workflow_json;
+      const draftAt = Date.parse(String(parsed.updated_at ?? ''));
+      const savedAt = Date.parse(String(j.updated_at ?? ''));
+      const draftIsNewer = Number.isFinite(draftAt) && (!Number.isFinite(savedAt) || draftAt > savedAt);
+      if (parsed.workflow_json && (!json || draftIsNewer)) json = parsed.workflow_json;
     }
   } catch {}
   return parseWorkflowGraph(json);
