@@ -74,3 +74,9 @@ test('the worker refuses a graph with a removed step and accepts the replacement
   // The legacy `transform` alias maps to Map Fields, which is removed.
   assert.ok(buildPlan(g('transform')).errors.length > 0);
 });
+
+test('the worker copy of cron.ts is identical to the web copy', () => {
+  const worker = readFileSync(here('../../../supabase/functions/pipeline-run-worker/cron.ts'), 'utf8');
+  const web = readFileSync(here('../src/lib/cron.ts'), 'utf8');
+  assert.equal(web.replace(/\r\n/g, '\n'), worker.replace(/\r\n/g, '\n'));
+});

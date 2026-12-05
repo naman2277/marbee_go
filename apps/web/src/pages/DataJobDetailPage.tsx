@@ -795,7 +795,12 @@ export function DataJobDetailPage() {
         alert_config: { on: alertOn, webhook: alertWebhook },
         pipeline_status: liveStatus,
         updated_at: new Date().toISOString(),
-      };
+      } as Record<string, unknown>;
+      // Schedule changed: set the first fire time so the server tick picks it up (the worker sets
+      // each next one after that). Unchanged schedule: leave next_run_at alone so a due run isn't skipped.
+      if ((scheduleCron || null) !== ((job?.schedule_cron as string | null | undefined) ?? null)) {
+        payload.next_run_at = scheduleCron ? cronNext(scheduleCron)?.toISOString() ?? null : null;
+      }
       const { error } = await supabase
         .from('data_jobs')
         .update(payload)

@@ -13,6 +13,7 @@ import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 import { buildPlan, parseGraph, unreachedNodes, type GNode } from './graph.ts';
 import { getExecutor, profileRows, WaitError, type Dataset, type ExecContext } from './executors.ts';
 import { GateError, SkipError } from './campaign-send.ts';
+import { cronNext } from './cron.ts';
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -135,6 +136,15 @@ serve(async (req) => {
       .from('data_job_run_logs')
       .insert({ run_id: runId, node_id: nodeId ?? null, level, message, context: context ?? null })
       .then(() => {});
+
+  // Recurring schedules (TD-37): enqueue_due_pipeline_runs clears next_run_at and the database cannot
+  // parse cron, so the worker sets the next fire time as soon as a scheduled run starts; a failed run
+  // never stops the schedule. cron.ts is an exact copy of apps/web/src/lib/cron.ts (UTC).
+  if (run.trigger_source === 'schedule') {
+    const { data: sched } = await supabase.from('data_jobs').select('schedule_cron, schedule_enabled').eq('id', run.job_id).maybeSingle();
+    const next = sched?.schedule_cron && sched.schedule_enabled !== false ? cronNext(String(sched.schedule_cron), new Date()) : null;
+    if (next) await supabase.from('data_jobs').update({ next_run_at: next.toISOString() }).eq('id', run.job_id).is('next_run_at', null);
+  }
 
   try {
   // Resolve the graph — pinned version snapshot, else the live job.
