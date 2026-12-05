@@ -543,7 +543,12 @@ export function DataJobDetailPage() {
 
   // Workflows with a trigger step keep the listening on/off model (liveStatus). All others are driven by
   // the latest server run: Start / Pause / Resume / Stop (D-031).
-  const hasTriggerStep = nodes.some((n) => n.stepType.startsWith('trigger_'));
+  // Event triggers (webhook, form, chat, file, workflow) still use the in-builder "listening" controls
+  // until their Phase 4 rebuild. Start and Schedule are server-driven (D-032): those workflows use the
+  // server run controls, so Start really starts a server run.
+  const hasTriggerStep = nodes.some(
+    (n) => n.stepType.startsWith('trigger_') && n.stepType !== 'trigger_manual' && n.stepType !== 'trigger_schedule',
+  );
   const latestRunQ = useLatestPipelineRun(id);
   const latestRun = latestRunQ.data ?? null;
   const runControls = usePipelineRunControls(id);
@@ -1681,10 +1686,10 @@ export function DataJobDetailPage() {
           )}
 
           {/* Execution status badge */}
-          <StatusBadge liveStatus={liveStatus} />
+          {hasTriggerStep && <StatusBadge liveStatus={liveStatus} />}
 
           {/* Scheduler indicator with hover upcoming countdown */}
-          {nodes.some(n => n.stepType.startsWith('trigger_')) && liveStatus === 'started' && !executing && (
+          {hasTriggerStep && liveStatus === 'started' && !executing && (
             <div className="relative group flex items-center">
               <span className="flex items-center gap-1 text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-medium cursor-help border border-emerald-200/80 shadow-xs">
                 <Circle className="w-2 h-2 fill-emerald-500 text-emerald-500 animate-pulse" />
@@ -2107,7 +2112,7 @@ export function DataJobDetailPage() {
                 const schedFreq = schedCfg?.frequency || 'daily';
                 const schedIsRecurring = isScheduler && RECURRING_FREQUENCIES.has(schedFreq);
                 const schedIsWaiting = isScheduler && (liveStatus === 'started' || liveStatus === 'start_requested') && (!isExecuted || schedIsRecurring);
-                const triggerIsWaiting = isTrigger && !isScheduler && (liveStatus === 'started' || liveStatus === 'start_requested') && !isExecuted;
+                const triggerIsWaiting = hasTriggerStep && isTrigger && !isScheduler && (liveStatus === 'started' || liveStatus === 'start_requested') && !isExecuted;
                 const blinkClass = isRunning ? 'pipe-blink-running' : (schedIsWaiting || triggerIsWaiting) ? 'pipe-blink-green-loop' : blinkingNodes[node.id] === 'green' ? 'pipe-blink-green' : blinkingNodes[node.id] === 'red' ? 'pipe-blink-red' : '';
                 const schedFreqLabel = schedFreq === 'once' ? 'Once' : schedFreq === 'every_n_minutes' ? `Every ${schedCfg?.interval_minutes || '?'}m` : schedFreq === 'hourly' ? 'Hourly' : schedFreq === 'daily' ? 'Daily' : schedFreq === 'weekly' ? 'Weekly' : schedFreq === 'monthly' ? 'Monthly' : schedFreq === 'weekdays' ? 'Weekdays' : 'Custom';
                 const schedHourAngle = (() => { const [h, m] = schedTime.split(':').map(Number); return ((h % 12) * 30 + (m || 0) * 0.5 - 90) * Math.PI / 180; })();

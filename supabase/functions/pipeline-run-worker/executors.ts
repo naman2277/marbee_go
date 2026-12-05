@@ -216,6 +216,8 @@ const passthrough = (input: Dataset): ExecResult => ({
 
 const EXECUTORS: Record<string, Executor> = {
   trigger_schedule: async (_c, _n, input) => passthrough(input),
+  // Start (D-032): the first step of a campaign; Start or the schedule begins here. Nothing to compute.
+  trigger_manual: async (_c, _n, input) => passthrough(input),
   trigger_webhook: async (ctx, _n, input) => {
     if (ctx.triggerPayload && Object.keys(ctx.triggerPayload).length > 0) {
       const rows = [ctx.triggerPayload as Row];
