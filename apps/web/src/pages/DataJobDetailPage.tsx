@@ -642,7 +642,6 @@ export function DataJobDetailPage() {
 
   // Save / run messages
   const [saveMsg, setSaveMsg] = useState('');
-  const [runMsg, setRunMsg] = useState('');
 
   // Schedule
   const [scheduleCron, setScheduleCron] = useState('');
@@ -916,8 +915,6 @@ export function DataJobDetailPage() {
       queryClient.invalidateQueries({ queryKey: ['data-job-runs', id] });
       if (parentCampaignId) queryClient.invalidateQueries({ queryKey: ['campaign-deliveries', parentCampaignId] });
       setRunError('');
-      setRunMsg(parentCampaignId ? 'Started. A Send step prepares its delivery on the campaign; nothing is sent until Send now.' : '');
-      if (parentCampaignId) setTimeout(() => setRunMsg(''), 8000);
     },
     onError: (e: Error) => setRunError(e.message),
   });
@@ -1822,7 +1819,6 @@ export function DataJobDetailPage() {
           <div className="flex-1" />
 
           {saveMsg && <span className="text-xs text-emerald-600 whitespace-nowrap">{saveMsg}</span>}
-          {runMsg && <span className="text-xs text-emerald-600 whitespace-nowrap">{runMsg}</span>}
 
           {/* Validation badge */}
           {issues.length > 0 && (

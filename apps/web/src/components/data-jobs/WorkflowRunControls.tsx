@@ -118,17 +118,19 @@ export function WorkflowRunControls({
 
   return (
     <div className="flex items-center gap-2">
+      {/* Fixed-width slot: the chip text changes with every step, so the toolbar must not resize (no flicker). */}
+      <div className="flex w-[230px] shrink-0 items-center justify-end gap-2">
       {chip ? (
-        <span role="status" className={cn('inline-flex max-w-[260px] items-center gap-1.5 truncate rounded-full border px-2.5 py-1 text-[11px] font-semibold', chip.cls)}>
+        <span role="status" title={chip.text} className={cn('inline-flex max-w-[200px] items-center gap-1.5 truncate rounded-full border px-2.5 py-1 text-[11px] font-semibold', chip.cls)}>
           {chip.spin ? <Loader2 className="h-3 w-3 shrink-0 animate-spin" /> : <Pause className="h-3 w-3 shrink-0" />}
           <span className="truncate">{chip.text}</span>
         </span>
       ) : awaitingSend ? (
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-sky-800" title="The run is done. A delivery it prepared waits for Send now on the campaign; the workflow finishes once it is sent.">
+        <span className="inline-flex max-w-[200px] items-center gap-1.5 truncate rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-sky-800" title="The run is done. A delivery it prepared waits for Send now on the campaign; the workflow finishes once it is sent.">
           <Send className="h-3 w-3" /> Waiting for Send now
         </span>
       ) : finished ? (
-        <span className={cn('inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold', finished.cls)} title={run?.completed_at ?? undefined}>
+        <span className={cn('inline-flex max-w-[200px] items-center gap-1.5 truncate rounded-full border px-2.5 py-1 text-[11px] font-semibold', finished.cls)} title={run?.completed_at ?? undefined}>
           <finished.Icon className="h-3 w-3" /> {finished.label} · {timeAgo(run?.completed_at ?? run?.canceled_at)}
         </span>
       ) : null}
@@ -137,6 +139,7 @@ export function WorkflowRunControls({
           <ExternalLink className="h-3.5 w-3.5" />
         </Link>
       )}
+      </div>
       {error && <span className="max-w-[240px] truncate text-[11px] font-semibold text-red-600" title={error}>{error}</span>}
 
       <div className="flex flex-shrink-0 items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 p-1 shadow-md">

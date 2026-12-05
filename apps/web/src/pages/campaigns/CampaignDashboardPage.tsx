@@ -6,7 +6,7 @@ import {
   ArrowLeft,
   Archive,
   ArchiveRestore,
-  CalendarClock,
+  XCircle,
   Copy,
   History,
   MoreHorizontal,
@@ -48,12 +48,10 @@ import {
   cancelCampaign,
   countDeliveryAudience,
   CampaignLinkMissingError,
-  campaignAttention,
   deliveryApproval,
   createCampaignPipeline,
   launchChecklist,
   type CheckFix,
-  type CheckItem,
   deriveCampaignStatus,
   detachPipeline,
   duplicateCampaign,
@@ -526,6 +524,9 @@ export function CampaignDashboardPage() {
             {['sending', 'live', 'scheduled', 'failed'].includes(status) && (
               <MenuButton icon={<Pause className="h-3.5 w-3.5 text-amber-500" />} label="Pause campaign" onClick={() => { setMoreOpen(false); lifecycle.mutate('pause'); }} />
             )}
+            {status === 'paused' && (
+              <MenuButton icon={<Play className="h-3.5 w-3.5 text-emerald-600" />} label="Resume campaign" onClick={() => { setMoreOpen(false); lifecycle.mutate('resume'); }} />
+            )}
             <MenuButton icon={<Copy className="h-3.5 w-3.5 text-slate-500" />} label="Duplicate" onClick={() => { setMoreOpen(false); setModalError(''); setDuplicating(true); }} />
             {hasLegacyCanvas && (
               <Link to={`/campaigns/${journey.id}/legacy`} className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-slate-700 hover:bg-slate-50" onClick={() => setMoreOpen(false)}>
@@ -538,6 +539,9 @@ export function CampaignDashboardPage() {
               onClick={() => { setMoreOpen(false); lifecycle.mutate(status === 'archived' ? 'restore' : 'archive'); }}
             />
             <div className="my-1 border-t border-slate-100" />
+            {journey.status === 'published' && ['scheduled', 'live', 'paused'].includes(status) && (
+              <MenuButton danger icon={<XCircle className="h-3.5 w-3.5" />} label="Cancel campaign" onClick={() => { setMoreOpen(false); setConfirmCancel(true); }} />
+            )}
             <MenuButton danger icon={<Trash2 className="h-3.5 w-3.5" />} label="Delete campaign" onClick={() => { setMoreOpen(false); setConfirmDelete(true); }} />
           </div>
         </>
@@ -558,7 +562,6 @@ export function CampaignDashboardPage() {
         onReport={() => go('dashboard', view === 'reports' ? 'overview' : 'reports')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            {tab === 'dashboard' && <CampaignActions journey={journey} status={status} attention={campaignAttention(journey, exec.workflows, { deliveries: exec.deliveries })} ready={Boolean(checklist?.ready)} next={checklist?.firstOpen ?? null} onFix={onFix} busy={lifecycle.isPending || send.isPending} onSendNow={() => { setModalError(''); setSendDialog('now'); }} onSchedule={() => { setModalError(''); setSendDialog('schedule'); }} onResume={() => lifecycle.mutate('resume')} onRestore={() => lifecycle.mutate('restore')} onCancel={() => setConfirmCancel(true)} onWorkflows={() => go('targeting')} onEdit={() => go('edit')} />}
             {moreMenu}
           </div>
         }
@@ -770,95 +773,6 @@ export function CampaignDashboardPage() {
 }
 
 /** One sentence of truth + the one next action. Primary = Launch (only when every check passes) or Resume/Restore. */
-/** Campaign actions beside the header (the status bar was removed; status shows as the header badge). */
-function CampaignActions({
-  journey,
-  status,
-  attention,
-  ready,
-  next,
-  onFix,
-  busy,
-  onSendNow,
-  onSchedule,
-  onResume,
-  onRestore,
-  onCancel,
-  onWorkflows,
-  onEdit,
-}: {
-  journey: JourneyRow;
-  status: CampaignStatus;
-  /** Workflow / delivery problems: shown beside the campaign status, never as it (D-033). */
-  attention: { kind: 'failed' | 'awaiting_send' | 'approval'; text: string } | null;
-  ready: boolean;
-  next: CheckItem | null;
-  onFix: (f: CheckFix) => void;
-  busy: boolean;
-  onSendNow: () => void;
-  onSchedule: () => void;
-  onResume: () => void;
-  onRestore: () => void;
-  onCancel: () => void;
-  onWorkflows: () => void;
-  onEdit: () => void;
-}) {
-  const launched = journey.status === 'published';
-  const preLaunch = status === 'draft';
-  // Runs only prepare deliveries (Send now sends), so a launched campaign can run again within its dates.
-  const canRun = preLaunch || status === 'scheduled' || status === 'live';
-  const cancellable = launched && (status === 'scheduled' || status === 'live');
-  const blockedTitle = ready ? undefined : `Finish the launch checklist first${next ? `: ${next.label}` : ''}`;
-  return (
-    <>
-      {preLaunch && next?.fix && (
-        <Button variant="secondary" onClick={() => onFix(next.fix!)} className="text-xs">
-          Next: {next.fixLabel ?? next.label}
-        </Button>
-      )}
-      {canRun && (
-        <>
-          <Button variant="secondary" onClick={onSchedule} disabled={busy || !ready} className="text-xs" title={blockedTitle ?? 'Pick a date and time to run the workflows'}>
-            <CalendarClock className="mr-1.5 h-3.5 w-3.5" />
-            Schedule run
-          </Button>
-          <Button onClick={onSendNow} disabled={busy || !ready} className="text-xs" title={blockedTitle ?? 'Run the workflows now: each Send step prepares a delivery that waits for your Send now'}>
-            <Play className="mr-1.5 h-3.5 w-3.5" />
-            Run now
-          </Button>
-        </>
-      )}
-      {status === 'paused' && (
-        <Button onClick={onResume} disabled={busy} className="text-xs">
-          <Play className="mr-1.5 h-3.5 w-3.5" />
-          Resume
-        </Button>
-      )}
-      {attention?.kind === 'failed' && (
-        <Button variant="secondary" onClick={onWorkflows} className="text-xs">
-          View workflows
-        </Button>
-      )}
-      {status === 'completed' && journey.ends_at && (
-        <Button variant="secondary" onClick={onEdit} className="text-xs">
-          Extend end date
-        </Button>
-      )}
-      {status === 'archived' && (
-        <Button variant="secondary" onClick={onRestore} disabled={busy} className="text-xs">
-          <ArchiveRestore className="mr-1.5 h-3.5 w-3.5" />
-          Restore
-        </Button>
-      )}
-      {(cancellable || status === 'paused') && (
-        <Button variant="ghost" onClick={onCancel} disabled={busy} className="text-xs text-slate-500 hover:text-red-700">
-          Cancel campaign
-        </Button>
-      )}
-    </>
-  );
-}
-
 /** Confirm a campaign run (Run now / Schedule run). A run only prepares deliveries; Send now on each one sends (D-030). */
 export function SendDialog({
   mode,
