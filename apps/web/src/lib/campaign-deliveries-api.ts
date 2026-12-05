@@ -138,16 +138,21 @@ export async function exportRecipientsCsv(deliveryId: string, q: Omit<RecipientQ
   return lines.join('\n');
 }
 
-export type PushContent = { title: string; body: string; click_url: string; icon_url: string; image_url: string };
-
-/** Configure message (sql/112): updates the Send step in its workflow and the prepared delivery together,
- *  and resets the step's approval (the new message must be approved again before Send now). */
-export async function updateDeliveryContent(deliveryId: string, content: PushContent): Promise<void> {
-  const { error } = await supabase.rpc('update_campaign_delivery_content', { p_delivery_id: deliveryId, p_content: content });
+/** Configure message (sql/113): writes the Web Push step (name + config) into its workflow, and — when the delivery
+ *  is Ready — what that delivery sends. The step's approval resets: approve it again before Send now. */
+export async function configureCampaignSendStep(input: { jobId: string; nodeId: string; label: string; config: Record<string, unknown>; deliveryId?: string }): Promise<{ deliveryUpdated: boolean }> {
+  const { data, error } = await supabase.rpc('configure_campaign_send_step', {
+    p_job_id: input.jobId,
+    p_node_id: input.nodeId,
+    p_label: input.label,
+    p_config: input.config,
+    p_delivery_id: input.deliveryId ?? null,
+  });
   if (error) {
-    if (/update_campaign_delivery_content|PGRST202|schema cache/i.test(`${error.code ?? ''} ${error.message}`)) {
-      throw new Error('Configuring the message needs database script 112. Ask an admin to run supabase/sql/112_delivery_configure_message.sql.');
+    if (/configure_campaign_send_step|PGRST202|schema cache/i.test(`${error.code ?? ''} ${error.message}`)) {
+      throw new Error('Configuring the message needs database script 113. Ask an admin to run supabase/sql/113_campaign_configure_send_step.sql.');
     }
     throw new Error(error.message);
   }
+  return { deliveryUpdated: Boolean((data as { delivery_updated?: boolean } | null)?.delivery_updated) };
 }

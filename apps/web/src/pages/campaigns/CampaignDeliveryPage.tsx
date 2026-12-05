@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui';
-import { DeliveryDetailView, SendNowDialog, type ContentApproval, type DeliveryTab } from '@/components/campaigns/DeliveryLifecycle';
+import { DeliveryDetailView, SendNowDialog, type ContentApproval, type DeliveryTab, type SendStep } from '@/components/campaigns/DeliveryLifecycle';
 import { pipelineHref } from '@/components/campaigns/CampaignTabs';
 import { useAuth } from '@/contexts/AuthContext';
 import {
@@ -12,7 +12,7 @@ import {
   fetchDeliveryCounts,
   fetchRecipients,
   sendCampaignDelivery,
-  updateDeliveryContent,
+  configureCampaignSendStep,
   type RecipientQuery,
 } from '@/lib/campaign-deliveries-api';
 import { ACTIVE_STAGES, deliveryStage, emptyCounts } from '@/lib/campaign-delivery-lifecycle';
@@ -20,6 +20,7 @@ import { snapshotsEqual } from '@/lib/campaign-approval-snapshot';
 import { campaignCode, fetchCampaignApprovals, fetchCampaignPipelines } from '@/lib/campaigns';
 import { fetchJourneyDetail } from '@/lib/journeys';
 import { PERMISSIONS } from '@/lib/permissions';
+import { getWorkflowGraph } from '@/lib/data-jobs';
 
 /** /campaigns/:id/deliveries/:deliveryId — one prepared delivery, opened in full (D-030). */
 export function CampaignDeliveryPage() {
@@ -104,6 +105,13 @@ export function CampaignDeliveryPage() {
         ? { status: 'approved', by: row.decided_by_name ?? undefined, at: row.decided_at }
         : { status: 'changed', by: row.decided_by_name ?? undefined, at: row.decided_at };
   const workflow = pipelinesQ.data?.find((p) => p.id === delivery.job_id);
+  // The Send step as it is now in the workflow (undefined while loading, null if it was removed).
+  const step: SendStep | null | undefined = !pipelinesQ.data
+    ? undefined
+    : (() => {
+        const node = workflow ? getWorkflowGraph({ id: workflow.id, workflow_json: workflow.workflow_json }).nodes.find((n) => n.id === delivery.node_id) : undefined;
+        return node ? { label: String(node.data?.label ?? 'Web Push'), config: { ...((node.data?.config ?? {}) as Record<string, unknown>) } } : null;
+      })();
 
   const download = async (q: Omit<RecipientQuery, 'limit' | 'offset'>, columns: string[]) => {
     try {
@@ -151,9 +159,12 @@ export function CampaignDeliveryPage() {
         loadRecipients={(q) => fetchRecipients(delivery.id, q)}
         exportCsv={download}
         canEdit={canEdit}
-        onSaveContent={async (content) => {
-          await updateDeliveryContent(delivery.id, content);
-          setNotice('Message saved on the delivery and its workflow. Approve it again before Send now.');
+        step={step}
+        tenantId={tenantId}
+        environment={environment}
+        onSaveStep={async (label, config) => {
+          const r = await configureCampaignSendStep({ jobId: delivery.job_id!, nodeId: delivery.node_id!, label, config, deliveryId: delivery.id });
+          setNotice(r.deliveryUpdated ? 'Message saved on this delivery and its workflow. Approve it again before Send now.' : 'Message saved on the Send step. The next run sends it; approve it again before Send now.');
           refresh();
           queryClient.invalidateQueries({ queryKey: ['campaign-approvals', id] });
           queryClient.invalidateQueries({ queryKey: ['campaign-pipelines', id] });

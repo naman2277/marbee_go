@@ -43,7 +43,11 @@ import {
   type DeliveryStage,
   type RecipientStatus,
 } from '@/lib/campaign-delivery-lifecycle';
-import type { PushContent, RecipientPage, RecipientQuery, RecipientRow } from '@/lib/campaign-deliveries-api';
+import type { RecipientPage, RecipientQuery, RecipientRow } from '@/lib/campaign-deliveries-api';
+import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
+
+/** The Web Push Send step of a delivery, as it is now in its workflow (name + config). */
+export type SendStep = { label: string; config: Record<string, unknown> };
 
 const fmtWhen = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -346,7 +350,10 @@ export function DeliveryDetailView({
   loadRecipients,
   exportCsv,
   canEdit = false,
-  onSaveContent,
+  step,
+  tenantId = '',
+  environment = 'production',
+  onSaveStep,
 }: {
   delivery: CampaignDeliveryRow;
   counts: DeliveryCounts;
@@ -366,8 +373,12 @@ export function DeliveryDetailView({
   exportCsv?: (q: Omit<RecipientQuery, 'limit' | 'offset'>, columns: string[]) => Promise<void>;
   /** Member may edit campaigns (journeys.write): Configure message. */
   canEdit?: boolean;
-  /** Saves a new message on the Send step and this prepared delivery (sql/112); approval resets. */
-  onSaveContent?: (c: PushContent) => Promise<void>;
+  /** The delivery's Send step as it is now in the workflow; null = the step was removed. */
+  step?: SendStep | null;
+  tenantId?: string;
+  environment?: string;
+  /** Saves the step (and this delivery while it is Ready), sql/113; approval resets. */
+  onSaveStep?: (label: string, config: Record<string, unknown>) => Promise<void>;
 }) {
   const st = deliveryStage(delivery.status);
   const ready = st === 'ready';
@@ -471,7 +482,7 @@ export function DeliveryDetailView({
         ))}
       </nav>
 
-      {tab === 'content' && <ContentTab delivery={delivery} counts={counts} approval={approval} builderHref={builderHref} canEdit={canEdit} onSaveContent={onSaveContent} />}
+      {tab === 'content' && <ContentTab delivery={delivery} counts={counts} approval={approval} builderHref={builderHref} canEdit={canEdit} step={step} tenantId={tenantId} environment={environment} onSaveStep={onSaveStep} />}
       {tab === 'audience' && <AudienceTab deliveryId={delivery.id} counts={counts} stage={st} loadRecipients={loadRecipients} exportCsv={exportCsv} />}
       {tab === 'exclusions' && <ExclusionsTab deliveryId={delivery.id} counts={counts} skipped={skipped} loadRecipients={loadRecipients} exportCsv={exportCsv} />}
     </div>
@@ -531,25 +542,36 @@ function ContentTab({
   approval,
   builderHref,
   canEdit,
-  onSaveContent,
+  step,
+  tenantId,
+  environment,
+  onSaveStep,
 }: {
   delivery: CampaignDeliveryRow;
   counts: DeliveryCounts;
   approval: ContentApproval;
   builderHref?: string;
   canEdit?: boolean;
-  onSaveContent?: (c: PushContent) => Promise<void>;
+  step?: SendStep | null;
+  tenantId?: string;
+  environment?: string;
+  onSaveStep?: (label: string, config: Record<string, unknown>) => Promise<void>;
 }) {
   const c = delivery.content ?? {};
   const [configuring, setConfiguring] = useState(false);
-  const editable = deliveryStage(delivery.status) === 'ready';
-  const configureBlock = !onSaveContent
+  const ready = deliveryStage(delivery.status) === 'ready';
+  const configureBlock = !onSaveStep
     ? null
     : !canEdit
       ? 'You need permission to edit campaigns.'
-      : !editable
-        ? 'Only a delivery that is ready to send can be changed. Change the Send step in the workflow for the next run.'
-        : null;
+      : step === undefined
+        ? 'Loading the Send step…'
+        : !step
+          ? 'This Send step is no longer in its workflow.'
+          : null;
+  const configureHint = ready
+    ? 'Changes this delivery and the Send step in its workflow. The new message must be approved again before Send now.'
+    : 'This delivery is already ' + deliveryStage(delivery.status) + '. Changes apply to the Send step, so the next run sends the new message.';
   const approvalText =
     approval.status === 'approved'
       ? `Approved${approval.by ? ` by ${approval.by}` : ''}${approval.at ? ` · ${fmtWhen(approval.at)}` : ''}`
@@ -572,13 +594,13 @@ function ContentTab({
         sub="Exactly what every targetable person receives, as captured when the delivery was prepared."
         action={builderHref ? <Link to={builderHref} className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800"><ExternalLink className="h-3.5 w-3.5" /> Open in builder</Link> : undefined}
       >
-        {onSaveContent && (
+        {onSaveStep && (
           <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-3 py-2.5">
-            <Button variant="secondary" onClick={() => setConfiguring(true)} disabled={Boolean(configureBlock)} className="text-xs" title={configureBlock ?? 'Edit title, body, link, icon and image'}>
+            <Button variant="secondary" onClick={() => setConfiguring(true)} disabled={Boolean(configureBlock)} className="text-xs" title={configureBlock ?? 'Channel, template, title, body, link, icon and image'}>
               <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" />
               Configure message
             </Button>
-            <span className="text-[11px] text-slate-500">{configureBlock ?? 'Changes the Send step in the workflow too. The new message must be approved again before Send now.'}</span>
+            <span className="text-[11px] text-slate-500">{configureBlock ?? configureHint}</span>
           </div>
         )}
         <dl className="grid gap-4 text-sm sm:grid-cols-2">
@@ -623,12 +645,15 @@ function ContentTab({
       </Panel>
       <DeliveryDetailsPanel delivery={delivery} counts={counts} approval={approval} />
       </div>
-      {configuring && onSaveContent && (
-        <ConfigureMessageDialog
-          initial={{ title: c.title ?? '', body: c.body ?? '', click_url: bareLink(c.click_url), icon_url: bareLink(c.icon_url), image_url: bareLink(c.image_url) }}
+      {configuring && onSaveStep && step && (
+        <ConfigureStepDialog
+          step={step}
+          tenantId={tenantId ?? ''}
+          environment={environment ?? 'production'}
+          note={configureHint}
           onClose={() => setConfiguring(false)}
-          onSave={async (next) => {
-            await onSaveContent(next);
+          onSave={async (label, config) => {
+            await onSaveStep(label, config);
             setConfiguring(false);
           }}
         />
@@ -638,29 +663,49 @@ function ContentTab({
 }
 
 /** A link with no site after the scheme ("https://") goes nowhere: treat it as empty. */
-const bareLink = (v: string | undefined) => (v && !/^https?:\/\/\s*$/i.test(v.trim()) ? v : '');
+const bareLink = (v: unknown) => (typeof v === 'string' && v.trim() && !/^https?:\/\/\s*$/i.test(v.trim()) ? v.trim() : '');
 const isHttp = (v: string) => !v || /^https?:\/\/\S+$/i.test(v);
 
-/** Configure message: the whole push (title, body, link, icon, image) with a live preview. */
-function ConfigureMessageDialog({ initial, onClose, onSave }: { initial: PushContent; onClose: () => void; onSave: (c: PushContent) => Promise<void> }) {
-  const [v, setV] = useState<PushContent>(initial);
+/** Configure message: the builder's complete Web Push editor (name, channel, template, message) with a live preview. */
+function ConfigureStepDialog({
+  step,
+  tenantId,
+  environment,
+  note,
+  onClose,
+  onSave,
+}: {
+  step: SendStep;
+  tenantId: string;
+  environment: string;
+  note: string;
+  onClose: () => void;
+  onSave: (label: string, config: Record<string, unknown>) => Promise<void>;
+}) {
+  const [label, setLabel] = useState(step.label);
+  const [config, setConfig] = useState<Record<string, unknown>>(() => ({
+    ...step.config,
+    url: bareLink(step.config.url),
+    icon: bareLink(step.config.icon),
+    image: bareLink(step.config.image),
+  }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const set = (k: keyof PushContent) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setV((p) => ({ ...p, [k]: e.target.value }));
-  const t = { title: v.title.trim(), body: v.body.trim(), click_url: v.click_url.trim(), icon_url: v.icon_url.trim(), image_url: v.image_url.trim() };
+  const text = (k: string) => (typeof config[k] === 'string' ? (config[k] as string).trim() : '');
+  const t = { title: text('title'), body: text('body'), url: text('url'), icon: text('icon'), image: text('image') };
   const problem = !t.title
     ? 'Add a title.'
     : t.title.length > 200 || t.body.length > 1000
       ? 'Title is limited to 200 characters and body to 1,000.'
-      : ![t.click_url, t.icon_url, t.image_url].every(isHttp)
+      : ![t.url, t.icon, t.image].every(isHttp)
         ? 'Links and images must start with http:// or https://'
         : /\{\{/.test(Object.values(t).join(''))
           ? 'Personalisation like {{first_name}} is not supported in push yet.'
           : null;
-  const changed = JSON.stringify(t) !== JSON.stringify({ title: initial.title.trim(), body: initial.body.trim(), click_url: initial.click_url.trim(), icon_url: initial.icon_url.trim(), image_url: initial.image_url.trim() });
+  const changed = label.trim() !== step.label.trim() || JSON.stringify(config) !== JSON.stringify({ ...step.config, url: bareLink(step.config.url), icon: bareLink(step.config.icon), image: bareLink(step.config.image) });
   const host = (() => {
     try {
-      return t.click_url ? new URL(t.click_url).host : 'your website';
+      return t.url ? new URL(t.url).host : 'your website';
     } catch {
       return 'your website';
     }
@@ -670,57 +715,42 @@ function ConfigureMessageDialog({ initial, onClose, onSave }: { initial: PushCon
     setBusy(true);
     setError('');
     try {
-      await onSave(t);
+      await onSave(label.trim(), config);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
     }
   };
-  const field = 'mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100';
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true" aria-labelledby="configure-message-title">
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex items-start justify-between gap-4 border-b border-slate-100 px-6 py-4">
           <div>
             <h3 id="configure-message-title" className="text-base font-bold text-slate-900">Configure message</h3>
-            <p className="mt-0.5 text-xs text-slate-500">Saved to this delivery and to the Send step in its workflow. It must be approved again before Send now.</p>
+            <p className="mt-0.5 text-xs text-slate-500">{note}</p>
           </div>
           <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label="Close"><X className="h-4 w-4" /></button>
         </div>
         <div className="grid flex-1 gap-6 overflow-y-auto px-6 py-5 lg:grid-cols-[minmax(0,1fr)_340px]">
-          <div className="space-y-4">
-            <label className="block text-xs font-semibold text-slate-700">
-              <span className="flex justify-between">Title <span className={`font-normal ${t.title.length > 200 ? 'text-red-600' : 'text-slate-400'}`}>{t.title.length}/200</span></span>
-              <input value={v.title} onChange={set('title')} className={field} placeholder="Special offer for you" autoFocus />
-            </label>
-            <label className="block text-xs font-semibold text-slate-700">
-              <span className="flex justify-between">Body <span className={`font-normal ${t.body.length > 1000 ? 'text-red-600' : 'text-slate-400'}`}>{t.body.length}/1000</span></span>
-              <textarea value={v.body} onChange={set('body')} rows={4} className={field} placeholder="Short message shown under the title" />
-            </label>
-            <label className="block text-xs font-semibold text-slate-700">
-              Click URL <span className="font-normal text-slate-400">· where a click opens</span>
-              <input value={v.click_url} onChange={set('click_url')} className={`${field} ${isHttp(t.click_url) ? '' : 'border-red-300'}`} placeholder="https://example.com/offer" inputMode="url" />
-            </label>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <label className="block text-xs font-semibold text-slate-700">
-                Icon URL
-                <input value={v.icon_url} onChange={set('icon_url')} className={`${field} ${isHttp(t.icon_url) ? '' : 'border-red-300'}`} placeholder="https://…/icon.png" inputMode="url" />
-              </label>
-              <label className="block text-xs font-semibold text-slate-700">
-                Image URL <span className="font-normal text-slate-400">· large picture</span>
-                <input value={v.image_url} onChange={set('image_url')} className={`${field} ${isHttp(t.image_url) ? '' : 'border-red-300'}`} placeholder="https://…/banner.jpg" inputMode="url" />
-              </label>
-            </div>
+          <div className="min-w-0">
+            <SendPushActivityConfigurator
+              activityName={label}
+              onActivityNameChange={setLabel}
+              config={config}
+              onChange={(next) => setConfig(next as Record<string, unknown>)}
+              tenantId={tenantId}
+              environment={environment}
+            />
           </div>
-          <div>
+          <div className="lg:sticky lg:top-0 lg:self-start">
             <p className="text-xs font-semibold text-slate-700">Preview</p>
             <p className="text-[11px] text-slate-500">Chrome on a desktop</p>
             <div className="mt-2 rounded-2xl bg-slate-100 p-4">
               <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
                 <div className="flex items-center gap-2 text-[11px] text-slate-500"><Globe className="h-3.5 w-3.5" /> {host} · now</div>
                 <div className="mt-2 flex gap-3">
-                  {t.icon_url && isHttp(t.icon_url) ? (
-                    <img src={t.icon_url} alt="" className="h-10 w-10 shrink-0 rounded-lg object-cover" referrerPolicy="no-referrer" />
+                  {t.icon && isHttp(t.icon) ? (
+                    <img src={t.icon} alt="" className="h-10 w-10 shrink-0 rounded-lg object-cover" referrerPolicy="no-referrer" />
                   ) : (
                     <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">{(t.title || 'M').slice(0, 1).toUpperCase()}</div>
                   )}
@@ -729,7 +759,7 @@ function ConfigureMessageDialog({ initial, onClose, onSave }: { initial: PushCon
                     {t.body && <p className="break-words text-xs text-slate-600">{t.body}</p>}
                   </div>
                 </div>
-                {t.image_url && isHttp(t.image_url) && <img src={t.image_url} alt="" className="mt-3 max-h-40 w-full rounded-lg object-cover" referrerPolicy="no-referrer" />}
+                {t.image && isHttp(t.image) && <img src={t.image} alt="" className="mt-3 max-h-40 w-full rounded-lg object-cover" referrerPolicy="no-referrer" />}
               </div>
             </div>
           </div>

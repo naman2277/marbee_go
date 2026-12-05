@@ -236,7 +236,8 @@ export function DevDeliveryLifecyclePage() {
           loadRecipients={fakeLoader(phase)}
           exportCsv={async () => undefined}
           canEdit
-          onSaveContent={async () => { await new Promise((r) => setTimeout(r, 400)); }}
+          step={{ label: main.name ?? 'Web Push', config: { provider: 'web', provider_id: '', content_template_id: '', title: main.content?.title ?? '', body: main.content?.body ?? '', url: main.content?.click_url ?? '', icon: '', image: '' } }}
+          onSaveStep={async () => { await new Promise((r) => setTimeout(r, 400)); }}
         />
       )}
       {dialog && <SendNowDialog delivery={main} counts={counts.get(main.id)!} busy={false} error="" onClose={() => setDialog(false)} onConfirm={() => setDialog(false)} />}
