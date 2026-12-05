@@ -1604,13 +1604,38 @@ function service(): SupabaseClient {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * The cron sweep calls with the service_role JWT stored in Vault. On some projects the function's own
+ * SUPABASE_SERVICE_ROLE_KEY is a different string (e.g. new-style API keys), so an exact match fails.
+ * Fallback: the token must claim role=service_role AND the database must accept it for a function only
+ * service_role may execute (PostgREST verifies the signature, so a forged token fails).
+ */
+async function isVerifiedServiceToken(token: string): Promise<boolean> {
+  try {
+    const part = token.split('.')[1] ?? '';
+    const b64 = part.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(part.length / 4) * 4, '=');
+    const claims = JSON.parse(atob(b64)) as { role?: string };
+    if (claims.role !== 'service_role') return false;
+    const probe = createClient(Deno.env.get('SUPABASE_URL') ?? '', token, {
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: { headers: { Authorization: `Bearer ${token}` } },
+    });
+    // tenant_is_active is EXECUTE-granted to service_role only (sql/91).
+    const { error } = await probe.rpc('tenant_is_active', { p_tenant_id: '00000000-0000-0000-0000-000000000000' });
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
 serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
 
   const supabase = service();
   const auth = (req.headers.get('authorization') ?? '').replace('Bearer ', '').trim();
-  const isService = Boolean(auth) && auth === (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '__none__');
+  const isService = Boolean(auth) &&
+    (auth === (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '__none__') || await isVerifiedServiceToken(auth));
 
   let body: Record<string, unknown>;
   try {

@@ -31,3 +31,9 @@ SELECT jsonb_build_object(
                          FROM net._http_response ORDER BY created DESC LIMIT 5) x),
   'queued_runs', (SELECT count(*) FROM public.data_job_runs WHERE status = 'queued')
 ) AS diagnosis;
+
+-- C. Which key is stored? Shows only the key's role and project ref (not the key). Expect service_role + uqffhyaftlwetqigfenp.
+SELECT claims ->> 'role' AS role, claims ->> 'ref' AS project_ref
+  FROM (SELECT convert_from(decode(rpad(translate(split_part(decrypted_secret, '.', 2), '-_', '+/'),
+                 ((length(split_part(decrypted_secret, '.', 2)) + 3) / 4) * 4, '='), 'base64'), 'UTF8')::jsonb AS claims
+          FROM vault.decrypted_secrets WHERE name = 'pipeline_worker_key') k;
