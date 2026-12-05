@@ -109,3 +109,20 @@ test('steps without a prepared delivery are left untouched', () => {
   assert.equal(s.status, 'completed');
   assert.deepEqual(emptyCounts().excludedByReason, []);
 });
+
+// Rows the workflow passed in that never became recipients are shown with the exclusions.
+import { skippedRows, workflowRows } from '../src/lib/campaign-delivery-lifecycle.ts';
+
+test('skippedRows lists anonymous, unknown and duplicate rows; ignores zero and junk', () => {
+  assert.deepEqual(skippedRows(null), []);
+  assert.deepEqual(skippedRows({ no_customer_id: 0, duplicates: 'x' }), []);
+  const r = skippedRows({ rows: 27, no_customer_id: 24, not_a_customer: 1, duplicates: 1 });
+  assert.deepEqual(r.map((x) => x.n), [24, 1, 1]);
+  assert.match(r[0].reason, /anonymous device/);
+});
+
+test('workflowRows: stats.rows, or people plus skipped rows when rows is missing', () => {
+  assert.equal(workflowRows({ rows: 27, no_customer_id: 26 }, { targeted: 1 }), 27);
+  assert.equal(workflowRows({ no_customer_id: 26 }, { targeted: 1 }), 27);
+  assert.equal(workflowRows(null, { targeted: 5 }), 5);
+});

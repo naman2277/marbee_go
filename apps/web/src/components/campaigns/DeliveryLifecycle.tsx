@@ -34,7 +34,10 @@ import {
   exclusionsByReason,
   recipientStatus,
   sendProgress,
+  skippedRows,
+  workflowRows,
   type CampaignDeliveryRow,
+  type SkippedRows,
   type DeliveryCounts,
   type DeliveryStage,
   type RecipientStatus,
@@ -43,6 +46,7 @@ import type { RecipientPage, RecipientQuery, RecipientRow } from '@/lib/campaign
 
 const fmtWhen = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const skippedTotal = (stats: Record<string, unknown> | null | undefined) => skippedRows(stats).reduce((a, r) => a + r.n, 0);
 const n = (v: number | undefined | null) => (v === undefined || v === null ? '—' : v.toLocaleString());
 
 export function DeliveryStagePill({ status }: { status: string }) {
@@ -183,8 +187,8 @@ export function DeliveriesLifecyclePanel({
                         </span>
                       )}
                     </td>
-                    <td className="px-3 py-3 text-right font-mono text-slate-700">{c.targeted ? n(c.targeted) : '—'}</td>
-                    <td className={`px-3 py-3 text-right font-mono ${c.excluded ? 'text-amber-700' : 'text-slate-300'}`}>{prepared ? n(c.excluded) : '—'}</td>
+                    <td className="px-3 py-3 text-right font-mono text-slate-700">{workflowRows(d.stats, c) ? n(workflowRows(d.stats, c)) : '—'}</td>
+                    <td className={`px-3 py-3 text-right font-mono ${c.excluded + skippedTotal(d.stats) ? 'text-amber-700' : 'text-slate-300'}`}>{prepared ? n(c.excluded + skippedTotal(d.stats)) : '—'}</td>
                     <td className={`px-3 py-3 text-right font-mono ${prepared ? 'text-slate-900' : 'text-slate-300'}`}>{prepared ? n(c.targetable) : '—'}</td>
                     <td className={`px-3 py-3 text-right font-mono ${c.sent ? 'text-slate-700' : 'text-slate-300'}`}>{c.sent ? n(c.sent) : '—'}</td>
                     <td className={`px-3 py-3 text-right font-mono ${c.failed ? 'text-red-700' : 'text-slate-300'}`}>{c.failed ? n(c.failed) : '—'}</td>
@@ -360,6 +364,11 @@ export function DeliveryDetailView({
 }) {
   const st = deliveryStage(delivery.status);
   const ready = st === 'ready';
+  const skipped = skippedRows(delivery.stats);
+  const skippedN = skipped.reduce((a, r) => a + r.n, 0);
+  const rows = workflowRows(delivery.stats, counts);
+  const excludedAll = counts.excluded + skippedN;
+  const ruleCount = exclusionsByReason(counts).length + skipped.length;
   const sendBlock = !canSend
     ? 'You need permission to publish campaigns to send.'
     : approval.status === 'changed'
@@ -423,8 +432,8 @@ export function DeliveryDetailView({
       )}
 
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-        <Kpi label="Targeted" value={n(counts.targeted)} sub="Reached this Send step" />
-        <Kpi label="Excluded" value={n(counts.excluded)} sub={counts.targeted ? `${((counts.excluded / counts.targeted) * 100).toFixed(1)}% removed by ${exclusionsByReason(counts).length} rule${exclusionsByReason(counts).length === 1 ? '' : 's'}` : 'Applied while preparing'} tone={counts.excluded ? 'text-amber-700' : undefined} />
+        <Kpi label="Targeted" value={n(rows)} sub={skippedN ? `Rows from the workflow · ${counts.targeted.toLocaleString()} known ${counts.targeted === 1 ? 'customer' : 'customers'}` : 'Reached this Send step'} />
+        <Kpi label="Excluded" value={n(excludedAll)} sub={rows ? `${((excludedAll / rows) * 100).toFixed(1)}% removed by ${ruleCount} rule${ruleCount === 1 ? '' : 's'}` : 'Applied while preparing'} tone={excludedAll ? 'text-amber-700' : undefined} />
         <Kpi label="Targetable" value={n(counts.targetable)} sub={ready ? 'Will receive the push' : 'Passed every exclusion rule'} />
         {st === 'ready' || st === 'preparing' || st === 'suppressing' ? (
           <Kpi label="Pending confirmation" value={n(counts.pending)} sub="Waiting for Send now" />
@@ -438,7 +447,7 @@ export function DeliveryDetailView({
           [
             { id: 'content', label: 'Content', icon: FileText, count: undefined },
             { id: 'audience', label: 'Targetable audience', icon: Users, count: counts.targetable },
-            { id: 'exclusions', label: 'Exclusions', icon: Filter, count: counts.excluded },
+            { id: 'exclusions', label: 'Exclusions', icon: Filter, count: excludedAll },
           ] as const
         ).map((t) => (
           <button
@@ -455,9 +464,9 @@ export function DeliveryDetailView({
         ))}
       </nav>
 
-      {tab === 'content' && <ContentTab delivery={delivery} approval={approval} builderHref={builderHref} />}
+      {tab === 'content' && <ContentTab delivery={delivery} counts={counts} approval={approval} builderHref={builderHref} />}
       {tab === 'audience' && <AudienceTab deliveryId={delivery.id} counts={counts} stage={st} loadRecipients={loadRecipients} exportCsv={exportCsv} />}
-      {tab === 'exclusions' && <ExclusionsTab deliveryId={delivery.id} counts={counts} loadRecipients={loadRecipients} exportCsv={exportCsv} />}
+      {tab === 'exclusions' && <ExclusionsTab deliveryId={delivery.id} counts={counts} skipped={skipped} loadRecipients={loadRecipients} exportCsv={exportCsv} />}
     </div>
   );
 }
@@ -478,8 +487,8 @@ function Stepper({ delivery, counts }: { delivery: CampaignDeliveryRow; counts: 
   const reached: DeliveryStage = st === 'cancelled' ? 'ready' : st === 'failed' ? (delivery.ready_at ? 'ready' : 'suppressing') : st;
   const idx = STAGE_STEPS.indexOf(reached);
   const detail: Partial<Record<DeliveryStage, string>> = {
-    preparing: delivery.started_at ? `${fmtWhen(delivery.started_at)} · ${counts.targeted.toLocaleString()} rows` : undefined,
-    suppressing: delivery.ready_at ? `${counts.excluded.toLocaleString()} excluded` : undefined,
+    preparing: delivery.started_at ? `${fmtWhen(delivery.started_at)} · ${workflowRows(delivery.stats, counts).toLocaleString()} rows` : undefined,
+    suppressing: delivery.ready_at ? `${(counts.excluded + skippedTotal(delivery.stats)).toLocaleString()} excluded` : undefined,
     ready: delivery.confirmed_at ? `${delivery.confirmed_by_name ?? 'Confirmed'} · ${fmtWhen(delivery.confirmed_at)}` : undefined,
     sending: delivery.confirmed_at ? `${(counts.sent + counts.failed).toLocaleString()} done` : undefined,
     sent: delivery.completed_at && st === 'sent' ? `${fmtWhen(delivery.completed_at)} · ${counts.failed.toLocaleString()} failed` : undefined,
@@ -509,7 +518,7 @@ function Stepper({ delivery, counts }: { delivery: CampaignDeliveryRow; counts: 
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 
-function ContentTab({ delivery, approval, builderHref }: { delivery: CampaignDeliveryRow; approval: ContentApproval; builderHref?: string }) {
+function ContentTab({ delivery, counts, approval, builderHref }: { delivery: CampaignDeliveryRow; counts: DeliveryCounts; approval: ContentApproval; builderHref?: string }) {
   const c = delivery.content ?? {};
   const approvalText =
     approval.status === 'approved'
@@ -553,6 +562,7 @@ function ContentTab({ delivery, approval, builderHref }: { delivery: CampaignDel
           ))}
         </dl>
       </Panel>
+      <div className="space-y-5">
       <Panel title="Preview" sub="How it looks in Chrome on a desktop">
         <div className="rounded-2xl bg-slate-100 p-4">
           <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
@@ -572,7 +582,47 @@ function ContentTab({ delivery, approval, builderHref }: { delivery: CampaignDel
           </div>
         </div>
       </Panel>
+      <DeliveryDetailsPanel delivery={delivery} counts={counts} approval={approval} />
+      </div>
     </div>
+  );
+}
+
+/** Who did what to this delivery, and when: prepared → approved → sent → finished (or cancelled / failed). */
+function DeliveryDetailsPanel({ delivery, counts, approval }: { delivery: CampaignDeliveryRow; counts: DeliveryCounts; approval: ContentApproval }) {
+  const st = deliveryStage(delivery.status);
+  const at = (iso: string | null | undefined) => (iso ? fmtWhen(iso) : '');
+  const skippedN = skippedRows(delivery.stats).reduce((a, r) => a + r.n, 0);
+  const items: Array<[string, string]> = [
+    ['Prepared', at(delivery.ready_at ?? delivery.started_at ?? delivery.created_at)],
+    ['Rows from the workflow', `${workflowRows(delivery.stats, counts).toLocaleString()}${skippedN ? ` · ${skippedN.toLocaleString()} not a known customer` : ''}`],
+    [
+      'Content approved',
+      approval.status === 'approved'
+        ? [approval.by, at(approval.at)].filter(Boolean).join(' · ') || 'Approved'
+        : approval.status === 'rejected'
+          ? `Rejected${approval.by ? ` by ${approval.by}` : ''}`
+          : approval.status === 'changed'
+            ? 'Changed after approval'
+            : 'Not approved yet',
+    ],
+    ['Sent by', delivery.confirmed_at ? [delivery.confirmed_by_name ?? 'Someone', at(delivery.confirmed_at)].join(' · ') : st === 'cancelled' || st === 'failed' ? 'Not sent' : 'Not sent yet'],
+  ];
+  if (st === 'sent' || delivery.completed_at) items.push(['Finished', at(delivery.completed_at) || '—']);
+  if (st === 'sent' || st === 'sending') items.push(['Outcome', `${counts.sent.toLocaleString()} sent · ${counts.failed.toLocaleString()} failed`]);
+  if (st === 'cancelled') items.push(['Cancelled by', [delivery.cancelled_by_name ?? 'Someone', at(delivery.cancelled_at)].filter(Boolean).join(' · ')]);
+  if (st === 'failed' && delivery.error) items.push(['Error', delivery.error]);
+  return (
+    <Panel title="Delivery details" sub="Who prepared, approved and sent it, and when">
+      <dl className="space-y-2.5 text-xs">
+        {items.map(([k, v]) => (
+          <div key={k} className="flex justify-between gap-3">
+            <dt className="shrink-0 text-slate-400">{k}</dt>
+            <dd className="min-w-0 break-words text-right font-medium text-slate-800">{v || '—'}</dd>
+          </div>
+        ))}
+      </dl>
+    </Panel>
   );
 }
 
@@ -878,11 +928,13 @@ function AudienceTab({
 function ExclusionsTab({
   deliveryId,
   counts,
+  skipped,
   loadRecipients,
   exportCsv,
 }: {
   deliveryId: string;
   counts: DeliveryCounts;
+  skipped: SkippedRows[];
   loadRecipients: (q: RecipientQuery) => Promise<RecipientPage>;
   exportCsv?: (q: Omit<RecipientQuery, 'limit' | 'offset'>, columns: string[]) => Promise<void>;
 }) {
@@ -890,7 +942,7 @@ function ExclusionsTab({
   const [reason, setReason] = useState<string | null>(null);
   return (
     <div className="grid gap-5 lg:grid-cols-[340px_minmax(0,1fr)]">
-      <Panel title="Excluded, by reason" sub={`${counts.excluded.toLocaleString()} ${counts.excluded === 1 ? 'person' : 'people'} removed before sending`}>
+      <Panel title="Excluded, by reason" sub={`${counts.excluded.toLocaleString()} ${counts.excluded === 1 ? 'person' : 'people'} removed before sending${skipped.length ? ` · ${skipped.reduce((t, r) => t + r.n, 0).toLocaleString()} rows not added` : ''}`}>
         {groups.length ? (
           <ul className="space-y-2">
             {groups.map((g) => {
@@ -919,8 +971,25 @@ function ExclusionsTab({
               );
             })}
           </ul>
-        ) : (
+        ) : !skipped.length ? (
           <p className="text-xs text-slate-500">Nobody was excluded.</p>
+        ) : null}
+        {skipped.length > 0 && (
+          <div className={groups.length ? 'mt-4 border-t border-slate-100 pt-3' : ''}>
+            <p className="text-[11px] font-semibold text-slate-700">Not added to the delivery</p>
+            <p className="mt-0.5 text-[10px] text-slate-500">Rows from the workflow with no customer to send to. Campaign push reaches known customers only.</p>
+            <ul className="mt-2 space-y-1.5">
+              {skipped.map((r) => (
+                <li key={r.reason} className="rounded-xl bg-slate-50 px-3 py-2">
+                  <span className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800">{r.reason}</span>
+                    <span className="font-mono text-xs font-semibold text-slate-900">{r.n.toLocaleString()}</span>
+                  </span>
+                  <span className="mt-0.5 block text-[10px] text-slate-500">Rule: {r.rule}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
       </Panel>
       <Panel flush title="Excluded customers" sub={reason ? `Filtered: ${reason}. Click it again to show every reason.` : 'All reasons. Pick a reason on the left to narrow the list.'}>

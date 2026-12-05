@@ -466,6 +466,13 @@ async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset
 
   const { ids, noId, duplicates } = recipientIds(input.rows);
 
+  const stats: Record<string, unknown> = {
+    rows: input.rows.length,
+    no_customer_id: noId,
+    duplicates,
+    channel_name: channel.name,
+    ...(template ? { template_id: template.id, template_name: template.name } : {}),
+  };
   const begun = await rpc<{ id: string; status: string; existing?: boolean }>(ctx, 'campaign_delivery_begin', {
     p_tenant_id: ctx.tenantId,
     p_environment: ctx.environment,
@@ -475,13 +482,7 @@ async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset
     p_name: node.label,
     p_content: JSON.parse(JSON.stringify(content)),
     p_content_snapshot: approvalSnapshot(ctx.graph, node.id, 'content'),
-    p_stats: {
-      rows: input.rows.length,
-      no_customer_id: noId,
-      duplicates,
-      channel_name: channel.name,
-      ...(template ? { template_id: template.id, template_name: template.name } : {}),
-    },
+    p_stats: stats,
     p_provider_id: channel.id,
   });
   const deliveryId = begun.id;
@@ -493,9 +494,22 @@ async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset
   }
 
   let counts: { targeted: number; excluded: number; targetable: number };
+  let notACustomer = 0;
   try {
+    let added = 0;
     for (let i = 0; i < ids.length; i += CHUNK) {
-      await rpc<number>(ctx, 'campaign_delivery_add_recipients', { p_delivery_id: deliveryId, p_customer_ids: ids.slice(i, i + CHUNK) });
+      added += Number(await rpc<number>(ctx, 'campaign_delivery_add_recipients', { p_delivery_id: deliveryId, p_customer_ids: ids.slice(i, i + CHUNK) })) || 0;
+    }
+    // Ids the delivery skipped (sql/110): not a customer of this workspace, e.g. deleted since the audience was read.
+    // Kept on the delivery so its Exclusions tab accounts for every row the workflow passed in.
+    notACustomer = Math.max(0, ids.length - added);
+    if (notACustomer) {
+      const { error: statsErr } = await ctx.supabase
+        .from('deliveries')
+        .update({ stats: { ...stats, not_a_customer: notACustomer } })
+        .eq('id', deliveryId)
+        .eq('tenant_id', ctx.tenantId);
+      if (statsErr) await ctx.log('warn', `Could not record ${notACustomer} skipped row(s) on the delivery: ${statsErr.message}`, node.id);
     }
     await rpc<null>(ctx, 'campaign_delivery_mark_suppressing', { p_delivery_id: deliveryId });
     counts = await rpc<{ targeted: number; excluded: number; targetable: number }>(ctx, 'campaign_delivery_suppress', { p_delivery_id: deliveryId });
@@ -509,9 +523,10 @@ async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset
     'info',
     `Delivery ready to send: ${counts.targetable.toLocaleString()} of ${counts.targeted.toLocaleString()} people ` +
       `(${counts.excluded.toLocaleString()} excluded${noId ? ` · ${noId} row(s) with no known customer, e.g. anonymous devices` : ''}` +
+      `${notACustomer ? ` · ${notACustomer} id(s) not a customer of this workspace` : ''}` +
       `${duplicates ? ` · ${duplicates} duplicate row(s)` : ''}). Nothing is sent until someone presses Send now on the campaign.`,
     node.id,
-    { delivery_id: deliveryId, ...counts, no_customer_id: noId, duplicates },
+    { delivery_id: deliveryId, ...counts, no_customer_id: noId, not_a_customer: notACustomer, duplicates },
   );
 
   // records_out = 0: preparing is not sending (the dashboard counts sends from the delivery, not the step).
@@ -520,7 +535,7 @@ async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset
     recordsIn: input.rows.length,
     recordsOut: 0,
     recordsFailed: 0,
-    checkpoint: { channel: 'web_push', delivery_id: deliveryId, delivery_status: 'ready', ...counts, no_customer_id: noId, duplicates },
+    checkpoint: { channel: 'web_push', delivery_id: deliveryId, delivery_status: 'ready', ...counts, no_customer_id: noId, not_a_customer: notACustomer, duplicates },
   };
 }
 

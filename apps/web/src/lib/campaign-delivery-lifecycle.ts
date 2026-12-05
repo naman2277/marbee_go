@@ -219,3 +219,23 @@ export function overlayDeliveries<S extends StepLike>(
     return { ...s, status, sent, failed, targeted, lastRunAt: latest.completed_at ?? latest.confirmed_at ?? latest.ready_at ?? latest.created_at };
   });
 }
+
+/** Rows the workflow passed to the Send step that never became recipients (no person to send to).
+ *  Recorded on deliveries.stats by the worker; shown on the Exclusions tab beside the per-person reasons. */
+export type SkippedRows = { reason: string; rule: string; n: number };
+
+export function skippedRows(stats: Record<string, unknown> | null | undefined): SkippedRows[] {
+  const num = (k: string) => Math.max(0, Math.floor(Number(stats?.[k]) || 0));
+  return [
+    { reason: 'No customer profile (anonymous device)', rule: 'Customer profile', n: num('no_customer_id') },
+    { reason: 'Not a customer of this workspace', rule: 'Customer profile', n: num('not_a_customer') },
+    { reason: 'Duplicate row', rule: 'One message per person', n: num('duplicates') },
+  ].filter((r) => r.n > 0);
+}
+
+/** Rows the workflow passed in: stats.rows when recorded, else the people on the delivery plus skipped rows. */
+export function workflowRows(stats: Record<string, unknown> | null | undefined, counts: Pick<DeliveryCounts, 'targeted'>): number {
+  const skipped = skippedRows(stats).reduce((a, r) => a + r.n, 0);
+  const rows = Math.floor(Number(stats?.rows) || 0);
+  return Math.max(rows, counts.targeted + skipped);
+}
