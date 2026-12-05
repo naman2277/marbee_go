@@ -21,6 +21,7 @@ import { campaignCode, fetchCampaignApprovals, fetchCampaignPipelines } from '@/
 import { fetchJourneyDetail } from '@/lib/journeys';
 import { PERMISSIONS } from '@/lib/permissions';
 import { getWorkflowGraph } from '@/lib/data-jobs';
+import { upstreamSources } from '@/lib/push-columns';
 
 /** /campaigns/:id/deliveries/:deliveryId — one prepared delivery, opened in full (D-030). */
 export function CampaignDeliveryPage() {
@@ -122,7 +123,12 @@ export function CampaignDeliveryPage() {
         }
         const prepared = (delivery.stats as { personalization_columns?: unknown } | null)?.personalization_columns;
         if (Array.isArray(prepared)) prepared.forEach((c) => typeof c === 'string' && cols.add(c));
-        return { label: String(node.data?.label ?? 'Web Push'), config: { ...((node.data?.config ?? {}) as Record<string, unknown>) }, columns: [...cols] };
+        const sources = upstreamSources(
+          node.id,
+          graph.nodes.map((n) => ({ id: n.id, stepType: String((n.data as { stepType?: unknown })?.stepType ?? n.type ?? ''), config: ((n.data as { config?: Record<string, unknown> })?.config ?? {}) })),
+          graph.edges.map((e) => ({ fromId: e.source, toId: e.target })),
+        );
+        return { label: String(node.data?.label ?? 'Web Push'), config: { ...((node.data?.config ?? {}) as Record<string, unknown>) }, columns: [...cols], sources };
       })();
 
   const download = async (q: Omit<RecipientQuery, 'limit' | 'offset'>, columns: string[]) => {

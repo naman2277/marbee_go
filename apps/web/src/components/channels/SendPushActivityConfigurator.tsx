@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, Bell, ExternalLink, FileText, Globe, Maximize2, Radio, X } from 'lucide-react';
 import { PersonalizedField } from '@/components/channels/PushPersonalize';
+import { fetchSourceColumns, visibleColumns, type UpstreamSource } from '@/lib/push-columns';
 import { browserTimeZone, previewText, timeZones, tokenProblems } from '@/lib/push-personalization-ui';
 import { fetchChannelProviders } from '@/lib/channel-providers';
 import { fetchContentTemplates, templateStatusMeta, type WebPushContent } from '@/lib/content-templates';
@@ -30,7 +31,8 @@ export function SendPushActivityConfigurator({
   onChange,
   tenantId,
   environment,
-  columns = [],
+  columns: givenColumns = [],
+  sources = [],
   showConfigureButton = true,
 }: {
   activityName: string;
@@ -41,10 +43,22 @@ export function SendPushActivityConfigurator({
   environment: string;
   /** Columns of the rows reaching this step (offered in Personalise). */
   columns?: string[];
+  /** Read steps upstream: their columns are offered when `columns` is empty (no rows loaded in the browser). */
+  sources?: UpstreamSource[];
   /** The "Configure message" popup button (off where this editor already is the popup). */
   showConfigureButton?: boolean;
 }) {
   const [dialogOpen, setDialogOpen] = useState(false);
+  const sourceColumnsQ = useQuery({
+    queryKey: ['push-source-columns', tenantId, environment, sources],
+    queryFn: () => fetchSourceColumns(tenantId, environment, sources),
+    enabled: Boolean(tenantId) && sources.length > 0,
+    staleTime: 5 * 60_000,
+  });
+  const columns = useMemo(
+    () => visibleColumns([...givenColumns, ...(sourceColumnsQ.data ?? [])]),
+    [givenColumns, sourceColumnsQ.data],
+  );
   const providersQ = useQuery({
     queryKey: ['channel-providers', tenantId, environment, 'web_push'],
     queryFn: () => fetchChannelProviders(tenantId, environment, 'web_push'),
@@ -224,9 +238,9 @@ export function SendPushActivityConfigurator({
             <Maximize2 className="h-3.5 w-3.5" /> Configure message
           </button>
         )}
-        <PersonalizedField label="Title" value={title} maxLength={200} onChange={(v) => patch({ title: v })} columns={columns} placeholder="New offer just for you" className={input} />
-        <PersonalizedField label="Body" value={body} maxLength={1000} multiline onChange={(v) => patch({ body: v })} columns={columns} placeholder="Up to 40% off today only." className={input} />
-        <PersonalizedField label="Click URL" value={url} onChange={(v) => patch({ url: v })} columns={columns} placeholder="https://shop.example.com/offers" className={input} />
+        <PersonalizedField label="Title" value={title} maxLength={200} onChange={(v) => patch({ title: v })} columns={columns} tz={tz} placeholder="New offer just for you" className={input} />
+        <PersonalizedField label="Body" value={body} maxLength={1000} multiline onChange={(v) => patch({ body: v })} columns={columns} tz={tz} placeholder="Up to 40% off today only." className={input} />
+        <PersonalizedField label="Click URL" value={url} onChange={(v) => patch({ url: v })} columns={columns} tz={tz} placeholder="https://shop.example.com/offers" className={input} />
         <div className="grid grid-cols-2 gap-2">
           <label className="block">
             <span className={label}>Icon URL</span>
@@ -330,9 +344,9 @@ function PushMessageDialog({ config, columns, onClose, onApply }: { config: Conf
         </div>
         <div className="grid flex-1 gap-6 overflow-y-auto px-6 py-5 md:grid-cols-[minmax(0,1fr)_300px]">
           <div className="min-w-0 space-y-3">
-            <PersonalizedField label="Title" value={d.title} maxLength={200} onChange={set('title')} columns={columns} placeholder="Hi {{first_name|there}}, your offer is here" className={input} />
-            <PersonalizedField label="Body" value={d.body} maxLength={1000} multiline rows={5} onChange={set('body')} columns={columns} placeholder="Valid till {{system.today+7}}." className={input} />
-            <PersonalizedField label="Click URL" value={d.url} onChange={set('url')} columns={columns} placeholder="https://shop.example.com/offers?c={{customer_id}}" className={input} />
+            <PersonalizedField label="Title" value={d.title} maxLength={200} onChange={set('title')} columns={columns} tz={d.personalization_tz} placeholder="Hi {{first_name|there}}, your offer is here" className={input} />
+            <PersonalizedField label="Body" value={d.body} maxLength={1000} multiline rows={5} onChange={set('body')} columns={columns} tz={d.personalization_tz} placeholder="Valid till {{system.today+7}}." className={input} />
+            <PersonalizedField label="Click URL" value={d.url} onChange={set('url')} columns={columns} tz={d.personalization_tz} placeholder="https://shop.example.com/offers?c={{customer_id}}" className={input} />
             <div className="grid grid-cols-2 gap-2">
               <label className="block">
                 <span className="mb-1.5 block text-xs font-semibold text-slate-600">Icon URL</span>

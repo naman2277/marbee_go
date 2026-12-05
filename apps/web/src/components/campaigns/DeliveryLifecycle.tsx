@@ -46,10 +46,11 @@ import {
 import type { RecipientPage, RecipientQuery, RecipientRow } from '@/lib/campaign-deliveries-api';
 import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
 import { previewText } from '@/lib/push-personalization-ui';
+import type { UpstreamSource } from '@/lib/push-columns';
 import { scanTokens } from '@/lib/push-personalization';
 
 /** The Web Push Send step of a delivery, as it is now in its workflow (name + config). */
-export type SendStep = { label: string; config: Record<string, unknown>; columns?: string[] };
+export type SendStep = { label: string; config: Record<string, unknown>; columns?: string[]; sources?: UpstreamSource[] };
 
 const fmtWhen = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -744,6 +745,7 @@ function ConfigureStepDialog({
               tenantId={tenantId}
               environment={environment}
               columns={step.columns ?? []}
+              sources={step.sources ?? []}
               showConfigureButton={false}
             />
           </div>

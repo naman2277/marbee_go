@@ -43,6 +43,7 @@ import type { DataRow, PipelineContext } from '@/lib/pipeline-engine';
 import { ReadSchemaInspector } from '@/components/data/ReadSchemaInspector';
 import { SendEmailActivityConfigurator } from '@/components/channels/SendEmailActivityConfigurator';
 import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
+import { upstreamSources, type UpstreamSource } from '@/lib/push-columns';
 
 // ─── Canvas node / edge types ─────────────────────────────────────────────
 
@@ -3059,6 +3060,7 @@ export function DataJobDetailPage() {
                             }
                           }}
                           onStudioOpenChange={setIsEmailStudioOpen}
+                          sources={selectedNodeData.stepType === 'action_push' ? upstreamSources(selectedNodeData.id, nodes, edges) : undefined}
                           inboundColumns={(() => {
                             const parentEdges = edges.filter((e) => e.toId === selectedNodeData.id);
                             const cols = new Set<string>();
@@ -3800,6 +3802,7 @@ function PipelineInspectorParams({
   onChange,
   onStudioOpenChange,
   inboundColumns,
+  sources,
 }: {
   node: CanvasNode;
   tenantId?: string;
@@ -3807,6 +3810,8 @@ function PipelineInspectorParams({
   onChange: (n: CanvasNode) => void;
   onStudioOpenChange?: (isOpen: boolean) => void;
   inboundColumns?: string[];
+  /** Read steps upstream of this one (for Send-step personalisation when no rows are loaded). */
+  sources?: UpstreamSource[];
 }) {
   const [folderPickerState, setFolderPickerState] = useState<{ open: boolean; fieldKey: string; current: string }>({ open: false, fieldKey: '', current: '' });
   const updateConfig = (key: string, value: unknown) => {
@@ -3847,6 +3852,7 @@ function PipelineInspectorParams({
         tenantId={tenantId ?? ''}
         environment={environment ?? 'production'}
         columns={inboundColumns}
+        sources={sources}
       />
     );
   }
