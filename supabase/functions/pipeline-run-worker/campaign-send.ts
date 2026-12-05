@@ -16,6 +16,7 @@
 import type { ExecContext, Dataset, ExecResult } from './executors.ts';
 import type { GNode } from './graph.ts';
 import { approvalSnapshot } from './approval.ts';
+import { scanTokens, valueText } from '../_shared/push-personalization.ts';
 
 /** The step is not prepared; the run carries on (state 'skipped'). */
 export class SkipError extends Error {
@@ -28,6 +29,7 @@ export class GateError extends Error {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CHUNK = 5_000; // campaign_delivery_add_recipients accepts up to 10,000 per call
+const P_CHUNK = 2_000; // campaign_delivery_set_personalization accepts up to 5,000 rows per call
 const cfgText = (v: unknown) => (v === null || v === undefined ? '' : String(v).trim());
 const httpUrl = (v: unknown) => {
   const s = cfgText(v);
@@ -135,6 +137,41 @@ export function recipientIds(rows: Record<string, unknown>[]): { ids: string[]; 
   return { ids, deviceIds, noId, duplicates };
 }
 
+/** Per-recipient values of the personalisation columns (D-035), keyed like recipientIds: a customer row by its
+ *  customer id (`c`), an anonymous device row by its device id (`s`). The first row of a recipient wins;
+ *  only non-empty values are kept. */
+export function personalizationRows(
+  rows: Record<string, unknown>[],
+  columns: string[],
+): Array<{ c?: string; s?: string; v: Record<string, string> }> {
+  if (columns.length === 0) return [];
+  const out: Array<{ c?: string; s?: string; v: Record<string, string> }> = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const hasCustomerCol = Object.prototype.hasOwnProperty.call(row, 'customer_id');
+    const id = cfgText(hasCustomerCol ? row.customer_id : row.id).toLowerCase();
+    let key: { c?: string; s?: string };
+    if (UUID_RE.test(id)) key = { c: id };
+    else {
+      const device = hasCustomerCol ? cfgText(row.id).toLowerCase() : '';
+      if (!UUID_RE.test(device)) continue;
+      key = { s: device };
+    }
+    const k = key.c ? `c:${key.c}` : `s:${key.s}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const v: Record<string, string> = {};
+    for (const col of columns) {
+      const text = valueText(row[col]).trim();
+      if (text) v[col] = text;
+    }
+    if (Object.keys(v).length > 0) out.push({ ...key, v });
+  }
+  return out;
+}
+
+const TZ_RE = /^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+){0,2}$/;
+
 export async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset): Promise<ExecResult> {
   const provider = cfgText(node.config.provider) || 'fcm';
   if (provider === 'apns') throw new GateError('Apple (APNs) push is not supported. Use Web Push.');
@@ -151,8 +188,23 @@ export async function executeCampaignPush(ctx: ExecContext, node: GNode, input: 
     click_url: httpUrl(node.config.url) || undefined,
   };
   if (!content.title) throw new GateError('Not prepared: the push has no title.');
-  if (JSON.stringify(content).includes('{{')) {
-    throw new GateError('Not prepared: personalisation like {{first_name}} is not supported in push yet. Remove it.');
+  // Personalisation (D-035): tokens in title, body and link only; filled in per recipient at send time (sql/114).
+  if (`${node.config.icon ?? ''}${node.config.image ?? ''}`.includes('{{')) {
+    throw new GateError('Not prepared: personalisation is not allowed in the icon or image link.');
+  }
+  const tokens = scanTokens(String(content.title), String(content.body ?? ''), String(content.click_url ?? ''));
+  if (tokens.problems.length) throw new GateError(`Not prepared: ${tokens.problems[0]}`);
+  if (tokens.columns.length && input.rows.length) {
+    const present = new Set<string>();
+    for (const row of input.rows.slice(0, 200)) Object.keys(row).forEach((k) => present.add(k));
+    const missing = tokens.columns.filter((c) => !present.has(c));
+    if (missing.length) {
+      throw new GateError(`Not prepared: the rows reaching this step have no column ${missing.map((c) => `"${c}"`).join(', ')} used in the message.`);
+    }
+  }
+  if (tokens.columns.length || tokens.system.length) {
+    const tz = cfgText(node.config.personalization_tz);
+    content.personalization_tz = TZ_RE.test(tz) ? tz : 'UTC';
   }
   if (input.truncated) {
     throw new GateError(`Not prepared: the audience is larger than ${ctx.rowCap.toLocaleString()} people, the limit for one run. Narrow the targeting.`);
@@ -166,6 +218,7 @@ export async function executeCampaignPush(ctx: ExecContext, node: GNode, input: 
     no_customer_id: noId,
     duplicates,
     channel_name: channel.name,
+    ...(tokens.columns.length ? { personalization_columns: tokens.columns } : {}),
     ...(template ? { template_id: template.id, template_name: template.name } : {}),
   };
   const begun = await rpc<{ id: string; status: string; existing?: boolean }>(ctx, 'campaign_delivery_begin', {
@@ -214,6 +267,16 @@ export async function executeCampaignPush(ctx: ExecContext, node: GNode, input: 
     }
     // Rows that are neither a customer nor an anonymous device of this workspace.
     noId += deviceIds.length - devicesAdded;
+    // Personalisation values per recipient (D-035), filled into the message at send time.
+    const pRows = personalizationRows(input.rows, tokens.columns);
+    for (let i = 0; i < pRows.length; i += P_CHUNK) {
+      const { error } = await ctx.supabase.rpc('campaign_delivery_set_personalization', { p_delivery_id: deliveryId, p_rows: pRows.slice(i, i + P_CHUNK) });
+      if (error) {
+        throw new Error(/campaign_delivery_set_personalization|PGRST202|42883/i.test(`${error.code ?? ''} ${error.message}`)
+          ? 'Personalisation needs supabase/sql/114 to be run first.'
+          : `campaign_delivery_set_personalization failed: ${error.message}`);
+      }
+    }
     if (notACustomer || devicesAdded || noId !== noIdRows) {
       const { error: statsErr } = await ctx.supabase
         .from('deliveries')

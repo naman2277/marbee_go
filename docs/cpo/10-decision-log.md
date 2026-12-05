@@ -382,3 +382,16 @@ supersede it with a new entry.
   - The campaign status bar is removed; its actions (Run now, Schedule run, Resume, Restore, Cancel) sit in the campaign header.
 - **Risk:** anonymous devices have no exclusion list (exclusions are per customer). Deploy order: sql/111 → sql/112 → redeploy pipeline-run-worker (the worker falls back to the old behaviour if 111 is missing).
 - **Rollback:** re-run the matching blocks of sql/105 and 110; `DROP FUNCTION update_campaign_delivery_content`; revert the commit. The new column can stay.
+
+## D-035 · Web Push personalisation in campaigns (2026-12-05)
+- **Verdict:** APPROVE (P1; the founder asked for it, it uses the existing send path, no new service, no cost).
+- **What:** a Send step's title, body and click link may hold tokens. A **Personalise** button beside each field searches the columns of the step before it and the system values. A **Configure message** button under MESSAGE in the builder's Send step opens the whole message in a popup with a live preview.
+  - `{{column}}`, `{{column|fallback}}`: a column of the rows reaching the step.
+  - `{{system.today}}`, `{{system.today+N}}` (add days), `{{system.today-N}}` (days back), `{{system.weekday}}`, `{{system.month}}`, `{{system.year}}`, `{{system.time}}`: in the step's time zone (`personalization_tz`, defaulting to the editor's browser zone).
+- **How:**
+  - When the delivery is prepared, the worker saves each recipient's values of only the used columns on `customer_delivery_log.personalization`. A token for a column the rows do not have stops the step.
+  - At Send now, `campaign_delivery_dispatch` fills each queued outbox row in the same transaction. Values in a link are percent-encoded; filling is one left-to-right pass, so a value can never inject a token. Saved values are cleared once a recipient is queued.
+  - Grammar is shared: `supabase/functions/_shared/push-personalization.ts` (byte-identical copy in `apps/web/src/lib`, checked by a test) and `push_render_text` in sql/114.
+  - A Ready delivery prepared without a newly used column keeps its message; the step change waits for the next run.
+- **Risk:** personal values sit on delivery rows between prepare and send (tenant-scoped, cleared at send). Icon and image links cannot be personalised. Deploy order: sql/114 → redeploy pipeline-run-worker. Without 114, a personalised step fails to prepare with "run sql/114"; plain messages are unaffected.
+- **Rollback:** see the header of sql/114 (re-run the dispatch block of 111 and all of 113, drop the new functions and column); revert the commit.

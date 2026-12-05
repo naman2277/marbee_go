@@ -3846,6 +3846,7 @@ function PipelineInspectorParams({
         onChange={(updatedConfig) => onChange({ ...node, config: updatedConfig })}
         tenantId={tenantId ?? ''}
         environment={environment ?? 'production'}
+        columns={inboundColumns}
       />
     );
   }

@@ -140,7 +140,7 @@ export async function exportRecipientsCsv(deliveryId: string, q: Omit<RecipientQ
 
 /** Configure message (sql/113): writes the Web Push step (name + config) into its workflow, and — when the delivery
  *  is Ready — what that delivery sends. The step's approval resets: approve it again before Send now. */
-export async function configureCampaignSendStep(input: { jobId: string; nodeId: string; label: string; config: Record<string, unknown>; deliveryId?: string }): Promise<{ deliveryUpdated: boolean }> {
+export async function configureCampaignSendStep(input: { jobId: string; nodeId: string; label: string; config: Record<string, unknown>; deliveryId?: string }): Promise<{ deliveryUpdated: boolean; note?: string }> {
   const { data, error } = await supabase.rpc('configure_campaign_send_step', {
     p_job_id: input.jobId,
     p_node_id: input.nodeId,
@@ -154,5 +154,6 @@ export async function configureCampaignSendStep(input: { jobId: string; nodeId: 
     }
     throw new Error(error.message);
   }
-  return { deliveryUpdated: Boolean((data as { delivery_updated?: boolean } | null)?.delivery_updated) };
+  const r = data as { delivery_updated?: boolean; note?: string } | null;
+  return { deliveryUpdated: Boolean(r?.delivery_updated), note: r?.note || undefined };
 }

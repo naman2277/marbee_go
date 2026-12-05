@@ -157,7 +157,7 @@ function DevPushStep() {
   return (
     <div className="grid gap-6 lg:grid-cols-[420px_minmax(0,1fr)]">
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <SendPushActivityConfigurator activityName={label} onActivityNameChange={setLabel} config={config} onChange={setConfig} tenantId={DEV_TENANT} environment="production" />
+        <SendPushActivityConfigurator activityName={label} onActivityNameChange={setLabel} config={config} onChange={setConfig} tenantId={DEV_TENANT} environment="production" columns={["first_name", "last_name", "city", "points", "customer_id"]} />
       </div>
       <pre className="h-fit overflow-auto rounded-2xl bg-slate-900 p-4 text-[11px] text-emerald-200">{JSON.stringify(config, null, 2)}</pre>
     </div>

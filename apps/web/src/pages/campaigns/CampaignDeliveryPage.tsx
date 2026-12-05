@@ -109,8 +109,20 @@ export function CampaignDeliveryPage() {
   const step: SendStep | null | undefined = !pipelinesQ.data
     ? undefined
     : (() => {
-        const node = workflow ? getWorkflowGraph({ id: workflow.id, workflow_json: workflow.workflow_json }).nodes.find((n) => n.id === delivery.node_id) : undefined;
-        return node ? { label: String(node.data?.label ?? 'Web Push'), config: { ...((node.data?.config ?? {}) as Record<string, unknown>) } } : null;
+        const graph = workflow ? getWorkflowGraph({ id: workflow.id, workflow_json: workflow.workflow_json }) : undefined;
+        const node = graph?.nodes.find((n) => n.id === delivery.node_id);
+        if (!graph || !node) return null;
+        // Personalise offers the columns of the steps feeding this one (saved when they last ran) and those the
+        // delivery was prepared with.
+        const cols = new Set<string>();
+        for (const e of graph.edges.filter((x) => x.target === node.id)) {
+          const parent = graph.nodes.find((n) => n.id === e.source);
+          const out = (parent?.data as { outputColumns?: unknown } | undefined)?.outputColumns;
+          if (Array.isArray(out)) out.forEach((c) => typeof c === 'string' && cols.add(c));
+        }
+        const prepared = (delivery.stats as { personalization_columns?: unknown } | null)?.personalization_columns;
+        if (Array.isArray(prepared)) prepared.forEach((c) => typeof c === 'string' && cols.add(c));
+        return { label: String(node.data?.label ?? 'Web Push'), config: { ...((node.data?.config ?? {}) as Record<string, unknown>) }, columns: [...cols] };
       })();
 
   const download = async (q: Omit<RecipientQuery, 'limit' | 'offset'>, columns: string[]) => {
@@ -164,7 +176,7 @@ export function CampaignDeliveryPage() {
         environment={environment}
         onSaveStep={async (label, config) => {
           const r = await configureCampaignSendStep({ jobId: delivery.job_id!, nodeId: delivery.node_id!, label, config, deliveryId: delivery.id });
-          setNotice(r.deliveryUpdated ? 'Message saved on this delivery and its workflow. Approve it again before Send now.' : 'Message saved on the Send step. The next run sends it; approve it again before Send now.');
+          setNotice(r.note ? `Message saved on the Send step. ${r.note} Approve it again before Send now.` : r.deliveryUpdated ? 'Message saved on this delivery and its workflow. Approve it again before Send now.' : 'Message saved on the Send step. The next run sends it; approve it again before Send now.');
           refresh();
           queryClient.invalidateQueries({ queryKey: ['campaign-approvals', id] });
           queryClient.invalidateQueries({ queryKey: ['campaign-pipelines', id] });

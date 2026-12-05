@@ -45,9 +45,11 @@ import {
 } from '@/lib/campaign-delivery-lifecycle';
 import type { RecipientPage, RecipientQuery, RecipientRow } from '@/lib/campaign-deliveries-api';
 import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
+import { previewText } from '@/lib/push-personalization-ui';
+import { scanTokens } from '@/lib/push-personalization';
 
 /** The Web Push Send step of a delivery, as it is now in its workflow (name + config). */
-export type SendStep = { label: string; config: Record<string, unknown> };
+export type SendStep = { label: string; config: Record<string, unknown>; columns?: string[] };
 
 const fmtWhen = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -699,9 +701,10 @@ function ConfigureStepDialog({
       ? 'Title is limited to 200 characters and body to 1,000.'
       : ![t.url, t.icon, t.image].every(isHttp)
         ? 'Links and images must start with http:// or https://'
-        : /\{\{/.test(Object.values(t).join(''))
-          ? 'Personalisation like {{first_name}} is not supported in push yet.'
-          : null;
+        : /\{\{/.test(t.icon + t.image)
+          ? 'Personalisation is not allowed in the icon or image link.'
+          : (scanTokens(t.title, t.body, t.url).problems[0] ?? null);
+  const tz = text('personalization_tz') || 'UTC';
   const changed = label.trim() !== step.label.trim() || JSON.stringify(config) !== JSON.stringify({ ...step.config, url: bareLink(step.config.url), icon: bareLink(step.config.icon), image: bareLink(step.config.image) });
   const host = (() => {
     try {
@@ -740,6 +743,8 @@ function ConfigureStepDialog({
               onChange={(next) => setConfig(next as Record<string, unknown>)}
               tenantId={tenantId}
               environment={environment}
+              columns={step.columns ?? []}
+              showConfigureButton={false}
             />
           </div>
           <div className="lg:sticky lg:top-0 lg:self-start">
@@ -755,8 +760,8 @@ function ConfigureStepDialog({
                     <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">{(t.title || 'M').slice(0, 1).toUpperCase()}</div>
                   )}
                   <div className="min-w-0">
-                    <p className="break-words text-sm font-semibold text-slate-900">{t.title || 'Untitled'}</p>
-                    {t.body && <p className="break-words text-xs text-slate-600">{t.body}</p>}
+                    <p className="break-words text-sm font-semibold text-slate-900">{previewText(t.title, tz) || 'Untitled'}</p>
+                    {t.body && <p className="break-words text-xs text-slate-600">{previewText(t.body, tz)}</p>}
                   </div>
                 </div>
                 {t.image && isHttp(t.image) && <img src={t.image} alt="" className="mt-3 max-h-40 w-full rounded-lg object-cover" referrerPolicy="no-referrer" />}
