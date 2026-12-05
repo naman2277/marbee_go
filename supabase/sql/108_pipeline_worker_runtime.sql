@@ -46,7 +46,7 @@ RETURNS TABLE (id UUID, job_id UUID, tenant_id UUID, environment TEXT, version_i
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
-AS $
+AS $$
 #variable_conflict use_column
 DECLARE
   v_token UUID := gen_random_uuid();
