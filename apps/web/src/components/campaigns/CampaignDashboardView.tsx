@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -6,10 +6,7 @@ import {
   BarChart3,
   CalendarDays,
   CheckCircle2,
-  ChevronDown,
   Circle,
-  Clock,
-  ExternalLink,
   FileBarChart,
   FileImage,
   FileSpreadsheet,
@@ -19,15 +16,10 @@ import {
   LayoutDashboard,
   Loader2,
   Paperclip,
-  PlugZap,
-  RefreshCw,
   Rocket,
-  RotateCcw,
-  Search,
   Send,
   ShieldCheck,
   SlidersHorizontal,
-  Square,
   Workflow,
   X,
   XCircle,
@@ -38,7 +30,6 @@ import { auditEntryTitle, type AuditLog } from '@/lib/audit';
 import {
   campaignCode,
   campaignMeta,
-  channelReadiness,
   compactNumber,
   DELIVERY_DISPLAY_STATUS,
   deliveryApproval,
@@ -52,7 +43,6 @@ import {
   type CampaignStatus,
   type CheckFix,
   type CheckItem,
-  type DeliveryDisplayStatus,
   type EngagementRow,
   type EngagementSummary,
   type RunRow,
@@ -284,43 +274,24 @@ export type ApprovalHandler = (d: CampaignDelivery, kind: 'content' | 'targeting
 // ─── Overview ──────────────────────────────────────────────────────────
 
 export function OverviewView({
-  journey,
   status,
   exec,
   engagement,
   banner,
   checklist,
-  busyKey,
   onFix,
-  onApproval,
-  onStop,
-  onRefresh,
-  refreshing,
-  updatedAt,
-  approver,
-  focusKey,
   onFocusKey,
   deliveriesPanel,
 }: {
-  journey: JourneyRow;
   status: CampaignStatus;
   exec: CampaignExecution;
   engagement: EngagementSummary;
   banner: React.ReactNode;
-  /** Prepared deliveries (D-030): Preparing → Suppressing → Ready → Send now. */
+  /** Prepared deliveries (D-030): Preparing → Suppressing → Ready → approve → Send now (D-033). */
   deliveriesPanel?: React.ReactNode;
   checklist: { items: CheckItem[]; ready: boolean };
-  busyKey: string | null;
   /** Tab / builder / settings / count fixes; delivery fixes are handled here. */
   onFix: (fix: CheckFix) => void;
-  onApproval: ApprovalHandler;
-  onStop: (d: CampaignDelivery) => void;
-  onRefresh: () => void;
-  refreshing: boolean;
-  /** When the server data was last fetched (ms). */
-  updatedAt?: number;
-  approver: string;
-  focusKey: string | null;
   onFocusKey: (key: string | null) => void;
 }) {
   const t = campaignTotals(exec, engagement);
@@ -371,24 +342,6 @@ export function OverviewView({
       </div>
 
       {deliveriesPanel}
-
-      <DeliveriesTable
-        journey={journey}
-        exec={exec}
-        engagement={engagement}
-        busyKey={busyKey}
-        onApproval={onApproval}
-        onStop={onStop}
-        onRefresh={onRefresh}
-        refreshing={refreshing}
-        updatedAt={updatedAt}
-        approver={approver}
-        open={focusKey}
-        onOpen={onFocusKey}
-        onFix={fix}
-      />
-
-      <RecentBatches journeyId={journey.id} exec={exec} />
     </div>
   );
 }
@@ -455,388 +408,7 @@ export function LaunchChecklistCard({ items, ready, onFix }: { items: CheckItem[
   );
 }
 
-// ─── Deliveries by workflow ────────────────────────────────────────────
-
-type DeliveryFilter = 'all' | DeliveryDisplayStatus;
-
-const REASON_TONE: Record<DeliveryDisplayStatus, string> = {
-  to_approve: 'text-amber-800',
-  rejected: 'text-red-700',
-  blocked: 'text-orange-800',
-  ready: 'text-sky-800',
-  scheduled: 'text-sky-800',
-  awaiting_send: 'text-sky-800',
-  in_progress: 'text-emerald-800',
-  finished: 'text-slate-700',
-  partial: 'text-amber-800',
-  not_sent: 'text-slate-700',
-  failed: 'text-red-700',
-};
-
-function DeliveriesTable({
-  journey,
-  exec,
-  engagement,
-  busyKey,
-  onApproval,
-  onStop,
-  onRefresh,
-  refreshing,
-  updatedAt,
-  approver,
-  open,
-  onOpen,
-  onFix,
-}: {
-  journey: JourneyRow;
-  exec: CampaignExecution;
-  engagement: EngagementSummary;
-  busyKey: string | null;
-  onApproval: ApprovalHandler;
-  onStop: (d: CampaignDelivery) => void;
-  onRefresh: () => void;
-  refreshing: boolean;
-  updatedAt?: number;
-  approver: string;
-  open: string | null;
-  onOpen: (key: string | null) => void;
-  onFix: (fix: CheckFix) => void;
-}) {
-  const [filter, setFilter] = useState<DeliveryFilter>('all');
-  const [q, setQ] = useState('');
-
-  const rows = useMemo(() => {
-    // Group by workflow, in the order the workflows are listed.
-    const order = new Map(exec.workflows.map((w, i) => [w.pipeline.id, i]));
-    return [...exec.deliveries]
-      .sort((a, b) => (order.get(a.jobId) ?? 999) - (order.get(b.jobId) ?? 999))
-      .map((d) => {
-        const approval = deliveryApproval(journey, d.key);
-        const next = exec.workflows.find((w) => w.pipeline.id === d.jobId)?.nextSendAt;
-        const state = deliveryState(d, approval, (iso) => formatDate(iso, true), next);
-        return { d, approval, state };
-      });
-  }, [exec, journey]);
-  // Open the delivery that needs attention first, unless the user picked one.
-  const firstAttention = rows.find((r) => ['to_approve', 'rejected', 'failed', 'partial', 'in_progress'].includes(r.state.key)) ?? rows[0];
-  const openKey = open ?? firstAttention?.d.key ?? null;
-  const visible = rows.filter((r) => (filter === 'all' || r.state.key === filter) && (!q || `${r.d.name} ${r.d.code} ${r.d.jobName}`.toLowerCase().includes(q.toLowerCase())));
-  const runById = useMemo(() => new Map(exec.runs.map((r) => [r.id, r])), [exec]);
-  const channelCount = useMemo(() => {
-    const m = new Map<string, number>();
-    exec.deliveries.forEach((d) => m.set(d.channel, (m.get(d.channel) ?? 0) + 1));
-    return m;
-  }, [exec]);
-  const toApprove = rows.filter((r) => r.state.key === 'to_approve').length;
-
-  return (
-    <Panel
-      flush
-      title="Send steps"
-      sub={toApprove ? `${toApprove} waiting for approval. Open a row to approve it.` : 'Every Send step inside this campaign’s workflows. Open a row to approve its content.'}
-      action={
-        <div className="flex items-center gap-1.5">
-          {exec.deliveries.length > 4 && (
-            <div className="relative">
-              <Search className="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find…" aria-label="Find a delivery" className="w-28 rounded-lg border border-slate-200 py-1 pl-7 pr-2 text-xs focus:border-indigo-400 focus:outline-none" />
-            </div>
-          )}
-          {exec.deliveries.length > 1 && (
-            <select value={filter} onChange={(e) => setFilter(e.target.value as DeliveryFilter)} aria-label="Filter deliveries by status" className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600 focus:border-indigo-400 focus:outline-none">
-              <option value="all">All statuses</option>
-              {(Object.keys(DELIVERY_DISPLAY_STATUS) as DeliveryDisplayStatus[]).map((s) => (
-                <option key={s} value={s}>{DELIVERY_DISPLAY_STATUS[s].label}</option>
-              ))}
-            </select>
-          )}
-          {updatedAt ? <span className="hidden font-mono text-[10px] text-slate-400 sm:inline">Updated {new Date(updatedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</span> : null}
-          <button onClick={onRefresh} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700" title="Refresh from the server" aria-label="Refresh deliveries">
-            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
-      }
-    >
-      {!exec.deliveries.length ? (
-        <div className="flex flex-col items-center border-t border-slate-100 px-6 py-14 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 ring-1 ring-indigo-100">
-            <Send className="h-5 w-5 text-indigo-400" />
-          </div>
-          <p className="mt-4 text-sm font-semibold text-slate-800">No deliveries yet</p>
-          <p className="mt-1 max-w-xs text-xs leading-relaxed text-slate-500">
-            A delivery is a Send step (email, push, SMS…) inside one of this campaign&apos;s workflows. Add a workflow and it shows up here.
-          </p>
-          <button onClick={() => onFix({ kind: 'tab', tab: 'targeting' })} className="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800">
-            Go to Workflows <ArrowRight className="h-3 w-3" />
-          </button>
-        </div>
-      ) : !visible.length ? (
-        <p className="border-t border-slate-100 px-6 py-10 text-center text-xs text-slate-500">No deliveries match this filter.</p>
-      ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] text-xs">
-            <thead>
-              <tr className="border-y border-slate-100 bg-slate-50/70 text-left text-[11px] font-semibold text-slate-500">
-                <th className="py-2.5 pl-5 pr-3">Delivery</th>
-                <th className="px-3 py-2.5">Status</th>
-                <th className="px-3 py-2.5 text-right">Audience</th>
-                <th className="px-3 py-2.5 text-right">Sent</th>
-                <th className="px-3 py-2.5 text-right">Delivered</th>
-                <th className="px-3 py-2.5 text-right">Open rate</th>
-                <th className="px-3 py-2.5 text-right">Click rate</th>
-                <th className="w-10 py-2.5 pr-4" aria-label="Expand" />
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map(({ d, approval, state }) => {
-                const expanded = openKey === d.key;
-                const Icon = channelIcon(d.channel);
-                const ds = DELIVERY_DISPLAY_STATUS[state.key];
-                const legacy = d.source === 'legacy';
-                // Opens/clicks are logged per channel; only attribute them when this is the channel's only delivery.
-                const eng = channelCount.get(d.channel) === 1 ? engagement.byChannel[d.channel] ?? {} : null;
-                const base = eng?.delivered || d.sent;
-                const rate = (v: number | undefined) => (eng && d.sent && v ? pct(v, base) : '—');
-                return (
-                  <DeliveryRows
-                    key={d.key}
-                    expanded={expanded}
-                    onToggle={() => onOpen(expanded ? '' : d.key)}
-                    summary={
-                      <>
-                        <td className="py-3 pl-5 pr-3">
-                          <span className="flex items-center gap-2.5">
-                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
-                              <Icon className="h-4 w-4" />
-                            </span>
-                            <span className="min-w-0">
-                              <span className="block truncate text-[13px] font-semibold text-slate-900">{d.name}</span>
-                              <span className="block truncate text-[11px] text-slate-400">
-                                {legacy ? 'Campaign canvas' : d.jobName} · {d.channelLabel} · <span className="font-mono">{d.code}</span>
-                              </span>
-                            </span>
-                          </span>
-                        </td>
-                        <td className="px-3 py-3">
-                          <span className={`inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset ${ds.pill}`}>{ds.label}</span>
-                        </td>
-                        <td className={`px-3 py-3 text-right font-mono ${d.audience === null ? 'text-slate-300' : 'text-slate-700'}`}>{d.audience === null ? '—' : d.audience.toLocaleString()}</td>
-                        <td className="px-3 py-3 text-right font-mono text-slate-700">
-                          {d.sent ? d.sent.toLocaleString() : <span className="text-slate-300">0</span>}
-                          {d.failed > 0 && <span className="block text-[10px] text-red-600">{d.failed.toLocaleString()} failed</span>}
-                        </td>
-                        <td className="px-3 py-3 text-right font-mono text-slate-700">{eng && eng.delivered ? eng.delivered.toLocaleString() : <span className="text-slate-300">—</span>}</td>
-                        <td className="px-3 py-3 text-right font-mono text-slate-700">{rate(eng?.opened)}</td>
-                        <td className="px-3 py-3 text-right font-mono text-slate-700">{rate(eng?.clicked)}</td>
-                      </>
-                    }
-                    detail={
-                      <DeliveryDetail
-                        d={d}
-                        journeyId={journey.id}
-                        approval={approval}
-                        reason={state.reason}
-                        reasonTone={REASON_TONE[state.key]}
-                        exec={exec}
-                        lastRun={d.lastRunId ? runById.get(d.lastRunId) : undefined}
-                        busy={busyKey === d.key}
-                        approver={approver}
-                        sharedChannel={!eng}
-                        onApproval={onApproval}
-                        onStop={onStop}
-                        onFix={onFix}
-                      />
-                    }
-                    id={`delivery-${d.key}`}
-                  />
-                );
-              })}
-            </tbody>
-          </table>
-          {[...channelCount.values()].some((n) => n > 1) && (
-            <p className="border-t border-slate-100 px-5 py-2.5 text-[11px] text-slate-400">
-              Delivered, open and click rates are tracked per channel. When two deliveries share a channel, they show in the totals above, not per row.
-            </p>
-          )}
-        </div>
-      )}
-    </Panel>
-  );
-}
-
-function DeliveryRows({ id, expanded, onToggle, summary, detail }: { id: string; expanded: boolean; onToggle: () => void; summary: React.ReactNode; detail: React.ReactNode }) {
-  return (
-    <>
-      <tr
-        id={id}
-        onClick={onToggle}
-        className={`scroll-mt-24 cursor-pointer border-t border-slate-100 transition-colors ${expanded ? 'bg-indigo-50/40' : 'hover:bg-slate-50'}`}
-      >
-        {summary}
-        <td className="py-3 pr-4 text-right">
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggle();
-            }}
-            aria-expanded={expanded}
-            aria-label={expanded ? 'Close delivery details' : 'Open delivery details'}
-            className="rounded-md p-1 text-slate-400 hover:bg-white hover:text-slate-700"
-          >
-            <ChevronDown className={`h-4 w-4 transition-transform ${expanded ? 'rotate-180' : ''}`} />
-          </button>
-        </td>
-      </tr>
-      {expanded && (
-        <tr className="bg-indigo-50/40">
-          <td colSpan={8} className="px-5 pb-4 pt-0">
-            {detail}
-          </td>
-        </tr>
-      )}
-    </>
-  );
-}
-
-function DeliveryDetail({
-  d,
-  journeyId,
-  approval,
-  reason,
-  reasonTone,
-  exec,
-  lastRun,
-  busy,
-  approver,
-  sharedChannel,
-  onApproval,
-  onStop,
-  onFix,
-}: {
-  d: CampaignDelivery;
-  journeyId: string;
-  approval: { content: ApprovalState; targeting: ApprovalState };
-  reason: string;
-  reasonTone: string;
-  exec: CampaignExecution;
-  lastRun?: RunRow;
-  busy: boolean;
-  approver: string;
-  sharedChannel: boolean;
-  onApproval: ApprovalHandler;
-  onStop: (d: CampaignDelivery) => void;
-  onFix: (fix: CheckFix) => void;
-}) {
-  const wf = exec.workflows.find((w) => w.pipeline.id === d.jobId);
-  const scheduled = Boolean(wf?.pipeline.schedule_cron && wf.pipeline.schedule_enabled !== false);
-  const stoppable = d.status === 'running' || scheduled;
-  const legacy = d.source === 'legacy';
-  const readiness = channelReadiness(d.channel, d.source, d.config);
-  const executed = ['running', 'completed', 'partial'].includes(d.status);
-  const lastSent = lastRun && d.sent ? formatDate(lastRun.started_at ?? d.lastRunAt, true) : null;
-
-  return (
-    <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4" onClick={(e) => e.stopPropagation()}>
-      <p className={`text-xs leading-relaxed ${reasonTone}`}>{reason}</p>
-
-      {!readiness.ready && !executed && (
-        <div className="flex items-start gap-2.5 rounded-xl border border-orange-200 bg-orange-50/60 px-3 py-2.5">
-          <PlugZap className="mt-0.5 h-4 w-4 shrink-0 text-orange-600" />
-          <div className="min-w-0 flex-1 text-[11px] leading-relaxed text-orange-900">
-            <p className="text-xs font-semibold">{readiness.title}</p>
-            <p>{readiness.detail}</p>
-          </div>
-          {readiness.fix && (
-            <button onClick={() => onFix({ kind: 'href', href: readiness.fix!.href, label: readiness.fix!.label })} className="shrink-0 text-[11px] font-semibold text-orange-800 underline-offset-2 hover:underline">
-              {readiness.fix.label}
-            </button>
-          )}
-        </div>
-      )}
-
-      <div className="flex flex-wrap gap-x-5 gap-y-1 text-[11px] text-slate-500">
-        <span>
-          Audience:{' '}
-          <span className="font-mono text-slate-700">{d.audience === null ? 'not counted' : d.audience.toLocaleString()}</span>
-          {d.audienceAt && d.audience !== null ? ` (counted ${formatDate(d.audienceAt, true)})` : ''}
-        </span>
-        <span>
-          Failed: <span className={`font-mono ${d.failed ? 'text-red-700' : 'text-slate-700'}`}>{d.failed.toLocaleString()}</span>
-        </span>
-        <span>{lastSent ? `Last sent ${lastSent}` : d.status === 'not_sent' ? 'Skipped by the server' : 'Nothing sent yet'}</span>
-        {sharedChannel && d.sent > 0 && <span>Delivered and opens for this channel are in the totals above.</span>}
-      </div>
-
-      {!legacy && (
-        <div className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
-          <span>A test run up to this step counts who it reaches. It never sends.</span>
-          <button
-            onClick={() => onFix({ kind: 'count', key: d.key })}
-            disabled={busy}
-            className="inline-flex shrink-0 items-center gap-1 font-semibold text-indigo-700 underline-offset-2 hover:underline disabled:opacity-50"
-          >
-            {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
-            {d.audience === null ? 'Count audience' : 'Recount'}
-          </button>
-        </div>
-      )}
-
-      <div className="grid gap-2">
-        <ApprovalStep
-          n={1}
-          label="Content"
-          hint="Check the message, sender and links in the builder, then approve."
-          state={approval.content}
-          locked={executed}
-          lockedReason="Already sent"
-          busy={busy}
-          onApprove={() => onApproval(d, 'content', 'approved')}
-          onReject={() => onApproval(d, 'content', 'rejected')}
-          onUndo={() => onApproval(d, 'content', 'pending')}
-        />
-      </div>
-      <p className="text-[11px] text-slate-500">
-        Who receives it is reviewed on the prepared delivery: every run of the workflow prepares one, and nothing is sent until someone presses Send now on it.
-      </p>
-      {!executed && approval.content.status === 'pending' && approver && (
-        <p className="text-[11px] text-slate-400">You are approving as {approver}. Every decision is recorded in Activity.</p>
-      )}
-
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-        <div className="flex flex-wrap items-center gap-3 text-xs">
-          <Link to={deliveryHref(d, journeyId)} className="inline-flex items-center gap-1 font-medium text-slate-600 hover:text-indigo-700">
-            <ExternalLink className="h-3.5 w-3.5" /> {legacy ? 'Open canvas' : 'Open in builder'}
-          </Link>
-          {d.lastRunId && (
-            <Link to={`/data/runs/${d.lastRunId}`} className="inline-flex items-center gap-1 font-medium text-slate-600 hover:text-indigo-700">
-              <Clock className="h-3.5 w-3.5" /> Last execution
-            </Link>
-          )}
-          {!legacy && d.runs > 0 && <span className="text-slate-400">{d.runs} run{d.runs === 1 ? '' : 's'}</span>}
-        </div>
-        <div className="flex items-center gap-1.5">
-          {busy && <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" />}
-          {stoppable && (
-            <button
-              onClick={() => onStop(d)}
-              disabled={busy}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700 disabled:opacity-50"
-              title="Cancel the running execution and switch the workflow schedule off"
-            >
-              <Square className="h-3 w-3 fill-current" /> {d.status === 'running' ? 'Stop' : 'Stop schedule'}
-            </button>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function deliveryHref(d: CampaignDelivery, campaignId: string) {
-  return d.source === 'legacy' ? `/campaigns/${campaignId}/legacy` : pipelineHref(d.jobId, campaignId);
-}
-
-// ─── Recent delivery batches ───────────────────────────────────────────
+// ─── Activities and Jobs (Activity tab): every workflow run ────────────
 
 const RUN_STATUS_PILL: Record<string, string> = {
   succeeded: 'bg-blue-50 text-blue-700 ring-blue-200',
@@ -857,11 +429,12 @@ export function batchKind(r: Pick<RunRow, 'run_mode' | 'status' | 'trigger_sourc
   return 'Send';
 }
 
-function RecentBatches({ journeyId, exec }: { journeyId: string; exec: CampaignExecution }) {
+export function ActivitiesAndJobs({ journeyId, exec }: { journeyId: string; exec: CampaignExecution }) {
   const jobName = new Map(exec.workflows.map((w) => [w.pipeline.id, w.pipeline.name]));
-  const runs = exec.runs.slice(0, 8);
+  const [showAll, setShowAll] = useState(false);
+  const runs = showAll ? exec.runs : exec.runs.slice(0, 10);
   return (
-    <Panel flush title="Recent delivery batches" sub="Each time a workflow runs: audience counts, scheduled sends and real sends.">
+    <Panel flush title="Activities and Jobs" sub="Each time a workflow runs: audience counts, scheduled runs and runs that prepare deliveries.">
       {runs.length ? (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[640px] text-xs">
@@ -904,7 +477,12 @@ function RecentBatches({ journeyId, exec }: { journeyId: string; exec: CampaignE
           </table>
         </div>
       ) : (
-        <p className="border-t border-slate-100 px-5 py-8 text-center text-xs text-slate-500">No batches yet. One appears each time a workflow runs, including audience counts.</p>
+        <p className="border-t border-slate-100 px-5 py-8 text-center text-xs text-slate-500">No jobs yet. One appears each time a workflow runs, including audience counts.</p>
+      )}
+      {exec.runs.length > 10 && (
+        <button onClick={() => setShowAll((v) => !v)} className="w-full border-t border-slate-100 py-2 text-[11px] font-semibold text-slate-500 hover:text-slate-800">
+          {showAll ? 'Show fewer' : `Show all ${exec.runs.length}`}
+        </button>
       )}
     </Panel>
   );
@@ -1035,83 +613,6 @@ export function CampaignDetailsAside({
           <p className="text-xs text-slate-500">Briefs, creatives or datasets for this campaign.</p>
         )}
       </Panel>
-    </div>
-  );
-}
-
-// ─── Delivery approval step ────────────────────────────────────────────
-
-function ApprovalStep({
-  n,
-  label,
-  hint,
-  state,
-  locked,
-  lockedReason,
-  busy,
-  onApprove,
-  onReject,
-  onUndo,
-}: {
-  n: number;
-  label: string;
-  hint: string;
-  state: ApprovalState;
-  locked?: boolean;
-  lockedReason?: string;
-  busy: boolean;
-  onApprove: () => void;
-  onReject: () => void;
-  onUndo: () => void;
-}) {
-  const decided = state.status !== 'pending';
-  const tone =
-    state.status === 'approved'
-      ? 'border-emerald-200 bg-emerald-50/50'
-      : state.status === 'rejected'
-      ? 'border-red-200 bg-red-50/50'
-      : 'border-slate-200 bg-white';
-  return (
-    <div className={`flex flex-wrap items-center gap-3 rounded-xl border px-3 py-2.5 ${tone}`}>
-      <span
-        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
-          state.status === 'approved' ? 'bg-emerald-600 text-white' : state.status === 'rejected' ? 'bg-red-600 text-white' : 'bg-slate-100 text-slate-600'
-        }`}
-      >
-        {state.status === 'approved' ? <CheckCircle2 className="h-3.5 w-3.5" /> : state.status === 'rejected' ? <X className="h-3.5 w-3.5" /> : n}
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="block text-xs font-semibold text-slate-800">{label}</span>
-        <span className="block truncate text-[11px] text-slate-500">
-          {decided
-            ? `${state.status === 'approved' ? 'Approved' : 'Rejected'}${state.by ? ` by ${state.by}` : ''}${state.at ? ` · ${formatDate(state.at, true)}` : ''}`
-            : locked
-            ? lockedReason
-            : hint}
-        </span>
-      </span>
-      {decided ? (
-        <button onClick={onUndo} disabled={busy || locked} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-white hover:text-slate-800 disabled:opacity-40" title="Set back to pending">
-          <RotateCcw className="h-3 w-3" /> Undo
-        </button>
-      ) : (
-        <span className="flex items-center gap-1.5">
-          <button
-            onClick={onReject}
-            disabled={busy || locked}
-            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700 disabled:opacity-40"
-          >
-            Reject
-          </button>
-          <button
-            onClick={onApprove}
-            disabled={busy || locked}
-            className="rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-40"
-          >
-            Approve
-          </button>
-        </span>
-      )}
     </div>
   );
 }

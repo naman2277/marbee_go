@@ -283,6 +283,64 @@ export function useLatestPipelineRun(jobId: string | undefined) {
   });
 }
 
+/** Statuses of the deliveries a run prepared (campaign Send steps). Polled while one still waits for Send now. */
+export function useRunDeliveryStatuses(runId: string | undefined) {
+  return useQuery({
+    queryKey: ['run-delivery-statuses', runId],
+    enabled: Boolean(runId),
+    queryFn: async (): Promise<string[]> => {
+      const { data, error } = await supabase.from('deliveries').select('status').eq('run_id', runId as string);
+      // Older databases (before sql/105) have no deliveries.run_id: nothing waits for Send now there.
+      if (error) return [];
+      return (data ?? []).map((d) => String((d as { status: string }).status));
+    },
+    refetchInterval: (q) => ((q.state.data ?? []).some((s) => ['preparing', 'suppressing', 'ready', 'sending'].includes(s)) ? 10_000 : false),
+  });
+}
+
+/**
+ * Delete a workflow (D-033). Its runs, versions, logs and approvals go with it (ON DELETE CASCADE);
+ * deliveries and who-got-what (customer_delivery_log) are kept for the campaign's history.
+ * Refused while a run is in progress or scheduled, or a delivery it prepared still waits for Send now:
+ * stop the run or cancel the delivery first.
+ */
+export async function deleteWorkflow(input: { jobId: string; name: string; tenantId: string; environment: string }): Promise<void> {
+  const { data: busyRuns, error: runErr } = await supabase
+    .from('data_job_runs')
+    .select('id')
+    .eq('job_id', input.jobId)
+    .in('status', [...ACTIVE_RUN_STATUSES, 'scheduled'])
+    .limit(1);
+  if (runErr) throw runErr;
+  if (busyRuns?.length) throw new Error(`"${input.name}" has a run in progress or scheduled. Stop it first, then delete.`);
+
+  const { data: pending, error: dErr } = await supabase
+    .from('deliveries')
+    .select('id')
+    .eq('job_id', input.jobId)
+    .in('status', ['preparing', 'suppressing', 'ready', 'sending'])
+    .limit(1);
+  // Before sql/105 there is no deliveries.job_id: nothing can be waiting.
+  if (!dErr && pending?.length) throw new Error(`A delivery from "${input.name}" still waits for Send now. Send or cancel it first, then delete.`);
+
+  const { data: gone, error } = await supabase.from('data_jobs').delete().eq('id', input.jobId).eq('tenant_id', input.tenantId).select('id');
+  if (error) throw error;
+  // Row security hides what you may not delete: nothing deleted, no error.
+  if (!gone?.length) throw new Error(`"${input.name}" was not deleted: you do not have permission, or it no longer exists.`);
+  for (const k of ['data_job_draft_', 'data_job_exec_log_', 'data_job_run_history_', 'data_job_versions_', 'marbee.canvasZoom.']) {
+    try { localStorage.removeItem(`${k}${input.jobId}`); } catch { /* private mode */ }
+  }
+  void logAudit({
+    tenantId: input.tenantId,
+    environment: input.environment,
+    action: 'delete',
+    resourceType: 'data_job',
+    resourceId: input.jobId,
+    resourceName: input.name,
+    summary: `Deleted workflow "${input.name}"`,
+  });
+}
+
 const controlsMissing = (e: { code?: string; message?: string }) =>
   e.code === 'PGRST202' || e.code === '42883' || /(pause|resume|stop)_pipeline_run/.test(e.message ?? '');
 

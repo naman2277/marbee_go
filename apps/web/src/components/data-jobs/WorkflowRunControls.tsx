@@ -1,7 +1,8 @@
 import { Link } from 'react-router-dom';
-import { CheckCircle2, CircleSlash, ExternalLink, Loader2, Pause, Play, Square, XCircle } from 'lucide-react';
+import { CheckCircle2, CircleSlash, ExternalLink, Loader2, Pause, Play, Send, Square, XCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { PipelineRun } from '@/lib/pipeline-runs';
+import { workflowDisplayStatus } from '@/lib/workflow-status';
 
 /*
  * Workflow toolbar run controls (D-031): Start · Pause · Stop, driven by the workflow's latest server run.
@@ -40,7 +41,7 @@ const FINISHED: Record<string, { label: string; cls: string; Icon: typeof CheckC
   succeeded: { label: 'Finished', cls: 'text-emerald-700 bg-emerald-50 border-emerald-200', Icon: CheckCircle2 },
   partial: { label: 'Finished with errors', cls: 'text-amber-700 bg-amber-50 border-amber-200', Icon: CheckCircle2 },
   failed: { label: 'Failed', cls: 'text-red-700 bg-red-50 border-red-200', Icon: XCircle },
-  canceled: { label: 'Stopped', cls: 'text-slate-600 bg-slate-100 border-slate-200', Icon: CircleSlash },
+  canceled: { label: 'Finished · stopped', cls: 'text-slate-600 bg-slate-100 border-slate-200', Icon: CircleSlash },
 };
 
 function timeAgo(iso: string | null | undefined): string {
@@ -60,6 +61,7 @@ export function WorkflowRunControls({
   starting,
   busy,
   error,
+  deliveryStatuses = [],
   onStart,
   onPause,
   onResume,
@@ -73,6 +75,8 @@ export function WorkflowRunControls({
   starting: boolean;
   busy: boolean;
   error?: string;
+  /** Statuses of the deliveries the latest run prepared: the workflow is not finished while one waits for Send now. */
+  deliveryStatuses?: string[];
   onStart: () => void;
   onPause: () => void;
   onResume: () => void;
@@ -102,7 +106,8 @@ export function WorkflowRunControls({
         return null;
     }
   })();
-  const finished = phase === 'idle' && run ? FINISHED[run.status] : undefined;
+  const awaitingSend = phase === 'idle' && workflowDisplayStatus(run, deliveryStatuses) === 'awaiting_send';
+  const finished = phase === 'idle' && run && !awaitingSend ? FINISHED[run.status] ?? FINISHED.succeeded : undefined;
 
   const canPause = !busy && (phase === 'queued' || phase === 'running');
   const canStop = !busy && (phase === 'queued' || phase === 'running' || phase === 'pausing' || phase === 'paused' || phase === 'waiting');
@@ -118,12 +123,16 @@ export function WorkflowRunControls({
           {chip.spin ? <Loader2 className="h-3 w-3 shrink-0 animate-spin" /> : <Pause className="h-3 w-3 shrink-0" />}
           <span className="truncate">{chip.text}</span>
         </span>
+      ) : awaitingSend ? (
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-sky-800" title="The run is done. A delivery it prepared waits for Send now on the campaign; the workflow finishes once it is sent.">
+          <Send className="h-3 w-3" /> Waiting for Send now
+        </span>
       ) : finished ? (
         <span className={cn('inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold', finished.cls)} title={run?.completed_at ?? undefined}>
           <finished.Icon className="h-3 w-3" /> {finished.label} · {timeAgo(run?.completed_at ?? run?.canceled_at)}
         </span>
       ) : null}
-      {run && (chip || finished) && (
+      {run && (chip || finished || awaitingSend) && (
         <Link to={`/data/runs/${run.id}`} className="inline-flex items-center text-slate-400 hover:text-indigo-600" title="Open this run (steps, rows, logs)">
           <ExternalLink className="h-3.5 w-3.5" />
         </Link>

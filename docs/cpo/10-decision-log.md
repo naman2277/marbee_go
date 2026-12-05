@@ -359,3 +359,15 @@ supersede it with a new entry.
     - SQL 101 and 105 have not run on dev either.
     - `sql/tools/check_worker_setup.sql` checks the Vault secrets and cron jobs the sweep needs.
     - The pre-deploy check (`sql/tools/check_retired_steps.sql`, run 2026-12-05) found 3 workflows that still use retired steps, none scheduled: "Imprt New" (Write Schema) and two "jkjkjjkj" test workflows.
+
+### D-033 · Campaign status is the campaign's own; workflows finish only after their deliveries are sent
+- **Date:** 2026-12-05 · **Status:** Approved (founder's direction, 2026-12-05; CTO agrees: no backend, ₹0) · **Supersedes:** the derived campaign status of D-029 (Phase A).
+- **Problem:** the campaign badge followed its workflows (one failed run made the whole campaign "Failed"); a workflow showed "Finished" while its delivery still waited for Send now, and showed "Draft" again after it had run or been stopped; approval sat in a separate "Send steps" table away from the delivery it gates.
+- **Selected:**
+  - **Campaign status** = its own lifecycle only (`lib/campaign-launch.ts` `deriveCampaignStatus`): Draft (not launched) · Scheduled (launched, start date ahead) · Live · Paused · Completed (end date passed) · Cancelled · Archived. Workflow and delivery problems (failed run, deliveries to approve or waiting for Send now) show as "Needs attention" in the banner (`campaignAttention`), never as the status. The old derived values (In review, Approved, Can't send, Ready to send, Sending, Failed) are no longer produced.
+  - **Workflow status** (`lib/workflow-status.ts`): Draft only until its first run; Running / Paused / Waiting / Scheduled while a run is in progress; "Waiting for Send now" while a delivery its last run prepared is not sent; then Finished (also after Stop) or Failed. Builder toolbar and the campaign's Workflows tab use the same rule.
+  - **Approval** moves beside each prepared delivery's status (Approve / Reject; Send now is disabled until approved). The "Send steps" table is removed from the Overview. The launch checklist no longer blocks Run now on content approval (runs only prepare; the server still refuses Send now without a matching approval, sql/101/105).
+  - "Recent delivery batches" moves to the Activity tab as **Activities and Jobs**.
+  - **Delete workflow** in the builder and the Workflows tab. Refused while a run is active or scheduled, or a delivery it prepared waits for Send now. Runs, versions, logs and approvals go with it (ON DELETE CASCADE); deliveries and who-got-what stay (no foreign key to the workflow).
+  - The canvas opens at 100%, centred (smaller only if the steps do not fit); a zoom the user picks is remembered per workflow until Fit View.
+- **Risk / rollback:** front-end only; revert the commit. Campaign list counts by status change meaning (fewer statuses).

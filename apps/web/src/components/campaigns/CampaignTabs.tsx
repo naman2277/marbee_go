@@ -15,6 +15,7 @@ import {
   Play,
   Plus,
   Search,
+  Trash2,
   Unlink,
   X,
   XCircle,
@@ -38,6 +39,7 @@ import {
 } from '@/lib/campaigns';
 import { auditActorLabel, auditEntrySubtitle, auditEntryTitle, type AuditLog } from '@/lib/audit';
 import type { JourneyRow } from '@/lib/journeys';
+import { WORKFLOW_DISPLAY_STATUS, workflowDisplayStatus } from '@/lib/workflow-status';
 
 // ─── Shared bits ───────────────────────────────────────────────────────
 
@@ -275,6 +277,8 @@ export function WorkflowsTab({
   onAttach,
   onToggleSchedule,
   onDetach,
+  onDelete,
+  deliveryStatusesOf = () => [],
 }: {
   campaignId: string;
   exec: CampaignExecution;
@@ -284,7 +288,11 @@ export function WorkflowsTab({
   onAttach: () => void;
   onToggleSchedule: (w: CampaignWorkflow, enabled: boolean) => void;
   onDetach: (w: CampaignWorkflow) => void;
+  onDelete: (w: CampaignWorkflow) => void;
+  /** Statuses of the deliveries a run prepared (a workflow is Finished only once they are sent). */
+  deliveryStatusesOf?: (runId: string) => string[];
 }) {
+  const statusOf = (w: CampaignWorkflow) => WORKFLOW_DISPLAY_STATUS[workflowDisplayStatus(w.lastRun, w.lastRun ? deliveryStatusesOf(w.lastRun.id) : [])];
   const [layout, setLayout] = useState<WorkflowLayout>(readLayout);
   const pickLayout = (l: WorkflowLayout) => {
     setLayout(l);
@@ -345,7 +353,7 @@ export function WorkflowsTab({
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {exec.workflows.map((w) => {
             const p = w.pipeline;
-            const ps = PIPELINE_STATUS[p.pipeline_status ?? 'draft'] ?? PIPELINE_STATUS.draft;
+            const ps = statusOf(w);
             return (
               <div key={p.id} className="flex flex-col rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
                 <div className="flex-1 space-y-3.5 p-4">
@@ -372,7 +380,7 @@ export function WorkflowsTab({
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-b-2xl border-t border-slate-100 bg-slate-50/60 px-4 py-2 text-xs">
                   <WorkflowLinks w={w} campaignId={campaignId} />
-                  <WorkflowButtons w={w} busy={busyId === p.id} onToggleSchedule={onToggleSchedule} onDetach={onDetach} />
+                  <WorkflowButtons w={w} busy={busyId === p.id} onToggleSchedule={onToggleSchedule} onDetach={onDetach} onDelete={onDelete} />
                 </div>
               </div>
             );
@@ -397,7 +405,7 @@ export function WorkflowsTab({
             <tbody className="divide-y divide-slate-100">
               {exec.workflows.map((w) => {
                 const p = w.pipeline;
-                const ps = PIPELINE_STATUS[p.pipeline_status ?? 'draft'] ?? PIPELINE_STATUS.draft;
+                const ps = statusOf(w);
                 return (
                   <tr key={p.id} className="hover:bg-slate-50/70">
                     <td className="max-w-[320px] py-3 pl-5 pr-3">
@@ -434,7 +442,7 @@ export function WorkflowsTab({
                         <Link to={pipelineHref(p.id, campaignId)} className="inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold text-indigo-600 hover:bg-indigo-50" title="Open in the Pipeline builder">
                           <ExternalLink className="h-3.5 w-3.5" /> Open
                         </Link>
-                        <WorkflowButtons w={w} busy={busyId === p.id} onToggleSchedule={onToggleSchedule} onDetach={onDetach} />
+                        <WorkflowButtons w={w} busy={busyId === p.id} onToggleSchedule={onToggleSchedule} onDetach={onDetach} onDelete={onDelete} />
                       </div>
                     </td>
                   </tr>
@@ -484,11 +492,13 @@ function WorkflowButtons({
   busy,
   onToggleSchedule,
   onDetach,
+  onDelete,
 }: {
   w: CampaignWorkflow;
   busy: boolean;
   onToggleSchedule: (w: CampaignWorkflow, enabled: boolean) => void;
   onDetach: (w: CampaignWorkflow) => void;
+  onDelete: (w: CampaignWorkflow) => void;
 }) {
   const scheduled = Boolean(w.pipeline.schedule_cron);
   const scheduleOn = scheduled && w.pipeline.schedule_enabled !== false;
@@ -511,6 +521,15 @@ function WorkflowButtons({
         title="Remove from campaign (the pipeline is kept)"
       >
         <Unlink className="h-3.5 w-3.5" /> Detach
+      </button>
+      <button
+        disabled={busy}
+        onClick={() => onDelete(w)}
+        className="inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold text-slate-500 hover:bg-red-50 hover:text-red-700 disabled:opacity-50"
+        title="Delete this workflow (its sent deliveries stay in the campaign's history)"
+        aria-label={`Delete workflow ${w.pipeline.name}`}
+      >
+        <Trash2 className="h-3.5 w-3.5" /> Delete
       </button>
     </div>
   );

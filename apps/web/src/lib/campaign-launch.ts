@@ -72,7 +72,6 @@ export function approvalFor(journey: Pick<LaunchJourney, 'settings'>, key: strin
 
 // D-030: only the content is approved up front. Targeting approval is retired: the prepared audience is
 // reviewed on the delivery and confirmed with Send now. (approvalFor still returns targeting for old data.)
-const isApproved = (a: ApprovalPair) => a.content.status === 'approved';
 const isRejected = (a: ApprovalPair) => a.content.status === 'rejected';
 
 /** Run statuses that mean the server is executing (or will resume) a run right now. */
@@ -191,12 +190,12 @@ export const CAMPAIGN_STATUS_CONFIG: Record<CampaignStatus, { label: string; bg:
   in_review: { label: 'In review', bg: 'bg-amber-50', text: 'text-amber-700', dot: 'bg-amber-500', hint: 'Waiting for approvals' },
   approved: { label: 'Approved', bg: 'bg-sky-50', text: 'text-sky-700', dot: 'bg-sky-500', hint: 'Approved, nothing scheduled' },
   blocked: { label: "Can't send", bg: 'bg-orange-50', text: 'text-orange-700', dot: 'bg-orange-500', hint: 'A channel is not connected' },
-  scheduled: { label: 'Scheduled', bg: 'bg-sky-100', text: 'text-sky-700', dot: 'bg-sky-500', hint: 'Will run at a set time' },
+  scheduled: { label: 'Scheduled', bg: 'bg-sky-100', text: 'text-sky-700', dot: 'bg-sky-500', hint: 'Launched; starts on its start date' },
   awaiting_send: { label: 'Ready to send', bg: 'bg-sky-100', text: 'text-sky-800', dot: 'bg-sky-500', hint: 'Prepared; waiting for Send now' },
   sending: { label: 'Sending', bg: 'bg-emerald-100', text: 'text-emerald-700', dot: 'bg-emerald-500', hint: 'Executing on the server now' },
-  live: { label: 'Live', bg: 'bg-emerald-100', text: 'text-emerald-700', dot: 'bg-emerald-500', hint: 'Has sent; more may follow' },
+  live: { label: 'Live', bg: 'bg-emerald-100', text: 'text-emerald-700', dot: 'bg-emerald-500', hint: 'Launched and within its dates' },
   paused: { label: 'Paused', bg: 'bg-amber-100', text: 'text-amber-700', dot: 'bg-amber-500', hint: 'Schedules off' },
-  completed: { label: 'Completed', bg: 'bg-blue-100', text: 'text-blue-700', dot: 'bg-blue-500', hint: 'Finished' },
+  completed: { label: 'Completed', bg: 'bg-blue-100', text: 'text-blue-700', dot: 'bg-blue-500', hint: 'End date passed' },
   cancelled: { label: 'Cancelled', bg: 'bg-zinc-100', text: 'text-zinc-600', dot: 'bg-zinc-400', hint: 'Stopped by a user' },
   failed: { label: 'Failed', bg: 'bg-red-100', text: 'text-red-700', dot: 'bg-red-500', hint: 'A run failed' },
   archived: { label: 'Archived', bg: 'bg-zinc-100', text: 'text-zinc-500', dot: 'bg-zinc-400', hint: 'Hidden from active views' },
@@ -209,48 +208,52 @@ export type StatusOptions = {
   channelReady?: (d: LaunchDelivery) => boolean;
 };
 
-const defaultReady = (d: LaunchDelivery) => channelReadiness(d.channel, d.source, d.config).ready;
 
 const scheduleOn = (w: LaunchWorkflow) => Boolean(w.pipeline.schedule_cron) && w.pipeline.schedule_enabled !== false;
-const EXECUTED: DeliveryRunStatus[] = ['completed', 'partial', 'not_sent', 'failed'];
 
 /**
- * Derived only from server state. Precedence:
- * archived → cancelled → paused → sending → failed → ended → live/completed (something sent)
- * → draft (no deliveries) → in review (approvals) → can't send (channel) → scheduled → approved.
+ * The campaign's own lifecycle (D-033, supersedes D-029's derived status). It never depends on how a
+ * workflow run or a delivery went — those are shown as "needs attention" (campaignAttention), not as
+ * the campaign's status. Precedence: archived → cancelled → paused → draft (not launched) → completed
+ * (end date passed) → scheduled (start date ahead) → live.
+ * `workflows` and `opts.deliveries` are accepted for call-site compatibility and ignored.
  */
-export function deriveCampaignStatus(journey: LaunchJourney, workflows: LaunchWorkflow[] = [], opts: StatusOptions = {}): CampaignStatus {
+export function deriveCampaignStatus(journey: LaunchJourney, _workflows: LaunchWorkflow[] = [], opts: StatusOptions = {}): CampaignStatus {
   const now = opts.now ?? Date.now();
-  const deliveries = opts.deliveries ?? workflows.flatMap((w) => w.deliveries);
-
   if (journey.status === 'archived') return 'archived';
   if (meta(journey).cancelled_at) return 'cancelled';
   if (journey.status === 'paused') return 'paused';
-  if (workflows.some((w) => w.lastRun && ACTIVE_RUN_STATUSES.has(w.lastRun.status)) || deliveries.some((d) => d.status === 'running')) return 'sending';
-  if (deliveries.some((d) => d.status === 'awaiting_send')) return 'awaiting_send';
-  if (workflows.some((w) => w.lastRun?.status === 'failed') || deliveries.some((d) => d.status === 'failed')) return 'failed';
-
-  const ended = Boolean(journey.ends_at) && new Date(journey.ends_at!).getTime() < now;
-  if (ended) return 'completed';
-  if (workflows.some((w) => w.nextSendAt)) return 'scheduled';
-
-  const anySchedule = workflows.some(scheduleOn);
-  // Executed = a real send ran, even if it reached nobody (0 subscribed browsers): never offer to send again.
-  if (deliveries.some((d) => d.sent > 0 || d.status === 'completed' || d.status === 'partial')) {
-    const allExecuted = deliveries.every((d) => EXECUTED.includes(d.status));
-    return allExecuted && !anySchedule ? 'completed' : 'live';
-  }
-
-  if (!deliveries.length) return 'draft';
-  const approvals = deliveries.map((d) => approvalFor(journey, d.key));
-  if (!approvals.every(isApproved)) return 'in_review';
-  if (deliveries.some((d) => !(opts.channelReady ?? defaultReady)(d))) return 'blocked';
-
-  // Runs prepare deliveries; only Send now on a delivery sends (D-030). Start dates alone do nothing.
-  return 'approved';
+  if (journey.status !== 'published') return 'draft';
+  if (journey.ends_at && new Date(journey.ends_at).getTime() < now) return 'completed';
+  if (journey.starts_at && new Date(journey.starts_at).getTime() > now) return 'scheduled';
+  return 'live';
 }
 
-/** One sentence: what is true now and what happens next. */
+/** What needs someone's attention in the campaign's workflows and deliveries (null when nothing does). */
+export function campaignAttention(
+  journey: LaunchJourney,
+  workflows: LaunchWorkflow[] = [],
+  opts: StatusOptions = {},
+): { kind: 'failed' | 'awaiting_send' | 'approval'; text: string } | null {
+  const deliveries = opts.deliveries ?? workflows.flatMap((w) => w.deliveries);
+  const waiting = deliveries.filter((d) => d.status === 'awaiting_send');
+  if (waiting.length) {
+    const unapproved = waiting.filter((d) => approvalFor(journey, d.key).content.status !== 'approved').length;
+    return {
+      kind: unapproved ? 'approval' : 'awaiting_send',
+      text: unapproved
+        ? `${unapproved} prepared deliver${unapproved === 1 ? 'y needs' : 'ies need'} content approval before Send now.`
+        : `${waiting.length} deliver${waiting.length === 1 ? 'y is' : 'ies are'} prepared and waiting for Send now.`,
+    };
+  }
+  const failedRun = workflows.find((w) => w.lastRun?.status === 'failed');
+  if (failedRun) return { kind: 'failed', text: `The last run of "${failedRun.pipeline.name}" failed. Open it to see why.` };
+  const failedDelivery = deliveries.find((d) => d.status === 'failed');
+  if (failedDelivery) return { kind: 'failed', text: `The delivery "${failedDelivery.name}" failed. Open it to see why.` };
+  return null;
+}
+
+/** One sentence: what is true about the campaign now and what happens next. */
 export function campaignStatusReason(
   journey: LaunchJourney,
   status: CampaignStatus,
@@ -262,11 +265,6 @@ export function campaignStatusReason(
   const m = meta(journey);
   const start = journey.starts_at ? fmt(journey.starts_at) : null;
   const end = journey.ends_at ? fmt(journey.ends_at) : null;
-  const next = workflows
-    .filter(scheduleOn)
-    .map((w) => w.pipeline.next_run_at)
-    .filter((x): x is string => Boolean(x))
-    .sort()[0];
   const sent = deliveries.reduce((s, d) => s + d.sent, 0);
 
   switch (status) {
@@ -276,51 +274,15 @@ export function campaignStatusReason(
       return `Cancelled${m.cancelled_at ? ` on ${fmt(m.cancelled_at)}` : ''}${m.cancelled_by ? ` by ${m.cancelled_by}` : ''}. Nothing more will be sent.`;
     case 'paused':
       return 'Paused: workflow schedules are off. Nothing sends until you resume.';
-    case 'sending': {
-      const w = workflows.find((x) => x.lastRun && ACTIVE_RUN_STATUSES.has(x.lastRun.status));
-      if (w) return `"${w.pipeline.name}" is running on the server now.`;
-      return 'A delivery is being prepared or sent on the server now.';
-    }
-    case 'awaiting_send': {
-      const n = deliveries.filter((d) => d.status === 'awaiting_send').length;
-      return `${n} deliver${n === 1 ? 'y is' : 'ies are'} prepared and waiting for you. Open ${n === 1 ? 'it' : 'each'}, check who gets it, then press Send now.`;
-    }
-    case 'failed': {
-      const w = workflows.find((x) => x.lastRun?.status === 'failed');
-      const d = deliveries.find((x) => x.status === 'failed');
-      return `The last run of "${w?.pipeline.name ?? d?.name ?? 'a workflow'}" failed. Open it to see why.`;
-    }
     case 'completed':
-      if (end && new Date(journey.ends_at!).getTime() < (opts.now ?? Date.now())) {
-        return sent ? `Ended ${end}. ${sent.toLocaleString()} sent in total.` : `Ended ${end} without sending anything.`;
-      }
-      return sent
-        ? `Every delivery has run (${sent.toLocaleString()} sent) and nothing more is scheduled.`
-        : 'The send ran but reached nobody: no one targeted has a subscribed browser (or all were excluded).';
+      return `Ended${end ? ` ${end}` : ''}. ${sent ? `${sent.toLocaleString()} sent in total.` : 'Nothing was sent.'}`;
+    case 'scheduled':
+      return `Launched; it starts ${start}${end ? ` and ends ${end}` : ''}.`;
     case 'live':
-      return `Sending has started: ${sent.toLocaleString()} sent so far${next ? `. Next send ${fmt(next)}` : ''}${end ? `. Ends ${end}` : ''}.`;
-    case 'blocked': {
-      const d = deliveries.find((x) => !channelReadiness(x.channel, x.source, x.config).ready);
-      return `Approved, but it can't send: ${d ? channelReadiness(d.channel, d.source, d.config).title.toLowerCase() : 'a channel is not connected'}.`;
-    }
-    case 'scheduled': {
-      const send = workflows.map((w) => w.nextSendAt).filter((x): x is string => Boolean(x)).sort()[0];
-      if (send) return `Sends ${fmt(send)}. Cancel the campaign to stop it.`;
-      if (start && new Date(journey.starts_at!).getTime() > (opts.now ?? Date.now())) return `Launches ${start}${next ? `; first send ${fmt(next)}` : ''}.`;
-      return next ? `Next send ${fmt(next)}.` : 'Scheduled.';
-    }
-    case 'approved':
-      if (start && new Date(journey.starts_at!).getTime() > (opts.now ?? Date.now())) return `Content approved. The campaign starts ${start}: use Schedule run to prepare the deliveries then.`;
-      return 'Content approved. Run now (or Schedule run) prepares the deliveries; nothing is sent until you press Send now on each.';
-    case 'in_review': {
-      const pending = deliveries.map((d) => approvalFor(journey, d.key));
-      const rejected = pending.filter(isRejected).length;
-      if (rejected) return `${rejected} deliver${rejected === 1 ? 'y was' : 'ies were'} rejected. Fix it and ask for approval again.`;
-      const open = pending.reduce((s, a) => s + (a.content.status !== 'approved' ? 1 : 0), 0);
-      return `${open} content approval${open === 1 ? '' : 's'} pending before it can launch.`;
-    }
+      return `${end ? `Runs until ${end}. ` : ''}Each workflow run prepares deliveries; nothing is sent until someone presses Send now${sent ? ` (${sent.toLocaleString()} sent so far)` : ''}.`;
     default:
-      return start || end ? `Draft, planned ${start ?? '—'} → ${end ?? '—'}. Add a workflow with a Send step.` : 'Draft: add a workflow with a Send step to start.';
+      if (!deliveries.length) return 'Add a workflow with a Send step to start.';
+      return start || end ? `Planned ${start ?? '—'} → ${end ?? '—'}. Run now (or Schedule run) launches it.` : 'Run now (or Schedule run) launches it and prepares the deliveries.';
   }
 }
 
@@ -432,8 +394,9 @@ export function launchChecklist(journey: LaunchJourney, workflows: LaunchWorkflo
     const states = deliveries.map((d) => ({ d, s: approvalFor(journey, d.key)[kind] }));
     const rejected = states.find((x) => x.s.status === 'rejected');
     const pending = states.filter((x) => x.s.status === 'pending');
-    if (rejected) items.push({ id: kind, label, state: 'blocked', detail: `Rejected for "${rejected.d.name}"${rejected.s.by ? ` by ${rejected.s.by}` : ''}.`, fix: { kind: 'delivery', key: rejected.d.key }, fixLabel: 'Review' });
-    else if (pending.length) items.push({ id: kind, label, state: 'todo', detail: `${pending.length} of ${states.length} deliver${states.length === 1 ? 'y' : 'ies'} waiting${pending.some((x) => x.s.stale) ? ' (changed after approval)' : ''}.`, fix: { kind: 'delivery', key: pending[0].d.key }, fixLabel: 'Approve' });
+    // Not blocking (D-033): content is approved on each prepared delivery, beside its status, before Send now.
+    if (rejected) items.push({ id: kind, label, state: 'done', detail: `Rejected for "${rejected.d.name}"${rejected.s.by ? ` by ${rejected.s.by}` : ''}. Fix it in the builder; approve it again on the prepared delivery.` });
+    else if (pending.length) items.push({ id: kind, label: 'Content approval', state: 'done', detail: 'Approved on each prepared delivery, beside its status, before Send now.' });
     else {
       const last = states.map((x) => x.s).sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')))[0];
       items.push({ id: kind, label, state: 'done', detail: `Approved${last?.by ? ` by ${last.by}` : ''}.` });

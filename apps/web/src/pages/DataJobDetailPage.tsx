@@ -22,7 +22,7 @@ import {
   parseWorkflowGraph, serializeWorkflowGraph, JOB_TYPES,
 } from '@/lib/data-jobs';
 import type { WorkflowNodeData } from '@/lib/data-jobs';
-import { useStartPipelineRun, usePipelineVersions, useLatestPipelineRun, usePipelineRunControls, type PipelineVersion } from '@/lib/pipeline-runs';
+import { useStartPipelineRun, usePipelineVersions, useLatestPipelineRun, usePipelineRunControls, useRunDeliveryStatuses, deleteWorkflow, type PipelineVersion } from '@/lib/pipeline-runs';
 import { WorkflowRunControls, isRunActive, runPhase } from '@/components/data-jobs/WorkflowRunControls';
 import { usePipelineRunLive } from '@/lib/pipeline-run-live';
 import { canonicalJson } from '@/lib/campaign-approval-snapshot';
@@ -459,6 +459,10 @@ export function DataJobDetailPage() {
   // Pan/zoom
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
+  const [deletingWorkflow, setDeletingWorkflow] = useState(false);
+  // Zoom the user picked (wheel / − / +), remembered per workflow; until then the canvas opens at 100%.
+  const userZoomedRef = useRef(false);
+  const zoomBy = useCallback((fn: (z: number) => number) => { userZoomedRef.current = true; setZoom(fn); }, []);
   const [, setIsPanning] = useState(false);
   const isPanningRef = useRef(false);
   const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 });
@@ -554,6 +558,12 @@ export function DataJobDetailPage() {
   const latestRun = latestRunQ.data ?? null;
   const runControls = usePipelineRunControls(id);
   const serverRunActive = isRunActive(latestRun);
+  // Deliveries the latest run prepared: until they are sent the workflow shows "Waiting for Send now", not Finished.
+  const runDeliveriesQ = useRunDeliveryStatuses(!hasTriggerStep ? latestRun?.id : undefined);
+  const refetchRunDeliveries = runDeliveriesQ.refetch;
+  useEffect(() => {
+    if (latestRun?.id && !isRunActive(latestRun)) void refetchRunDeliveries();
+  }, [latestRun?.id, latestRun?.status, refetchRunDeliveries]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Step states of the latest server run, painted on the canvas like the old in-browser run:
   // running steps blink, finished steps and the links between them turn green, failed ones red.
@@ -1067,7 +1077,7 @@ export function DataJobDetailPage() {
     if (e.ctrlKey || e.metaKey) {
       // Touchpad pinch zoom or Ctrl+wheel
       const delta = e.deltaY > 0 ? -0.05 : 0.05;
-      setZoom((z) => Math.min(2, Math.max(0.25, z + delta)));
+      zoomBy((z) => Math.min(2, Math.max(0.25, z + delta)));
     } else {
       // Touchpad 2-finger scroll or wheel panning
       setPan((p) => ({
@@ -1075,7 +1085,7 @@ export function DataJobDetailPage() {
         y: p.y - e.deltaY,
       }));
     }
-  }, []);
+  }, [zoomBy]);
 
   // ─── Node interactions ──────────────────────────────────────────────
 
@@ -1617,7 +1627,8 @@ export function DataJobDetailPage() {
   // ─── Layout helpers ─────────────────────────────────────────────────
 
 
-  const fitView = () => {
+  /** Centre the steps. At 100% by default (smaller only if they do not fit), or at the given zoom. */
+  const fitView = (atZoom?: number) => {
     if (nodes.length === 0) return;
     const minX = Math.min(...nodes.map((n) => n.x));
     const minY = Math.min(...nodes.map((n) => n.y));
@@ -1627,14 +1638,30 @@ export function DataJobDetailPage() {
     const ch = canvasRef.current?.clientHeight || 600;
     const gw = maxX - minX + 100;
     const gh = maxY - minY + 100;
-    const z = Math.min(cw / gw, ch / gh, 1.5);
+    const z = atZoom ?? Math.max(0.25, Math.min(cw / gw, ch / gh, 1));
     setZoom(z);
     setPan({ x: (cw - gw * z) / 2 - minX * z + 50 * z, y: (ch - gh * z) / 2 - minY * z + 50 * z });
   };
 
+  const zoomStoreKey = id ? `marbee.canvasZoom.${id}` : null;
   useEffect(() => {
-    if (nodes.length > 0 && pan.x === 0 && pan.y === 0) fitView();
+    if (!(nodes.length > 0 && pan.x === 0 && pan.y === 0)) return;
+    const raw = zoomStoreKey ? localStorage.getItem(zoomStoreKey) : null;
+    const saved = raw === null ? NaN : Number(raw);
+    // Centre once the canvas has its real size (it is still laying out on the first frames).
+    let frame = 0;
+    let tries = 0;
+    const place = () => {
+      const el = canvasRef.current;
+      if ((!el || el.clientHeight < 240 || el.clientWidth < 400) && tries++ < 40) { frame = requestAnimationFrame(place); return; }
+      fitView(Number.isFinite(saved) && saved >= 0.25 && saved <= 2 ? saved : undefined);
+    };
+    frame = requestAnimationFrame(place);
+    return () => cancelAnimationFrame(frame);
   }, [nodes.length > 0]); // eslint-disable-line
+  useEffect(() => {
+    if (userZoomedRef.current && zoomStoreKey) localStorage.setItem(zoomStoreKey, String(Math.round(zoom * 100) / 100));
+  }, [zoom, zoomStoreKey]);
 
   // ─── Filtered palette ───────────────────────────────────────────────
 
@@ -1888,6 +1915,7 @@ export function DataJobDetailPage() {
               starting={runJob.isPending}
               busy={runControls.pause.isPending || runControls.resume.isPending || runControls.stop.isPending}
               error={runError}
+              deliveryStatuses={runDeliveriesQ.data ?? []}
               onStart={() => { setRunError(''); runJob.mutate({ mode: 'full' }); }}
               onPause={() => control(runControls.pause)}
               onResume={() => control(runControls.resume)}
@@ -1899,13 +1927,13 @@ export function DataJobDetailPage() {
 
           {/* Zoom / view controls */}
           <div className="flex items-center gap-1 text-xs text-gray-500">
-            <button onClick={() => setZoom((z) => Math.max(0.25, z - 0.1))} className="px-1.5 py-0.5 hover:bg-gray-100 rounded">−</button>
+            <button onClick={() => zoomBy((z) => Math.max(0.25, z - 0.1))} className="px-1.5 py-0.5 hover:bg-gray-100 rounded">−</button>
             <span className="w-10 text-center font-mono">{Math.round(zoom * 100)}%</span>
-            <button onClick={() => setZoom((z) => Math.min(2, z + 0.1))} className="px-1.5 py-0.5 hover:bg-gray-100 rounded">+</button>
+            <button onClick={() => zoomBy((z) => Math.min(2, z + 0.1))} className="px-1.5 py-0.5 hover:bg-gray-100 rounded">+</button>
           </div>
 
           <button
-            onClick={fitView}
+            onClick={() => { userZoomedRef.current = false; if (zoomStoreKey) localStorage.removeItem(zoomStoreKey); fitView(); }}
             className="flex items-center gap-1 px-2 py-1 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded border border-slate-200 transition-all active:scale-95"
             title="Locate & Center All Workflow Activities (Fit View)"
           >
@@ -1939,6 +1967,27 @@ export function DataJobDetailPage() {
             )}>
             {saveWorkflow.isPending ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
             Save
+          </button>
+          <button
+            onClick={async () => {
+              if (!id || !tenantId) return;
+              const name = job?.name ? String(job.name) : 'this workflow';
+              if (!window.confirm(`Delete "${name}"? Its steps, runs and logs are removed and this cannot be undone. Deliveries it already sent stay in the campaign's history.`)) return;
+              setDeletingWorkflow(true);
+              try {
+                await deleteWorkflow({ jobId: id, name, tenantId, environment });
+                queryClient.invalidateQueries({ queryKey: ['data-jobs'] });
+                navigate(backHref, { replace: true });
+              } catch (e) {
+                setRunError(e instanceof Error ? e.message : String(e));
+                setDeletingWorkflow(false);
+              }
+            }}
+            disabled={deletingWorkflow || serverRunActive}
+            title={serverRunActive ? 'Stop the run before deleting' : 'Delete this workflow'}
+            aria-label="Delete this workflow"
+            className="p-1.5 rounded-md text-gray-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-40 disabled:cursor-not-allowed">
+            {deletingWorkflow ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
           </button>
         </div>
 

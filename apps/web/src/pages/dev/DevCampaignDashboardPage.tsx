@@ -24,8 +24,6 @@ import {
   foldExecution,
   launchChecklist,
   templateWorkflowJsonFor,
-  type ApprovalState,
-  type CampaignDelivery,
   type CampaignMeta,
   type EngagementSummary,
   type NodeRunRow,
@@ -122,10 +120,10 @@ export function DevCampaignDashboardPage() {
   const exec = data.exec;
   const engagement = data.engagement ?? emptyEngagement();
   const [view, setView] = useState<DashboardView>(params.get('view') === 'reports' ? 'reports' : 'overview');
-  const [focusKey, setFocusKey] = useState<string | null>(null);
+  const [, setFocusKey] = useState<string | null>(null);
   const [sendDialog, setSendDialog] = useState<null | 'now' | 'schedule'>(null);
   const [sendAt, setSendAt] = useState('');
-  const [journey, setJourney] = useState<JourneyRow>(
+  const [journey] = useState<JourneyRow>(
     () =>
       ({
         id: 'ebf2a2e1-0000-4000-8000-000000000001',
@@ -147,14 +145,6 @@ export function DevCampaignDashboardPage() {
   );
   const status = deriveCampaignStatus(journey, exec.workflows, { deliveries: exec.deliveries });
   const checklist = launchChecklist(journey, exec.workflows, { deliveries: exec.deliveries });
-
-  const approve = (d: CampaignDelivery, kind: 'content' | 'targeting' | 'both', st: ApprovalState['status']) =>
-    setJourney((j) => {
-      const s = j.settings as unknown as { campaign: { approvals?: Record<string, Record<string, ApprovalState>> } };
-      const current = { ...(s.campaign.approvals?.[d.key] ?? {}) };
-      (kind === 'both' ? ['content', 'targeting'] : [kind]).forEach((k) => (current[k] = { status: st, by: 'Dev user', at: new Date().toISOString() }));
-      return { ...j, settings: { ...j.settings, campaign: { ...s.campaign, approvals: { ...(s.campaign.approvals ?? {}), [d.key]: current } } } as JourneyRow['settings'] };
-    });
 
   return (
     <div className="min-h-screen bg-slate-50 p-6">
@@ -218,7 +208,6 @@ export function DevCampaignDashboardPage() {
           <ReportsView journey={journey} status={status} onOverview={() => setView('overview')} exec={exec} engagement={engagement} engagementRows={[]} />
         ) : tab === 'dashboard' ? (
           <OverviewView
-            journey={journey}
             status={status}
             exec={exec}
             engagement={engagement}
@@ -236,19 +225,11 @@ export function DevCampaignDashboardPage() {
                 )}
               </StatusBanner>
             }
-            busyKey={null}
-            approver="Dev user"
-            refreshing={false}
-            updatedAt={Date.now()}
-            focusKey={focusKey}
             onFocusKey={setFocusKey}
             onFix={(f) => console.info('fix', f)}
-            onRefresh={() => undefined}
-            onApproval={approve}
-            onStop={() => undefined}
           />
         ) : tab === 'targeting' ? (
-          <WorkflowsTab campaignId={journey.id} exec={exec} linkMissing={false} busyId={null} onCreate={() => undefined} onAttach={() => undefined} onToggleSchedule={() => undefined} onDetach={() => undefined} />
+          <WorkflowsTab campaignId={journey.id} exec={exec} linkMissing={false} busyId={null} onCreate={() => undefined} onAttach={() => undefined} onToggleSchedule={() => undefined} onDetach={() => undefined} onDelete={() => undefined} />
         ) : (
           <p className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">This tab uses live data; open a real campaign to see it.</p>
         )}

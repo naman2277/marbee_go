@@ -93,6 +93,9 @@ export function DeliveriesLifecyclePanel({
   onSend,
   onRefresh,
   refreshing,
+  approvalOf,
+  onApprove,
+  approvingKey,
 }: {
   deliveries: CampaignDeliveryRow[];
   counts: Map<string, DeliveryCounts>;
@@ -103,6 +106,11 @@ export function DeliveriesLifecyclePanel({
   onSend: (d: CampaignDeliveryRow) => void;
   onRefresh: () => void;
   refreshing: boolean;
+  /** Content approval of the delivery's Send step (D-033: approved here, beside the status, before Send now). */
+  approvalOf?: (d: CampaignDeliveryRow) => ContentApproval;
+  onApprove?: (d: CampaignDeliveryRow, status: 'approved' | 'rejected') => void;
+  /** delivery_key being approved or rejected right now. */
+  approvingKey?: string | null;
 }) {
   const [showAll, setShowAll] = useState(false);
   const visible = showAll ? deliveries : deliveries.slice(0, 8);
@@ -146,6 +154,8 @@ export function DeliveriesLifecyclePanel({
                 const c = counts.get(d.id) ?? emptyCounts();
                 const st = deliveryStage(d.status);
                 const prepared = st !== 'preparing' && st !== 'suppressing';
+                const approval = approvalOf?.(d);
+                const approved = !approval || approval.status === 'approved';
                 return (
                   <tr key={d.id} className={`border-t border-slate-100 ${st === 'ready' ? 'bg-sky-50/40' : ''}`}>
                     <td className="py-3 pl-5 pr-3">
@@ -160,7 +170,12 @@ export function DeliveriesLifecyclePanel({
                       </span>
                     </td>
                     <td className="px-3 py-3">
-                      <DeliveryStagePill status={d.status} />
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <DeliveryStagePill status={d.status} />
+                        {approval && (st === 'ready' || st === 'preparing' || st === 'suppressing') && (
+                          <ApprovalControls approval={approval} busy={approvingKey != null && approvingKey === d.delivery_key} canDecide={canSend && Boolean(onApprove)} onDecide={(s) => onApprove?.(d, s)} />
+                        )}
+                      </span>
                       <span className="mt-1 block max-w-[260px] truncate text-[11px] text-slate-500">{deliveryNote(d, c, fmtWhen)}</span>
                       {st === 'sending' && (
                         <span className="mt-1 block h-1 w-36 overflow-hidden rounded-full bg-slate-100">
@@ -177,7 +192,7 @@ export function DeliveriesLifecyclePanel({
                       {st === 'ready' && canSend ? (
                         <span className="inline-flex items-center gap-2">
                           <Link to={hrefFor(d)} className="text-xs font-semibold text-slate-600 hover:text-indigo-700">Review</Link>
-                          <Button onClick={() => onSend(d)} disabled={busyId === d.id || !c.targetable} className="text-xs" title={c.targetable ? 'Send to everyone targetable now' : 'Nobody is left to send to'}>
+                          <Button onClick={() => onSend(d)} disabled={busyId === d.id || !c.targetable || !approved} className="text-xs" title={!approved ? 'Approve the content first' : c.targetable ? 'Send to everyone targetable now' : 'Nobody is left to send to'}>
                             {busyId === d.id ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Send className="mr-1.5 h-3.5 w-3.5" />}
                             Send now
                           </Button>
@@ -202,6 +217,56 @@ export function DeliveriesLifecyclePanel({
         </div>
       )}
     </Panel>
+  );
+}
+
+/** Approve / Reject beside a prepared delivery's status. */
+function ApprovalControls({
+  approval,
+  busy,
+  canDecide,
+  onDecide,
+}: {
+  approval: ContentApproval;
+  busy: boolean;
+  canDecide: boolean;
+  onDecide: (s: 'approved' | 'rejected') => void;
+}) {
+  const who = approval.by ? ` by ${approval.by}` : '';
+  if (approval.status === 'approved') {
+    return (
+      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700" title={`Content approved${who}${approval.at ? ` · ${fmtWhen(approval.at)}` : ''}`}>
+        <CheckCircle2 className="h-3 w-3" /> Approved
+      </span>
+    );
+  }
+  const label = approval.status === 'rejected' ? `Rejected${who}` : approval.status === 'changed' ? 'Changed since approval' : 'Needs approval';
+  return (
+    <span className="inline-flex items-center gap-1">
+      <span className={`text-[11px] font-semibold ${approval.status === 'rejected' ? 'text-red-700' : 'text-amber-700'}`}>{label}</span>
+      {canDecide && (
+        <>
+          <button
+            onClick={() => onDecide('approved')}
+            disabled={busy}
+            className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+            title="Approve the content (message, links) of this delivery"
+          >
+            {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />} Approve
+          </button>
+          {approval.status !== 'rejected' && (
+            <button
+              onClick={() => onDecide('rejected')}
+              disabled={busy}
+              className="rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-slate-500 hover:bg-red-50 hover:text-red-700 disabled:opacity-50"
+              title="Reject: it cannot be sent until the content is fixed and approved"
+            >
+              Reject
+            </button>
+          )}
+        </>
+      )}
+    </span>
   );
 }
 

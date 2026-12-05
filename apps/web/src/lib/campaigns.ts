@@ -2,6 +2,7 @@ import { supabase } from './supabase';
 import { logAudit } from './audit';
 import {
   approvalFor,
+  campaignAttention as attentionFor,
   campaignStatusReason as reasonFor,
   deriveCampaignStatus as statusFor,
   isPreviewRun,
@@ -146,7 +147,7 @@ export {
   type DeliveryDisplayStatus,
 } from './campaign-launch';
 
-/** Derived only from server state — see campaign-launch.ts (D-029). */
+/** The campaign's own lifecycle — see campaign-launch.ts (D-033). */
 export function deriveCampaignStatus(
   journey: Pick<JourneyRow, 'status' | 'starts_at' | 'ends_at' | 'settings'>,
   workflows: CampaignWorkflow[] = [],
@@ -163,6 +164,15 @@ export function campaignStatusReason(
   opts: StatusOptions = {},
 ): string {
   return reasonFor(journey, status, workflows, { ...opts, fmt: (iso) => formatDate(iso) });
+}
+
+/** What in the workflows / deliveries needs someone (shown beside the campaign status, never as it). */
+export function campaignAttention(
+  journey: Pick<JourneyRow, 'status' | 'starts_at' | 'ends_at' | 'settings'>,
+  workflows: CampaignWorkflow[] = [],
+  opts: StatusOptions = {},
+) {
+  return attentionFor(journey, workflows, opts);
 }
 
 /** `YYYY-MM-DD` in the viewer's local calendar (not UTC) — for <input type="date">. */
