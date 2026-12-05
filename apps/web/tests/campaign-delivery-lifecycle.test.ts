@@ -126,3 +126,15 @@ test('workflowRows: stats.rows, or people plus skipped rows when rows is missing
   assert.equal(workflowRows({ no_customer_id: 26 }, { targeted: 1 }), 27);
   assert.equal(workflowRows(null, { targeted: 5 }), 5);
 });
+
+import { reconcileWebPushEngagement } from '../src/lib/campaign-delivery-lifecycle.ts';
+
+test('Web Push delivered is per recipient, never more than sent; device failures not double counted', () => {
+  const eng = { delivered: 23, failed: 4, opened: 2, byChannel: { web_push: { delivered: 21, failed: 3, opened: 2 }, email: { delivered: 2, failed: 1 } } };
+  const r = reconcileWebPushEngagement(eng, { sent: 20, failed: 3 });
+  assert.equal(r.delivered, 22); // 2 email + 20 web push recipients
+  assert.equal(r.failed, 1); // the email failure; web push failures come from the delivery rows
+  assert.equal(r.opened, 2);
+  assert.deepEqual(r.byChannel.web_push, { delivered: 20, failed: 3, opened: 2 });
+  assert.equal(reconcileWebPushEngagement(eng, null), eng);
+});

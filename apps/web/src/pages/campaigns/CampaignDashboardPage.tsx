@@ -37,7 +37,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { DeliveriesLifecyclePanel, SendNowDialog, type ContentApproval } from '@/components/campaigns/DeliveryLifecycle';
 import { snapshotsEqual } from '@/lib/campaign-approval-snapshot';
 import { fetchCampaignDeliveries, sendCampaignDelivery } from '@/lib/campaign-deliveries-api';
-import { ACTIVE_STAGES, deliveryStage, emptyCounts, overlayDeliveries, type CampaignDeliveryRow } from '@/lib/campaign-delivery-lifecycle';
+import { ACTIVE_STAGES, deliveryStage, emptyCounts, overlayDeliveries, reconcileWebPushEngagement, type CampaignDeliveryRow } from '@/lib/campaign-delivery-lifecycle';
 import { PERMISSIONS } from '@/lib/permissions';
 import { deleteWorkflow } from '@/lib/pipeline-runs';
 import { fetchResourceAuditLogs } from '@/lib/audit';
@@ -222,7 +222,13 @@ export function CampaignDashboardPage() {
   });
   const prepared = deliveriesQuery.data;
 
-  const engagement = useMemo(() => summarizeEngagement(engagementRows)[id ?? ''] ?? emptyEngagement(), [engagementRows, id]);
+  // Web Push engagement events are per browser; campaign deliveries count recipients. Delivered must match Sent's unit.
+  const engagement = useMemo(() => {
+    const raw = summarizeEngagement(engagementRows)[id ?? ''] ?? emptyEngagement();
+    if (!prepared?.deliveries.length) return raw;
+    const all = prepared.deliveries.map((d) => prepared.counts.get(d.id) ?? emptyCounts());
+    return reconcileWebPushEngagement(raw, { sent: all.reduce((t, x) => t + x.sent, 0), failed: all.reduce((t, x) => t + x.failed, 0) });
+  }, [engagementRows, id, prepared]);
   // Deliveries fill in automatically: pipeline Send activities + send steps on the older campaign canvas.
   // Prepared deliveries replace the step's run numbers (preparing is not sending; sent/failed come from the people's rows).
   const exec = useMemo(() => {
@@ -230,15 +236,18 @@ export function CampaignDashboardPage() {
     if (prepared?.deliveries.length) {
       const workflows = base.workflows.map((w) => ({ ...w, deliveries: overlayDeliveries(w.deliveries, prepared.deliveries, prepared.counts) }));
       const deliveries = workflows.flatMap((w) => w.deliveries);
+      // Deliveries whose Send step was since removed or replaced still reached people: keep them in the totals.
+      const stepKeys = new Set(deliveries.map((d) => d.key));
+      const orphans = prepared.deliveries.filter((d) => !d.delivery_key || !stepKeys.has(d.delivery_key)).map((d) => prepared.counts.get(d.id) ?? emptyCounts());
       base = {
         ...base,
         workflows,
         deliveries,
         totals: {
           ...base.totals,
-          targeted: deliveries.reduce((s, d) => s + d.targeted, 0),
-          sent: deliveries.reduce((s, d) => s + d.sent, 0),
-          failed: deliveries.reduce((s, d) => s + d.failed, 0),
+          targeted: deliveries.reduce((s, d) => s + d.targeted, 0) + orphans.reduce((s, x) => s + x.targetable, 0),
+          sent: deliveries.reduce((s, d) => s + d.sent, 0) + orphans.reduce((s, x) => s + x.sent, 0),
+          failed: deliveries.reduce((s, d) => s + d.failed, 0) + orphans.reduce((s, x) => s + x.failed, 0),
         },
       };
     }

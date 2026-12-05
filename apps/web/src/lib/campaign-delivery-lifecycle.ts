@@ -239,3 +239,26 @@ export function workflowRows(stats: Record<string, unknown> | null | undefined, 
   const rows = Math.floor(Number(stats?.rows) || 0);
   return Math.max(rows, counts.targeted + skipped);
 }
+
+/** Engagement counts as summarised from engagement_log (one event per device for Web Push). */
+type EngagementLike = { delivered: number; failed: number; byChannel: Record<string, Partial<Record<string, number>>> };
+
+/**
+ * Campaign Web Push is counted per recipient (a customer, or an anonymous device): a recipient is "sent" when the
+ * push service accepted it for at least one of their browsers. engagement_log has one event per BROWSER, so a person
+ * with two browsers showed 1 sent but 2 delivered, and failures were counted twice (delivery rows + device events).
+ * When the campaign has prepared Web Push deliveries, Delivered = recipients sent, and device-level failures are
+ * left to the delivery rows. Other channels are unchanged.
+ */
+export function reconcileWebPushEngagement<E extends EngagementLike>(eng: E, webPush: { sent: number; failed: number } | null): E {
+  if (!webPush) return eng;
+  const ch = eng.byChannel.web_push ?? {};
+  const devDelivered = ch.delivered ?? 0;
+  const devFailed = ch.failed ?? 0;
+  return {
+    ...eng,
+    delivered: Math.max(0, eng.delivered - devDelivered) + webPush.sent,
+    failed: Math.max(0, eng.failed - devFailed),
+    byChannel: { ...eng.byChannel, web_push: { ...ch, delivered: webPush.sent, failed: webPush.failed } },
+  };
+}
