@@ -421,6 +421,26 @@ async function rpc<T>(ctx: ExecContext, fn: string, args: Record<string, unknown
   return data as T;
 }
 
+/** The customer ids a Send step targets, one per person.
+ *  A row's own `id` is a customer id only when the row has no `customer_id` column (a customers row).
+ *  Rows that have the column but leave it empty — e.g. anonymous Web Push devices — have no person
+ *  behind them and are counted in `noId`; their `id` is a device id and must never be used. */
+function recipientIds(rows: Record<string, unknown>[]): { ids: string[]; noId: number; duplicates: number } {
+  const ids: string[] = [];
+  let noId = 0;
+  let duplicates = 0;
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const raw = Object.prototype.hasOwnProperty.call(row, 'customer_id') ? row.customer_id : row.id;
+    const id = cfgText(raw).toLowerCase();
+    if (!UUID_RE.test(id)) { noId++; continue; }
+    if (seen.has(id)) { duplicates++; continue; }
+    seen.add(id);
+    ids.push(id);
+  }
+  return { ids, noId, duplicates };
+}
+
 async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset): Promise<ExecResult> {
   const provider = cfgText(node.config.provider) || 'fcm';
   if (provider === 'apns') throw new GateError('Apple (APNs) push is not supported. Use Web Push.');
@@ -444,17 +464,7 @@ async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset
     throw new GateError(`Not prepared: the audience is larger than ${ctx.rowCap.toLocaleString()} people, the limit for one run. Narrow the targeting.`);
   }
 
-  const ids: string[] = [];
-  let noId = 0;
-  let duplicates = 0;
-  const seen = new Set<string>();
-  for (const row of input.rows) {
-    const id = (cfgText(row.customer_id) || cfgText(row.id)).toLowerCase();
-    if (!UUID_RE.test(id)) { noId++; continue; }
-    if (seen.has(id)) { duplicates++; continue; }
-    seen.add(id);
-    ids.push(id);
-  }
+  const { ids, noId, duplicates } = recipientIds(input.rows);
 
   const begun = await rpc<{ id: string; status: string; existing?: boolean }>(ctx, 'campaign_delivery_begin', {
     p_tenant_id: ctx.tenantId,
@@ -498,7 +508,7 @@ async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset
   await ctx.log(
     'info',
     `Delivery ready to send: ${counts.targetable.toLocaleString()} of ${counts.targeted.toLocaleString()} people ` +
-      `(${counts.excluded.toLocaleString()} excluded${noId ? ` · ${noId} row(s) without a customer id` : ''}` +
+      `(${counts.excluded.toLocaleString()} excluded${noId ? ` · ${noId} row(s) with no known customer, e.g. anonymous devices` : ''}` +
       `${duplicates ? ` · ${duplicates} duplicate row(s)` : ''}). Nothing is sent until someone presses Send now on the campaign.`,
     node.id,
     { delivery_id: deliveryId, ...counts, no_customer_id: noId, duplicates },
