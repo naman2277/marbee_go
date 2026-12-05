@@ -24,6 +24,7 @@ import {
 import type { WorkflowNodeData } from '@/lib/data-jobs';
 import { useStartPipelineRun, usePipelineVersions, useLatestPipelineRun, usePipelineRunControls, type PipelineVersion } from '@/lib/pipeline-runs';
 import { WorkflowRunControls, isRunActive, runPhase } from '@/components/data-jobs/WorkflowRunControls';
+import { usePipelineRunLive } from '@/lib/pipeline-run-live';
 import { canonicalJson } from '@/lib/campaign-approval-snapshot';
 import type { PipelineRunMode } from '@/lib/pipeline-runs';
 import { diffPipelineSnapshots, useRestorePipelineVersion } from '@/lib/pipeline-versions';
@@ -553,6 +554,59 @@ export function DataJobDetailPage() {
   const latestRun = latestRunQ.data ?? null;
   const runControls = usePipelineRunControls(id);
   const serverRunActive = isRunActive(latestRun);
+
+  // Step states of the latest server run, painted on the canvas like the old in-browser run:
+  // running steps blink, finished steps and the links between them turn green, failed ones red.
+  const serverRunLiveQ = usePipelineRunLive(!hasTriggerStep ? latestRun?.id : undefined);
+  const serverNodeRuns = useMemo(
+    () => (!hasTriggerStep && latestRun && serverRunLiveQ.data?.run?.id === latestRun.id ? serverRunLiveQ.data.nodeByNodeId : null),
+    [hasTriggerStep, latestRun, serverRunLiveQ.data],
+  );
+  // Refresh step states whenever the run row itself changes (it is polled while active).
+  const refetchServerRunLive = serverRunLiveQ.refetch;
+  useEffect(() => {
+    if (latestRun?.id) void refetchServerRunLive();
+  }, [latestRun?.id, latestRun?.status, latestRun?.stats, refetchServerRunLive]);
+  // Flash a step once when the server finishes it (green) or it fails (red).
+  const prevServerStatesRef = useRef<Map<string, string>>(new Map());
+  useEffect(() => {
+    if (!serverNodeRuns) { prevServerStatesRef.current = new Map(); return; }
+    const prev = prevServerStatesRef.current;
+    const finished: Record<string, 'green' | 'red'> = {};
+    serverNodeRuns.forEach((nr, nodeId) => {
+      const before = prev.get(nodeId);
+      if (before && before !== nr.state && (nr.state === 'succeeded' || nr.state === 'failed')) {
+        finished[nodeId] = nr.state === 'succeeded' ? 'green' : 'red';
+      }
+    });
+    const firstLoad = prev.size === 0;
+    prevServerStatesRef.current = new Map([...serverNodeRuns].map(([k, v]) => [k, v.state]));
+    const ids = Object.keys(finished);
+    if (firstLoad || ids.length === 0) return;
+    setBlinkingNodes((b) => ({ ...b, ...finished }));
+    // Not cleared on the next change: a later step finishing must not cancel this step's flash ending.
+    setTimeout(() => setBlinkingNodes((b) => { const next = { ...b }; ids.forEach((i) => delete next[i]); return next; }), 2000);
+  }, [serverNodeRuns]);
+  /** Server step state of a node in the latest run, if any. */
+  const serverStateOf = (nodeId: string) => serverNodeRuns?.get(nodeId)?.state;
+  /** Nodes as drawn: the latest server run's outcome replaces the in-browser test result. Display only —
+   *  never written back to `nodes` (and so never saved). */
+  const displayNodes = useMemo(() => {
+    if (!serverNodeRuns) return nodes;
+    return nodes.map((n) => {
+      const nr = serverNodeRuns.get(n.id);
+      if (!nr) return n.lastStatus ? { ...n, lastStatus: undefined, lastOutput: undefined, lastExecutionTimeMs: undefined } : n;
+      const lastStatus: CanvasNode['lastStatus'] = nr.state === 'succeeded' ? 'success' : nr.state === 'failed' ? 'failed' : undefined;
+      const ms = nr.started_at && nr.completed_at ? new Date(nr.completed_at).getTime() - new Date(nr.started_at).getTime() : undefined;
+      return {
+        ...n,
+        lastStatus,
+        lastExecutionTimeMs: lastStatus ? ms : undefined,
+        lastOutput: lastStatus ? { rows_in: nr.records_in, rows_out: nr.records_out, rows_error: nr.records_failed } : undefined,
+      };
+    });
+  }, [nodes, serverNodeRuns]);
+  const isNodeDone = (n: CanvasNode) => n.lastStatus === 'success' || n.lastStatus === 'failed';
 
   // Canvas is read-only while pipeline is running or paused
   const isRunning = hasTriggerStep
@@ -1995,13 +2049,17 @@ export function DataJobDetailPage() {
                 </defs>
 
                 {edges.map((edge) => {
-                  const fromNode = nodes.find((n) => n.id === edge.fromId);
-                  const toNode = nodes.find((n) => n.id === edge.toId);
+                  const fromNode = displayNodes.find((n) => n.id === edge.fromId);
+                  const toNode = displayNodes.find((n) => n.id === edge.toId);
                   if (!fromNode || !toNode) return null;
                   const from = getOutputPos(fromNode, edge.fromHandle);
                   const to = getInputPos(toNode);
                   const path = buildBezierPath(from, to);
-                  const bothExec = executedNodes.has(edge.fromId) && executedNodes.has(edge.toId);
+                  // Server run: a link is "taken" once its source step finished and its target started or finished.
+                  const toServer = serverStateOf(edge.toId);
+                  const bothExec = serverNodeRuns
+                    ? isNodeDone(fromNode) && (isNodeDone(toNode) || toServer === 'running' || toServer === 'retrying')
+                    : executedNodes.has(edge.fromId) && executedNodes.has(edge.toId);
                   const fromFailed = fromNode.lastStatus === 'failed';
                   const isHovered = hoveredEdge === edge.id;
 
@@ -2101,13 +2159,14 @@ export function DataJobDetailPage() {
               })()}
 
               {/* Nodes */}
-              {nodes.map((node) => {
+              {displayNodes.map((node) => {
                 const item = paletteItem(node.stepType);
                 const cat = item?.category ?? 'Sources';
                 const IconC = item ? NODE_ICONS[item.icon] : Zap;
                 const isSelected = selectedNode === node.id || selectedNodes.has(node.id);
-                const isExecuted = executedNodes.has(node.id) || Boolean(node.lastStatus);
-                const isRunning = executingNodeId === node.id;
+                const serverState = serverStateOf(node.id);
+                const isExecuted = serverNodeRuns ? isNodeDone(node) : executedNodes.has(node.id) || Boolean(node.lastStatus);
+                const isRunning = executingNodeId === node.id || serverState === 'running' || serverState === 'retrying';
                 const effectiveOutputs = (item?.outputs && item.outputs.length > 1 && node.stepType === 'transform_dedupe' && !node.config.output_duplicates) ? undefined : item?.outputs;
                 const hasMultiOutput = effectiveOutputs && effectiveOutputs.length > 1;
                 const isScheduler = node.stepType === 'trigger_schedule';

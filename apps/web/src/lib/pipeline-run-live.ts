@@ -50,6 +50,9 @@ export function usePipelineRunLive(runId: string | undefined) {
     queryKey: ['pipeline-run-live', runId, liveTick],
     enabled: Boolean(runId),
     queryFn: () => fetchRunLive(runId as string),
+    // Each realtime bump is a new key: keep showing the last data of the same run while it loads,
+    // or step colours flicker back to grey on every update.
+    placeholderData: (prev) => (prev?.run?.id === runId ? prev : undefined),
     // Poll while the run is active; stop once it reaches a terminal state.
     refetchInterval: (q) => (q.state.data?.isActive ? 3_000 : false),
   });
