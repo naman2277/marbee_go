@@ -625,7 +625,7 @@ function ContentTab({
       </div>
       {configuring && onSaveContent && (
         <ConfigureMessageDialog
-          initial={{ title: c.title ?? '', body: c.body ?? '', click_url: c.click_url ?? '', icon_url: c.icon_url ?? '', image_url: c.image_url ?? '' }}
+          initial={{ title: c.title ?? '', body: c.body ?? '', click_url: bareLink(c.click_url), icon_url: bareLink(c.icon_url), image_url: bareLink(c.image_url) }}
           onClose={() => setConfiguring(false)}
           onSave={async (next) => {
             await onSaveContent(next);
@@ -637,6 +637,8 @@ function ContentTab({
   );
 }
 
+/** A link with no site after the scheme ("https://") goes nowhere: treat it as empty. */
+const bareLink = (v: string | undefined) => (v && !/^https?:\/\/\s*$/i.test(v.trim()) ? v : '');
 const isHttp = (v: string) => !v || /^https?:\/\/\S+$/i.test(v);
 
 /** Configure message: the whole push (title, body, link, icon, image) with a live preview. */
