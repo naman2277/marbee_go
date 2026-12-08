@@ -739,44 +739,88 @@ function ContentTab({
         : approval.status === 'rejected'
           ? `Rejected${approval.by ? ` by ${approval.by}` : ''}`
           : 'Not approved yet';
+  const link = bareLink(c.click_url);
+  const buttons = (c.actions ?? []).filter((x): x is { title: string; url?: string } => Boolean(x?.title));
   return (
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_380px]">
       <Panel
         title="Message"
-        sub="Exactly what every targetable person receives, as captured when the delivery was prepared."
-        action={builderHref ? <Link to={builderHref} className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800"><ExternalLink className="h-3.5 w-3.5" /> Open in builder</Link> : undefined}
-      >
-        {onSaveStep && (
-          <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-3 py-2.5">
-            <Button variant="secondary" onClick={() => setConfiguring(true)} disabled={Boolean(configureBlock)} className="text-xs" title={configureBlock ?? 'Channel, template, title, body, link, icon and image'}>
-              <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" />
-              Configure message
-            </Button>
-            <span className="text-[11px] text-slate-500">{configureBlock ?? configureHint}</span>
+        sub={onSaveStep ? (configureBlock ?? configureHint) : 'What every targetable person receives, as captured when the delivery was prepared.'}
+        action={
+          <div className="flex items-center gap-2">
+            {builderHref && (
+              <Link to={builderHref} className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold text-slate-500 hover:bg-slate-50 hover:text-slate-800">
+                <ExternalLink className="h-3.5 w-3.5" /> Open in builder
+              </Link>
+            )}
+            {onSaveStep && (
+              <Button variant="secondary" onClick={() => setConfiguring(true)} disabled={Boolean(configureBlock)} className="text-xs" title={configureBlock ?? 'Channel, template, title, body, link, imagery, buttons and delivery behaviour'}>
+                <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" /> Configure message
+              </Button>
+            )}
           </div>
-        )}
-        <dl className="grid gap-4 text-sm sm:grid-cols-2">
-          {(
-            [
-              ['Channel', str(delivery.stats?.channel_name) || (delivery.provider_id ? 'Web Push channel' : 'Default Web Push channel')],
-              ['Template', str(delivery.stats?.template_name) || 'None (written on the step)'],
-              ['Title', c.title],
-              ['Body', c.body],
-              ['Click URL', c.click_url],
-              ['Icon', c.icon_url],
-              ['Image', c.image_url],
-              ['Badge', c.badge_url],
-              ['Buttons', (c.actions ?? []).map((a) => a.title).filter(Boolean).join(' · ')],
-              ['Delivery', `${c.require_interaction ? 'Stays until closed · ' : ''}dropped after ${Math.round((c.ttl_seconds ?? 86400) / 3600)} h`],
-              ['Content approval', approvalText],
-            ] as const
-          ).map(([k, v]) => (
-            <div key={k} className="min-w-0">
-              <dt className="text-[11px] font-medium text-slate-400">{k}</dt>
-              <dd className={`mt-0.5 break-words ${k === 'Content approval' && approval.status !== 'approved' ? 'font-semibold text-amber-700' : 'text-slate-800'}`}>{v || <span className="text-slate-400">—</span>}</dd>
+        }
+      >
+        <div className="space-y-5">
+          {/* The message itself */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+            <p className="text-base font-semibold text-slate-900">{c.title || <span className="font-normal text-slate-400">No title</span>}</p>
+            <p className="mt-1 whitespace-pre-line text-sm leading-relaxed text-slate-700">{c.body ? withTokens(c.body) : <span className="text-slate-400">No body</span>}</p>
+            <p className="mt-3 flex min-w-0 items-center gap-1.5 text-xs text-slate-500">
+              <Link2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              {link ? <span className="truncate font-mono text-indigo-700">{link}</span> : <span>No click link: opens your site</span>}
+            </p>
+          </div>
+
+          <MsgSection title="Sent with">
+            <MsgRow label="Channel">{str(delivery.stats?.channel_name) || (delivery.provider_id ? 'Web Push channel' : 'Default Web Push channel')}</MsgRow>
+            <MsgRow label="Template">{str(delivery.stats?.template_name) || <span className="text-slate-400">None, written on the step</span>}</MsgRow>
+          </MsgSection>
+
+          <MsgSection title="Imagery">
+            {!(bareLink(c.icon_url) || bareLink(c.image_url) || bareLink(c.badge_url)) ? (
+              <MsgRow label="Images"><span className="text-slate-400">None: Chrome shows the site icon</span></MsgRow>
+            ) : (
+            <div className="grid grid-cols-3 gap-3 py-3">
+              {([['Icon', c.icon_url], ['Large image', c.image_url], ['Badge', c.badge_url]] as const).map(([k, v]) => (
+                <div key={k} className="min-w-0">
+                  <div className="flex h-14 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-white">
+                    {bareLink(v) ? <img src={bareLink(v)} alt="" className="max-h-full max-w-full object-contain" /> : <span className="text-[11px] text-slate-400">None</span>}
+                  </div>
+                  <p className="mt-1 text-[11px] font-medium text-slate-500">{k}</p>
+                </div>
+              ))}
             </div>
-          ))}
-        </dl>
+            )}
+          </MsgSection>
+
+          <MsgSection title="Buttons & behaviour">
+            <MsgRow label="Buttons">
+              {buttons.length ? (
+                <span className="flex flex-wrap gap-1.5">
+                  {buttons.map((b, i) => (
+                    <span key={i} className="inline-flex items-center rounded-md border border-slate-200 bg-white px-2 py-0.5 text-xs font-medium text-slate-700" title={bareLink(b.url) || 'Opens the click link'}>
+                      {b.title}
+                    </span>
+                  ))}
+                </span>
+              ) : (
+                <span className="text-slate-400">None</span>
+              )}
+            </MsgRow>
+            <MsgRow label="On screen">{c.require_interaction ? 'Stays until the person closes it' : 'Closes on its own'}</MsgRow>
+            <MsgRow label="Expires">{`Dropped if not delivered within ${Math.round((c.ttl_seconds ?? 86400) / 3600)} h`}</MsgRow>
+          </MsgSection>
+
+          <div
+            className={`flex items-center gap-2 rounded-xl px-3 py-2.5 text-xs font-medium ${
+              approval.status === 'approved' ? 'bg-emerald-50 text-emerald-800' : approval.status === 'rejected' ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-800'
+            }`}
+          >
+            {approval.status === 'approved' ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : approval.status === 'rejected' ? <XCircle className="h-4 w-4 shrink-0" /> : <AlertTriangle className="h-4 w-4 shrink-0" />}
+            <span className="min-w-0">Content {approvalText.charAt(0).toLowerCase() + approvalText.slice(1)}</span>
+          </div>
+        </div>
       </Panel>
       <div className="space-y-5">
       <Panel title="Preview" sub="As Chrome shows it on each device">
@@ -812,6 +856,37 @@ function ContentTab({
         />
       )}
     </div>
+  );
+}
+
+function MsgSection({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">{title}</p>
+      <div className="divide-y divide-slate-100 rounded-xl border border-slate-200/80 [&>*]:px-3">{children}</div>
+    </div>
+  );
+}
+
+function MsgRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-start gap-4 py-2.5 text-sm">
+      <span className="w-24 shrink-0 text-xs text-slate-500">{label}</span>
+      <span className="min-w-0 flex-1 break-words text-slate-800">{children}</span>
+    </div>
+  );
+}
+
+/** Body text with {{column}} tokens shown as chips (filled in per person when sent). */
+function withTokens(text: string) {
+  return text.split(/(\{\{[^}]+\}\})/g).map((part, i) =>
+    /^\{\{[^}]+\}\}$/.test(part) ? (
+      <span key={i} className="mx-0.5 rounded bg-indigo-50 px-1 py-px font-mono text-[12px] text-indigo-700 ring-1 ring-indigo-100" title="Filled in for each person">
+        {part.slice(2, -2).trim()}
+      </span>
+    ) : (
+      part
+    ),
   );
 }
 
