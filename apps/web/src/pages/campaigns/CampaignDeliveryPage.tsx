@@ -11,6 +11,7 @@ import {
   fetchDelivery,
   fetchDeliveryCounts,
   fetchRecipients,
+  fetchDeliveryEngagement,
   sendCampaignDelivery,
   configureCampaignSendStep,
   type RecipientQuery,
@@ -32,7 +33,7 @@ export function CampaignDeliveryPage() {
   const canEdit = hasPermission(PERMISSIONS.JOURNEYS_WRITE);
   const queryClient = useQueryClient();
   const tabParam = params.get('tab');
-  const tab: DeliveryTab = tabParam === 'audience' || tabParam === 'exclusions' ? tabParam : 'content';
+  const tab: DeliveryTab = tabParam === 'audience' || tabParam === 'exclusions' || tabParam === 'engagement' ? tabParam : 'content';
   const [dialog, setDialog] = useState<null | 'send' | 'cancel'>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -175,6 +176,7 @@ export function CampaignDeliveryPage() {
         onSend={() => { setError(''); setDialog('send'); }}
         onCancel={() => { setError(''); setDialog('cancel'); }}
         loadRecipients={(q) => fetchRecipients(delivery.id, q)}
+        loadEngagement={(q) => fetchDeliveryEngagement(delivery.id, q)}
         exportCsv={download}
         canEdit={canEdit}
         step={step}

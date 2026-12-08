@@ -83,9 +83,13 @@ export type RecipientQuery = {
   status?: string | null;
   reason?: string | null;
   search?: string;
+  /** Sort column (sql/115); none = customers first, as before. */
+  sort?: RecipientSort | null;
+  dir?: 'asc' | 'desc';
   limit: number;
   offset: number;
 };
+export type RecipientSort = 'customer' | 'status' | 'reason' | 'updated';
 
 export type RecipientPage = { rows: RecipientRow[]; total: number };
 
@@ -98,8 +102,15 @@ export async function fetchRecipients(deliveryId: string, q: RecipientQuery): Pr
     p_search: q.search?.trim() || null,
     p_limit: q.limit,
     p_offset: q.offset,
+    // Sent only when sorting, so the list keeps working before sql/115 is run.
+    ...(q.sort ? { p_sort: q.sort, p_dir: q.dir ?? 'asc' } : {}),
   });
-  if (error) throw new Error(lifecycleNotInstalled(error) ? 'Deliveries need database script 105. Ask an admin to run it.' : error.message);
+  if (error) {
+    if (q.sort && /PGRST202|schema cache|campaign_delivery_recipients/i.test(`${error.code ?? ''} ${error.message}`)) {
+      throw new Error('Sorting needs database script 115. Ask an admin to run supabase/sql/115_delivery_engagement_and_sorting.sql.');
+    }
+    throw new Error(lifecycleNotInstalled(error) ? 'Deliveries need database script 105. Ask an admin to run it.' : error.message);
+  }
   const rows = (data ?? []) as Array<RecipientRow & { total: number | string }>;
   return { rows, total: rows.length ? Number(rows[0].total) : 0 };
 }
@@ -156,4 +167,57 @@ export async function configureCampaignSendStep(input: { jobId: string; nodeId: 
   }
   const r = data as { delivery_updated?: boolean; note?: string } | null;
   return { deliveryUpdated: Boolean(r?.delivery_updated), note: r?.note || undefined };
+}
+
+// ---- Engagement of a delivery (D-036, sql/115): opens and clicks, every event or one row per person ----
+export type EngagementRow = {
+  event_id: string;
+  event: 'opened' | 'clicked';
+  occurred_at: string;
+  /** A repeat of the person's first open / click of that message. */
+  repeat: boolean;
+  channel: string;
+  message_id: string;
+  customer_id: string | null;
+  subscriber_id: string | null;
+  customer: { first_name?: string | null; last_name?: string | null; email?: string | null; mobile?: string | null } | null;
+  device: { browser?: string | null; os?: string | null; device?: string | null } | null;
+  detail: { click_url?: string; action?: string; title?: string };
+  /** How many events (of the filtered kind) this person has on the delivery. */
+  person_events: number;
+};
+export type EngagementQuery = {
+  event?: 'opened' | 'clicked' | null;
+  unique?: boolean;
+  pick?: 'latest' | 'oldest';
+  search?: string;
+  sort?: 'time' | 'event' | 'person';
+  dir?: 'asc' | 'desc';
+  limit: number;
+  offset: number;
+};
+
+export async function fetchDeliveryEngagement(deliveryId: string, q: EngagementQuery): Promise<{ rows: EngagementRow[]; total: number }> {
+  const { data, error } = await supabase.rpc('campaign_delivery_engagement', {
+    p_delivery_id: deliveryId,
+    p_event: q.event ?? null,
+    p_unique: Boolean(q.unique),
+    p_pick: q.pick ?? 'latest',
+    p_search: q.search?.trim() || null,
+    p_sort: q.sort ?? 'time',
+    p_dir: q.dir ?? 'desc',
+    p_limit: q.limit,
+    p_offset: q.offset,
+  });
+  if (error) {
+    if (/PGRST202|schema cache|campaign_delivery_engagement/i.test(`${error.code ?? ''} ${error.message}`)) {
+      throw new Error('The engagement log needs database script 115. Ask an admin to run supabase/sql/115_delivery_engagement_and_sorting.sql.');
+    }
+    throw new Error(error.message);
+  }
+  const rows = (data ?? []) as Array<EngagementRow & { total: number | string; person_events: number | string }>;
+  return {
+    rows: rows.map((r) => ({ ...r, person_events: Number(r.person_events) })),
+    total: rows.length ? Number(rows[0].total) : 0,
+  };
 }

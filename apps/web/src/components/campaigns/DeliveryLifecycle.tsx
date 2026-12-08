@@ -2,7 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
+  ArrowUpDown,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -15,6 +18,7 @@ import {
   Globe,
   Link2,
   Loader2,
+  MousePointerClick,
   RefreshCw,
   Search,
   Send,
@@ -43,7 +47,7 @@ import {
   type DeliveryStage,
   type RecipientStatus,
 } from '@/lib/campaign-delivery-lifecycle';
-import type { RecipientPage, RecipientQuery, RecipientRow } from '@/lib/campaign-deliveries-api';
+import type { EngagementQuery, EngagementRow, RecipientPage, RecipientQuery, RecipientRow, RecipientSort } from '@/lib/campaign-deliveries-api';
 import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
 import { previewText } from '@/lib/push-personalization-ui';
 import type { UpstreamSource } from '@/lib/push-columns';
@@ -332,7 +336,7 @@ export function SendNowDialog({
 
 // ─── One delivery, opened in full ──────────────────────────────────────
 
-export type DeliveryTab = 'content' | 'audience' | 'exclusions';
+export type DeliveryTab = 'content' | 'audience' | 'exclusions' | 'engagement';
 export type ContentApproval = { status: 'approved' | 'pending' | 'rejected' | 'changed'; by?: string; at?: string };
 
 export function DeliveryDetailView({
@@ -357,6 +361,7 @@ export function DeliveryDetailView({
   tenantId = '',
   environment = 'production',
   onSaveStep,
+  loadEngagement,
 }: {
   delivery: CampaignDeliveryRow;
   counts: DeliveryCounts;
@@ -382,6 +387,8 @@ export function DeliveryDetailView({
   environment?: string;
   /** Saves the step (and this delivery while it is Ready), sql/113; approval resets. */
   onSaveStep?: (label: string, config: Record<string, unknown>) => Promise<void>;
+  /** Opens and clicks of this delivery (sql/115). No loader = no Engagement tab. */
+  loadEngagement?: (q: EngagementQuery) => Promise<{ rows: EngagementRow[]; total: number }>;
 }) {
   const st = deliveryStage(delivery.status);
   const ready = st === 'ready';
@@ -469,6 +476,7 @@ export function DeliveryDetailView({
             { id: 'content', label: 'Content', icon: FileText, count: undefined },
             { id: 'audience', label: 'Targetable audience', icon: Users, count: counts.targetable },
             { id: 'exclusions', label: 'Exclusions', icon: Filter, count: excludedAll },
+            ...(loadEngagement ? ([{ id: 'engagement', label: 'Engagement', icon: MousePointerClick, count: undefined }] as const) : []),
           ] as const
         ).map((t) => (
           <button
@@ -487,6 +495,7 @@ export function DeliveryDetailView({
 
       {tab === 'content' && <ContentTab delivery={delivery} counts={counts} approval={approval} builderHref={builderHref} canEdit={canEdit} step={step} tenantId={tenantId} environment={environment} onSaveStep={onSaveStep} />}
       {tab === 'audience' && <AudienceTab deliveryId={delivery.id} counts={counts} stage={st} loadRecipients={loadRecipients} exportCsv={exportCsv} />}
+      {tab === 'engagement' && loadEngagement && <EngagementTab deliveryId={delivery.id} live={ACTIVE_STAGES.has(st) || st === 'sent'} loadEngagement={loadEngagement} />}
       {tab === 'exclusions' && <ExclusionsTab deliveryId={delivery.id} counts={counts} skipped={skipped} loadRecipients={loadRecipients} exportCsv={exportCsv} />}
     </div>
   );
@@ -863,11 +872,43 @@ const PAGE = 50;
 
 function useRecipients(deliveryId: string, q: Omit<RecipientQuery, 'limit' | 'offset'>, page: number, load: (q: RecipientQuery) => Promise<RecipientPage>, live: boolean) {
   return useQuery({
-    queryKey: ['delivery-recipients', deliveryId, q.view, q.status ?? null, q.reason ?? null, q.search ?? '', page],
+    queryKey: ['delivery-recipients', deliveryId, q.view, q.status ?? null, q.reason ?? null, q.search ?? '', q.sort ?? null, q.dir ?? 'asc', page],
     queryFn: () => load({ ...q, limit: PAGE, offset: page * PAGE }),
     placeholderData: (prev) => prev,
     refetchInterval: live ? 5000 : false,
   });
+}
+
+/** A column header that sorts the list: click for ascending, again for descending, a third time for the default order. */
+function SortTh<K extends string>({
+  label: text,
+  by,
+  sort,
+  onSort,
+  className,
+  align = 'left',
+}: {
+  label: string;
+  by: K;
+  sort: { by: K; dir: 'asc' | 'desc' } | null;
+  onSort: (by: K) => void;
+  className?: string;
+  align?: 'left' | 'right';
+}) {
+  const active = sort?.by === by;
+  const Icon = !active ? ArrowUpDown : sort.dir === 'asc' ? ArrowUp : ArrowDown;
+  return (
+    <th className={className} aria-sort={active ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+      <button
+        type="button"
+        onClick={() => onSort(by)}
+        className={`group inline-flex items-center gap-1 ${align === 'right' ? 'flex-row-reverse' : ''} ${active ? 'text-slate-900' : 'hover:text-slate-800'}`}
+      >
+        {text}
+        <Icon className={`h-3 w-3 ${active ? 'text-indigo-600' : 'text-slate-300 group-hover:text-slate-500'}`} />
+      </button>
+    </th>
+  );
 }
 
 function ColumnPicker({ columns, onChange, available }: { columns: string[]; onChange: (c: string[]) => void; available: string[] }) {
@@ -944,6 +985,9 @@ function RecipientTable({
   const [page, setPage] = useState(0);
   const [columns, setColumnsState] = useState<string[]>(readColumns);
   const [exporting, setExporting] = useState(false);
+  const [sort, setSort] = useState<{ by: RecipientSort; dir: 'asc' | 'desc' } | null>(null);
+  const sortBy = (by: RecipientSort) =>
+    setSort((cur) => (cur?.by !== by ? { by, dir: by === 'updated' ? 'desc' : 'asc' } : cur.dir === 'asc' ? { by, dir: 'desc' } : cur.dir === 'desc' && by !== 'updated' ? null : { by, dir: 'asc' }));
   const setColumns = (c: string[]) => {
     setColumnsState(c);
     try {
@@ -952,12 +996,12 @@ function RecipientTable({
       /* private mode: the choice just isn't remembered */
     }
   };
-  useEffect(() => setPage(0), [status, reason, term]);
+  useEffect(() => setPage(0), [status, reason, term, sort]);
   useEffect(() => {
     const t = setTimeout(() => setTerm(search), 350);
     return () => clearTimeout(t);
   }, [search]);
-  const q = { view, status, reason, search: term };
+  const q = { view, status, reason, search: term, sort: sort?.by ?? null, dir: sort?.dir ?? 'asc' };
   const { data, isLoading, error, isFetching } = useRecipients(deliveryId, q, page, loadRecipients, live);
   const rows = data?.rows ?? [];
   const total = data?.total ?? 0;
@@ -1002,16 +1046,16 @@ function RecipientTable({
         <table className="w-full min-w-[900px] text-xs">
           <thead>
             <tr className="border-y border-slate-100 bg-slate-50/70 text-left text-[11px] font-semibold text-slate-500">
-              <th className="py-2.5 pl-5 pr-3">Customer</th>
+              <SortTh label="Customer" by="customer" sort={sort} onSort={sortBy} className="py-2.5 pl-5 pr-3" />
               {columns.map((k) => (
                 <th key={k} className="px-3 py-2.5">
                   <span className="inline-flex items-center gap-1">{label(k)}<Link2 className="h-3 w-3 text-indigo-400" aria-label="from the customer profile" /></span>
                 </th>
               ))}
-              <th className="px-3 py-2.5">Status</th>
-              <th className="px-3 py-2.5">Reason</th>
+              <SortTh label="Status" by="status" sort={sort} onSort={sortBy} className="px-3 py-2.5" />
+              <SortTh label="Reason" by="reason" sort={sort} onSort={sortBy} className="px-3 py-2.5" />
               {view === 'excluded' ? <th className="px-3 py-2.5">Rule</th> : <th className="px-3 py-2.5">Message ID</th>}
-              <th className="py-2.5 pl-3 pr-5 text-right">Updated</th>
+              <SortTh label="Updated" by="updated" sort={sort} onSort={sortBy} className="py-2.5 pl-3 pr-5 text-right" align="right" />
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -1199,5 +1243,141 @@ function ExclusionsTab({
         <RecipientTable deliveryId={deliveryId} view="excluded" reason={reason} live={false} loadRecipients={loadRecipients} exportCsv={exportCsv} showReasonAsPill />
       </Panel>
     </div>
+  );
+}
+
+// ---- Engagement (D-036): every open / click of the delivery, or one row per person -------------------------
+type EngagementSort = 'time' | 'event' | 'person';
+
+function EngagementTab({
+  deliveryId,
+  live,
+  loadEngagement,
+}: {
+  deliveryId: string;
+  live: boolean;
+  loadEngagement: (q: EngagementQuery) => Promise<{ rows: EngagementRow[]; total: number }>;
+}) {
+  const [event, setEvent] = useState<'opened' | 'clicked' | null>(null);
+  const [unique, setUnique] = useState(false);
+  const [pick, setPick] = useState<'latest' | 'oldest'>('latest');
+  const [search, setSearch] = useState('');
+  const [term, setTerm] = useState('');
+  const [sort, setSort] = useState<{ by: EngagementSort; dir: 'asc' | 'desc' } | null>({ by: 'time', dir: 'desc' });
+  const [page, setPage] = useState(0);
+  useEffect(() => {
+    const t = setTimeout(() => setTerm(search), 350);
+    return () => clearTimeout(t);
+  }, [search]);
+  useEffect(() => setPage(0), [event, unique, pick, term, sort]);
+  const sortBy = (by: EngagementSort) =>
+    setSort((cur) => (cur?.by === by ? { by, dir: cur.dir === 'asc' ? 'desc' : 'asc' } : { by, dir: by === 'time' ? 'desc' : 'asc' }));
+  const q: EngagementQuery = { event, unique, pick, search: term, sort: sort?.by ?? 'time', dir: sort?.dir ?? 'desc', limit: PAGE, offset: page * PAGE };
+  const { data, isLoading, error, isFetching } = useQuery({
+    queryKey: ['delivery-engagement', deliveryId, event, unique, pick, term, q.sort, q.dir, page],
+    queryFn: () => loadEngagement(q),
+    placeholderData: (prev) => prev,
+    refetchInterval: live ? 15_000 : false,
+  });
+  const rows = data?.rows ?? [];
+  const total = data?.total ?? 0;
+  const pages = Math.max(1, Math.ceil(total / PAGE));
+  const chip = (on: boolean) => `rounded-full px-2.5 py-1 text-[11px] font-semibold ${on ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`;
+  const who = (r: EngagementRow) => {
+    const c = r.customer;
+    const name = c ? `${c.first_name ?? ''} ${c.last_name ?? ''}`.trim() || c.email || c.mobile : '';
+    if (name) return name;
+    if (r.device) return `Anonymous device · ${[r.device.browser, r.device.os && `on ${r.device.os}`].filter(Boolean).join(' ') || 'Web Push'}`;
+    return 'Unknown';
+  };
+
+  return (
+    <Panel
+      flush
+      title="Engagement"
+      sub="Every open and click of this delivery, newest first. The same person clicking 5 times shows 5 rows; tick Unique people for one row each."
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 px-5 pb-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button onClick={() => setEvent(null)} className={chip(event === null)}>All</button>
+          <button onClick={() => setEvent('opened')} className={chip(event === 'opened')}>Opens</button>
+          <button onClick={() => setEvent('clicked')} className={chip(event === 'clicked')}>Clicks</button>
+          <span className="mx-1 h-4 w-px bg-slate-200" />
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-700">
+            <input type="checkbox" checked={unique} onChange={(e) => setUnique(e.target.checked)} className="h-3.5 w-3.5 rounded border-slate-300 accent-indigo-600" />
+            Unique people
+          </label>
+          {unique && (
+            <select value={pick} onChange={(e) => setPick(e.target.value as 'latest' | 'oldest')} aria-label="Which event to show per person" className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs focus:border-indigo-400 focus:outline-none">
+              <option value="latest">Show latest event</option>
+              <option value="oldest">Show first event</option>
+            </select>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          {isFetching && <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" />}
+          <div className="relative">
+            <Search className="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Find a person…" aria-label="Find a person" className="w-44 rounded-lg border border-slate-200 py-1 pl-7 pr-2 text-xs focus:border-indigo-400 focus:outline-none" />
+          </div>
+        </div>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[820px] text-xs">
+          <thead>
+            <tr className="border-y border-slate-100 bg-slate-50/70 text-left text-[11px] font-semibold text-slate-500">
+              <SortTh label={unique ? 'Person' : 'Customer'} by="person" sort={sort} onSort={sortBy} className="py-2.5 pl-5 pr-3" />
+              <SortTh label="Event" by="event" sort={sort} onSort={sortBy} className="px-3 py-2.5" />
+              <th className="px-3 py-2.5">Detail</th>
+              <th className="px-3 py-2.5 text-right">{unique ? 'Events by this person' : 'Person total'}</th>
+              <th className="px-3 py-2.5">Message ID</th>
+              <SortTh label="When" by="time" sort={sort} onSort={sortBy} className="py-2.5 pl-3 pr-5 text-right" align="right" />
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {rows.map((r) => (
+              <tr key={`${r.event_id}`}>
+                <td className="py-2.5 pl-5 pr-3">
+                  {r.customer_id ? (
+                    <Link to={`/customers/${r.customer_id}`} className="block text-[13px] font-medium text-slate-900 hover:text-indigo-700">{who(r)}</Link>
+                  ) : (
+                    <span className="block text-[13px] font-medium text-slate-900">{who(r)}</span>
+                  )}
+                  <span className="font-mono text-[10px] text-slate-400">{r.customer_id ?? (r.subscriber_id ? `device ${r.subscriber_id}` : '—')}</span>
+                </td>
+                <td className="px-3 py-2.5">
+                  <span className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset ${r.event === 'clicked' ? 'bg-indigo-50 text-indigo-700 ring-indigo-200' : 'bg-sky-50 text-sky-700 ring-sky-200'}`}>
+                    {r.event === 'clicked' ? 'Clicked' : 'Opened'}
+                  </span>
+                  {r.repeat && <span className="ml-1.5 text-[10px] font-medium text-slate-400">repeat</span>}
+                </td>
+                <td className="max-w-[260px] truncate px-3 py-2.5 text-slate-600" title={r.detail.click_url ?? ''}>
+                  {r.detail.action ? `Button “${r.detail.action}”` : r.event === 'clicked' ? r.detail.click_url ?? 'Notification' : r.channel === 'web_push' ? 'Web Push' : r.channel}
+                </td>
+                <td className="px-3 py-2.5 text-right tabular-nums text-slate-700">{r.person_events.toLocaleString()}</td>
+                <td className="px-3 py-2.5 font-mono text-[11px] text-slate-500">{r.message_id.slice(0, 13)}</td>
+                <td className="whitespace-nowrap py-2.5 pl-3 pr-5 text-right font-mono text-[11px] text-slate-500">{fmtWhen(r.occurred_at)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {isLoading && <p className="px-5 py-8 text-center text-xs text-slate-400">Loading engagement…</p>}
+        {error && <p className="px-5 py-6 text-center text-xs text-red-700">{(error as Error).message}</p>}
+        {!isLoading && !error && rows.length === 0 && (
+          <p className="px-5 py-10 text-center text-xs text-slate-500">{term || event ? 'Nothing matches these filters.' : 'No opens or clicks yet.'}</p>
+        )}
+      </div>
+      {total > PAGE && (
+        <div className="flex items-center justify-between border-t border-slate-100 px-5 py-2.5 text-[11px] text-slate-500">
+          <span>
+            {(page * PAGE + 1).toLocaleString()}–{Math.min(total, (page + 1) * PAGE).toLocaleString()} of {total.toLocaleString()} {unique ? 'people' : 'events'}
+          </span>
+          <div className="flex gap-1">
+            <button disabled={page === 0} onClick={() => setPage((p) => p - 1)} className="rounded-md p-1 hover:bg-slate-100 disabled:opacity-40" aria-label="Previous page"><ChevronLeft className="h-3.5 w-3.5" /></button>
+            <button disabled={page + 1 >= pages} onClick={() => setPage((p) => p + 1)} className="rounded-md p-1 hover:bg-slate-100 disabled:opacity-40" aria-label="Next page"><ChevronRight className="h-3.5 w-3.5" /></button>
+          </div>
+        </div>
+      )}
+    </Panel>
   );
 }

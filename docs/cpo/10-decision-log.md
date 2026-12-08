@@ -395,3 +395,20 @@ supersede it with a new entry.
   - A Ready delivery prepared without a newly used column keeps its message; the step change waits for the next run.
 - **Risk:** personal values sit on delivery rows between prepare and send (tenant-scoped, cleared at send). Icon and image links cannot be personalised. Deploy order: sql/114 → redeploy pipeline-run-worker. Without 114, a personalised step fails to prepare with "run sql/114"; plain messages are unaffected.
 - **Rollback:** see the header of sql/114 (re-run the dispatch block of 111 and all of 113, drop the new functions and column); revert the commit.
+
+## D-036 · Delivery engagement log, sortable recipients, cleaner Send step (2026-12-08)
+- **Verdict:** APPROVE (P1; the founder asked for it; built for every channel, not only Web Push).
+- **Engagement tab on a delivery:**
+  - Every open and click, newest first; a person who clicks 5 times shows 5 rows (repeats are marked).
+  - **Unique people** shows one row per person, with their latest or first event and how many they had.
+  - Filters for opens or clicks, a person search, and sorting by person, event or time.
+- **How repeats are kept without changing any count:**
+  - `engagement_log` stays one row per message per event, so every rate and total is unchanged.
+  - Repeats go to a new append-only table `engagement_hits`, written by the channel's tracker through `record_engagement_repeat`. It drops double-fires within 2 s and keeps at most 50 per message + event (the tracker is a public endpoint).
+  - `campaign_delivery_engagement` reads both. It finds a delivery's messages from its outbox rows and from the message ids on its delivery log rows; the second is how SMS, email and WhatsApp plug in.
+  - Opens and clicks recorded before sql/115 show once per message.
+- **Recipients:** column headers sort by customer, status, reason and updated time (sql/115). The app only sends the sort when one is picked, so the list works before 115 is run.
+- **Send step panel:** with Configure message, the panel shows a read-only summary of the message instead of the edit fields.
+- **Not added:** the Web Push token as a personalisation column. It is a credential that lets anyone push to that browser. Putting it in message text or links would leak it to the device, analytics and redirects, so it stays hidden (security baseline: no secrets in content).
+- **Deploy order:** sql/115 → redeploy push-engage (`supabase/web-deploy/push-engage.ts`).
+- **Rollback:** see the header of sql/115; revert the commit.

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
 import { DeliveriesLifecyclePanel, DeliveryDetailView, SendNowDialog, type DeliveryTab } from '@/components/campaigns/DeliveryLifecycle';
+import type { EngagementQuery, EngagementRow } from '@/lib/campaign-deliveries-api';
 import { foldDeliveryCounts, type CampaignDeliveryRow, type DeliveryCountRow } from '@/lib/campaign-delivery-lifecycle';
 import type { RecipientPage, RecipientQuery, RecipientRow } from '@/lib/campaign-deliveries-api';
 
@@ -95,6 +96,30 @@ function person(i: number): Record<string, unknown> {
   };
 }
 
+// Engagement sample: Asha clicked 3 times (2 repeats), Ravi opened once, an anonymous device clicked once.
+async function fakeEngagement(q: EngagementQuery): Promise<{ rows: EngagementRow[]; total: number }> {
+  const base = Date.parse('2026-12-05T13:10:00Z');
+  const ev = (i: number, who: 'asha' | 'ravi' | 'dev', event: 'opened' | 'clicked', min: number, repeat: boolean): EngagementRow => ({
+    event_id: `e${i}`, event, occurred_at: new Date(base + min * 60_000).toISOString(), repeat, channel: 'web_push', message_id: `m-${who}-0000-0000`,
+    customer_id: who === 'dev' ? null : who === 'asha' ? '11111111-1111-1111-1111-111111111111' : '22222222-2222-2222-2222-222222222222',
+    subscriber_id: who === 'dev' ? 'dddddddd-dddd-dddd-dddd-dddddddddddd' : null,
+    customer: who === 'asha' ? { first_name: 'Asha', last_name: 'Rao', email: 'asha@example.com' } : who === 'ravi' ? { first_name: 'Ravi', last_name: 'K', email: 'ravi@example.com' } : null,
+    device: who === 'dev' ? { browser: 'Chrome', os: 'Windows' } : null,
+    detail: event === 'clicked' ? { click_url: 'https://shop.example.com/diwali' } : {}, person_events: 0,
+  });
+  let all = [ev(1, 'asha', 'clicked', 1, false), ev(2, 'asha', 'clicked', 4, true), ev(3, 'asha', 'clicked', 9, true), ev(4, 'ravi', 'opened', 2, false), ev(5, 'dev', 'clicked', 6, false)];
+  if (q.event) all = all.filter((r) => r.event === q.event);
+  const key = (r: EngagementRow) => r.customer_id ?? r.subscriber_id ?? '';
+  all = all.map((r) => ({ ...r, person_events: all.filter((x) => key(x) === key(r)).length }));
+  if (q.unique) {
+    const by = new Map<string, EngagementRow>();
+    for (const r of [...all].sort((a, b) => (q.pick === 'oldest' ? 1 : -1) * (Date.parse(a.occurred_at) - Date.parse(b.occurred_at)))) if (!by.has(key(r))) by.set(key(r), r);
+    all = [...by.values()];
+  }
+  all.sort((a, b) => (q.dir === 'asc' ? 1 : -1) * (Date.parse(a.occurred_at) - Date.parse(b.occurred_at)));
+  return { rows: all, total: all.length };
+}
+
 function fakeLoader(phase: 'before' | 'after') {
   return async (q: RecipientQuery): Promise<RecipientPage> => {
     const all: RecipientRow[] = [];
@@ -176,7 +201,7 @@ export function DevDeliveryLifecyclePage() {
     );
   }
   const phase: 'before' | 'after' = params.get('phase') === 'after' ? 'after' : 'before';
-  const [tab, setTab] = useState<DeliveryTab>(screen === 'audience' || screen === 'exclusions' ? screen : 'content');
+  const [tab, setTab] = useState<DeliveryTab>(screen === 'audience' || screen === 'exclusions' || screen === 'engagement' ? screen : 'content');
   const [dialog, setDialog] = useState(screen === 'confirm');
 
   const main = delivery(1, 'Diwali offer', phase === 'after' ? 'sent' : 'ready');
@@ -234,6 +259,7 @@ export function DevDeliveryLifecyclePage() {
           onSend={() => setDialog(true)}
           onCancel={() => undefined}
           loadRecipients={fakeLoader(phase)}
+          loadEngagement={fakeEngagement}
           exportCsv={async () => undefined}
           canEdit
           step={{ label: main.name ?? 'Web Push', config: { provider: 'web', provider_id: '', content_template_id: '', title: main.content?.title ?? '', body: main.content?.body ?? '', url: main.content?.click_url ?? '', icon: '', image: '' } }}

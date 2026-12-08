@@ -204,20 +204,20 @@ export function SendPushActivityConfigurator({
         ) : (
           <>
             <select aria-label="Web Push template" value={selectedTemplate ? templateId : ''} onChange={(e) => pickTemplate(e.target.value)} className={input}>
-              <option value="">No template — write the message below</option>
+              <option value="">No template — write your own message</option>
               {templates.map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.name} · {templateStatusMeta(t.status).label}
                 </option>
               ))}
             </select>
-            {templates.length === 0 && <p className="text-[11px] text-slate-500">No Web Push templates yet. Write the message below, or create one in Templates.</p>}
+            {templates.length === 0 && <p className="text-[11px] text-slate-500">No Web Push templates yet. Write your own message, or create one in Templates.</p>}
             {templateId && !selectedTemplate && templatesQ.isSuccess && (
-              <p className="text-[11px] text-amber-700">The template “{s(config.template_name) || templateId}” no longer exists. The message below is kept.</p>
+              <p className="text-[11px] text-amber-700">The template “{s(config.template_name) || templateId}” no longer exists. The message is kept.</p>
             )}
             {selectedTemplate && (
               <p className="text-[11px] text-slate-500">
-                Picking a template copies its message below. {editedFromTemplate ? 'You changed it for this step; the template itself is unchanged.' : 'Edit it below to change it for this step only.'}
+                Picking a template copies its message. {editedFromTemplate ? 'You changed it for this step; the template itself is unchanged.' : 'Change it with Configure message for this step only.'}
               </p>
             )}
           </>
@@ -229,28 +229,48 @@ export function SendPushActivityConfigurator({
         <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-widest text-slate-400">
           <Bell className="h-3 w-3" /> Message
         </p>
-        {showConfigureButton && (
-          <button
-            type="button"
-            onClick={() => setDialogOpen(true)}
-            className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
-          >
-            <Maximize2 className="h-3.5 w-3.5" /> Configure message
-          </button>
+        {showConfigureButton ? (
+          <>
+            {/* The message is edited in the popup; the panel shows what is set (preview below). */}
+            <dl className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white text-xs">
+              {[
+                ['Title', title],
+                ['Body', body],
+                ['Click link', url],
+                ['Icon', icon],
+                ['Image', image],
+              ].map(([k, v]) => (
+                <div key={k} className="flex gap-3 px-3 py-2">
+                  <dt className="w-16 shrink-0 font-semibold text-slate-500">{k}</dt>
+                  <dd className={`min-w-0 break-words ${v ? 'text-slate-800' : 'text-slate-400'}`}>{v || 'Not set'}</dd>
+                </div>
+              ))}
+            </dl>
+            <button
+              type="button"
+              onClick={() => setDialogOpen(true)}
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700"
+            >
+              <Maximize2 className="h-3.5 w-3.5" /> Configure message
+            </button>
+          </>
+        ) : (
+          <>
+            <PersonalizedField label="Title" value={title} maxLength={200} onChange={(v) => patch({ title: v })} columns={columns} tz={tz} placeholder="New offer just for you" className={input} />
+            <PersonalizedField label="Body" value={body} maxLength={1000} multiline onChange={(v) => patch({ body: v })} columns={columns} tz={tz} placeholder="Up to 40% off today only." className={input} />
+            <PersonalizedField label="Click URL" value={url} onChange={(v) => patch({ url: v })} columns={columns} tz={tz} placeholder="https://shop.example.com/offers" className={input} />
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className={label}>Icon URL</span>
+                <input value={icon} onChange={(e) => patch({ icon: e.target.value })} placeholder="https://…/icon.png" className={input} />
+              </label>
+              <label className="block">
+                <span className={label}>Image URL</span>
+                <input value={image} onChange={(e) => patch({ image: e.target.value })} placeholder="https://…/banner.jpg" className={input} />
+              </label>
+            </div>
+          </>
         )}
-        <PersonalizedField label="Title" value={title} maxLength={200} onChange={(v) => patch({ title: v })} columns={columns} tz={tz} placeholder="New offer just for you" className={input} />
-        <PersonalizedField label="Body" value={body} maxLength={1000} multiline onChange={(v) => patch({ body: v })} columns={columns} tz={tz} placeholder="Up to 40% off today only." className={input} />
-        <PersonalizedField label="Click URL" value={url} onChange={(v) => patch({ url: v })} columns={columns} tz={tz} placeholder="https://shop.example.com/offers" className={input} />
-        <div className="grid grid-cols-2 gap-2">
-          <label className="block">
-            <span className={label}>Icon URL</span>
-            <input value={icon} onChange={(e) => patch({ icon: e.target.value })} placeholder="https://…/icon.png" className={input} />
-          </label>
-          <label className="block">
-            <span className={label}>Image URL</span>
-            <input value={image} onChange={(e) => patch({ image: e.target.value })} placeholder="https://…/banner.jpg" className={input} />
-          </label>
-        </div>
       </section>
 
       {problems.length > 0 && (
