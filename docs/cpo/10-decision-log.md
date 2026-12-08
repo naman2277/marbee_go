@@ -455,3 +455,18 @@ as "Pending confirmation"; founders had no way to clear test deliveries. **Rollb
 public.delete_campaign_delivery(UUID);` and revert the commit.
 **Also (D-037 addendum).** Deduplicate on the server now routes removed rows to its Duplicates output (red dashed
 link with a count) instead of counting them as failed.
+
+## D-039 · Filter step: one rule engine on server and builder, real Match / No match outputs (2026-12-09)
+
+**Problem (verified).** The server Filter read only the free-text `conditions_text` box (empty unless typed; the
+visible text was a placeholder), ignored the "Expression (advanced)" box (nothing evaluated it anywhere) and the
+"Emit non-matching" checkbox (the step had no No match output on the canvas), and counted non-matching rows as
+failed. **Decision.** Filter saves `{ filter_group, emit_no_match }`: the same nested AND/OR rule tree as Read
+Schema, evaluated by `pipeline-run-worker/read-schema.ts` on the server and by its copy `apps/web/src/lib/filter-rules.ts`
+in the builder (a test fails if they drift). Rules can compare with a typed value or with another column of the
+same row (`valueType: 'field'`). The step has Match and No match outputs; No match is drawn red and dashed, and its
+rows are not failures. Older configs (`mode` + `conditions` / `conditions_text`) still run unchanged and are
+converted on first edit; the expression box is removed. New panel: `components/data-jobs/FilterConfig.tsx` with
+type-aware operators and a live "N of M rows match" count from the last run's sample.
+**Rollback.** Revert the commit and redeploy pipeline-run-worker; saved `filter_group` configs would then pass
+every row (the old worker ignores them), so re-enter rules as text if rolled back.

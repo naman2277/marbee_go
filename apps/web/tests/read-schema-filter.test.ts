@@ -68,3 +68,41 @@ test('selected fields keep the record id', () => {
   assert.deepEqual(pickFields(people.slice(0, 1), ['email']), [{ email: 'a@shop.in', id: '1' }]);
   assert.equal(pickFields(people, []).length, 3);
 });
+
+// ─── Filter step (D-039) ───────────────────────────────────────────────
+import { readFileSync as readF } from 'node:fs';
+import { fileURLToPath as toPath } from 'node:url';
+import { filterStepGroup, matchesFilter as mf, hasConditions as hc } from '../../../supabase/functions/pipeline-run-worker/read-schema.ts';
+
+test('the web copy of the filter rules is identical to the worker copy (after its 3-line header)', () => {
+  const at = (p: string) => readF(toPath(new URL(p, import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
+  const worker = at('../../../supabase/functions/pipeline-run-worker/read-schema.ts');
+  const web = at('../src/lib/filter-rules.ts').split('\n').slice(3).join('\n');
+  assert.equal(web, worker);
+});
+
+test('filterStepGroup: new filter_group wins; legacy conditions + conditions_text become one group', () => {
+  const g = { logic: 'or', conditions: [{ field: 'a', operator: 'equals', value: '1' }] };
+  assert.equal(filterStepGroup({ filter_group: g, conditions_text: 'x equals y' }), g);
+  const legacy = filterStepGroup({ mode: 'or', conditions: [{ field: 'city', operator: 'equals', value: 'Pune' }, { field: '', operator: 'equals', value: '' }], conditions_text: 'email contains @\n\n' });
+  assert.deepEqual(legacy, { logic: 'or', conditions: [{ field: 'city', operator: 'equals', value: 'Pune' }, { field: 'email', operator: 'contains', value: '@' }] });
+  // The default config of a new Filter step has one blank row: no rules, every row passes.
+  assert.equal(hc(filterStepGroup({ mode: 'and', conditions: [{ field: '', operator: 'equals', value: '' }] })), false);
+});
+
+test('filter: nested AND/OR, column-to-column comparison and empty checks', () => {
+  const group = {
+    logic: 'and',
+    conditions: [
+      { field: 'email', operator: 'is_not_empty' },
+      { logic: 'or', conditions: [{ field: 'city', operator: 'in', value: 'Pune, Delhi' }, { field: 'spend', operator: 'gte', value: '500' }] },
+      { field: 'last_order', operator: 'after', value: 'signup', valueType: 'field' },
+    ],
+  };
+  const row = (o: Record<string, unknown>) => ({ email: 'a@x.in', city: 'Goa', spend: 100, signup: '2026-01-01', last_order: '2026-02-01', ...o });
+  assert.equal(mf(row({ city: 'Pune' }), group), true);
+  assert.equal(mf(row({ spend: 900 }), group), true);
+  assert.equal(mf(row({}), group), false, 'neither city nor spend');
+  assert.equal(mf(row({ city: 'Delhi', email: '' }), group), false, 'empty email');
+  assert.equal(mf(row({ city: 'Delhi', last_order: '2025-12-01' }), group), false, 'ordered before signup');
+});

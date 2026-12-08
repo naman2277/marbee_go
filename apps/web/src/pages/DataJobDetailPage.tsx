@@ -45,6 +45,7 @@ import { ReadSchemaInspector } from '@/components/data/ReadSchemaInspector';
 import { SendEmailActivityConfigurator } from '@/components/channels/SendEmailActivityConfigurator';
 import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
 import { DedupeConfig } from '@/components/data-jobs/DedupeConfig';
+import { FilterConfig } from '@/components/data-jobs/FilterConfig';
 import { upstreamSources, type UpstreamSource } from '@/lib/push-columns';
 
 // ─── Canvas node / edge types ─────────────────────────────────────────────
@@ -126,11 +127,22 @@ function canvasToRf(nodes: CanvasNode[], edges: CanvasEdge[]): { rfNodes: Node<W
 const NODE_W = 240;
 const NODE_H = 80;
 
+/** Output handles a step shows now: Deduplicate / Filter show their second output only when it is switched on. */
+function visibleOutputs(node: CanvasNode): { id: string; label: string }[] | undefined {
+  const outs = paletteItem(node.stepType)?.outputs;
+  if (!outs || outs.length < 2) return outs;
+  if (node.stepType === 'transform_dedupe' && !node.config.output_duplicates) return undefined;
+  if (node.stepType === 'filter' && node.config.emit_no_match === false) return undefined;
+  return outs;
+}
+
 function getOutputPos(node: CanvasNode, handle?: string): { x: number; y: number } {
-  const item = paletteItem(node.stepType);
-  if (item?.outputs && handle) {
-    const idx = item.outputs.findIndex((o) => o.id === handle);
-    const count = item.outputs.length;
+  const outs = visibleOutputs(node);
+  // A link saved before the step had named outputs leaves from the first one (it carries the same rows).
+  const h = outs && outs.length > 1 ? (handle && outs.some((o) => o.id === handle) ? handle : outs[0].id) : undefined;
+  if (outs && h) {
+    const idx = outs.findIndex((o) => o.id === h);
+    const count = outs.length;
     const frac = (idx + 1) / (count + 1);
     return { x: node.x + NODE_W, y: node.y + NODE_H * frac };
   }
@@ -2178,7 +2190,7 @@ export function DataJobDetailPage() {
                   // The source step finished: the rows it sent down this link are known, even if the next step has not run yet.
                   const srcDone = serverNodeRuns ? isNodeDone(fromNode) : executedNodes.has(edge.fromId);
                   // Links that carry removed / excluded rows (e.g. Deduplicate → duplicates) are drawn red and dashed.
-                  const isExclusion = edge.fromHandle === 'duplicates' || edge.fromHandle === 'excluded' || edge.fromHandle === 'suppressed';
+                  const isExclusion = edge.fromHandle === 'duplicates' || edge.fromHandle === 'excluded' || edge.fromHandle === 'suppressed' || edge.fromHandle === 'no_match';
 
                   let stroke = '#cbd5e1', marker = 'url(#pa)', sw = 2;
                   if (isExclusion) { stroke = srcDone ? '#ef4444' : '#fca5a5'; marker = 'url(#pa-fail)'; sw = srcDone ? 2.5 : 2; }
@@ -2288,7 +2300,7 @@ export function DataJobDetailPage() {
                 const serverState = serverStateOf(node.id);
                 const isExecuted = serverNodeRuns ? isNodeDone(node) : executedNodes.has(node.id) || Boolean(node.lastStatus);
                 const isRunning = executingNodeId === node.id || serverState === 'running' || serverState === 'retrying';
-                const effectiveOutputs = (item?.outputs && item.outputs.length > 1 && node.stepType === 'transform_dedupe' && !node.config.output_duplicates) ? undefined : item?.outputs;
+                const effectiveOutputs = visibleOutputs(node);
                 const hasMultiOutput = effectiveOutputs && effectiveOutputs.length > 1;
                 const isScheduler = node.stepType === 'trigger_schedule';
                 const isTrigger = node.stepType.startsWith('trigger_');
@@ -3139,10 +3151,13 @@ export function DataJobDetailPage() {
                             if (updated.stepType === 'transform_dedupe' && !updated.config.output_duplicates) {
                               setEdges((prev) => prev.filter((e) => !(e.fromId === updated.id && e.fromHandle === 'duplicates')));
                             }
+                            if (updated.stepType === 'filter' && updated.config.emit_no_match === false) {
+                              setEdges((prev) => prev.filter((e) => !(e.fromId === updated.id && e.fromHandle === 'no_match')));
+                            }
                           }}
                           onStudioOpenChange={setIsEmailStudioOpen}
                           sources={selectedNodeData.stepType === 'action_push' ? upstreamSources(selectedNodeData.id, nodes, edges) : undefined}
-                          inboundRows={selectedNodeData.stepType === 'action_push' ? rowsReaching(selectedNodeData.id) : undefined}
+                          inboundRows={selectedNodeData.stepType === 'action_push' || selectedNodeData.stepType === 'filter' ? rowsReaching(selectedNodeData.id) : undefined}
                           inboundColumns={(() => {
                             const parentEdges = edges.filter((e) => e.toId === selectedNodeData.id);
                             const cols = new Set<string>();
@@ -3156,8 +3171,13 @@ export function DataJobDetailPage() {
                                 if (parentNode?.outputColumns) {
                                   parentNode.outputColumns.forEach((k) => cols.add(k));
                                 }
+                                // Not run yet: a Read Schema parent's chosen fields.
+                                const picked = parentNode?.stepType === 'source' ? parentNode.config.selected_fields : undefined;
+                                if (Array.isArray(picked)) picked.forEach((k) => typeof k === 'string' && cols.add(k));
                               }
                             }
+                            // Still nothing: the columns of the rows that last reached this step (walks back past steps without data).
+                            if (!cols.size) Object.keys(rowsReaching(selectedNodeData.id)[0] ?? {}).forEach((k) => cols.add(k));
                             return cols.size > 0 ? Array.from(cols).filter((c) => !c.startsWith('_')) : undefined;
                           })()}
                         />
@@ -3945,7 +3965,8 @@ function PipelineInspectorParams({
 
   // Deduplicate has its own panel (DedupeConfig); every other step uses the generic fields.
   const isDedupe = node.stepType === 'transform_dedupe';
-  const fields = isDedupe ? [] : NODE_CONFIG_FIELDS[node.stepType] ?? [];
+  const isFilter = node.stepType === 'filter';
+  const fields = isDedupe || isFilter ? [] : NODE_CONFIG_FIELDS[node.stepType] ?? [];
 
   return (
     <div className="space-y-3">
@@ -3957,6 +3978,12 @@ function PipelineInspectorParams({
       {fields.length > 0 && (
         <div className="border-t border-gray-100 pt-3">
           <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider mb-2">Configuration</p>
+        </div>
+      )}
+
+      {isFilter && (
+        <div className="border-t border-gray-100 pt-3">
+          <FilterConfig config={node.config} columns={inboundColumns ?? []} sampleRows={inboundRows ?? []} onPatch={(patch) => onChange({ ...node, config: { ...node.config, ...patch } })} />
         </div>
       )}
 

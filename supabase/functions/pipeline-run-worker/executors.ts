@@ -14,7 +14,7 @@ import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import type { GNode, Graph } from './graph.ts';
 import { executeCampaignPush } from './campaign-send.ts';
 import {
-  hasConditions, matchesFilter, pickFields, safeColumn, safeSchemaKey, schemaReadable, type FilterGroup,
+  filterStepGroup, hasConditions, matchesFilter, pickFields, safeColumn, safeSchemaKey, schemaReadable, type FilterGroup,
 } from './read-schema.ts';
 
 /** Read Schema pages through the table (PostgREST returns at most ~1000 rows per request). */
@@ -363,23 +363,30 @@ const EXECUTORS: Record<string, Executor> = {
     throw new Error('The Database Query step cannot run on the server yet. Use Read Schema, or a connector sync into a schema, instead.');
   },
 
+  // Filter (D-039): the same AND/OR rule tree as Read Schema. Matching rows leave on "match" (and the default
+  // output); the rest on "no_match" when the step emits it. Rows that do not match are not failures.
   filter: async (ctx, node, input) => {
-    const mode = str(node.config.mode) === 'or' ? 'or' : 'and';
-    const conds = lines(node.config.conditions_text).map((l) => {
-      const [field, op, ...rest] = l.split(/\s+/);
-      return { field, op, value: rest.join(' ') };
-    });
-    const kept = input.rows.filter((row) => {
-      if (!conds.length) return true;
-      const results = conds.map((c) => compare(c.op, row[c.field], c.value));
-      return mode === 'and' ? results.every(Boolean) : results.some(Boolean);
-    });
-    await ctx.log('info', `Filter kept ${kept.length} of ${input.rows.length}`, node.id);
+    const group = filterStepGroup(node.config);
+    const resolve = (v: string) => resolveTemplate(v, { runId: ctx.runId, startedAt: ctx.runStartedAt });
+    const now = Date.now();
+    const match: Row[] = [];
+    const noMatch: Row[] = [];
+    if (!hasConditions(group)) {
+      match.push(...input.rows);
+      await ctx.log('warn', 'Filter has no rules yet, so every row passes.', node.id);
+    } else {
+      for (const row of input.rows) (matchesFilter(row, group, now, resolve) ? match : noMatch).push(row);
+      await ctx.log('info', `Filter: ${match.length} of ${input.rows.length} matched, ${noMatch.length} did not`, node.id);
+    }
+    const emitNoMatch = node.config.emit_no_match !== false && node.config.emit_no_match !== 'false';
+    const matched = { rows: match, truncated: input.truncated };
     return {
-      out: { rows: kept, truncated: input.truncated },
+      out: matched,
+      branches: emitNoMatch ? { match: matched, no_match: { rows: noMatch, truncated: false } } : { match: matched },
       recordsIn: input.rows.length,
-      recordsOut: kept.length,
-      recordsFailed: input.rows.length - kept.length,
+      recordsOut: match.length,
+      recordsFailed: 0,
+      checkpoint: { no_match: noMatch.length },
     };
   },
 

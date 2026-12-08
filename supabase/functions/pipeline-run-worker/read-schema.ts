@@ -39,7 +39,10 @@ function matchCondition(row: Row, c: FilterCondition, now: number, resolve: (v: 
   if (!c.field) return true; // a blank row in the editor filters nothing
   const v = fieldValue(row, c.field);
   const op = c.operator || 'equals';
-  const raw = c.valueType && c.valueType !== 'static' ? resolve(String(c.value ?? '')) : String(c.value ?? '');
+  // valueType 'field': compare with another column of the same row (Filter step, D-039).
+  const raw = c.valueType === 'field'
+    ? (empty(fieldValue(row, String(c.value ?? ''))) ? '' : String(fieldValue(row, String(c.value ?? ''))))
+    : c.valueType && c.valueType !== 'static' ? resolve(String(c.value ?? '')) : String(c.value ?? '');
   const s = empty(v) ? '' : String(v);
   const n = Number(v);
 
@@ -152,4 +155,25 @@ export function pickFields(rows: Row[], fields: unknown): Row[] {
     if ('id' in r && !('id' in o)) o.id = r.id;
     return o;
   });
+}
+
+/**
+ * The Filter step's rules as a filter tree (D-039). New configs save filter_group; older ones saved
+ * mode ('and' | 'or') with conditions [{field, operator, value}] and/or conditions_text ("field operator value" per line).
+ */
+export function filterStepGroup(config: Record<string, unknown>): FilterGroup {
+  const g = config.filter_group as FilterGroup | undefined;
+  if (g && Array.isArray(g.conditions)) return g;
+  const logic = config.mode === 'or' ? 'or' : 'and';
+  const conds: FilterCondition[] = [];
+  if (Array.isArray(config.conditions)) {
+    for (const c of config.conditions as Array<Record<string, unknown>>) {
+      if (c && typeof c.field === 'string' && c.field) conds.push({ field: c.field, operator: String(c.operator ?? 'equals'), value: String(c.value ?? '') });
+    }
+  }
+  for (const line of String(config.conditions_text ?? '').split('\n')) {
+    const [field, operator, ...rest] = line.trim().split(/\s+/);
+    if (field) conds.push({ field, operator: operator || 'equals', value: rest.join(' ') });
+  }
+  return { logic, conditions: conds };
 }

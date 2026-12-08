@@ -4,6 +4,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { filterStepGroup, hasConditions, matchesFilter } from './filter-rules';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -759,28 +760,17 @@ const executors: Record<string, (ctx: ExecContext) => ExecResult | Promise<ExecR
     return { rows, summary: `Renamed ${renames.length} fields → ${rows.length} rows` };
   },
 
+  // Same rules as the server (lib/filter-rules.ts is a copy of the worker's read-schema.ts), D-039.
   filter: ({ config, inputRows }) => {
-    const mode = str(config, 'mode') || 'and';
-    const condText = str(config, 'conditions_text');
-    const emitNoMatch = config.emit_no_match !== false;
-    const conditions = (Array.isArray(config.conditions) ? config.conditions as { field: string; operator: string; value: string }[] : [])
-      .concat(condText ? condText.split('\n').filter(Boolean).map((line) => {
-        const parts = line.trim().split(/\s+/);
-        return { field: parts[0] || '', operator: parts[1] || 'equals', value: parts.slice(2).join(' ') };
-      }) : [])
-      .filter((c) => c.field);
-    if (!conditions.length) return { rows: inputRows, summary: 'No conditions — pass-through' };
+    const group = filterStepGroup(config);
+    if (!hasConditions(group)) return { rows: inputRows, summary: 'No rules yet: every row passes', branches: { match: inputRows } };
+    const now = Date.now();
     const matchRows: DataRow[] = [];
     const noMatchRows: DataRow[] = [];
-    for (const row of inputRows) {
-      const results = conditions.map((c) => evalOp(val(row, c.field), c.operator, c.value));
-      const matches = mode === 'or' ? results.some(Boolean) : results.every(Boolean);
-      if (matches) matchRows.push(row);
-      else noMatchRows.push(row);
-    }
+    for (const row of inputRows) (matchesFilter(row, group, now) ? matchRows : noMatchRows).push(row);
     const branches: Record<string, DataRow[]> = { match: matchRows };
-    if (emitNoMatch) branches.no_match = noMatchRows;
-    return { rows: matchRows, summary: `Filtered ${inputRows.length} → ${matchRows.length} match, ${noMatchRows.length} no_match (${mode.toUpperCase()}, ${conditions.length} rules)`, branches };
+    if (config.emit_no_match !== false) branches.no_match = noMatchRows;
+    return { rows: matchRows, summary: `Filter: ${matchRows.length} of ${inputRows.length} matched, ${noMatchRows.length} did not`, branches };
   },
 
   transform_calculate: ({ config, inputRows }) => {

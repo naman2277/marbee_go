@@ -1,5 +1,6 @@
 import type { Edge, Node } from 'reactflow';
 import type { WorkflowNodeData } from '@/lib/data-jobs';
+import { filterStepGroup, hasConditions } from '@/lib/filter-rules';
 import { MERGED_STEPS, MERGE_TARGET_LABELS, REMOVED_STEPS, stepShowIn, type WorkflowKind } from '@/lib/workflow-catalog';
 
 /* ================================================================
@@ -31,7 +32,6 @@ const REQUIRED: Record<string, { key: string; label: string }[]> = {
   source_db_query: [{ key: 'connector_id', label: 'database connector' }, { key: 'query', label: 'query' }],
   source_api_graphql: [{ key: 'url', label: 'endpoint' }, { key: 'query', label: 'query' }],
   source_storage: [{ key: 'bucket', label: 'bucket name' }],
-  filter: [{ key: 'conditions_text', label: 'at least one condition' }],
   transform_expression: [{ key: 'field', label: 'source field' }, { key: 'expression', label: 'expression' }],
   transform_calculate: [{ key: 'output_field', label: 'output field' }, { key: 'expression', label: 'expression' }],
   transform_split: [{ key: 'field', label: 'split field' }],
@@ -126,6 +126,8 @@ export function validatePipeline(
     for (const r of SOFT_REQUIRED[type(n)] ?? []) {
       if (isBlank(cfg[r.key])) add('warn', `"${n.data.label}" has no ${r.label}`, n);
     }
+    // Filter keeps its rules as a tree (D-039); with none, every row passes.
+    if (type(n) === 'filter' && !hasConditions(filterStepGroup(cfg))) add('warn', `"${n.data.label}" has no rules yet, so every row passes`, n);
   }
   if (nodes.length > 1) {
     for (const n of nodes) {

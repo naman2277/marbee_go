@@ -1,4 +1,5 @@
 import type { LucideIcon } from 'lucide-react';
+import { filterStepGroup, type FilterCondition, type FilterGroup } from './filter-rules';
 import {
   Activity,
   ArrowLeftRight,
@@ -285,7 +286,7 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('transform_select',     'Select Fields',   'Transform', 'Pick specific columns from the data stream',       'select_fields',   ['columns','pick']),
   n('transform_map',        'Map Fields',      'Transform', 'Map source fields to target schema columns',        'map',             ['mapping','etl'], { popular: true }),
   n('transform_rename',     'Rename Fields',   'Transform', 'Rename column headers in the data stream',          'rename',          ['alias','column']),
-  n('filter',               'Filter',          'Transform', 'Keep or remove rows by conditions',                 'filter',          ['where','conditions'], { popular: true }),
+  n('filter',               'Filter',          'Transform', 'Keep or remove rows by conditions',                 'filter',          ['where','conditions'], { popular: true, outputs: [{ id: 'match', label: 'Match' }, { id: 'no_match', label: 'No match' }] }),
   n('transform_calculate',  'Calculate',       'Transform', 'Compute new fields with expressions and formulas',  'calculate',       ['formula','math']),
   n('transform_format',     'Format',          'Transform', 'Format dates, numbers, strings, and casing',         'format',          ['date','string','lower']),
   n('transform_join',       'Join',            'Transform', 'Inner/left/right join two incoming streams',         'join',            ['merge','lookup']),
@@ -425,7 +426,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'transform_select': return { fields: '', exclude: false };
     case 'transform_map': return { target_schema: '', mapping_text: '' };
     case 'transform_rename': return { renames: '' };
-    case 'filter': return { mode: 'and', conditions: [{ field: '', operator: 'equals', value: '' }], emit_no_match: true, condition_expression: '' };
+    case 'filter': return { filter_group: { logic: 'and', conditions: [] }, emit_no_match: true };
     case 'transform_calculate': return { output_field: '', expression: '', type: 'string' };
     case 'transform_format': return { field: '', operation: 'lowercase', format_string: '' };
     case 'transform_join': return { join_type: 'left', left_key: 'id', right_key: 'customer_id', right_schema: '' };
@@ -545,7 +546,7 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'transform_select': return str('fields') || 'Select fields';
     case 'transform_map': return str('target_schema') ? `→ ${str('target_schema')}` : 'Map fields';
     case 'transform_rename': return str('renames') || 'Set renames';
-    case 'filter': { const ce = str('condition_expression'); if (ce) return ce.length > 30 ? ce.substring(0, 27) + '…' : ce; const ct = Array.isArray(config.conditions) ? (config.conditions as unknown[]).length : 0; return ct > 0 ? `${ct} condition(s)${config.emit_no_match === false ? '' : ' +no_match'}` : 'Add conditions'; }
+    case 'filter': { const ct = countRules(filterStepGroup(config)); return ct > 0 ? `${ct} rule${ct === 1 ? '' : 's'}${config.emit_no_match === false ? '' : ' · + no match'}` : 'Add rules'; }
     case 'transform_calculate': return str('expression') || 'Set expression';
     case 'transform_format': return str('operation') || 'Set format';
     case 'transform_join': return `${str('join_type') || 'left'} join on ${str('left_key') || '?'}`;
@@ -974,16 +975,7 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
   transform_rename: [
     { kind: 'textarea', key: 'renames', label: 'Rename rules', rows: 4, mono: true, placeholder: 'old_name → new_name', hint: 'One per line: source → target' },
   ],
-  filter: [
-    { kind: 'select', key: 'mode', label: 'Match mode', options: [
-      { value: 'and', label: 'All conditions (AND)' },
-      { value: 'or', label: 'Any condition (OR)' },
-    ]},
-    { kind: 'textarea', key: 'conditions_text', label: 'Conditions', rows: 5, mono: true,
-      placeholder: 'email contains @\nstatus equals active', hint: 'One per line: field operator value' },
-    { kind: 'textarea', key: 'condition_expression', label: 'Expression (advanced)', rows: 2, mono: true, placeholder: '{{record.age}} >= 18 AND {{record.email}} != null', hint: 'Use instead of conditions for complex filters' },
-    { kind: 'toggle', key: 'emit_no_match', label: 'Emit non-matching records', hint: 'Route non-matching records to the NO_MATCH output port' },
-  ],
+  filter: [], // custom panel: components/data-jobs/FilterConfig.tsx (D-039)
   transform_calculate: [
     { kind: 'text', key: 'output_field', label: 'Output field', placeholder: 'total_value' },
     { kind: 'textarea', key: 'expression', label: 'Expression', rows: 3, mono: true, placeholder: 'price * quantity * (1 - discount)' },
@@ -1608,7 +1600,6 @@ const REQUIRED_FIELDS: Record<string, ValidationRule[]> = {
   source_db_query: [{ key: 'connector_id', label: 'Database connector' }],
   source_api_graphql: [{ key: 'url', label: 'Endpoint' }, { key: 'query', label: 'Query' }],
   source_storage: [{ key: 'bucket', label: 'Bucket' }],
-  filter: [{ key: 'conditions_text', label: 'Conditions' }],
   transform_map: [{ key: 'target_schema', label: 'Target schema' }],
   transform_calculate: [{ key: 'output_field', label: 'Output field' }, { key: 'expression', label: 'Expression' }],
   transform_format: [{ key: 'field', label: 'Field' }],
@@ -1660,3 +1651,9 @@ export function validateNodeConfig(stepType: string, config: Record<string, unkn
 }
 
 export const UI_ICONS = { Workflow, Boxes, Hash, Table2, ScanSearch, Repeat, Combine, Bell };
+
+/** Rules with a field in a Filter tree (nested groups included). */
+export function countRules(g: FilterGroup | FilterCondition): number {
+  if (g && Array.isArray((g as FilterGroup).conditions)) return ((g as FilterGroup).conditions ?? []).reduce((t, c) => t + countRules(c), 0);
+  return (g as FilterCondition)?.field ? 1 : 0;
+}

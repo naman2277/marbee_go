@@ -810,7 +810,10 @@ function matchCondition(row: Row, c: FilterCondition, now: number, resolve: (v: 
   if (!c.field) return true; // a blank row in the editor filters nothing
   const v = fieldValue(row, c.field);
   const op = c.operator || 'equals';
-  const raw = c.valueType && c.valueType !== 'static' ? resolve(String(c.value ?? '')) : String(c.value ?? '');
+  // valueType 'field': compare with another column of the same row (Filter step, D-039).
+  const raw = c.valueType === 'field'
+    ? (empty(fieldValue(row, String(c.value ?? ''))) ? '' : String(fieldValue(row, String(c.value ?? ''))))
+    : c.valueType && c.valueType !== 'static' ? resolve(String(c.value ?? '')) : String(c.value ?? '');
   const s = empty(v) ? '' : String(v);
   const n = Number(v);
 
@@ -923,6 +926,27 @@ function pickFields(rows: Row[], fields: unknown): Row[] {
     if ('id' in r && !('id' in o)) o.id = r.id;
     return o;
   });
+}
+
+/**
+ * The Filter step's rules as a filter tree (D-039). New configs save filter_group; older ones saved
+ * mode ('and' | 'or') with conditions [{field, operator, value}] and/or conditions_text ("field operator value" per line).
+ */
+function filterStepGroup(config: Record<string, unknown>): FilterGroup {
+  const g = config.filter_group as FilterGroup | undefined;
+  if (g && Array.isArray(g.conditions)) return g;
+  const logic = config.mode === 'or' ? 'or' : 'and';
+  const conds: FilterCondition[] = [];
+  if (Array.isArray(config.conditions)) {
+    for (const c of config.conditions as Array<Record<string, unknown>>) {
+      if (c && typeof c.field === 'string' && c.field) conds.push({ field: c.field, operator: String(c.operator ?? 'equals'), value: String(c.value ?? '') });
+    }
+  }
+  for (const line of String(config.conditions_text ?? '').split('\n')) {
+    const [field, operator, ...rest] = line.trim().split(/\s+/);
+    if (field) conds.push({ field, operator: operator || 'equals', value: rest.join(' ') });
+  }
+  return { logic, conditions: conds };
 }
 
 // ---- pipeline-run-worker/executors.ts ----------------------------------------------------------------
@@ -1285,23 +1309,30 @@ const EXECUTORS: Record<string, Executor> = {
     throw new Error('The Database Query step cannot run on the server yet. Use Read Schema, or a connector sync into a schema, instead.');
   },
 
+  // Filter (D-039): the same AND/OR rule tree as Read Schema. Matching rows leave on "match" (and the default
+  // output); the rest on "no_match" when the step emits it. Rows that do not match are not failures.
   filter: async (ctx, node, input) => {
-    const mode = str(node.config.mode) === 'or' ? 'or' : 'and';
-    const conds = lines(node.config.conditions_text).map((l) => {
-      const [field, op, ...rest] = l.split(/\s+/);
-      return { field, op, value: rest.join(' ') };
-    });
-    const kept = input.rows.filter((row) => {
-      if (!conds.length) return true;
-      const results = conds.map((c) => compare(c.op, row[c.field], c.value));
-      return mode === 'and' ? results.every(Boolean) : results.some(Boolean);
-    });
-    await ctx.log('info', `Filter kept ${kept.length} of ${input.rows.length}`, node.id);
+    const group = filterStepGroup(node.config);
+    const resolve = (v: string) => resolveTemplate(v, { runId: ctx.runId, startedAt: ctx.runStartedAt });
+    const now = Date.now();
+    const match: Row[] = [];
+    const noMatch: Row[] = [];
+    if (!hasConditions(group)) {
+      match.push(...input.rows);
+      await ctx.log('warn', 'Filter has no rules yet, so every row passes.', node.id);
+    } else {
+      for (const row of input.rows) (matchesFilter(row, group, now, resolve) ? match : noMatch).push(row);
+      await ctx.log('info', `Filter: ${match.length} of ${input.rows.length} matched, ${noMatch.length} did not`, node.id);
+    }
+    const emitNoMatch = node.config.emit_no_match !== false && node.config.emit_no_match !== 'false';
+    const matched = { rows: match, truncated: input.truncated };
     return {
-      out: { rows: kept, truncated: input.truncated },
+      out: matched,
+      branches: emitNoMatch ? { match: matched, no_match: { rows: noMatch, truncated: false } } : { match: matched },
       recordsIn: input.rows.length,
-      recordsOut: kept.length,
-      recordsFailed: input.rows.length - kept.length,
+      recordsOut: match.length,
+      recordsFailed: 0,
+      checkpoint: { no_match: noMatch.length },
     };
   },
 
