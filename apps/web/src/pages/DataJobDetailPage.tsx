@@ -1714,7 +1714,7 @@ export function DataJobDetailPage() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
+      <div className="h-full bg-gray-50 flex items-center justify-center">
         <div className="text-center">
           <Loader2 className="w-8 h-8 animate-spin text-indigo-500 mx-auto mb-3" />
           <p className="text-gray-500 text-sm">Loading pipeline…</p>
@@ -1772,7 +1772,7 @@ export function DataJobDetailPage() {
 
   if (pageTab === 'workflow') {
     return (
-      <div ref={containerRef} className="h-screen flex flex-col bg-gray-100 overflow-hidden">
+      <div ref={containerRef} className="h-full flex flex-col bg-gray-100 overflow-hidden">
         {/* ─── Toolbar ────────────────────────────────────────────── */}
         <div className={cn('h-12 border-b flex items-center px-3 gap-2 flex-shrink-0 z-20 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden', isRunning ? 'bg-gray-50 border-gray-300' : 'bg-white border-gray-200')}>
           <button onClick={() => { if (hasUnsavedChanges) saveWorkflow.mutate(); navigate(backHref); }} className="p-1.5 rounded hover:bg-gray-100 text-gray-500" title={parentCampaign ? `Back to ${parentCampaign.name}` : 'Back to Pipelines'}>
@@ -3396,7 +3396,7 @@ export function DataJobDetailPage() {
 
   // ─── Versions tab ───────────────────────────────────────────────────
   return (
-    <div className="min-h-screen bg-gray-100 flex flex-col">
+    <div className="h-full bg-gray-100 flex flex-col overflow-hidden">
       <div className="h-12 bg-white border-b border-gray-200 flex items-center px-4 justify-between flex-shrink-0">
         <div className="flex items-center gap-3">
           <button onClick={() => navigate(backHref)} className="p-1 rounded hover:bg-gray-100 text-gray-500">

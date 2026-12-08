@@ -379,6 +379,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   }
 
   const isAiAssistant = location.pathname === '/ai-assistant';
+  // The workflow builder (/data/jobs/:id) fills the page edge to edge, under the top bar, with its own scrolling.
+  const isWorkflowBuilder = /^\/data\/jobs\/[^/]+\/?$/.test(location.pathname);
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-slate-50">
@@ -388,7 +390,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
         <WebPushProvider>
           <main className={cn(
             "min-w-0 flex-1",
-            isAiAssistant ? "h-full overflow-hidden p-4 sm:p-5" : "overflow-y-auto p-8"
+            isWorkflowBuilder ? "min-h-0 overflow-hidden p-0" : isAiAssistant ? "h-full overflow-hidden p-4 sm:p-5" : "overflow-y-auto p-8"
           )}>
             {children}
           </main>
