@@ -440,3 +440,18 @@ supersede it with a new entry.
   - Without 117, saving Configure message on a delivery ignores the new options.
   - Without the redeploy, there are no step samples.
 - **Rollback:** see the headers of sql/116 and sql/117; revert the commit. Sample files can be deleted from storage at any time.
+
+## D-038 · Delete never-sent deliveries; delivery report as funnel + insights (2026-12-09)
+
+**Decision.** A member who may send (`journeys.publish`) can delete a campaign delivery that is Ready, Cancelled
+or Failed (`delete_campaign_delivery`, sql/118): its people rows go with it, an audit row is written. Sending/Sent
+deliveries cannot be deleted (they are the send record that opens/clicks point at); Preparing/Suppressing cannot
+either (the worker is writing them). The four KPI cards on the delivery page are replaced by an **Audience funnel**
+(workflow rows → people → targetable → sent, each drop labelled and linked to Exclusions), a live **people by
+status** bar and an **Insights** column (reach, biggest exclusion reason, duplicate rows, delivery rate, top
+failure), computed by pure, tested functions in `lib/campaign-delivery-lifecycle.ts`.
+**Why.** The cards mixed rows and people ("Targeted 30 · 27 recipients", "Excluded 21") and repeated Targetable
+as "Pending confirmation"; founders had no way to clear test deliveries. **Rollback.** `DROP FUNCTION
+public.delete_campaign_delivery(UUID);` and revert the commit.
+**Also (D-037 addendum).** Deduplicate on the server now routes removed rows to its Duplicates output (red dashed
+link with a count) instead of counting them as failed.

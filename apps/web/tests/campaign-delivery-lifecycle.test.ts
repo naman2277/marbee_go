@@ -138,3 +138,37 @@ test('Web Push delivered is per recipient, never more than sent; device failures
   assert.deepEqual(r.byChannel.web_push, { delivered: 20, failed: 3, opened: 2 });
   assert.equal(reconcileWebPushEngagement(eng, null), eng);
 });
+
+import { deliveryFunnel, deliveryInsights, foldDeliveryCounts as fold2, DELETABLE_STAGES } from '../src/lib/campaign-delivery-lifecycle.ts';
+
+test('funnel: 30 rows → 27 people → 9 targetable (the DLV-072A88 case)', () => {
+  const c = fold2([
+    { delivery_id: 'd', status: 'pending', reason: null, rule: null, n: 9 },
+    { delivery_id: 'd', status: 'excluded', reason: 'Browser unsubscribed or token expired', rule: 'Channel reachability', n: 18 },
+  ]).get('d')!;
+  const stats = { rows: 30, duplicates: 3 };
+  const f = deliveryFunnel(stats, c, 'ready');
+  assert.deepEqual(f.map((s) => [s.key, s.n, s.drop?.n ?? 0]), [['rows', 30, 0], ['people', 27, 3], ['targetable', 9, 18]]);
+  const ins = deliveryInsights(stats, c, 'ready');
+  assert.equal(ins[0].title, '30% reach');
+  assert.equal(ins[0].tone, 'warn');
+  assert.match(ins[1].title, /Biggest loss: Browser unsubscribed/);
+  assert.match(ins[1].text, /67% of people/);
+  assert.match(ins[2].title, /3 duplicate rows/);
+});
+
+test('funnel adds Sent once sending; insights report delivery rate and top failure', () => {
+  const c = fold2([
+    { delivery_id: 'd', status: 'sent', reason: null, rule: null, n: 8 },
+    { delivery_id: 'd', status: 'failed', reason: 'Token not registered', rule: null, n: 2 },
+  ]).get('d')!;
+  const f = deliveryFunnel({ rows: 10 }, c, 'sent');
+  assert.deepEqual(f.at(-1), { key: 'sent', label: 'Sent', n: 8, hint: 'Accepted by the push service', drop: { n: 2, label: 'failed' } });
+  const ins = deliveryInsights({ rows: 10 }, c, 'sent');
+  assert.ok(ins.some((i) => i.title === '80% delivered' && i.tone === 'warn'));
+  assert.ok(ins.some((i) => i.title === 'Top failure: Token not registered'));
+});
+
+test('only never-sent deliveries are deletable', () => {
+  assert.deepEqual(['preparing', 'suppressing', 'ready', 'sending', 'sent', 'cancelled', 'failed'].filter((s) => DELETABLE_STAGES.has(s as never)), ['ready', 'cancelled', 'failed']);
+});

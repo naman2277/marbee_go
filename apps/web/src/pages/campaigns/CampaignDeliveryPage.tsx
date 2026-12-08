@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui';
 import { DeliveryDetailView, SendNowDialog, type ContentApproval, type DeliveryTab, type SendStep } from '@/components/campaigns/DeliveryLifecycle';
@@ -7,6 +7,7 @@ import { pipelineHref } from '@/components/campaigns/CampaignTabs';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   cancelCampaignDelivery,
+  deleteCampaignDelivery,
   exportRecipientsCsv,
   fetchDelivery,
   fetchDeliveryCounts,
@@ -35,7 +36,8 @@ export function CampaignDeliveryPage() {
   const queryClient = useQueryClient();
   const tabParam = params.get('tab');
   const tab: DeliveryTab = tabParam === 'audience' || tabParam === 'exclusions' || tabParam === 'engagement' ? tabParam : 'content';
-  const [dialog, setDialog] = useState<null | 'send' | 'cancel'>(null);
+  const [dialog, setDialog] = useState<null | 'send' | 'cancel' | 'delete'>(null);
+  const navigate = useNavigate();
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -89,6 +91,17 @@ export function CampaignDeliveryPage() {
       setDialog(null);
       setNotice('Delivery cancelled. Nobody received it.');
       refresh();
+    },
+    onError: (e: Error) => setError(e.message),
+  });
+
+  const remove = useMutation({
+    mutationFn: () => deleteCampaignDelivery(deliveryId!),
+    onSuccess: () => {
+      setDialog(null);
+      queryClient.removeQueries({ queryKey: ['campaign-delivery', deliveryId] });
+      queryClient.invalidateQueries({ queryKey: ['campaign-deliveries', id] });
+      navigate(`/campaigns/${id}`, { replace: true });
     },
     onError: (e: Error) => setError(e.message),
   });
@@ -181,11 +194,12 @@ export function CampaignDeliveryPage() {
         builderHref={delivery.job_id ? pipelineHref(delivery.job_id, journey.id) : undefined}
         approval={approval}
         canSend={canSend}
-        busy={send.isPending || cancel.isPending}
+        busy={send.isPending || cancel.isPending || remove.isPending}
         tab={tab}
         onTab={(t) => setParams(t === 'content' ? {} : { tab: t }, { replace: true })}
         onSend={() => { setError(''); setDialog('send'); }}
         onCancel={() => { setError(''); setDialog('cancel'); }}
+        onDelete={() => { setError(''); setDialog('delete'); }}
         loadRecipients={(q) => fetchRecipients(delivery.id, q)}
         loadEngagement={(q) => fetchDeliveryEngagement(delivery.id, q)}
         exportCsv={download}
@@ -214,6 +228,24 @@ export function CampaignDeliveryPage() {
               <Button variant="ghost" onClick={() => setDialog(null)} disabled={cancel.isPending} className="text-xs">Back</Button>
               <Button variant="danger" onClick={() => cancel.mutate()} disabled={cancel.isPending} className="text-xs font-semibold">
                 {cancel.isPending ? 'Cancelling…' : 'Cancel delivery'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+      {dialog === 'delete' && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true" aria-labelledby="delete-delivery-title">
+          <div className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <h3 id="delete-delivery-title" className="text-base font-bold text-slate-900">Delete this delivery?</h3>
+            <p className="text-sm text-slate-600">
+              {delivery.status === 'ready' ? 'It has not been sent, so nobody receives it. ' : ''}
+              This permanently removes the delivery and its {counts.targeted.toLocaleString()} {counts.targeted === 1 ? 'person' : 'people'} rows, including the exclusion list. It cannot be undone. The workflow and the step's approval stay; run the workflow again to prepare a new delivery.
+            </p>
+            {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">{error}</p>}
+            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+              <Button variant="ghost" onClick={() => setDialog(null)} disabled={remove.isPending} className="text-xs">Back</Button>
+              <Button variant="danger" onClick={() => remove.mutate()} disabled={remove.isPending} className="text-xs font-semibold">
+                {remove.isPending ? 'Deleting…' : 'Delete delivery'}
               </Button>
             </div>
           </div>

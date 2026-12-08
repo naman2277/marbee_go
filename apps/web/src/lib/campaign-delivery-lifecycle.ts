@@ -273,3 +273,111 @@ export function reconcileWebPushEngagement<E extends EngagementLike>(eng: E, web
     byChannel: { ...eng.byChannel, web_push: { ...ch, delivered: webPush.sent, failed: webPush.failed } },
   };
 }
+
+// ─── Delivery report: funnel + insights (D-038) ────────────────────────
+
+/** Stages in which a delivery was never sent, so it can be deleted (sql/118). */
+export const DELETABLE_STAGES: ReadonlySet<DeliveryStage> = new Set<DeliveryStage>(['ready', 'cancelled', 'failed']);
+
+export type FunnelStep = {
+  key: 'rows' | 'people' | 'targetable' | 'sent';
+  label: string;
+  n: number;
+  hint: string;
+  /** People / rows lost on the way into this step. */
+  drop?: { n: number; label: string; tab?: 'exclusions' };
+};
+
+const share = (n: number, of: number) => (of > 0 ? n / of : 0);
+export const pctText = (n: number, of: number) => {
+  const p = share(n, of) * 100;
+  return `${p === 0 || p === 100 || p >= 10 ? Math.round(p) : p.toFixed(1)}%`;
+};
+
+/** Rows → people → targetable → sent: what happened to the rows the workflow passed to the Send step. */
+export function deliveryFunnel(stats: Record<string, unknown> | null | undefined, c: DeliveryCounts, stage: DeliveryStage): FunnelStep[] {
+  const rows = workflowRows(stats, c);
+  const skipped = skippedRows(stats).reduce((a, r) => a + r.n, 0);
+  const steps: FunnelStep[] = [
+    { key: 'rows', label: 'Workflow rows', n: rows, hint: 'Reached the Send step' },
+    {
+      key: 'people',
+      label: 'People',
+      n: c.targeted,
+      hint: 'One message each',
+      drop: skipped ? { n: skipped, label: skipped === 1 ? 'row not added' : 'rows not added', tab: 'exclusions' } : undefined,
+    },
+    {
+      key: 'targetable',
+      label: 'Targetable',
+      n: c.targetable,
+      hint: stage === 'ready' ? 'Waiting for Send now' : stage === 'cancelled' ? 'Cancelled, not sent' : 'Passed every rule',
+      drop: c.excluded ? { n: c.excluded, label: 'excluded by rules', tab: 'exclusions' } : undefined,
+    },
+  ];
+  if (stage === 'sending' || stage === 'sent') {
+    const lost = c.failed + c.cancelled;
+    steps.push({
+      key: 'sent',
+      label: 'Sent',
+      n: c.sent,
+      hint: stage === 'sending' ? `${c.pending + c.sending} still going out` : 'Accepted by the push service',
+      drop: lost ? { n: lost, label: 'failed' } : undefined,
+    });
+  }
+  return steps;
+}
+
+export type Insight = { tone: 'good' | 'warn' | 'bad' | 'info'; title: string; text: string };
+
+/** Plain-language findings about one delivery, most important first. */
+export function deliveryInsights(stats: Record<string, unknown> | null | undefined, c: DeliveryCounts, stage: DeliveryStage): Insight[] {
+  const out: Insight[] = [];
+  const rows = workflowRows(stats, c);
+  if (!rows) return out;
+  const reach = share(c.targetable, rows);
+
+  if (!c.targetable && c.targeted + rows > 0) {
+    out.push({ tone: 'bad', title: 'Nobody can receive this push', text: 'Every row was dropped or excluded. Check the exclusion reasons before sending again.' });
+  } else {
+    out.push({
+      tone: reach >= 0.6 ? 'good' : reach >= 0.3 ? 'warn' : 'bad',
+      title: `${pctText(c.targetable, rows)} reach`,
+      text: `${c.targetable.toLocaleString()} of ${rows.toLocaleString()} workflow rows can receive this push.`,
+    });
+  }
+
+  const top = exclusionsByReason(c)[0];
+  if (top && c.targeted) {
+    const unreachable = /unsubscribed|token|reachab|no .*device/i.test(top.reason);
+    out.push({
+      tone: share(top.n, c.targeted) >= 0.25 ? 'warn' : 'info',
+      title: `Biggest loss: ${top.reason}`,
+      text: `${top.n.toLocaleString()} ${top.n === 1 ? 'person' : 'people'} (${pctText(top.n, c.targeted)} of people)${top.rules.length ? ` · rule ${top.rules.join(', ')}` : ''}.${
+        unreachable ? ' These browsers can no longer get pushes; they stay excluded until the person subscribes again.' : ''}`,
+    });
+  }
+
+  for (const s of skippedRows(stats)) {
+    out.push(
+      s.reason === 'Duplicate row'
+        ? { tone: 'info', title: `${s.n.toLocaleString()} duplicate ${s.n === 1 ? 'row' : 'rows'}`, text: 'Repeated a person already in this delivery, so each person still gets one message. A Deduplicate step before Send drops them earlier.' }
+        : { tone: 'info', title: `${s.n.toLocaleString()} ${s.n === 1 ? 'row' : 'rows'}: ${s.reason.toLowerCase()}`, text: 'Not added to the delivery. Check the workflow passes customer_id or a Web Push device.' },
+    );
+  }
+
+  if (stage === 'sending' || stage === 'sent') {
+    const tried = c.sent + c.failed;
+    if (tried) {
+      const ok = share(c.sent, tried);
+      out.push({
+        tone: ok >= 0.95 ? 'good' : ok >= 0.8 ? 'warn' : 'bad',
+        title: `${pctText(c.sent, tried)} delivered`,
+        text: `${c.sent.toLocaleString()} accepted by the push service, ${c.failed.toLocaleString()} failed.`,
+      });
+    }
+    const f = c.failedByReason[0];
+    if (f) out.push({ tone: 'bad', title: `Top failure: ${f.reason}`, text: `${f.n.toLocaleString()} ${f.n === 1 ? 'person' : 'people'} (${pctText(f.n, tried || 1)} of attempts).` });
+  }
+  return out;
+}

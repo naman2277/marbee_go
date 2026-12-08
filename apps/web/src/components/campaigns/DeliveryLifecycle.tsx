@@ -6,6 +6,10 @@ import {
   ArrowLeft,
   ArrowUp,
   ArrowUpDown,
+  AlertTriangle,
+  Info,
+  Lightbulb,
+  Trash2,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -32,8 +36,12 @@ import {
   ACTIVE_STAGES,
   DELIVERY_STAGE,
   RECIPIENT_STATUS,
+  DELETABLE_STAGES,
   STAGE_STEPS,
+  deliveryFunnel,
+  deliveryInsights,
   deliveryNote,
+  pctText,
   deliveryStage,
   emptyCounts,
   exclusionsByReason,
@@ -42,6 +50,8 @@ import {
   skippedRows,
   workflowRows,
   type CampaignDeliveryRow,
+  type FunnelStep,
+  type Insight,
   type SkippedRows,
   type DeliveryCounts,
   type DeliveryStage,
@@ -386,6 +396,7 @@ export function DeliveryDetailView({
   onTab,
   onSend,
   onCancel,
+  onDelete,
   loadRecipients,
   exportCsv,
   canEdit = false,
@@ -409,6 +420,8 @@ export function DeliveryDetailView({
   onTab: (t: DeliveryTab) => void;
   onSend: () => void;
   onCancel: () => void;
+  /** Deletes a delivery that was never sent (sql/118). No handler = no Delete button. */
+  onDelete?: () => void;
   loadRecipients: (q: RecipientQuery) => Promise<RecipientPage>;
   exportCsv?: (q: Omit<RecipientQuery, 'limit' | 'offset'>, columns: string[]) => Promise<void>;
   /** Member may edit campaigns (journeys.write): Configure message. */
@@ -426,9 +439,8 @@ export function DeliveryDetailView({
   const ready = st === 'ready';
   const skipped = skippedRows(delivery.stats);
   const skippedN = skipped.reduce((a, r) => a + r.n, 0);
-  const rows = workflowRows(delivery.stats, counts);
   const excludedAll = counts.excluded + skippedN;
-  const ruleCount = exclusionsByReason(counts).length + skipped.length;
+  const canDelete = Boolean(onDelete) && canSend && DELETABLE_STAGES.has(st);
   const sendBlock = !canSend
     ? 'You need permission to publish campaigns to send.'
     : approval.status === 'changed'
@@ -470,14 +482,19 @@ export function DeliveryDetailView({
               {deliveryNote(delivery, counts, fmtWhen)}
             </p>
           </div>
-          {ready && (
+          {(ready || canDelete) && (
             <div className="flex shrink-0 flex-col items-end gap-1.5">
               <div className="flex items-center gap-2">
-                <Button variant="ghost" onClick={onCancel} disabled={busy || !canSend} className="text-xs text-slate-500 hover:text-red-700">Cancel delivery</Button>
-                <Button onClick={onSend} disabled={busy || Boolean(sendBlock)} className="text-xs" title={sendBlock ?? 'Send to everyone targetable now'}>
+                {ready && <Button variant="ghost" onClick={onCancel} disabled={busy || !canSend} className="text-xs text-slate-500 hover:text-slate-800">Cancel delivery</Button>}
+                {canDelete && (
+                  <Button variant="ghost" onClick={onDelete} disabled={busy} className="text-xs text-red-600 hover:bg-red-50 hover:text-red-700" title="Delete this delivery. It was never sent.">
+                    <Trash2 className="mr-1.5 h-3.5 w-3.5" /> Delete delivery
+                  </Button>
+                )}
+                {ready && <Button onClick={onSend} disabled={busy || Boolean(sendBlock)} className="text-xs" title={sendBlock ?? 'Send to everyone targetable now'}>
                   {busy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Send className="mr-1.5 h-3.5 w-3.5" />}
                   Send now
-                </Button>
+                </Button>}
               </div>
               {sendBlock && <p className="max-w-xs text-right text-[11px] text-amber-700">{sendBlock}</p>}
             </div>
@@ -491,16 +508,7 @@ export function DeliveryDetailView({
         <p className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">{delivery.error}</p>
       )}
 
-      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-        <Kpi label="Targeted" value={n(rows)} sub={skippedN ? `Rows from the workflow · ${counts.targeted.toLocaleString()} ${counts.targeted === 1 ? 'recipient' : 'recipients'}` : 'Reached this Send step'} />
-        <Kpi label="Excluded" value={n(excludedAll)} sub={rows ? `${((excludedAll / rows) * 100).toFixed(1)}% removed by ${ruleCount} rule${ruleCount === 1 ? '' : 's'}` : 'Applied while preparing'} tone={excludedAll ? 'text-amber-700' : undefined} />
-        <Kpi label="Targetable" value={n(counts.targetable)} sub={ready ? 'Will receive the push' : 'Passed every exclusion rule'} />
-        {st === 'ready' || st === 'preparing' || st === 'suppressing' ? (
-          <Kpi label="Pending confirmation" value={n(counts.pending)} sub="Waiting for Send now" />
-        ) : (
-          <Kpi label="Sent" value={n(counts.sent)} sub={counts.failed ? `${counts.failed.toLocaleString()} failed · ${sendProgress(counts)}% done` : `${sendProgress(counts)}% done`} tone={counts.failed ? undefined : 'text-emerald-700'} />
-        )}
-      </div>
+      <DeliveryReport delivery={delivery} counts={counts} stage={st} onTab={onTab} />
 
       <nav className="inline-flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1" role="tablist" aria-label="Delivery">
         {(
@@ -533,13 +541,120 @@ export function DeliveryDetailView({
   );
 }
 
-function Kpi({ label, value, sub, tone }: { label: string; value: string; sub: string; tone?: string }) {
+const STATUS_ORDER: RecipientStatus[] = ['sent', 'sending', 'pending', 'failed', 'cancelled', 'excluded'];
+const STATUS_BAR: Record<RecipientStatus, string> = {
+  sent: 'bg-emerald-500',
+  sending: 'bg-emerald-300',
+  pending: 'bg-indigo-500',
+  failed: 'bg-red-500',
+  cancelled: 'bg-zinc-400',
+  excluded: 'bg-amber-400',
+};
+
+const INSIGHT_TONE: Record<Insight['tone'], { icon: typeof Info; cls: string }> = {
+  good: { icon: CheckCircle2, cls: 'text-emerald-600' },
+  warn: { icon: AlertTriangle, cls: 'text-amber-600' },
+  bad: { icon: XCircle, cls: 'text-red-600' },
+  info: { icon: Info, cls: 'text-slate-400' },
+};
+
+/** How the workflow's rows became the people this push goes to, and what stands out (D-038). */
+function DeliveryReport({ delivery, counts, stage, onTab }: { delivery: CampaignDeliveryRow; counts: DeliveryCounts; stage: DeliveryStage; onTab: (t: DeliveryTab) => void }) {
+  const funnel = deliveryFunnel(delivery.stats, counts, stage);
+  const insights = deliveryInsights(delivery.stats, counts, stage);
+  const base = funnel[0]?.n ?? 0;
+  const last = funnel[funnel.length - 1];
+  const barTone = (s: FunnelStep) => (s.key === 'sent' ? 'bg-emerald-500' : s.key === 'targetable' ? 'bg-indigo-500' : 'bg-slate-300');
+
   return (
-    <div className="rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-      <p className="text-xs font-semibold text-slate-700">{label}</p>
-      <p className={`mt-2 text-[28px] font-semibold leading-none tracking-tight tabular-nums ${tone ?? 'text-slate-900'}`}>{value}</p>
-      <p className="mt-2 text-[11px] text-slate-500">{sub}</p>
-    </div>
+    <section className="grid overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] lg:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="flex flex-col p-5">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-sm font-semibold text-slate-900">Audience funnel</h2>
+          <p className="text-xs tabular-nums text-slate-500">
+            {base
+              ? `${base.toLocaleString()} ${base === 1 ? 'row' : 'rows'} in → ${last.n.toLocaleString()} ${last.key === 'sent' ? 'sent' : 'targetable'} (${pctText(last.n, base)})`
+              : 'No rows reached this Send step yet'}
+          </p>
+        </div>
+        <ol className="mt-4 grid gap-3" style={{ gridTemplateColumns: `repeat(${funnel.length}, minmax(0, 1fr))` }}>
+          {funnel.map((s, i) => (
+            <li key={s.key} className="min-w-0">
+              <div className="flex h-5 items-center">
+                {s.drop ? (
+                  s.drop.tab ? (
+                    <button
+                      type="button"
+                      onClick={() => onTab(s.drop!.tab!)}
+                      className="truncate rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-amber-200 hover:bg-amber-100"
+                      title="See who and why on the Exclusions tab"
+                    >
+                      −{s.drop.n.toLocaleString()} {s.drop.label}
+                    </button>
+                  ) : (
+                    <span className="truncate rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700 ring-1 ring-red-200">−{s.drop.n.toLocaleString()} {s.drop.label}</span>
+                  )
+                ) : i > 0 ? (
+                  <span className="text-[10px] font-medium text-slate-400">No loss</span>
+                ) : null}
+              </div>
+              <p className="mt-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">{s.label}</p>
+              <p className={`mt-1 text-[28px] font-semibold leading-none tracking-tight tabular-nums ${s.key === 'sent' ? 'text-emerald-700' : 'text-slate-900'}`}>{s.n.toLocaleString()}</p>
+              <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100" aria-hidden>
+                <div className={`h-full rounded-full ${barTone(s)}`} style={{ width: `${base ? Math.max(s.n ? 2 : 0, (s.n / base) * 100) : 0}%` }} />
+              </div>
+              <p className="mt-1.5 flex justify-between gap-2 text-[11px] text-slate-500">
+                <span className="truncate">{s.hint}</span>
+                {i > 0 && base > 0 && <span className="shrink-0 font-mono tabular-nums text-slate-400">{pctText(s.n, base)}</span>}
+              </p>
+            </li>
+          ))}
+        </ol>
+        {counts.targeted > 0 && (
+          <div className="mt-auto border-t border-slate-100 pt-4">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">People by status now</p>
+            <div className="mt-2 flex h-2.5 overflow-hidden rounded-full bg-slate-100" aria-hidden>
+              {STATUS_ORDER.filter((k) => counts[k] > 0).map((k) => (
+                <div key={k} className={STATUS_BAR[k]} style={{ width: `${(counts[k] / counts.targeted) * 100}%` }} />
+              ))}
+            </div>
+            <ul className="mt-2.5 flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-slate-600">
+              {STATUS_ORDER.filter((k) => counts[k] > 0).map((k) => (
+                <li key={k} className="flex items-center gap-1.5">
+                  <span className={`h-2 w-2 rounded-full ${STATUS_BAR[k]}`} />
+                  {RECIPIENT_STATUS[k].label}
+                  <span className="font-mono font-semibold tabular-nums text-slate-900">{counts[k].toLocaleString()}</span>
+                  <span className="text-slate-400">{pctText(counts[k], counts.targeted)}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+      <aside className="border-t border-slate-100 bg-slate-50/60 p-5 lg:border-l lg:border-t-0">
+        <h2 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+          <Lightbulb className="h-4 w-4 text-amber-500" /> Insights
+        </h2>
+        {insights.length ? (
+          <ul className="mt-3 space-y-3">
+            {insights.slice(0, 4).map((x) => {
+              const t = INSIGHT_TONE[x.tone];
+              return (
+                <li key={x.title} className="flex gap-2.5">
+                  <t.icon className={`mt-0.5 h-4 w-4 shrink-0 ${t.cls}`} />
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-800">{x.title}</p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">{x.text}</p>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="mt-3 text-xs text-slate-500">Insights appear once the delivery is prepared.</p>
+        )}
+      </aside>
+    </section>
   );
 }
 

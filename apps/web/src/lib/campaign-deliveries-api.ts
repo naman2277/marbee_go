@@ -127,6 +127,15 @@ export async function cancelCampaignDelivery(deliveryId: string): Promise<void> 
   if (error) throw new Error(lifecycleNotInstalled(error) ? 'Cancelling needs database script 105. Ask an admin to run it.' : error.message);
 }
 
+/** Deletes a delivery that was never sent (Ready, Cancelled or Failed) and its people rows (sql/118). */
+export async function deleteCampaignDelivery(deliveryId: string): Promise<void> {
+  const { error } = await supabase.rpc('delete_campaign_delivery', { p_delivery_id: deliveryId });
+  if (error) {
+    const missing = error.code === 'PGRST202' || /delete_campaign_delivery/.test(error.message ?? '') && /not find|does not exist/i.test(error.message ?? '');
+    throw new Error(missing ? 'Deleting needs database script 118. Ask an admin to run it.' : error.message);
+  }
+}
+
 /** CSV of the current recipient view (up to 50,000 rows, fetched 200 at a time). */
 export async function exportRecipientsCsv(deliveryId: string, q: Omit<RecipientQuery, 'limit' | 'offset'>, columns: string[]): Promise<string> {
   const out: RecipientRow[] = [];
