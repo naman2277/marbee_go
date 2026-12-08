@@ -1745,7 +1745,7 @@ export function DataJobDetailPage() {
     return (
       <div ref={containerRef} className="h-screen flex flex-col bg-gray-100 overflow-hidden">
         {/* ─── Toolbar ────────────────────────────────────────────── */}
-        <div className={cn('h-12 border-b flex items-center px-3 gap-2 flex-shrink-0 z-20 overflow-x-auto', isRunning ? 'bg-gray-50 border-gray-300' : 'bg-white border-gray-200')}>
+        <div className={cn('h-12 border-b flex items-center px-3 gap-2 flex-shrink-0 z-20 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden', isRunning ? 'bg-gray-50 border-gray-300' : 'bg-white border-gray-200')}>
           <button onClick={() => { if (hasUnsavedChanges) saveWorkflow.mutate(); navigate(backHref); }} className="p-1.5 rounded hover:bg-gray-100 text-gray-500" title={parentCampaign ? `Back to ${parentCampaign.name}` : 'Back to Pipelines'}>
             <ArrowLeft className="w-4 h-4" />
           </button>
@@ -1819,14 +1819,14 @@ export function DataJobDetailPage() {
 
           <div className="flex-1" />
 
-          {saveMsg && <span className="text-xs text-emerald-600 whitespace-nowrap">{saveMsg}</span>}
-
-          {/* Validation badge */}
-          {issues.length > 0 && (
-            <span className={cn('text-[10px] px-1.5 py-0.5 rounded-full', errors > 0 ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700')}>
+          {/* Validation badge — a fixed slot that is always there, so the bar never shifts when issues come and go. */}
+          <span className="flex w-[68px] flex-shrink-0 justify-end">
+            <span className={cn('whitespace-nowrap text-[10px] px-1.5 py-0.5 rounded-full',
+              issues.length === 0 && 'invisible',
+              errors > 0 ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700')}>
               {errors > 0 ? `${errors} error${errors > 1 ? 's' : ''}` : `${warnings} warn`}
             </span>
-          )}
+          </span>
 
           {/* ── Run controls (D-031) ── */}
           {!isEmailStudioOpen && (hasTriggerStep ? (
@@ -1945,12 +1945,19 @@ export function DataJobDetailPage() {
           <div className="w-px h-6 bg-gray-200" />
 
           {/* Save: changes autosave 1.5 s after you stop editing; Save writes now. Runs publish a version on Start. */}
-          <span className="whitespace-nowrap text-[11px] text-gray-500" aria-live="polite">
-            {saveWorkflow.isPending ? 'Saving…'
-              : savedKeyRef.current !== null && graphKey !== savedKeyRef.current ? (isRunning ? 'Unsaved · saves when the run ends' : 'Unsaved changes')
+          {(() => {
+            // One fixed-width slot for every save state, so autosave never makes the bar jump.
+            const unsaved = savedKeyRef.current !== null && graphKey !== savedKeyRef.current;
+            const text = saveWorkflow.isPending ? 'Saving…'
+              : unsaved ? 'Unsaved changes'
+              : saveMsg && saveMsg !== 'Saved' ? saveMsg
               : lastSavedAt ? `Saved ${new Date(lastSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
-              : 'All changes saved'}
-          </span>
+              : 'All changes saved';
+            const tip = unsaved && isRunning ? 'Unsaved changes — they save when the run ends' : text;
+            return (
+              <span className="w-[120px] flex-shrink-0 truncate text-right text-[11px] text-gray-500" title={tip} aria-live="polite">{text}</span>
+            );
+          })()}
           <button
             onClick={() => { const key = graphKey; saveWorkflow.mutate(undefined, { onSuccess: () => { savedKeyRef.current = key; } }); }}
             disabled={saveWorkflow.isPending || isRunning}
