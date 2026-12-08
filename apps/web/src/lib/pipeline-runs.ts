@@ -61,6 +61,8 @@ export type PipelineNodeRun = {
   records_out: number;
   records_failed: number;
   error: unknown;
+  /** Facts the worker saved on the step (e.g. branch_counts: rows on each named output). */
+  checkpoint?: Record<string, unknown> | null;
   started_at: string | null;
   completed_at: string | null;
 };

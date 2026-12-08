@@ -449,7 +449,14 @@ serve(async (req) => {
             records_in: res.recordsIn,
             records_out: res.recordsOut,
             records_failed: res.recordsFailed,
-            checkpoint: { done: true, ...(res.checkpoint ?? {}) },
+            // branch_counts: rows on each named output (e.g. unique / duplicates), shown on the canvas links (D-037).
+            checkpoint: {
+              done: true,
+              ...(res.checkpoint ?? {}),
+              ...(res.branches && Object.keys(res.branches).length
+                ? { branch_counts: Object.fromEntries(Object.entries(res.branches).map(([k, d]) => [k, d.rows.length])) }
+                : {}),
+            },
             completed_at: new Date().toISOString(),
           })
           .eq('run_id', runId)

@@ -1364,21 +1364,36 @@ const EXECUTORS: Record<string, Executor> = {
       .split(',')
       .map((k) => k.trim())
       .filter(Boolean);
+    // Same rules as the builder (apps/web/src/lib/pipeline-engine.ts): keep the first (or last) row of each key,
+    // plus up to max_duplicates extra copies (-1 = keep all, tagged _duplicate_number). With output_duplicates the
+    // removed rows go out on the "duplicates" handle and the kept ones on "unique" (D-037).
     const keep = str(node.config.keep) === 'last' ? 'last' : 'first';
-    const seen = new Map<string, Row>();
-    const order: string[] = [];
-    for (const row of input.rows) {
-      const k = keys.length ? keys.map((f) => str(row[f])).join('') : JSON.stringify(row);
-      if (!seen.has(k)) order.push(k);
-      if (keep === 'last' || !seen.has(k)) seen.set(k, row);
+    const maxRaw = Number(node.config.max_duplicates ?? 0);
+    const maxDupes = Number.isFinite(maxRaw) ? Math.trunc(maxRaw) : 0;
+    const outputDuplicates = node.config.output_duplicates === true || node.config.output_duplicates === 'true';
+    const seen = new Map<string, number>();
+    const ordered = keep === 'last' ? [...input.rows].reverse() : input.rows;
+    const kept: Row[] = [];
+    const removed: Row[] = [];
+    for (const row of ordered) {
+      const k = keys.length ? keys.map((f) => str(row[f])).join('\u0001') : JSON.stringify(row);
+      const count = seen.get(k) ?? 0;
+      seen.set(k, count + 1);
+      if (count === 0) kept.push(row);
+      else if (maxDupes === -1 || count <= maxDupes) kept.push({ ...row, _duplicate_number: count });
+      else removed.push(row);
     }
-    const out = order.map((k) => seen.get(k)!) as Row[];
-    await ctx.log('info', `Deduplicated ${input.rows.length} → ${out.length} on ${keys.join(', ') || 'whole row'}`, node.id);
+    if (keep === 'last') { kept.reverse(); removed.reverse(); }
+    await ctx.log('info', `Deduplicated ${input.rows.length} → ${kept.length} kept, ${removed.length} duplicate(s) removed on ${keys.join(', ') || 'whole row'}`, node.id);
+    const unique = { rows: kept, truncated: input.truncated };
     return {
-      out: { rows: out, truncated: input.truncated },
+      out: unique,
+      branches: outputDuplicates ? { unique, duplicates: { rows: removed, truncated: false } } : undefined,
       recordsIn: input.rows.length,
-      recordsOut: out.length,
-      recordsFailed: input.rows.length - out.length,
+      recordsOut: kept.length,
+      // Duplicates are removed on purpose; they are not failures.
+      recordsFailed: 0,
+      checkpoint: { removed: removed.length },
     };
   },
 
@@ -1393,13 +1408,13 @@ const EXECUTORS: Record<string, Executor> = {
     });
     const groups = new Map<string, Row[]>();
     for (const row of input.rows) {
-      const k = groupBy.map((f) => str(row[f])).join('');
+      const k = groupBy.map((f) => str(row[f])).join('\u0001');
       (groups.get(k) ?? groups.set(k, []).get(k)!).push(row);
     }
     const out: Row[] = [];
     for (const [k, rows] of groups) {
       const rec: Row = {};
-      groupBy.forEach((f, i) => (rec[f] = k.split('')[i]));
+      groupBy.forEach((f, i) => (rec[f] = k.split('\u0001')[i]));
       for (const m of metrics) {
         const nums = rows.map((r) => Number(r[m.field])).filter((n) => !isNaN(n));
         rec[m.alias] =
@@ -2369,7 +2384,14 @@ serve(async (req) => {
             records_in: res.recordsIn,
             records_out: res.recordsOut,
             records_failed: res.recordsFailed,
-            checkpoint: { done: true, ...(res.checkpoint ?? {}) },
+            // branch_counts: rows on each named output (e.g. unique / duplicates), shown on the canvas links (D-037).
+            checkpoint: {
+              done: true,
+              ...(res.checkpoint ?? {}),
+              ...(res.branches && Object.keys(res.branches).length
+                ? { branch_counts: Object.fromEntries(Object.entries(res.branches).map(([k, d]) => [k, d.rows.length])) }
+                : {}),
+            },
             completed_at: new Date().toISOString(),
           })
           .eq('run_id', runId)

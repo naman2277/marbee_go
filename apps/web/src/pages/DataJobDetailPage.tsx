@@ -44,6 +44,7 @@ import type { DataRow, PipelineContext } from '@/lib/pipeline-engine';
 import { ReadSchemaInspector } from '@/components/data/ReadSchemaInspector';
 import { SendEmailActivityConfigurator } from '@/components/channels/SendEmailActivityConfigurator';
 import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
+import { DedupeConfig } from '@/components/data-jobs/DedupeConfig';
 import { upstreamSources, type UpstreamSource } from '@/lib/push-columns';
 
 // ─── Canvas node / edge types ─────────────────────────────────────────────
@@ -659,7 +660,17 @@ export function DataJobDetailPage() {
         ...n,
         lastStatus,
         lastExecutionTimeMs: lastStatus ? ms : undefined,
-        lastOutput: lastStatus ? { rows_in: nr.records_in, rows_out: nr.records_out, rows_error: nr.records_failed } : undefined,
+        lastOutput: lastStatus
+          ? {
+              rows_in: nr.records_in,
+              rows_out: nr.records_out,
+              rows_error: nr.records_failed,
+              // Rows on each named output (unique / duplicates…), saved by the worker (D-037).
+              ...((nr.checkpoint as { branch_counts?: Record<string, number> } | null)?.branch_counts
+                ? { branch_counts: (nr.checkpoint as { branch_counts: Record<string, number> }).branch_counts }
+                : {}),
+            }
+          : undefined,
       };
     });
   }, [nodes, serverNodeRuns]);
@@ -2164,9 +2175,14 @@ export function DataJobDetailPage() {
                     : executedNodes.has(edge.fromId) && executedNodes.has(edge.toId);
                   const fromFailed = fromNode.lastStatus === 'failed';
                   const isHovered = hoveredEdge === edge.id;
+                  // The source step finished: the rows it sent down this link are known, even if the next step has not run yet.
+                  const srcDone = serverNodeRuns ? isNodeDone(fromNode) : executedNodes.has(edge.fromId);
+                  // Links that carry removed / excluded rows (e.g. Deduplicate → duplicates) are drawn red and dashed.
+                  const isExclusion = edge.fromHandle === 'duplicates' || edge.fromHandle === 'excluded' || edge.fromHandle === 'suppressed';
 
                   let stroke = '#cbd5e1', marker = 'url(#pa)', sw = 2;
-                  if (bothExec && !fromFailed) { stroke = '#22c55e'; marker = 'url(#pa-ok)'; sw = 2.5; }
+                  if (isExclusion) { stroke = srcDone ? '#ef4444' : '#fca5a5'; marker = 'url(#pa-fail)'; sw = srcDone ? 2.5 : 2; }
+                  else if (bothExec && !fromFailed) { stroke = '#22c55e'; marker = 'url(#pa-ok)'; sw = 2.5; }
                   else if (bothExec && fromFailed) { stroke = '#ef4444'; marker = 'url(#pa-fail)'; sw = 2.5; }
                   if (isHovered) { stroke = '#f59e0b'; sw = 3; }
 
@@ -2181,7 +2197,7 @@ export function DataJobDetailPage() {
                         onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setEdgeDataPreview({ edgeId: edge.id, screenX: e.clientX, screenY: e.clientY }); void loadServerSamples(); }}
                         style={{ cursor: 'default' }} />
                       {/* Visible edge line */}
-                      <path d={path} stroke={stroke} strokeWidth={sw} fill="none" markerEnd={marker}
+                      <path d={path} stroke={stroke} strokeWidth={sw} fill="none" markerEnd={marker} strokeDasharray={isExclusion ? '6 4' : undefined}
                         style={{ transition: 'stroke 0.15s, stroke-width 0.15s', pointerEvents: 'none' }} />
 
                       {/* Row count badge — always visible after execution, tooltip on hover */}
@@ -2193,13 +2209,16 @@ export function DataJobDetailPage() {
                           if (bc[edge.fromHandle] != null) rows = bc[edge.fromHandle];
                         }
                         const isMetadataOnly = fromNode.stepType.startsWith('trigger_') || fromNode.stepType === 'flow_wait' || fromNode.stepType === 'flow_end';
-                        if (bothExec && rows != null && !(isMetadataOnly && rows <= 1)) {
+                        // Named outputs only count once the worker reported them (an older run has no branch_counts).
+                        const knownBranch = !edge.fromHandle || !(out?.branch_counts) ? !isExclusion : (out.branch_counts as Record<string, number>)[edge.fromHandle] != null;
+                        if ((bothExec || (srcDone && isExclusion)) && knownBranch && rows != null && !(isMetadataOnly && rows <= 1)) {
                           const label = rows >= 1000 ? `${(rows / 1000).toFixed(1)}k` : String(rows);
+                          const red = fromFailed || isExclusion;
                           const tw = Math.max(50, label.length * 7 + 26);
                           return (
                             <g className="select-none pointer-events-none">
-                              <rect x={midX - tw / 2} y={midY - 12} width={tw} height="18" rx="9" fill={fromFailed ? '#fef2f2' : '#f0fdf4'} stroke={fromFailed ? '#fca5a5' : '#86efac'} strokeWidth="1" />
-                              <text x={midX} y={midY + 1} textAnchor="middle" fill={fromFailed ? '#dc2626' : '#16a34a'} fontSize="9" fontWeight="600">{label}</text>
+                              <rect x={midX - tw / 2} y={midY - 12} width={tw} height="18" rx="9" fill={red ? '#fef2f2' : '#f0fdf4'} stroke={red ? '#fca5a5' : '#86efac'} strokeWidth="1" />
+                              <text x={midX} y={midY + 1} textAnchor="middle" fill={red ? '#dc2626' : '#16a34a'} fontSize="9" fontWeight="600">{label}</text>
                             </g>
                           );
                         }
@@ -3924,7 +3943,9 @@ function PipelineInspectorParams({
     );
   }
 
-  const fields = NODE_CONFIG_FIELDS[node.stepType] ?? [];
+  // Deduplicate has its own panel (DedupeConfig); every other step uses the generic fields.
+  const isDedupe = node.stepType === 'transform_dedupe';
+  const fields = isDedupe ? [] : NODE_CONFIG_FIELDS[node.stepType] ?? [];
 
   return (
     <div className="space-y-3">
@@ -3936,6 +3957,12 @@ function PipelineInspectorParams({
       {fields.length > 0 && (
         <div className="border-t border-gray-100 pt-3">
           <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider mb-2">Configuration</p>
+        </div>
+      )}
+
+      {isDedupe && (
+        <div className="border-t border-gray-100 pt-3">
+          <DedupeConfig config={node.config} columns={inboundColumns} onPatch={(patch) => onChange({ ...node, config: { ...node.config, ...patch } })} />
         </div>
       )}
 
