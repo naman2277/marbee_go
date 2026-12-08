@@ -37,18 +37,33 @@ export async function fetchStepSamples(tenantId: string, jobId: string): Promise
   return out;
 }
 
-/** Rows reaching a step: the samples of the steps (and branch handles) with an edge into it. */
+/**
+ * Rows reaching a step: the samples of the steps (and branch handles) with an edge into it. A step before it
+ * that has not run since it was added has no sample; then the nearest earlier step that has one is used, so a
+ * preview still shows real people (a step added in between may change them; the next run corrects it).
+ */
 export function inboundSampleRows(
   samples: Map<string, StepSample>,
   edges: Array<{ fromId: string; toId: string; fromHandle?: string | null }>,
   stepId: string,
 ): Record<string, unknown>[] {
   const rows: Record<string, unknown>[] = [];
-  for (const e of edges.filter((x) => x.toId === stepId)) {
-    const s = samples.get(e.fromId);
-    if (!s) continue;
-    const part = e.fromHandle ? s.branches?.[e.fromHandle] ?? s.default : s.default;
-    rows.push(...(part?.rows ?? []));
+  const seen = new Set<string>([stepId]);
+  let frontier = edges.filter((x) => x.toId === stepId);
+  while (frontier.length && !rows.length) {
+    const next: typeof frontier = [];
+    for (const e of frontier) {
+      if (seen.has(e.fromId)) continue;
+      seen.add(e.fromId);
+      const s = samples.get(e.fromId);
+      if (s) {
+        const part = e.fromHandle ? s.branches?.[e.fromHandle] ?? s.default : s.default;
+        rows.push(...(part?.rows ?? []));
+      } else {
+        next.push(...edges.filter((x) => x.toId === e.fromId));
+      }
+    }
+    frontier = next;
   }
   return rows;
 }

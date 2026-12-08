@@ -802,35 +802,85 @@ function DeliveryDetailsPanel({ delivery, counts, approval }: { delivery: Campai
   const st = deliveryStage(delivery.status);
   const at = (iso: string | null | undefined) => (iso ? fmtWhen(iso) : '');
   const skippedN = skippedRows(delivery.stats).reduce((a, r) => a + r.n, 0);
-  const items: Array<[string, string]> = [
-    ['Prepared', at(delivery.ready_at ?? delivery.started_at ?? delivery.created_at)],
-    ['Rows from the workflow', `${workflowRows(delivery.stats, counts).toLocaleString()}${Number(delivery.stats?.devices) ? ` · ${Number(delivery.stats?.devices).toLocaleString()} anonymous devices` : ''}${skippedN ? ` · ${skippedN.toLocaleString()} not added` : ''}`],
-    [
-      'Content approved',
-      approval.status === 'approved'
-        ? [approval.by, at(approval.at)].filter(Boolean).join(' · ') || 'Approved'
-        : approval.status === 'rejected'
-          ? `Rejected${approval.by ? ` by ${approval.by}` : ''}`
-          : approval.status === 'changed'
-            ? 'Changed after approval'
-            : 'Not approved yet',
-    ],
-    ['Sent by', delivery.confirmed_at ? [delivery.confirmed_by_name ?? 'Someone', at(delivery.confirmed_at)].join(' · ') : st === 'cancelled' || st === 'failed' ? 'Not sent' : 'Not sent yet'],
+  const devices = Number(delivery.stats?.devices) || 0;
+  const done = st === 'sent' || st === 'sending';
+
+  // Figures: what came in and, once sending started, what went out.
+  const figures: Array<[string, number, string]> = [
+    ['Rows', workflowRows(delivery.stats, counts), 'text-slate-900'],
+    ...(devices ? ([['Devices', devices, 'text-slate-900']] as Array<[string, number, string]>) : []),
+    ...(skippedN ? ([['Skipped', skippedN, 'text-amber-700']] as Array<[string, number, string]>) : []),
+    ...(done
+      ? ([['Sent', counts.sent, 'text-emerald-700'], ['Failed', counts.failed, counts.failed ? 'text-red-700' : 'text-slate-900']] as Array<[string, number, string]>)
+      : []),
   ];
-  if (st === 'sent' || delivery.completed_at) items.push(['Finished', at(delivery.completed_at) || '—']);
-  if (st === 'sent' || st === 'sending') items.push(['Outcome', `${counts.sent.toLocaleString()} sent · ${counts.failed.toLocaleString()} failed`]);
-  if (st === 'cancelled') items.push(['Cancelled by', [delivery.cancelled_by_name ?? 'Someone', at(delivery.cancelled_at)].filter(Boolean).join(' · ')]);
-  if (st === 'failed' && delivery.error) items.push(['Error', delivery.error]);
+
+  // Timeline: each step with when it happened and who did it.
+  type Tone = 'done' | 'todo' | 'bad' | 'warn';
+  // Once sending started, the approval it was sent with is what matters (a later edit of the step is for the next run).
+  const wasApproved = approval.status === 'approved' || (approval.status === 'changed' && Boolean(delivery.confirmed_at));
+  const steps: Array<{ label: string; when?: string; who?: string | null; tone: Tone; note?: string }> = [
+    { label: 'Prepared', when: at(delivery.ready_at ?? delivery.started_at ?? delivery.created_at), tone: 'done' },
+    wasApproved
+      ? // An approval dated after the send is a later re-approval of the step, not the one this delivery went out with.
+        approval.at && delivery.confirmed_at && approval.at > delivery.confirmed_at
+        ? { label: 'Content approved', note: 'Before it was sent', tone: 'done' }
+        : { label: 'Content approved', when: at(approval.at), who: approval.by, tone: 'done' }
+      : approval.status === 'rejected'
+        ? { label: 'Content rejected', when: at(approval.at), who: approval.by, tone: 'bad' }
+        : approval.status === 'changed'
+          ? { label: 'Approval needed again', note: 'The message changed after it was approved', tone: 'warn' }
+          : { label: 'Content approval', note: 'Not approved yet', tone: 'todo' },
+  ];
+  if (st === 'cancelled') {
+    steps.push({ label: 'Cancelled', when: at(delivery.cancelled_at), who: delivery.cancelled_by_name, tone: 'bad' });
+  } else if (st === 'failed') {
+    steps.push({ label: 'Failed', note: delivery.error ?? undefined, tone: 'bad' });
+  } else {
+    steps.push(
+      delivery.confirmed_at
+        ? { label: 'Sent', when: at(delivery.confirmed_at), who: delivery.confirmed_by_name ?? 'Someone', tone: 'done' }
+        : { label: 'Send now', note: 'Not sent yet', tone: 'todo' },
+    );
+    steps.push(
+      delivery.completed_at
+        ? { label: 'Finished', when: at(delivery.completed_at), tone: 'done' }
+        : { label: 'Finished', note: st === 'sending' ? 'Going out now' : undefined, tone: 'todo' },
+    );
+  }
+  const dot: Record<Tone, string> = {
+    done: 'bg-emerald-500 ring-emerald-100',
+    todo: 'bg-white ring-slate-200 border border-slate-300',
+    bad: 'bg-red-500 ring-red-100',
+    warn: 'bg-amber-500 ring-amber-100',
+  };
+
   return (
     <Panel title="Delivery details" sub="Who prepared, approved and sent it, and when">
-      <dl className="space-y-2.5 text-xs">
-        {items.map(([k, v]) => (
-          <div key={k} className="flex justify-between gap-3">
-            <dt className="shrink-0 text-slate-400">{k}</dt>
-            <dd className="min-w-0 break-words text-right font-medium text-slate-800">{v || '—'}</dd>
+      <div className="flex divide-x divide-slate-100 rounded-lg bg-slate-50 py-2">
+        {figures.map(([k, v, tone]) => (
+          <div key={k} className="min-w-0 flex-1 px-2 text-center">
+            <p className={`text-sm font-bold tabular-nums ${tone}`}>{v.toLocaleString()}</p>
+            <p className="truncate text-[10px] text-slate-400">{k}</p>
           </div>
         ))}
-      </dl>
+      </div>
+      <ol className="mt-4 space-y-0">
+        {steps.map((x, i) => (
+          <li key={x.label} className="relative flex gap-3 pb-4 last:pb-0">
+            {i < steps.length - 1 && <span aria-hidden className="absolute left-[5px] top-4 h-full w-px bg-slate-200" />}
+            <span aria-hidden className={`relative mt-1 h-[11px] w-[11px] shrink-0 rounded-full ring-4 ${dot[x.tone]}`} />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-baseline justify-between gap-2">
+                <p className={`text-xs font-semibold ${x.tone === 'todo' ? 'text-slate-400' : x.tone === 'bad' ? 'text-red-700' : x.tone === 'warn' ? 'text-amber-700' : 'text-slate-800'}`}>{x.label}</p>
+                {x.when && <p className="shrink-0 text-[11px] tabular-nums text-slate-500">{x.when}</p>}
+              </div>
+              {x.who && <p className="truncate text-[11px] text-slate-500" title={x.who}>by {x.who}</p>}
+              {x.note && <p className="break-words text-[11px] text-slate-400">{x.note}</p>}
+            </div>
+          </li>
+        ))}
+      </ol>
     </Panel>
   );
 }

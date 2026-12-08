@@ -588,6 +588,26 @@ export function DataJobDetailPage() {
     if (newest) setSamplesAt(newest);
   }, [tenantId, id]);
   useEffect(() => { void loadServerSamples(); }, [loadServerSamples, latestRun?.id, latestRun?.status]);
+  // Rows reaching a step from the last run. A step before it that has not run yet (just added) has none;
+  // then the nearest earlier step with rows is used, so the Send step preview still shows real people.
+  const rowsReaching = (stepId: string): DataRow[] => {
+    const seen = new Set<string>([stepId]);
+    let frontier = edges.filter((e) => e.toId === stepId);
+    while (frontier.length) {
+      const found: DataRow[] = [];
+      const next: typeof frontier = [];
+      for (const e of frontier) {
+        if (seen.has(e.fromId)) continue;
+        seen.add(e.fromId);
+        const rows = nodeDataRef.current.get(e.fromHandle ? `${e.fromId}:${e.fromHandle}` : e.fromId) ?? nodeDataRef.current.get(e.fromId);
+        if (rows?.length) found.push(...rows);
+        else next.push(...edges.filter((x) => x.toId === e.fromId));
+      }
+      if (found.length) return found.slice(0, 50);
+      frontier = next;
+    }
+    return [];
+  };
   useEffect(() => {
     if (latestRun?.id && !isRunActive(latestRun)) void refetchRunDeliveries();
   }, [latestRun?.id, latestRun?.status, refetchRunDeliveries]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -3103,7 +3123,7 @@ export function DataJobDetailPage() {
                           }}
                           onStudioOpenChange={setIsEmailStudioOpen}
                           sources={selectedNodeData.stepType === 'action_push' ? upstreamSources(selectedNodeData.id, nodes, edges) : undefined}
-                          inboundRows={selectedNodeData.stepType === 'action_push' ? edges.filter((e) => e.toId === selectedNodeData.id).flatMap((pe) => nodeDataRef.current.get(pe.fromHandle ? `${pe.fromId}:${pe.fromHandle}` : pe.fromId) ?? []).slice(0, 50) : undefined}
+                          inboundRows={selectedNodeData.stepType === 'action_push' ? rowsReaching(selectedNodeData.id) : undefined}
                           inboundColumns={(() => {
                             const parentEdges = edges.filter((e) => e.toId === selectedNodeData.id);
                             const cols = new Set<string>();

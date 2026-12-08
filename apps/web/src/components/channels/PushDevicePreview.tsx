@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, MoreHorizontal, X } from 'lucide-react';
+import { MoreHorizontal, X } from 'lucide-react';
 import { renderTokens, valueText } from '@/lib/push-personalization';
 
 /*
  * How a Web Push will really look (D-037): the notification as Chrome shows it on Windows 11, macOS and Android,
- * with the message filled in for a real person from the rows reaching the Send step (same token grammar and
+ * with the message filled in for the first person of the rows reaching the Send step (same token grammar and
  * fallbacks as the send: renderTokens is the file the server uses). Without rows, columns show as ‹column›.
  * Layouts follow each OS's notification centre; exact line breaks and cropping are decided by the device.
  */
@@ -28,16 +28,6 @@ const DEVICES: Array<{ id: Device; label: string }> = [
 ];
 
 const http = (v?: string) => (v && /^https?:\/\/\S/i.test(v) ? v : '');
-const NAME_KEYS = ['first_name', 'name', 'full_name', 'email', 'customer_id', 'external_id', 'id'];
-
-function personLabel(row: Record<string, unknown>, i: number): string {
-  for (const k of NAME_KEYS) {
-    const v = row[k];
-    if (v != null && String(v).trim()) return String(v).slice(0, 40);
-  }
-  return `Person ${i + 1}`;
-}
-
 function ChromeLogo({ className = 'h-4 w-4' }: { className?: string }) {
   return (
     <span
@@ -61,10 +51,8 @@ export function PushDevicePreview({
   compact?: boolean;
 }) {
   const [device, setDevice] = useState<Device>('windows');
-  const [idx, setIdx] = useState(0);
-  const people = rows.slice(0, 50);
-  const i = people.length ? Math.min(idx, people.length - 1) : 0;
-  const row = people[i];
+  // Filled in for the first person of the last run (the send fills it in for each person).
+  const row = rows[0];
 
   const r = useMemo(() => {
     const now = new Date();
@@ -107,15 +95,6 @@ export function PushDevicePreview({
             </button>
           ))}
         </div>
-        {people.length > 0 && (
-          <div className="flex items-center gap-1 text-[11px] text-slate-500">
-            <span className="hidden sm:inline">As</span>
-            <button type="button" aria-label="Previous person" disabled={i === 0} onClick={() => setIdx(i - 1)} className="rounded p-0.5 hover:bg-slate-100 disabled:opacity-30"><ChevronLeft className="h-3.5 w-3.5" /></button>
-            <span className="max-w-[140px] truncate font-semibold text-slate-700" title={personLabel(row!, i)}>{personLabel(row!, i)}</span>
-            <button type="button" aria-label="Next person" disabled={i >= people.length - 1} onClick={() => setIdx(i + 1)} className="rounded p-0.5 hover:bg-slate-100 disabled:opacity-30"><ChevronRight className="h-3.5 w-3.5" /></button>
-            <span className="tabular-nums text-slate-400">{i + 1}/{people.length}</span>
-          </div>
-        )}
       </div>
 
       <div className={`overflow-hidden rounded-xl ${device === 'android' ? 'bg-slate-800' : device === 'mac' ? 'bg-gradient-to-br from-sky-200 via-indigo-200 to-violet-200' : 'bg-gradient-to-br from-sky-700 to-indigo-900'} ${compact ? 'p-3' : 'p-5'}`}>
@@ -125,8 +104,8 @@ export function PushDevicePreview({
       </div>
 
       <p className="text-[10px] leading-snug text-slate-400">
-        {people.length
-          ? 'Filled in for real people from the last run of the step before. '
+        {row
+          ? 'Filled in for the first person of the last run; each person gets their own values. '
           : 'Run the workflow to preview with real people; until then a column shows as ‹column›. '}
         {content.require_interaction ? 'Stays on screen until closed (Windows, macOS). ' : ''}
         The device decides exact line breaks and cropping.
