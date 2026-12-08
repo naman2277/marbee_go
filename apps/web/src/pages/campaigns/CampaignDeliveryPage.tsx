@@ -23,6 +23,7 @@ import { fetchJourneyDetail } from '@/lib/journeys';
 import { PERMISSIONS } from '@/lib/permissions';
 import { getWorkflowGraph } from '@/lib/data-jobs';
 import { upstreamSources } from '@/lib/push-columns';
+import { fetchStepSamples, inboundSampleRows } from '@/lib/step-samples';
 
 /** /campaigns/:id/deliveries/:deliveryId — one prepared delivery, opened in full (D-030). */
 export function CampaignDeliveryPage() {
@@ -59,6 +60,13 @@ export function CampaignDeliveryPage() {
   });
   const approvalsQ = useQuery({ queryKey: ['campaign-approvals', id], queryFn: () => fetchCampaignApprovals(id!), enabled: Boolean(id) });
   const pipelinesQ = useQuery({ queryKey: ['campaign-pipelines', id], queryFn: () => fetchCampaignPipelines(id!), enabled: Boolean(id), retry: false });
+  // Rows that reached the Send step in the workflow's last run: the message preview is filled in for them (D-037).
+  const samplesQ = useQuery({
+    queryKey: ['step-samples', tenantId, delivery?.job_id],
+    queryFn: () => fetchStepSamples(tenantId ?? '', String(delivery?.job_id ?? '')),
+    enabled: Boolean(tenantId && delivery?.job_id),
+    staleTime: 60_000,
+  });
 
   const refresh = () => {
     for (const key of [['campaign-delivery', deliveryId], ['campaign-delivery-counts', deliveryId], ['delivery-recipients', deliveryId], ['campaign-deliveries', id]]) {
@@ -129,7 +137,10 @@ export function CampaignDeliveryPage() {
           graph.nodes.map((n) => ({ id: n.id, stepType: String((n.data as { stepType?: unknown })?.stepType ?? n.type ?? ''), config: ((n.data as { config?: Record<string, unknown> })?.config ?? {}) })),
           graph.edges.map((e) => ({ fromId: e.source, toId: e.target })),
         );
-        return { label: String(node.data?.label ?? 'Web Push'), config: { ...((node.data?.config ?? {}) as Record<string, unknown>) }, columns: [...cols], sources };
+        const sampleRows = samplesQ.data
+          ? inboundSampleRows(samplesQ.data, graph.edges.map((e) => ({ fromId: e.source, toId: e.target, fromHandle: e.sourceHandle ?? null })), node.id).slice(0, 50)
+          : [];
+        return { label: String(node.data?.label ?? 'Web Push'), config: { ...((node.data?.config ?? {}) as Record<string, unknown>) }, columns: [...cols], sources, sampleRows };
       })();
 
   const download = async (q: Omit<RecipientQuery, 'limit' | 'offset'>, columns: string[]) => {

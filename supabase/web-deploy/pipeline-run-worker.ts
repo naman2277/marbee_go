@@ -632,9 +632,20 @@ async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset
     click_url: httpUrl(node.config.url) || undefined,
   };
   if (!content.title) throw new GateError('Not prepared: the push has no title.');
+  // Badge, buttons and delivery behaviour (D-037). push-worker's normalizeContent applies the same limits again.
+  const badge = httpUrl(node.config.badge);
+  if (badge) content.badge_url = badge;
+  const rawActions = Array.isArray(node.config.actions) ? (node.config.actions as Array<Record<string, unknown>>) : [];
+  const actions = rawActions.slice(0, 2)
+    .map((a, i) => ({ action: `action_${i + 1}`, title: cfgText(a?.title).slice(0, 40), url: httpUrl(a?.url) || undefined }))
+    .filter((a) => a.title);
+  if (actions.length) content.actions = actions;
+  if (node.config.require_interaction === true) content.require_interaction = true;
+  const ttlHours = Number(node.config.ttl_hours);
+  if (Number.isFinite(ttlHours) && ttlHours > 0) content.ttl_seconds = Math.min(Math.round(ttlHours), 672) * 3600;
   // Personalisation (D-035): tokens in title, body and link only; filled in per recipient at send time (sql/114).
-  if (`${node.config.icon ?? ''}${node.config.image ?? ''}`.includes('{{')) {
-    throw new GateError('Not prepared: personalisation is not allowed in the icon or image link.');
+  if (`${node.config.icon ?? ''}${node.config.image ?? ''}${node.config.badge ?? ''}${JSON.stringify(rawActions)}`.includes('{{')) {
+    throw new GateError('Not prepared: personalisation is allowed in the title, body and click link only.');
   }
   const tokens = scanTokens(String(content.title), String(content.body ?? ''), String(content.click_url ?? ''));
   if (tokens.problems.length) throw new GateError(`Not prepared: ${tokens.problems[0]}`);
@@ -2164,6 +2175,28 @@ serve(async (req) => {
   const outputs = new Map<string, { default: Dataset; branches: Record<string, Dataset> }>();
   const perNode: Array<Record<string, unknown>> = [];
 
+  // Show data (D-037): after each step succeeds, keep the first SAMPLE_ROWS rows it produced so the builder can
+  // show them, also while a later step waits or is paused. One file per step of the workflow, overwritten by
+  // the next run, so storage stays bounded. Reading is limited to the tenant's own folder by sql/116.
+  // Best effort: a failed upload never fails the run.
+  const SAMPLE_ROWS = 200;
+  const saveStepSample = async (nodeId: string, out: Dataset, branches: Record<string, Dataset>) => {
+    if (run.run_mode === 'dry_run') return;
+    try {
+      const sample = {
+        run_id: runId,
+        node_id: nodeId,
+        captured_at: new Date().toISOString(),
+        default: { rows: out.rows.slice(0, SAMPLE_ROWS), total: out.rows.length },
+        branches: Object.fromEntries(Object.entries(branches).map(([k, d]) => [k, { rows: d.rows.slice(0, SAMPLE_ROWS), total: d.rows.length }])),
+      };
+      const safeNode = nodeId.replace(/[^A-Za-z0-9_-]/g, '_');
+      await supabase.storage
+        .from('data-artifacts')
+        .upload(`${run.tenant_id}/samples/${run.job_id}/${safeNode}.json`, new Blob([JSON.stringify(sample)], { type: 'application/json' }), { upsert: true, contentType: 'application/json' });
+    } catch { /* best effort */ }
+  };
+
   let runFailed = false;
   let canceled = false;
   let totalFailed = 0;
@@ -2325,6 +2358,7 @@ serve(async (req) => {
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`Node '${node.label}' timed out after ${NODE_TIMEOUT_MS}ms`)), NODE_TIMEOUT_MS)),
         ]);
         outputs.set(nodeId, { default: res.out, branches: res.branches ?? {} });
+        await saveStepSample(nodeId, res.out, res.branches ?? {});
         if (node.type.startsWith('target') || node.type.startsWith('action_')) processed += res.recordsOut;
         totalFailed += res.recordsFailed;
         await supabase

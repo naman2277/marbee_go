@@ -2,10 +2,11 @@ import { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, Bell, ExternalLink, FileText, Globe, Maximize2, Radio, X } from 'lucide-react';
+import { AlertTriangle, Bell, ExternalLink, FileText, Maximize2, Plus, Radio, Trash2, X } from 'lucide-react';
 import { PersonalizedField } from '@/components/channels/PushPersonalize';
+import { PushDevicePreview } from '@/components/channels/PushDevicePreview';
 import { fetchSourceColumns, visibleColumns, type UpstreamSource } from '@/lib/push-columns';
-import { browserTimeZone, previewText, timeZones, tokenProblems } from '@/lib/push-personalization-ui';
+import { browserTimeZone, timeZones, tokenProblems } from '@/lib/push-personalization-ui';
 import { fetchChannelProviders } from '@/lib/channel-providers';
 import { fetchContentTemplates, templateStatusMeta, type WebPushContent } from '@/lib/content-templates';
 
@@ -14,15 +15,83 @@ import { fetchContentTemplates, templateStatusMeta, type WebPushContent } from '
  * template, then review/edit the message. Config keys read by pipeline-run-worker (campaign-send.ts):
  *   provider_id          channel_providers.id ('' = the environment's default channel)
  *   content_template_id  content_templates.id ('' = written here)
- *   title, body, icon, image, url      title / body / url may hold {{personalisation}} tokens (D-035)
+ *   title, body, url     may hold {{personalisation}} tokens (D-035)
+ *   icon, image, badge   image links (no tokens)
+ *   actions              up to 2 buttons [{ title, url }] (D-037; no tokens)
+ *   require_interaction  stays on screen until closed (D-037)
+ *   ttl_hours            dropped if not delivered within this many hours (D-037; 1–672, default 24)
  *   personalization_tz   time zone of {{system.*}} date values (defaults to the editor's browser zone)
  * provider_name / template_name are display copies for the canvas and the delivery page.
  */
 
 type Config = Record<string, unknown>;
+type PushAction = { title: string; url: string };
+
+/** The message part of the step config, as edited. */
+export type PushDraft = {
+  title: string;
+  body: string;
+  url: string;
+  icon: string;
+  image: string;
+  badge: string;
+  actions: PushAction[];
+  require_interaction: boolean;
+  ttl_hours: number;
+  personalization_tz: string;
+};
 
 const s = (v: unknown) => (typeof v === 'string' ? v : v == null ? '' : String(v));
 const isHttp = (v: string) => !v || /^https?:\/\//i.test(v);
+const DEFAULT_TTL_HOURS = 24;
+const MAX_TTL_HOURS = 672;
+
+function readActions(v: unknown): PushAction[] {
+  return Array.isArray(v)
+    ? v.slice(0, 2).map((a) => ({ title: s((a as Record<string, unknown>)?.title), url: s((a as Record<string, unknown>)?.url) }))
+    : [];
+}
+
+function readTtl(v: unknown): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.min(Math.round(n), MAX_TTL_HOURS) : DEFAULT_TTL_HOURS;
+}
+
+function draftOf(config: Config): PushDraft {
+  return {
+    title: s(config.title),
+    body: s(config.body),
+    url: s(config.url),
+    icon: s(config.icon),
+    image: s(config.image),
+    badge: s(config.badge),
+    actions: readActions(config.actions),
+    require_interaction: config.require_interaction === true,
+    ttl_hours: readTtl(config.ttl_hours),
+    personalization_tz: s(config.personalization_tz) || browserTimeZone(),
+  };
+}
+
+/** Problems with a message (same rules as configure_campaign_send_step and the worker). */
+function messageProblems(d: PushDraft, columns: string[]): string[] {
+  const out: string[] = [];
+  if (!d.title.trim()) out.push('Add a title.');
+  out.push(...tokenProblems([d.title, d.body, d.url], columns));
+  const links = [d.icon, d.image, d.badge, ...d.actions.map((a) => a.url)];
+  if (links.join('').includes('{{') || d.actions.some((a) => a.title.includes('{{'))) {
+    out.push('Personalisation is allowed in the title, body and click link only.');
+  }
+  if (![d.url, ...links].every(isHttp)) out.push('Links must start with https://');
+  if (d.actions.some((a) => !a.title.trim())) out.push('Give every button a label.');
+  if (d.actions.some((a) => a.title.length > 40)) out.push('Button labels are limited to 40 characters.');
+  if (!(d.ttl_hours >= 1 && d.ttl_hours <= MAX_TTL_HOURS)) out.push(`Time to live is 1 to ${MAX_TTL_HOURS} hours.`);
+  return out;
+}
+
+const boxCls =
+  'rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100';
+const inputCls = `w-full ${boxCls}`;
+const labelCls = 'mb-1.5 block text-xs font-semibold text-slate-600';
 
 export function SendPushActivityConfigurator({
   activityName,
@@ -33,6 +102,7 @@ export function SendPushActivityConfigurator({
   environment,
   columns: givenColumns = [],
   sources = [],
+  sampleRows = [],
   showConfigureButton = true,
 }: {
   activityName: string;
@@ -45,6 +115,8 @@ export function SendPushActivityConfigurator({
   columns?: string[];
   /** Read steps upstream: their columns are offered when `columns` is empty (no rows loaded in the browser). */
   sources?: UpstreamSource[];
+  /** Rows reaching this step (last run): the preview is filled in for these people. */
+  sampleRows?: Record<string, unknown>[];
   /** The "Configure message" popup button (off where this editor already is the popup). */
   showConfigureButton?: boolean;
 }) {
@@ -55,9 +127,14 @@ export function SendPushActivityConfigurator({
     enabled: Boolean(tenantId) && sources.length > 0,
     staleTime: 5 * 60_000,
   });
+  const sampleColumns = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of sampleRows.slice(0, 100)) Object.keys(r).forEach((k) => set.add(k));
+    return [...set];
+  }, [sampleRows]);
   const columns = useMemo(
-    () => visibleColumns([...givenColumns, ...(sourceColumnsQ.data ?? [])]),
-    [givenColumns, sourceColumnsQ.data],
+    () => visibleColumns([...givenColumns, ...sampleColumns, ...(sourceColumnsQ.data ?? [])]),
+    [givenColumns, sampleColumns, sourceColumnsQ.data],
   );
   const providersQ = useQuery({
     queryKey: ['channel-providers', tenantId, environment, 'web_push'],
@@ -108,50 +185,33 @@ export function SendPushActivityConfigurator({
       body: c.body ?? '',
       icon: c.icon_url ?? '',
       image: c.image_url ?? '',
+      badge: c.badge_url ?? '',
       url: c.action_url ?? '',
+      actions: readActions(c.actions),
+      require_interaction: c.require_interaction === true,
+      ttl_hours: readTtl(c.ttl_hours),
     });
   };
 
-  const title = s(config.title);
-  const body = s(config.body);
-  const icon = s(config.icon);
-  const image = s(config.image);
-  const url = s(config.url);
+  const d = draftOf(config);
   const editedFromTemplate = Boolean(
     selectedTemplate &&
       (() => {
         const c = (selectedTemplate.content ?? {}) as WebPushContent;
-        return title !== (c.title ?? '') || body !== (c.body ?? '') || icon !== (c.icon_url ?? '') || image !== (c.image_url ?? '') || url !== (c.action_url ?? '');
+        return d.title !== (c.title ?? '') || d.body !== (c.body ?? '') || d.icon !== (c.icon_url ?? '') || d.image !== (c.image_url ?? '') || d.url !== (c.action_url ?? '') || d.badge !== (c.badge_url ?? '');
       })(),
   );
 
-  const problems: string[] = [];
-  if (!title.trim()) problems.push('Add a title.');
-  problems.push(...tokenProblems([title, body, url], columns));
-  if (`${icon}${image}`.includes('{{')) problems.push('Personalisation is not allowed in the icon or image link.');
-  if (!isHttp(icon) || !isHttp(image) || !isHttp(url)) problems.push('Links must start with https://');
+  const problems = messageProblems(d, columns);
   if (providerId && !selectedProvider && providersQ.isSuccess) problems.push('The chosen channel no longer exists. Pick another.');
   if (selectedProvider && selectedProvider.status !== 'active') problems.push(`“${selectedProvider.name}” is disabled. Enable it or pick another channel.`);
   if (!providerId && providersQ.isSuccess && !defaultProvider) problems.push('No default Web Push channel in this environment. Pick a channel or set one up.');
 
-  const host = (() => {
-    try {
-      return url ? new URL(url.replace(/\{\{[^}]*\}\}/g, 'x')).host : 'your-site.com';
-    } catch {
-      return 'your-site.com';
-    }
-  })();
-
-  const tz = s(config.personalization_tz) || browserTimeZone();
-  const label = 'mb-1.5 block text-xs font-semibold text-slate-600';
-  const input =
-    'w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100';
-
   return (
     <div className="space-y-4">
       <label className="block">
-        <span className={label}>Display name</span>
-        <input value={activityName} onChange={(e) => onActivityNameChange(e.target.value)} className={`${input} font-medium`} />
+        <span className={labelCls}>Display name</span>
+        <input value={activityName} onChange={(e) => onActivityNameChange(e.target.value)} className={`${inputCls} font-medium`} />
       </label>
 
       {/* Channel */}
@@ -170,7 +230,7 @@ export function SendPushActivityConfigurator({
           </div>
         ) : (
           <>
-            <select aria-label="Web Push channel" value={providerId} onChange={(e) => pickProvider(e.target.value)} className={input}>
+            <select aria-label="Web Push channel" value={providerId} onChange={(e) => pickProvider(e.target.value)} className={inputCls}>
               <option value="">{defaultProvider ? `Default channel — ${defaultProvider.name}` : 'Default channel (none set)'}</option>
               {providers.map((p) => (
                 <option key={p.id} value={p.id} disabled={p.status !== 'active'}>
@@ -203,7 +263,7 @@ export function SendPushActivityConfigurator({
           <p className="text-xs text-red-600">Could not load templates: {(templatesQ.error as Error).message}</p>
         ) : (
           <>
-            <select aria-label="Web Push template" value={selectedTemplate ? templateId : ''} onChange={(e) => pickTemplate(e.target.value)} className={input}>
+            <select aria-label="Web Push template" value={selectedTemplate ? templateId : ''} onChange={(e) => pickTemplate(e.target.value)} className={inputCls}>
               <option value="">No template — write your own message</option>
               {templates.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -234,11 +294,14 @@ export function SendPushActivityConfigurator({
             {/* The message is edited in the popup; the panel shows what is set (preview below). */}
             <dl className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white text-xs">
               {[
-                ['Title', title],
-                ['Body', body],
-                ['Click link', url],
-                ['Icon', icon],
-                ['Image', image],
+                ['Title', d.title],
+                ['Body', d.body],
+                ['Click link', d.url],
+                ['Icon', d.icon],
+                ['Image', d.image],
+                ['Badge', d.badge],
+                ['Buttons', d.actions.map((a) => a.title).filter(Boolean).join(' · ')],
+                ['Delivery', `${d.require_interaction ? 'Stays until closed · ' : ''}dropped after ${d.ttl_hours} h`],
               ].map(([k, v]) => (
                 <div key={k} className="flex gap-3 px-3 py-2">
                   <dt className="w-16 shrink-0 font-semibold text-slate-500">{k}</dt>
@@ -255,21 +318,7 @@ export function SendPushActivityConfigurator({
             </button>
           </>
         ) : (
-          <>
-            <PersonalizedField label="Title" value={title} maxLength={200} onChange={(v) => patch({ title: v })} columns={columns} tz={tz} placeholder="New offer just for you" className={input} />
-            <PersonalizedField label="Body" value={body} maxLength={1000} multiline onChange={(v) => patch({ body: v })} columns={columns} tz={tz} placeholder="Up to 40% off today only." className={input} />
-            <PersonalizedField label="Click URL" value={url} onChange={(v) => patch({ url: v })} columns={columns} tz={tz} placeholder="https://shop.example.com/offers" className={input} />
-            <div className="grid grid-cols-2 gap-2">
-              <label className="block">
-                <span className={label}>Icon URL</span>
-                <input value={icon} onChange={(e) => patch({ icon: e.target.value })} placeholder="https://…/icon.png" className={input} />
-              </label>
-              <label className="block">
-                <span className={label}>Image URL</span>
-                <input value={image} onChange={(e) => patch({ image: e.target.value })} placeholder="https://…/banner.jpg" className={input} />
-              </label>
-            </div>
-          </>
+          <MessageFields d={d} onChange={(p) => patch(p as Config)} columns={columns} />
         )}
       </section>
 
@@ -285,32 +334,15 @@ export function SendPushActivityConfigurator({
 
       {/* Preview */}
       <section className="space-y-2">
-        <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Preview · Chrome on desktop</p>
-        <div className="rounded-xl bg-slate-100 p-3">
-          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
-            <div className="flex items-center gap-1.5 px-3 pt-2 text-[10px] text-slate-500">
-              <Globe className="h-3 w-3" /> {host} · now
-            </div>
-            <div className="flex items-start gap-2.5 px-3 pb-3 pt-1.5">
-              {icon && isHttp(icon) ? (
-                <img src={icon} alt="" className="h-9 w-9 shrink-0 rounded-md object-cover" referrerPolicy="no-referrer" />
-              ) : (
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-indigo-600 text-sm font-bold text-white">{(title || 'N')[0].toUpperCase()}</div>
-              )}
-              <div className="min-w-0">
-                <p className="truncate text-[13px] font-semibold text-slate-900">{previewText(title, tz) || 'Your title'}</p>
-                <p className="line-clamp-2 text-xs text-slate-600">{previewText(body, tz) || 'Your message'}</p>
-              </div>
-            </div>
-            {image && isHttp(image) && <img src={image} alt="" className="max-h-32 w-full object-cover" referrerPolicy="no-referrer" />}
-          </div>
-        </div>
+        <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Preview</p>
+        <PushDevicePreview content={d} tz={d.personalization_tz} rows={sampleRows} compact />
       </section>
 
       {dialogOpen && createPortal(
         <PushMessageDialog
           config={config}
           columns={columns}
+          sampleRows={sampleRows}
           onClose={() => setDialogOpen(false)}
           onApply={(next) => {
             patch(next);
@@ -323,38 +355,96 @@ export function SendPushActivityConfigurator({
   );
 }
 
+/** Title, body, link, imagery, buttons and delivery behaviour of a push (the panel and the popup). */
+function MessageFields({ d, onChange, columns, large = false }: { d: PushDraft; onChange: (p: Partial<PushDraft>) => void; columns: string[]; large?: boolean }) {
+  const card = 'space-y-3 rounded-xl border border-slate-200 p-3';
+  const head = 'text-[11px] font-bold uppercase tracking-wider text-slate-700';
+  const hint = 'text-[10px] font-medium text-slate-400';
+  const setAction = (i: number, p: Partial<PushAction>) => onChange({ actions: d.actions.map((a, k) => (k === i ? { ...a, ...p } : a)) });
+  return (
+    <div className="space-y-3">
+      <PersonalizedField label="Title" value={d.title} maxLength={200} onChange={(v) => onChange({ title: v })} columns={columns} tz={d.personalization_tz} placeholder="Hi {{first_name|there}}, your offer is here" className={inputCls} />
+      <PersonalizedField label="Body" value={d.body} maxLength={1000} multiline rows={large ? 5 : 3} onChange={(v) => onChange({ body: v })} columns={columns} tz={d.personalization_tz} placeholder="Valid till {{system.today+7}}." className={inputCls} />
+      <PersonalizedField label="Click link" value={d.url} onChange={(v) => onChange({ url: v })} columns={columns} tz={d.personalization_tz} placeholder="https://shop.example.com/offers?c={{customer_id}}" className={inputCls} />
+
+      <section className={card}>
+        <div>
+          <p className={head}>Imagery</p>
+          <p className={hint}>The icon shows everywhere; the large image on Chrome for Windows and Android.</p>
+        </div>
+        {([
+          ['icon', 'Icon URL', '192×192', 'https://…/icon.png'],
+          ['image', 'Large image URL', 'optional, 2:1 e.g. 720×360', 'https://…/hero.jpg'],
+          ['badge', 'Badge URL', 'monochrome, Android status bar', 'https://…/badge.png'],
+        ] as const).map(([k, l, h, ph]) => (
+          <label key={k} className="block">
+            <span className="mb-1.5 flex items-baseline justify-between gap-2 text-xs font-semibold text-slate-600">{l} <span className={hint}>{h}</span></span>
+            <input value={d[k]} onChange={(e) => onChange({ [k]: e.target.value } as Partial<PushDraft>)} placeholder={ph} className={inputCls} />
+          </label>
+        ))}
+      </section>
+
+      <section className={card}>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <p className={head}>Buttons</p>
+            <p className={hint}>Up to 2. Shown by Chrome on Windows and Android (under Options on macOS).</p>
+          </div>
+          <span className="text-[11px] font-semibold text-slate-400">{d.actions.length}/2</span>
+        </div>
+        {d.actions.map((a, i) => (
+          <div key={i} className="flex items-start gap-2">
+            <input value={a.title} maxLength={40} onChange={(e) => setAction(i, { title: e.target.value })} placeholder={i === 0 ? 'Shop now' : 'Later'} aria-label={`Button ${i + 1} label`} autoFocus={i === d.actions.length - 1 && !a.title} className={`${boxCls} w-40 shrink-0`} />
+            <input value={a.url} onChange={(e) => setAction(i, { url: e.target.value })} placeholder="https://… (empty = the click link)" aria-label={`Button ${i + 1} link`} className={`${boxCls} min-w-0 flex-1`} />
+            <button type="button" onClick={() => onChange({ actions: d.actions.filter((_, k) => k !== i) })} aria-label={`Remove button ${i + 1}`} className="mt-1.5 rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"><Trash2 className="h-4 w-4" /></button>
+          </div>
+        ))}
+        {d.actions.length < 2 && (
+          <button type="button" onClick={() => onChange({ actions: [...d.actions, { title: '', url: '' }] })} className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-indigo-300 py-2 text-xs font-semibold text-indigo-600 hover:bg-indigo-50">
+            <Plus className="h-3.5 w-3.5" /> Add button
+          </button>
+        )}
+      </section>
+
+      <section className={card}>
+        <p className={head}>Delivery behaviour</p>
+        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-slate-200 px-3 py-2">
+          <span>
+            <span className="block text-xs font-semibold text-slate-700">Require interaction</span>
+            <span className={hint}>The notification stays on screen until the person closes it (Windows, macOS).</span>
+          </span>
+          <input type="checkbox" role="switch" checked={d.require_interaction} onChange={(e) => onChange({ require_interaction: e.target.checked })} className="h-4 w-4 accent-indigo-600" />
+        </label>
+        <label className="block">
+          <span className="mb-1.5 flex items-baseline justify-between gap-2 text-xs font-semibold text-slate-600">Time to live (hours) <span className={hint}>dropped if not delivered within this time</span></span>
+          <input type="number" min={1} max={MAX_TTL_HOURS} value={d.ttl_hours} onChange={(e) => onChange({ ttl_hours: Number(e.target.value) })} className={inputCls} />
+        </label>
+      </section>
+    </div>
+  );
+}
+
 /** "Configure message": the whole message in a large popup, with personalisation and a live preview. */
-function PushMessageDialog({ config, columns, onClose, onApply }: { config: Config; columns: string[]; onClose: () => void; onApply: (next: Config) => void }) {
-  const [d, setD] = useState({
-    title: s(config.title),
-    body: s(config.body),
-    url: s(config.url),
-    icon: s(config.icon),
-    image: s(config.image),
-    personalization_tz: s(config.personalization_tz) || browserTimeZone(),
-  });
+function PushMessageDialog({
+  config,
+  columns,
+  sampleRows,
+  onClose,
+  onApply,
+}: {
+  config: Config;
+  columns: string[];
+  sampleRows: Record<string, unknown>[];
+  onClose: () => void;
+  onApply: (next: Config) => void;
+}) {
+  const [d, setD] = useState<PushDraft>(() => draftOf(config));
   const zones = useMemo(() => timeZones(), []);
-  const set = (k: keyof typeof d) => (v: string) => setD((p) => ({ ...p, [k]: v }));
-  const problems: string[] = [];
-  if (!d.title.trim()) problems.push('Add a title.');
-  problems.push(...tokenProblems([d.title, d.body, d.url], columns));
-  if (`${d.icon}${d.image}`.includes('{{')) problems.push('Personalisation is not allowed in the icon or image link.');
-  if (!isHttp(d.icon) || !isHttp(d.image) || !isHttp(d.url)) problems.push('Links must start with https://');
+  const problems = messageProblems(d, columns);
   const usesTokens = `${d.title}${d.body}${d.url}`.includes('{{');
-  const pTitle = previewText(d.title, d.personalization_tz);
-  const pBody = previewText(d.body, d.personalization_tz);
-  const host = (() => {
-    try {
-      return d.url ? new URL(d.url.replace(/\{\{[^}]*\}\}/g, 'x')).host : 'your-site.com';
-    } catch {
-      return 'your-site.com';
-    }
-  })();
-  const input =
-    'w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100';
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4" role="dialog" aria-modal="true" aria-labelledby="push-message-title">
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex items-start justify-between gap-4 border-b border-slate-100 px-6 py-4">
           <div>
             <h3 id="push-message-title" className="text-base font-bold text-slate-900">Configure message</h3>
@@ -362,24 +452,12 @@ function PushMessageDialog({ config, columns, onClose, onApply }: { config: Conf
           </div>
           <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label="Close"><X className="h-4 w-4" /></button>
         </div>
-        <div className="grid flex-1 gap-6 overflow-y-auto px-6 py-5 md:grid-cols-[minmax(0,1fr)_300px]">
+        <div className="grid flex-1 gap-6 overflow-y-auto px-6 py-5 md:grid-cols-[minmax(0,1fr)_400px]">
           <div className="min-w-0 space-y-3">
-            <PersonalizedField label="Title" value={d.title} maxLength={200} onChange={set('title')} columns={columns} tz={d.personalization_tz} placeholder="Hi {{first_name|there}}, your offer is here" className={input} />
-            <PersonalizedField label="Body" value={d.body} maxLength={1000} multiline rows={5} onChange={set('body')} columns={columns} tz={d.personalization_tz} placeholder="Valid till {{system.today+7}}." className={input} />
-            <PersonalizedField label="Click URL" value={d.url} onChange={set('url')} columns={columns} tz={d.personalization_tz} placeholder="https://shop.example.com/offers?c={{customer_id}}" className={input} />
-            <div className="grid grid-cols-2 gap-2">
-              <label className="block">
-                <span className="mb-1.5 block text-xs font-semibold text-slate-600">Icon URL</span>
-                <input value={d.icon} onChange={(e) => set('icon')(e.target.value)} placeholder="https://…/icon.png" className={input} />
-              </label>
-              <label className="block">
-                <span className="mb-1.5 block text-xs font-semibold text-slate-600">Image URL</span>
-                <input value={d.image} onChange={(e) => set('image')(e.target.value)} placeholder="https://…/banner.jpg" className={input} />
-              </label>
-            </div>
+            <MessageFields d={d} onChange={(p) => setD((prev) => ({ ...prev, ...p }))} columns={columns} large />
             <label className="block">
-              <span className="mb-1.5 block text-xs font-semibold text-slate-600">Time zone for dates and time</span>
-              <select value={d.personalization_tz} onChange={(e) => set('personalization_tz')(e.target.value)} className={input}>
+              <span className={labelCls}>Time zone for dates and time</span>
+              <select value={d.personalization_tz} onChange={(e) => setD((p) => ({ ...p, personalization_tz: e.target.value }))} className={inputCls}>
                 {(zones.includes(d.personalization_tz) ? zones : [d.personalization_tz, ...zones]).map((z) => (
                   <option key={z} value={z}>{z}</option>
                 ))}
@@ -394,25 +472,8 @@ function PushMessageDialog({ config, columns, onClose, onApply }: { config: Conf
             )}
           </div>
           <div className="md:sticky md:top-0 md:self-start">
-            <p className="text-xs font-semibold text-slate-700">Preview</p>
-            <p className="text-[11px] text-slate-500">Chrome on a desktop{usesTokens ? ' · ‹column› is filled per person' : ''}</p>
-            <div className="mt-2 rounded-2xl bg-slate-100 p-4">
-              <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-                <div className="flex items-center gap-1.5 px-3 pt-2 text-[10px] text-slate-500"><Globe className="h-3 w-3" /> {host} · now</div>
-                <div className="flex items-start gap-2.5 px-3 pb-3 pt-1.5">
-                  {d.icon && isHttp(d.icon) ? (
-                    <img src={d.icon} alt="" className="h-9 w-9 shrink-0 rounded-md object-cover" referrerPolicy="no-referrer" />
-                  ) : (
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-indigo-600 text-sm font-bold text-white">{(pTitle || 'N')[0].toUpperCase()}</div>
-                  )}
-                  <div className="min-w-0">
-                    <p className="break-words text-[13px] font-semibold text-slate-900">{pTitle || 'Your title'}</p>
-                    <p className="break-words text-xs text-slate-600">{pBody || 'Your message'}</p>
-                  </div>
-                </div>
-                {d.image && isHttp(d.image) && <img src={d.image} alt="" className="max-h-32 w-full object-cover" referrerPolicy="no-referrer" />}
-              </div>
-            </div>
+            <p className="mb-2 text-xs font-semibold text-slate-700">Preview</p>
+            <PushDevicePreview content={d} tz={d.personalization_tz} rows={sampleRows} />
           </div>
         </div>
         <div className="flex items-center justify-end gap-2 border-t border-slate-100 px-6 py-3">
@@ -420,7 +481,14 @@ function PushMessageDialog({ config, columns, onClose, onApply }: { config: Conf
           <button
             type="button"
             disabled={!d.title.trim()}
-            onClick={() => onApply({ ...d, personalization_tz: usesTokens ? d.personalization_tz : s(config.personalization_tz) || d.personalization_tz })}
+            onClick={() =>
+              onApply({
+                ...d,
+                actions: d.actions.map((a) => ({ title: a.title.trim(), url: a.url.trim() })).filter((a) => a.title),
+                ttl_hours: readTtl(d.ttl_hours),
+                personalization_tz: usesTokens ? d.personalization_tz : s(config.personalization_tz) || d.personalization_tz,
+              })
+            }
             className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
           >
             Apply to step

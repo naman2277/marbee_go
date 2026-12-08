@@ -49,12 +49,19 @@ import {
 } from '@/lib/campaign-delivery-lifecycle';
 import type { EngagementQuery, EngagementRow, RecipientPage, RecipientQuery, RecipientRow, RecipientSort } from '@/lib/campaign-deliveries-api';
 import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
-import { previewText } from '@/lib/push-personalization-ui';
+import { PushDevicePreview } from '@/components/channels/PushDevicePreview';
 import type { UpstreamSource } from '@/lib/push-columns';
 import { scanTokens } from '@/lib/push-personalization';
 
 /** The Web Push Send step of a delivery, as it is now in its workflow (name + config). */
-export type SendStep = { label: string; config: Record<string, unknown>; columns?: string[]; sources?: UpstreamSource[] };
+export type SendStep = {
+  label: string;
+  config: Record<string, unknown>;
+  columns?: string[];
+  sources?: UpstreamSource[];
+  /** Rows that reached the step in the last run: the preview is filled in for these people (D-037). */
+  sampleRows?: Record<string, unknown>[];
+};
 
 const fmtWhen = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -129,8 +136,12 @@ export function DeliveriesLifecyclePanel({
   approvingKey?: string | null;
 }) {
   const [showAll, setShowAll] = useState(false);
-  const visible = showAll ? deliveries : deliveries.slice(0, 8);
-  const waiting = deliveries.filter((d) => deliveryStage(d.status) === 'ready').length;
+  const [stage, setStage] = useState<DeliveryStage | 'all'>('all');
+  const stageCounts = new Map<DeliveryStage, number>();
+  for (const d of deliveries) { const st = deliveryStage(d.status); stageCounts.set(st, (stageCounts.get(st) ?? 0) + 1); }
+  const filtered = stage === 'all' ? deliveries : deliveries.filter((d) => deliveryStage(d.status) === stage);
+  const visible = showAll ? filtered : filtered.slice(0, 8);
+  const waiting = stageCounts.get('ready') ?? 0;
   return (
     <Panel
       flush
@@ -141,9 +152,24 @@ export function DeliveriesLifecyclePanel({
           : 'A delivery appears when a workflow run reaches its Send step. It is prepared and checked against exclusions before anyone can send it.'
       }
       action={
-        <button onClick={onRefresh} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700" title="Refresh" aria-label="Refresh deliveries">
-          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-        </button>
+        <span className="flex items-center gap-1.5">
+          {deliveries.length > 0 && (
+            <select
+              value={stage}
+              onChange={(e) => { setStage(e.target.value as DeliveryStage | 'all'); setShowAll(false); }}
+              aria-label="Filter deliveries by status"
+              className="h-7 rounded-lg border border-slate-200 bg-white pl-2 pr-7 text-[11px] font-semibold text-slate-600 hover:border-slate-300 focus:border-indigo-400 focus:outline-none"
+            >
+              <option value="all">All statuses ({deliveries.length})</option>
+              {(Object.keys(DELIVERY_STAGE) as DeliveryStage[]).filter((k) => stageCounts.has(k) || k === stage).map((k) => (
+                <option key={k} value={k}>{DELIVERY_STAGE[k].label} ({stageCounts.get(k) ?? 0})</option>
+              ))}
+            </select>
+          )}
+          <button onClick={onRefresh} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700" title="Refresh" aria-label="Refresh deliveries">
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+          </button>
+        </span>
       }
     >
       {!deliveries.length ? (
@@ -225,9 +251,15 @@ export function DeliveriesLifecyclePanel({
               })}
             </tbody>
           </table>
-          {deliveries.length > 8 && (
+          {!filtered.length && (
+            <p className="border-t border-slate-100 px-5 py-6 text-center text-xs text-slate-500">
+              No deliveries are {DELIVERY_STAGE[stage as DeliveryStage]?.label.toLowerCase() ?? 'in this status'}.{' '}
+              <button onClick={() => setStage('all')} className="font-semibold text-indigo-600 hover:text-indigo-800">Show all</button>
+            </p>
+          )}
+          {filtered.length > 8 && (
             <button onClick={() => setShowAll((v) => !v)} className="w-full border-t border-slate-100 py-2 text-[11px] font-semibold text-slate-500 hover:text-slate-800">
-              {showAll ? 'Show fewer' : `Show all ${deliveries.length}`}
+              {showAll ? 'Show fewer' : `Show all ${filtered.length}`}
             </button>
           )}
         </div>
@@ -592,13 +624,6 @@ function ContentTab({
         : approval.status === 'rejected'
           ? `Rejected${approval.by ? ` by ${approval.by}` : ''}`
           : 'Not approved yet';
-  const host = (() => {
-    try {
-      return c.click_url ? new URL(c.click_url).host : 'your website';
-    } catch {
-      return 'your website';
-    }
-  })();
   return (
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_380px]">
       <Panel
@@ -625,6 +650,9 @@ function ContentTab({
               ['Click URL', c.click_url],
               ['Icon', c.icon_url],
               ['Image', c.image_url],
+              ['Badge', c.badge_url],
+              ['Buttons', (c.actions ?? []).map((a) => a.title).filter(Boolean).join(' · ')],
+              ['Delivery', `${c.require_interaction ? 'Stays until closed · ' : ''}dropped after ${Math.round((c.ttl_seconds ?? 86400) / 3600)} h`],
               ['Content approval', approvalText],
             ] as const
           ).map(([k, v]) => (
@@ -636,24 +664,22 @@ function ContentTab({
         </dl>
       </Panel>
       <div className="space-y-5">
-      <Panel title="Preview" sub="How it looks in Chrome on a desktop">
-        <div className="rounded-2xl bg-slate-100 p-4">
-          <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
-            <div className="flex items-center gap-2 text-[11px] text-slate-500"><Globe className="h-3.5 w-3.5" /> {host} · now</div>
-            <div className="mt-2 flex gap-3">
-              {c.icon_url ? (
-                <img src={c.icon_url} alt="" className="h-10 w-10 shrink-0 rounded-lg object-cover" referrerPolicy="no-referrer" />
-              ) : (
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">{(c.title ?? 'M').slice(0, 1).toUpperCase()}</div>
-              )}
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-slate-900">{c.title || 'Untitled'}</p>
-                {c.body && <p className="text-xs text-slate-600">{c.body}</p>}
-              </div>
-            </div>
-            {c.image_url && <img src={c.image_url} alt="" className="mt-3 max-h-40 w-full rounded-lg object-cover" referrerPolicy="no-referrer" />}
-          </div>
-        </div>
+      <Panel title="Preview" sub="As Chrome shows it on each device">
+        <PushDevicePreview
+          content={{
+            title: c.title ?? '',
+            body: c.body,
+            url: c.click_url,
+            icon: c.icon_url,
+            image: c.image_url,
+            badge: c.badge_url,
+            actions: c.actions,
+            require_interaction: c.require_interaction,
+          }}
+          tz={c.personalization_tz || 'UTC'}
+          rows={step?.sampleRows ?? []}
+          compact
+        />
       </Panel>
       <DeliveryDetailsPanel delivery={delivery} counts={counts} approval={approval} />
       </div>
@@ -704,25 +730,23 @@ function ConfigureStepDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const text = (k: string) => (typeof config[k] === 'string' ? (config[k] as string).trim() : '');
-  const t = { title: text('title'), body: text('body'), url: text('url'), icon: text('icon'), image: text('image') };
+  const t = { title: text('title'), body: text('body'), url: text('url'), icon: text('icon'), image: text('image'), badge: text('badge') };
+  const actions = Array.isArray(config.actions) ? (config.actions as Array<{ title?: string; url?: string }>) : [];
+  const ttl = config.ttl_hours === undefined ? 24 : Number(config.ttl_hours);
   const problem = !t.title
     ? 'Add a title.'
     : t.title.length > 200 || t.body.length > 1000
       ? 'Title is limited to 200 characters and body to 1,000.'
-      : ![t.url, t.icon, t.image].every(isHttp)
+      : ![t.url, t.icon, t.image, t.badge, ...actions.map((a) => (a.url ?? '').trim())].every(isHttp)
         ? 'Links and images must start with http:// or https://'
-        : /\{\{/.test(t.icon + t.image)
-          ? 'Personalisation is not allowed in the icon or image link.'
-          : (scanTokens(t.title, t.body, t.url).problems[0] ?? null);
-  const tz = text('personalization_tz') || 'UTC';
+        : /\{\{/.test(t.icon + t.image + t.badge + actions.map((a) => `${a.title ?? ''}${a.url ?? ''}`).join(''))
+          ? 'Personalisation is allowed in the title, body and click link only.'
+          : actions.length > 2 || actions.some((a) => !(a.title ?? '').trim() || (a.title ?? '').length > 40)
+            ? 'Up to 2 buttons, each with a label of at most 40 characters.'
+            : !(ttl >= 1 && ttl <= 672)
+              ? 'Time to live is 1 to 672 hours.'
+              : (scanTokens(t.title, t.body, t.url).problems[0] ?? null);
   const changed = label.trim() !== step.label.trim() || JSON.stringify(config) !== JSON.stringify({ ...step.config, url: bareLink(step.config.url), icon: bareLink(step.config.icon), image: bareLink(step.config.image) });
-  const host = (() => {
-    try {
-      return t.url ? new URL(t.url).host : 'your website';
-    } catch {
-      return 'your website';
-    }
-  })();
   const save = async () => {
     if (problem || busy) return;
     setBusy(true);
@@ -744,41 +768,19 @@ function ConfigureStepDialog({
           </div>
           <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label="Close"><X className="h-4 w-4" /></button>
         </div>
-        <div className="grid flex-1 gap-6 overflow-y-auto px-6 py-5 lg:grid-cols-[minmax(0,1fr)_340px]">
-          <div className="min-w-0">
-            <SendPushActivityConfigurator
-              activityName={label}
-              onActivityNameChange={setLabel}
-              config={config}
-              onChange={(next) => setConfig(next as Record<string, unknown>)}
-              tenantId={tenantId}
-              environment={environment}
-              columns={step.columns ?? []}
-              sources={step.sources ?? []}
-              showConfigureButton={false}
-            />
-          </div>
-          <div className="lg:sticky lg:top-0 lg:self-start">
-            <p className="text-xs font-semibold text-slate-700">Preview</p>
-            <p className="text-[11px] text-slate-500">Chrome on a desktop</p>
-            <div className="mt-2 rounded-2xl bg-slate-100 p-4">
-              <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
-                <div className="flex items-center gap-2 text-[11px] text-slate-500"><Globe className="h-3.5 w-3.5" /> {host} · now</div>
-                <div className="mt-2 flex gap-3">
-                  {t.icon && isHttp(t.icon) ? (
-                    <img src={t.icon} alt="" className="h-10 w-10 shrink-0 rounded-lg object-cover" referrerPolicy="no-referrer" />
-                  ) : (
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">{(t.title || 'M').slice(0, 1).toUpperCase()}</div>
-                  )}
-                  <div className="min-w-0">
-                    <p className="break-words text-sm font-semibold text-slate-900">{previewText(t.title, tz) || 'Untitled'}</p>
-                    {t.body && <p className="break-words text-xs text-slate-600">{previewText(t.body, tz)}</p>}
-                  </div>
-                </div>
-                {t.image && isHttp(t.image) && <img src={t.image} alt="" className="mt-3 max-h-40 w-full rounded-lg object-cover" referrerPolicy="no-referrer" />}
-              </div>
-            </div>
-          </div>
+        <div className="flex-1 overflow-y-auto px-6 py-5">
+          <SendPushActivityConfigurator
+            activityName={label}
+            onActivityNameChange={setLabel}
+            config={config}
+            onChange={(next) => setConfig(next as Record<string, unknown>)}
+            tenantId={tenantId}
+            environment={environment}
+            columns={step.columns ?? []}
+            sources={step.sources ?? []}
+            sampleRows={step.sampleRows ?? []}
+            showConfigureButton={false}
+          />
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-6 py-3">
           <p className={`text-xs ${error ? 'font-semibold text-red-700' : problem ? 'text-amber-700' : 'text-slate-500'}`}>{error || problem || (changed ? 'Ready to save.' : 'No changes yet.')}</p>

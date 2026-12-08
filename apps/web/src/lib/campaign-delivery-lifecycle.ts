@@ -27,7 +27,18 @@ export type CampaignDeliveryRow = {
   channel: string;
   status: string;
   stats: Record<string, unknown> | null;
-  content: { title?: string; body?: string; icon_url?: string; image_url?: string; click_url?: string } | null;
+  content: {
+    title?: string;
+    body?: string;
+    icon_url?: string;
+    image_url?: string;
+    badge_url?: string;
+    click_url?: string;
+    actions?: Array<{ title?: string; url?: string }>;
+    require_interaction?: boolean;
+    ttl_seconds?: number;
+    personalization_tz?: string;
+  } | null;
   /** Content approval snapshot captured at preparation; Send now needs an approval equal to it. */
   content_snapshot?: unknown;
   created_at: string;

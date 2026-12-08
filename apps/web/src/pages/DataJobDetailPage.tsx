@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { Node, Edge } from 'reactflow';
 import { supabase } from '@/lib/supabase';
+import { fetchStepSamples } from '@/lib/step-samples';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   NODE_PALETTE, NODE_ICONS, NODE_CATEGORIES, NODE_CONFIG_FIELDS,
@@ -562,6 +563,31 @@ export function DataJobDetailPage() {
   // Deliveries the latest run prepared: until they are sent the workflow shows "Waiting for Send now", not Finished.
   const runDeliveriesQ = useRunDeliveryStatuses(!hasTriggerStep ? latestRun?.id : undefined);
   const refetchRunDeliveries = runDeliveriesQ.refetch;
+
+  // Show data after a server run (D-037): the worker keeps the first rows each step produced
+  // (data-artifacts/<tenant>/samples/<job>/<step>.json). Load them into the same buffer a builder run fills,
+  // so Show data and the column lists work for every step that ran, also while a later step waits or is paused.
+  // A run made in the builder since the page opened is newer, so it wins.
+  const browserRunRef = useRef(false);
+  const sampleTotalsRef = useRef<Map<string, number>>(new Map());
+  const [samplesAt, setSamplesAt] = useState<string | null>(null);
+  const loadServerSamples = useCallback(async () => {
+    if (!tenantId || !id || browserRunRef.current) return;
+    const samples = await fetchStepSamples(tenantId, id);
+    if (!samples.size || browserRunRef.current) return;
+    let newest = '';
+    for (const s of samples.values()) {
+      nodeDataRef.current.set(s.node_id, (s.default?.rows ?? []) as DataRow[]);
+      sampleTotalsRef.current.set(s.node_id, s.default?.total ?? 0);
+      for (const [handle, part] of Object.entries(s.branches ?? {})) {
+        nodeDataRef.current.set(`${s.node_id}:${handle}`, (part.rows ?? []) as DataRow[]);
+        sampleTotalsRef.current.set(`${s.node_id}:${handle}`, part.total ?? 0);
+      }
+      if (s.captured_at > newest) newest = s.captured_at;
+    }
+    if (newest) setSamplesAt(newest);
+  }, [tenantId, id]);
+  useEffect(() => { void loadServerSamples(); }, [loadServerSamples, latestRun?.id, latestRun?.status]);
   useEffect(() => {
     if (latestRun?.id && !isRunActive(latestRun)) void refetchRunDeliveries();
   }, [latestRun?.id, latestRun?.status, refetchRunDeliveries]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1347,6 +1373,9 @@ export function DataJobDetailPage() {
     const accumulatedLogs: { nodeId: string; title: string; status: string; ms: number; output: unknown }[] = [];
 
     // Data buffer: each node's output rows keyed by node id
+    browserRunRef.current = true;
+    sampleTotalsRef.current.clear();
+    setSamplesAt(null);
     nodeDataRef.current.clear();
     const nodeData = nodeDataRef.current;
 
@@ -2129,7 +2158,7 @@ export function DataJobDetailPage() {
                       {/* Invisible wide hit area for hover + right-click — no left-click detach */}
                       <path d={path} stroke="transparent" strokeWidth="18" fill="none"
                         onMouseEnter={() => setHoveredEdge(edge.id)} onMouseLeave={() => setHoveredEdge(null)}
-                        onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setEdgeDataPreview({ edgeId: edge.id, screenX: e.clientX, screenY: e.clientY }); }}
+                        onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setEdgeDataPreview({ edgeId: edge.id, screenX: e.clientX, screenY: e.clientY }); void loadServerSamples(); }}
                         style={{ cursor: 'default' }} />
                       {/* Visible edge line */}
                       <path d={path} stroke={stroke} strokeWidth={sw} fill="none" markerEnd={marker}
@@ -2551,7 +2580,7 @@ export function DataJobDetailPage() {
                     <div className="px-3 py-2 border-b border-gray-100">
                       <p className="text-[10px] text-gray-400 font-medium uppercase tracking-wider">Edge</p>
                       <p className="text-xs font-medium text-gray-800 mt-0.5">{fromNode?.label ?? '?'} → {toNode?.label ?? '?'}</p>
-                      {hasData && <p className="text-[10px] text-emerald-600 mt-0.5">{rows.length.toLocaleString()} records flowing</p>}
+                      {hasData && <p className="text-[10px] text-emerald-600 mt-0.5">{(sampleTotalsRef.current.get(dataKey) ?? rows.length).toLocaleString()} records{sampleTotalsRef.current.has(dataKey) ? " in the last run" : " flowing"}</p>}
                     </div>
                     <div className="py-1">
                       <button onClick={() => { setDataModalPage(0); setDataModalSort(null); setEdgeDataModal({ fromNodeId: edge.fromId, toNodeId: edge.toId, fromHandle: edge.fromHandle }); setEdgeDataPreview(null); }}
@@ -2680,6 +2709,12 @@ export function DataJobDetailPage() {
                         <div>
                           <h3 className="text-sm font-semibold text-gray-900">Inbound Data</h3>
                           <p className="text-[10px] text-gray-500">{fromNode?.label ?? '?'} → {toNode?.label ?? '?'} · {sortedRows.length.toLocaleString()} records · {columns.length} columns</p>
+                          {samplesAt && sampleTotalsRef.current.has(dataKey) && (
+                            <p className="text-[10px] text-indigo-600">
+                              From the run at {new Date(samplesAt).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                              {(sampleTotalsRef.current.get(dataKey) ?? 0) > allRows.length ? ` · first ${allRows.length.toLocaleString()} of ${(sampleTotalsRef.current.get(dataKey) ?? 0).toLocaleString()} rows` : ''}
+                            </p>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
@@ -3068,6 +3103,7 @@ export function DataJobDetailPage() {
                           }}
                           onStudioOpenChange={setIsEmailStudioOpen}
                           sources={selectedNodeData.stepType === 'action_push' ? upstreamSources(selectedNodeData.id, nodes, edges) : undefined}
+                          inboundRows={selectedNodeData.stepType === 'action_push' ? edges.filter((e) => e.toId === selectedNodeData.id).flatMap((pe) => nodeDataRef.current.get(pe.fromHandle ? `${pe.fromId}:${pe.fromHandle}` : pe.fromId) ?? []).slice(0, 50) : undefined}
                           inboundColumns={(() => {
                             const parentEdges = edges.filter((e) => e.toId === selectedNodeData.id);
                             const cols = new Set<string>();
@@ -3809,6 +3845,7 @@ function PipelineInspectorParams({
   onChange,
   onStudioOpenChange,
   inboundColumns,
+  inboundRows,
   sources,
 }: {
   node: CanvasNode;
@@ -3817,6 +3854,8 @@ function PipelineInspectorParams({
   onChange: (n: CanvasNode) => void;
   onStudioOpenChange?: (isOpen: boolean) => void;
   inboundColumns?: string[];
+  /** Rows reaching this step from the last run (builder run or server samples): the Send step preview uses them. */
+  inboundRows?: Record<string, unknown>[];
   /** Read steps upstream of this one (for Send-step personalisation when no rows are loaded). */
   sources?: UpstreamSource[];
 }) {
@@ -3860,6 +3899,7 @@ function PipelineInspectorParams({
         environment={environment ?? 'production'}
         columns={inboundColumns}
         sources={sources}
+        sampleRows={inboundRows}
       />
     );
   }

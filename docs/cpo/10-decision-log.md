@@ -412,3 +412,31 @@ supersede it with a new entry.
 - **Not added:** the Web Push token as a personalisation column. It is a credential that lets anyone push to that browser. Putting it in message text or links would leak it to the device, analytics and redirects, so it stays hidden (security baseline: no secrets in content).
 - **Deploy order:** sql/115 → redeploy push-engage (`supabase/web-deploy/push-engage.ts`).
 - **Rollback:** see the header of sql/115; revert the commit.
+
+## D-037 · Show data after server runs, real device preview, full Web Push options, run-file isolation (2026-12-09)
+- **Verdict:** APPROVE (P1; the founder asked for it). The security fix is P0.
+- **Show data after a server run:**
+  - Before, Show data only worked after a run inside the builder.
+  - Now, each time a step succeeds on the server, the worker keeps its first 200 rows (and the total) in `data-artifacts/<tenant>/samples/<job>/<step>.json`. There is one file per step, and the next run overwrites it, so storage stays bounded.
+  - The builder loads these files, so Show data, the column lists and Personalise work for every step that ran, including while a later step waits for Send now or is paused. It says which run the data comes from, and "first 200 of N" when it is cut.
+  - A run made in the builder since the page opened wins.
+- **Message preview:**
+  - Shows the push as Chrome draws it on Windows 11, macOS and Android, in the Send step panel, Configure message and the delivery's Message tab.
+  - It is filled in for real people from the rows of the last run (step samples), and you can step through them. It uses the same token grammar as the send; without rows, a column shows as ‹column›.
+  - Layouts are close to each OS's notification centre; the device decides exact line breaks.
+- **Configure message now has the template studio's options:**
+  - badge;
+  - up to 2 buttons (label ≤ 40, optional link);
+  - require interaction;
+  - time to live (1–672 h, default 24).
+  - push-worker already sent these. The worker (campaign-send.ts) now puts them in the delivery, and `configure_campaign_send_step` validates and saves them (sql/117).
+  - None of these fields can be personalised.
+- **Deliveries card:** a status filter (with counts) beside refresh.
+- **Security fix:**
+  - `data-artifacts` allowed any signed-in user of any tenant to list, read and overwrite any tenant's run files. That covers previews, exports and pause states; a changed pause state could alter what a resumed run sends.
+  - sql/116 limits reading to the caller's own tenant folder and removes browser write access; only edge functions (service role) write.
+  - No evidence of misuse was checked or found. The founder can check storage logs.
+- **Deploy order:** sql/116 → sql/117 → redeploy pipeline-run-worker (`supabase/web-deploy/pipeline-run-worker.ts`).
+  - Without 117, saving Configure message on a delivery ignores the new options.
+  - Without the redeploy, there are no step samples.
+- **Rollback:** see the headers of sql/116 and sql/117; revert the commit. Sample files can be deleted from storage at any time.

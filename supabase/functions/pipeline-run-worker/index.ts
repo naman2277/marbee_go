@@ -255,6 +255,28 @@ serve(async (req) => {
   const outputs = new Map<string, { default: Dataset; branches: Record<string, Dataset> }>();
   const perNode: Array<Record<string, unknown>> = [];
 
+  // Show data (D-037): after each step succeeds, keep the first SAMPLE_ROWS rows it produced so the builder can
+  // show them, also while a later step waits or is paused. One file per step of the workflow, overwritten by
+  // the next run, so storage stays bounded. Reading is limited to the tenant's own folder by sql/116.
+  // Best effort: a failed upload never fails the run.
+  const SAMPLE_ROWS = 200;
+  const saveStepSample = async (nodeId: string, out: Dataset, branches: Record<string, Dataset>) => {
+    if (run.run_mode === 'dry_run') return;
+    try {
+      const sample = {
+        run_id: runId,
+        node_id: nodeId,
+        captured_at: new Date().toISOString(),
+        default: { rows: out.rows.slice(0, SAMPLE_ROWS), total: out.rows.length },
+        branches: Object.fromEntries(Object.entries(branches).map(([k, d]) => [k, { rows: d.rows.slice(0, SAMPLE_ROWS), total: d.rows.length }])),
+      };
+      const safeNode = nodeId.replace(/[^A-Za-z0-9_-]/g, '_');
+      await supabase.storage
+        .from('data-artifacts')
+        .upload(`${run.tenant_id}/samples/${run.job_id}/${safeNode}.json`, new Blob([JSON.stringify(sample)], { type: 'application/json' }), { upsert: true, contentType: 'application/json' });
+    } catch { /* best effort */ }
+  };
+
   let runFailed = false;
   let canceled = false;
   let totalFailed = 0;
@@ -416,6 +438,7 @@ serve(async (req) => {
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`Node '${node.label}' timed out after ${NODE_TIMEOUT_MS}ms`)), NODE_TIMEOUT_MS)),
         ]);
         outputs.set(nodeId, { default: res.out, branches: res.branches ?? {} });
+        await saveStepSample(nodeId, res.out, res.branches ?? {});
         if (node.type.startsWith('target') || node.type.startsWith('action_')) processed += res.recordsOut;
         totalFailed += res.recordsFailed;
         await supabase

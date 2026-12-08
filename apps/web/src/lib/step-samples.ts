@@ -1,0 +1,54 @@
+// Step samples of server runs (D-037). After each step of a workflow succeeds, pipeline-run-worker keeps the
+// first rows it produced in data-artifacts/<tenant>/samples/<job>/<step>.json (overwritten by the next run).
+// Reading is limited to the tenant's own folder (sql/116).
+import { supabase } from '@/lib/supabase';
+
+export type SamplePart = { rows: Record<string, unknown>[]; total: number };
+export type StepSample = {
+  run_id: string;
+  node_id: string;
+  captured_at: string;
+  default: SamplePart;
+  branches: Record<string, SamplePart>;
+};
+
+const BUCKET = 'data-artifacts';
+
+/** Every step sample of a workflow, keyed by step id. Empty when the workflow has not run on the server yet. */
+export async function fetchStepSamples(tenantId: string, jobId: string): Promise<Map<string, StepSample>> {
+  const out = new Map<string, StepSample>();
+  if (!tenantId || !jobId) return out;
+  const folder = `${tenantId}/samples/${jobId}`;
+  const { data: files } = await supabase.storage.from(BUCKET).list(folder, { limit: 200 });
+  const loaded = await Promise.all(
+    (files ?? [])
+      .filter((f) => f.name.endsWith('.json'))
+      .map(async (f) => {
+        const { data: blob } = await supabase.storage.from(BUCKET).download(`${folder}/${f.name}`);
+        if (!blob) return null;
+        try {
+          return JSON.parse(await blob.text()) as StepSample;
+        } catch {
+          return null;
+        }
+      }),
+  );
+  for (const s of loaded) if (s?.node_id) out.set(s.node_id, s);
+  return out;
+}
+
+/** Rows reaching a step: the samples of the steps (and branch handles) with an edge into it. */
+export function inboundSampleRows(
+  samples: Map<string, StepSample>,
+  edges: Array<{ fromId: string; toId: string; fromHandle?: string | null }>,
+  stepId: string,
+): Record<string, unknown>[] {
+  const rows: Record<string, unknown>[] = [];
+  for (const e of edges.filter((x) => x.toId === stepId)) {
+    const s = samples.get(e.fromId);
+    if (!s) continue;
+    const part = e.fromHandle ? s.branches?.[e.fromHandle] ?? s.default : s.default;
+    rows.push(...(part?.rows ?? []));
+  }
+  return rows;
+}
