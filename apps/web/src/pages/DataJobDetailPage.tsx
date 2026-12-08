@@ -2952,7 +2952,7 @@ export function DataJobDetailPage() {
               </div>
 
               {/* Inspector Content */}
-              <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 space-y-4">
                 {inspectorTab === 'params' ? (
                   <>
                     {/* Trigger specific cards */}
@@ -3052,7 +3052,7 @@ export function DataJobDetailPage() {
                       </>
                     )}
 
-                    <fieldset disabled={isRunning} className={isRunning ? 'opacity-60 pointer-events-none' : ''}>
+                    <fieldset disabled={isRunning} className={cn('min-w-0', isRunning && 'opacity-60 pointer-events-none')}>
                       {selectedNodeData.stepType === 'source' ? (
                         <ReadSchemaInspector node={selectedNodeData} onChange={(updated) => setNodes((prev) => prev.map((n) => n.id === updated.id ? updated : n))} />
                       ) : (

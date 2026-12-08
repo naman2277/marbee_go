@@ -242,7 +242,7 @@ export function SendPushActivityConfigurator({
               ].map(([k, v]) => (
                 <div key={k} className="flex gap-3 px-3 py-2">
                   <dt className="w-16 shrink-0 font-semibold text-slate-500">{k}</dt>
-                  <dd className={`min-w-0 break-words ${v ? 'text-slate-800' : 'text-slate-400'}`}>{v || 'Not set'}</dd>
+                  <dd className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${v ? 'text-slate-800' : 'text-slate-400'}`}>{v || 'Not set'}</dd>
                 </div>
               ))}
             </dl>
