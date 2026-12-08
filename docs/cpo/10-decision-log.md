@@ -481,3 +481,21 @@ paths 2–8 are `config.paths[] = { id: 'path_N', label, filter_group }`. Routin
 outputs grows taller and shows each output's name; removing a path removes its link.
 **Why first-match.** Every row goes down exactly one path, so counts add up and nobody gets two messages from one
 split. **Rollback.** Revert; extra paths would be ignored by the old worker (their rows go nowhere).
+
+## D-041 · Every workflow step runs on the server or blocks the run (2026-12-09)
+
+**Problem.** 29 of the 44 live steps had no server code. The worker passed their rows straight through and marked
+them "skipped", so a Suppression step suppressed no one and an Email step sent nothing, with no error.
+**Decision.** (1) Server code, with tests, for Select Fields, Format, Union, Intersection, Exclusion, Eligibility,
+Score, Batch, Lookup and Frequency Cap. The pure ones live in `row-steps.ts`, copied exactly to
+`apps/web/src/lib/row-steps.ts` so the builder preview gives the same answer (drift test). Set steps now get one
+input per incoming link (first link = kept, for Exclusion). Frequency Cap counts real sends
+(`customer_delivery_log` status queued/sent/delivered/opened/clicked) in the last 1/7/30 days; a limit of 0 means
+no limit. Lookup reads one column from a published schema. Bad settings now fail the step instead of passing rows.
+(2) The remaining 17 (`NOT_ON_SERVER_YET` in the step catalog: file/connector sources, workflow trigger,
+Suppression (no suppression-list table exists), Decision Engine, AI steps, Email/SMS/WhatsApp, Webhook/HTTP action,
+Audience, Export) stay in the palette but an enabled one is an error in the builder and the worker refuses the run.
+A test fails if a live step is neither on the server nor on that list.
+**Effect on existing data.** Six dev workflows (file sources, Suppression + Email templates) will now be refused
+until those steps are turned off; they were producing fake results before.
+**Rollback.** Revert and redeploy the worker; steps go back to silent pass-through.

@@ -1,0 +1,268 @@
+// Run: node --test apps/web/tests/worker-steps.test.ts
+// D-041: every live workflow step either runs on the server or blocks the run. Tests each step the
+// server runs (with a fake database where it needs one) and the shared row-steps module.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import {
+  batchRows, excludeStreams, formatRows, formatValue, intersectStreams, parseEligibilityRules, scoreRows,
+  selectFields, splitEligible, unionStreams,
+} from '../../../supabase/functions/pipeline-run-worker/row-steps.ts';
+import { getExecutor, type Dataset, type ExecContext } from '../../../supabase/functions/pipeline-run-worker/executors.ts';
+import { NOT_ON_SERVER_YET, stepAllowedIn } from '../../../supabase/functions/pipeline-run-worker/step-catalog.ts';
+import { buildPlan, parseGraph, type GNode } from '../../../supabase/functions/pipeline-run-worker/graph.ts';
+
+const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
+const ds = (rows: Record<string, unknown>[], streams?: Record<string, unknown>[][]): Dataset => ({ rows, truncated: false, streams });
+const node = (type: string, config: Record<string, unknown> = {}): GNode => ({ id: `n_${type}`, type, label: type, config, disabled: false } as GNode);
+
+/** Chainable stand-in for the Supabase client: `.in()` filters rows, other filters are recorded only. */
+function fakeDb(tables: Record<string, Record<string, unknown>[]>) {
+  const calls: Array<{ table: string; op: string; args: unknown[] }> = [];
+  const client = {
+    from(table: string) {
+      let rows = [...(tables[table] ?? [])];
+      const q: Record<string, unknown> = {};
+      for (const op of ['select', 'eq', 'gte', 'or', 'limit', 'order', 'range']) {
+        q[op] = (...args: unknown[]) => { calls.push({ table, op, args }); return q; };
+      }
+      q.in = (col: string, vals: unknown[]) => {
+        calls.push({ table, op: 'in', args: [col, vals] });
+        rows = rows.filter((r) => vals.includes(r[col]));
+        return q;
+      };
+      q.maybeSingle = async () => ({ data: rows[0] ?? null, error: null });
+      q.then = (ok: (v: unknown) => unknown) => Promise.resolve({ data: rows, error: null }).then(ok);
+      return q;
+    },
+  };
+  return { client, calls };
+}
+
+function ctxWith(db: ReturnType<typeof fakeDb>): ExecContext {
+  return {
+    supabase: db.client as unknown as ExecContext['supabase'],
+    tenantId: 't1', environment: 'production', runId: 'r1', runStartedAt: new Date().toISOString(), rowCap: 1000,
+    graph: { nodes: [], edges: [] } as unknown as ExecContext['graph'],
+    log: async () => {},
+  };
+}
+const noDb = () => ctxWith(fakeDb({}));
+
+/* ---------------- shared copy ---------------- */
+
+test('the web copy of row-steps is identical to the worker copy', () => {
+  const worker = readFileSync(here('../../../supabase/functions/pipeline-run-worker/row-steps.ts'), 'utf8');
+  const web = readFileSync(here('../src/lib/row-steps.ts'), 'utf8');
+  assert.equal(web.replace(/\r\n/g, '\n'), worker.replace(/\r\n/g, '\n'));
+});
+
+/* ---------------- palette coverage ---------------- */
+
+test('every live step runs on the server or is listed as not on the server yet (never both)', () => {
+  const src = readFileSync(here('../src/lib/data-job-nodes.ts'), 'utf8');
+  const start = src.indexOf('export const NODE_PALETTE');
+  const types = [...src.slice(start, src.indexOf('];', start)).matchAll(/n\('([a-z_]+)'/g)].map((m) => m[1]);
+  const live = types.filter((t) => stepAllowedIn(t, 'campaign') || stepAllowedIn(t, 'journey'));
+  assert.equal(live.length, 44);
+  const missing = live.filter((t) => !getExecutor(t) && !NOT_ON_SERVER_YET.includes(t));
+  assert.deepEqual(missing, [], `live steps with no server code and not blocked: ${missing.join(', ')}`);
+  const both = NOT_ON_SERVER_YET.filter((t) => getExecutor(t));
+  assert.deepEqual(both, [], 'a step with server code is still blocked');
+  for (const t of NOT_ON_SERVER_YET) assert.ok(live.includes(t), `${t} is not a live step`);
+});
+
+test('a workflow with an enabled step the server cannot run is refused; disabled is fine', () => {
+  const g = (disabled: boolean) => parseGraph({
+    nodes: [
+      { id: 'a', type: 'pipelineNode', data: { stepType: 'source', label: 'Read' } },
+      { id: 'b', type: 'pipelineNode', data: { stepType: 'decision_suppression', label: 'Suppress', disabled } },
+      { id: 'c', type: 'pipelineNode', data: { stepType: 'action_db_write', label: 'Write' } },
+    ],
+    edges: [{ id: 'e1', source: 'a', target: 'b' }, { id: 'e2', source: 'b', target: 'c' }],
+  });
+  assert.ok(buildPlan(g(false)).errors.some((e) => e.includes(`"Suppress" can't run on the server yet`)));
+  assert.ok(!buildPlan(g(true)).errors.some((e) => e.includes("can't run on the server")));
+});
+
+/* ---------------- Select Fields ---------------- */
+
+test('Select Fields keeps or removes the listed columns', () => {
+  const rows = [{ id: 1, email: 'a@x.com', phone: '1' }];
+  assert.deepEqual(selectFields(rows, { fields: 'id\nemail' }), [{ id: 1, email: 'a@x.com' }]);
+  assert.deepEqual(selectFields(rows, { fields: 'phone', exclude: true }), [{ id: 1, email: 'a@x.com' }]);
+  assert.deepEqual(selectFields(rows, { fields: 'id, nope' }), [{ id: 1 }]);
+  assert.equal(selectFields(rows, { fields: '' }), rows);
+});
+
+/* ---------------- Format ---------------- */
+
+test('Format: every operation', () => {
+  assert.equal(formatValue('  Hello ', 'trim'), 'Hello');
+  assert.equal(formatValue('ABC', 'lowercase'), 'abc');
+  assert.equal(formatValue('abc', 'uppercase'), 'ABC');
+  assert.equal(formatValue("mary o'neil-SMITH", 'titlecase'), "Mary O'Neil-Smith");
+  assert.equal(formatValue('Café Déjà Vu!', 'slug'), 'cafe-deja-vu');
+  assert.equal(formatValue('2026-03-05T10:20:30Z', 'date_format', 'DD/MM/YYYY HH:mm'), '05/03/2026 10:20');
+  assert.equal(formatValue('2026-03-05T10:20:30Z', 'date_format'), '2026-03-05');
+  assert.equal(formatValue('not a date', 'date_format'), 'not a date');
+  assert.equal(formatValue('1234567.891', 'number_format', '#,##0.00'), '1,234,567.89');
+  assert.equal(formatValue('-1234.5', 'number_format', '#,##0'), '-1,235');
+  assert.equal(formatValue('3.14159', 'number_format', '0.0'), '3.1');
+  assert.equal(formatValue('+91 98765-43210', 'phone_format'), '+919876543210');
+  assert.equal(formatValue('(987) 654-3210', 'phone_format'), '9876543210');
+  assert.equal(formatValue(null, 'uppercase'), null);
+});
+
+test('Format changes only the chosen column and refuses a missing column', () => {
+  assert.deepEqual(formatRows([{ email: 'A@X.COM', n: 'B' }, { n: 'c' }], { field: 'email', operation: 'lowercase' }), [{ email: 'a@x.com', n: 'B' }, { n: 'c' }]);
+  assert.throws(() => formatRows([], { field: '', operation: 'trim' }), /pick the column/);
+  assert.throws(() => formatRows([], { field: 'a', operation: 'explode' }), /unknown operation/);
+});
+
+/* ---------------- Union / Intersection / Exclusion ---------------- */
+
+const A = [{ customer_id: 'c1', src: 'a' }, { customer_id: 'c2', src: 'a' }, { customer_id: 'c3', src: 'a' }];
+const B = [{ customer_id: 'C2', src: 'b' }, { customer_id: 'c4', src: 'b' }];
+const C = [{ customer_id: 'c2', src: 'c' }, { customer_id: 'c3', src: 'c' }];
+
+test('Union appends, and removes duplicates by key when asked', () => {
+  assert.equal(unionStreams([A, B], { key_fields: '' }).rows.length, 5);
+  const r = unionStreams([A, B], { key_fields: 'customer_id', remove_duplicates: true });
+  assert.deepEqual(r.rows.map((x) => x.customer_id), ['c1', 'c2', 'c3', 'c4']);
+  assert.equal(r.duplicates, 1);
+  assert.equal(unionStreams([A, B], { key_fields: 'customer_id', remove_duplicates: false }).rows.length, 5);
+});
+
+test('Intersection keeps first-input rows found in every other input', () => {
+  assert.deepEqual(intersectStreams([A, B, C], { key_fields: 'customer_id' }).map((r) => r.customer_id), ['c2']);
+  assert.deepEqual(intersectStreams([A, C], {}).map((r) => r.customer_id), ['c2', 'c3']); // key defaults to customer_id
+  assert.throws(() => intersectStreams([A], {}), /at least 2/);
+  assert.throws(() => intersectStreams([[{ x: 1 }], [{ x: 1 }]], {}), /Pick the key fields/);
+});
+
+test('Exclusion removes first-input rows found in the others', () => {
+  const r = excludeStreams([A, B], { key_fields: 'customer_id' });
+  assert.deepEqual(r.kept.map((x) => x.customer_id), ['c1', 'c3']);
+  assert.deepEqual(r.excluded.map((x) => x.customer_id), ['c2']);
+  assert.throws(() => excludeStreams([A], {}), /at least 2/);
+});
+
+test('set executors use the separate input streams the worker passes', async () => {
+  const input = ds([...A, ...B], [A, B]);
+  const ex = await getExecutor('set_exclusion')!(noDb(), node('set_exclusion', { key_fields: 'customer_id' }), input);
+  assert.deepEqual(ex.out.rows.map((r) => r.customer_id), ['c1', 'c3']);
+  assert.equal(ex.branches?.excluded.rows.length, 1);
+  assert.equal(ex.recordsIn, 3);
+  const inter = await getExecutor('set_intersection')!(noDb(), node('set_intersection', { key_fields: 'customer_id' }), input);
+  assert.deepEqual(inter.out.rows.map((r) => r.customer_id), ['c2']);
+  const uni = await getExecutor('set_union')!(noDb(), node('set_union', { key_fields: 'customer_id', remove_duplicates: true }), input);
+  assert.equal(uni.out.rows.length, 4);
+  await assert.rejects(getExecutor('set_exclusion')!(noDb(), node('set_exclusion'), ds(A, [A])), /at least 2/);
+});
+
+/* ---------------- Eligibility ---------------- */
+
+test('Eligibility rules: parse, match, and split with a reason', () => {
+  assert.deepEqual(parseEligibilityRules('loyalty_tier in [Gold, Platinum]\nage >= 18\n# comment\nemail is_not_empty'), [
+    { field: 'loyalty_tier', operator: 'in', value: 'Gold, Platinum' },
+    { field: 'age', operator: 'gte', value: '18' },
+    { field: 'email', operator: 'not_empty', value: '' },
+  ]);
+  assert.throws(() => parseEligibilityRules('age is old'), /can't read rule/);
+  const rows = [
+    { id: 1, loyalty_tier: 'gold', age: 30, email: 'a@x' },
+    { id: 2, loyalty_tier: 'Silver', age: 40, email: 'b@x' },
+    { id: 3, loyalty_tier: 'Platinum', age: 16, email: 'c@x' },
+    { id: 4, loyalty_tier: 'Gold', age: 22, email: '' },
+  ];
+  const r = splitEligible(rows, { rules: 'loyalty_tier IN [Gold, Platinum]\nage >= 18\nemail is_not_empty' });
+  assert.deepEqual(r.eligible.map((x) => x.id), [1]);
+  assert.deepEqual(r.ineligible.map((x) => x._ineligible_reason), ['loyalty_tier in Gold, Platinum', 'age gte 18', 'email not_empty']);
+  assert.equal(splitEligible(rows, { rules: '' }).eligible.length, 4);
+});
+
+test('Eligibility executor routes Eligible / Ineligible outputs', async () => {
+  const res = await getExecutor('decision_eligibility')!(noDb(), node('decision_eligibility', { rules: 'age > 20' }), ds([{ age: 30 }, { age: 10 }]));
+  assert.equal(res.branches?.eligible.rows.length, 1);
+  assert.equal(res.branches?.ineligible.rows.length, 1);
+  assert.equal(res.recordsOut, 1);
+});
+
+/* ---------------- Score / Batch ---------------- */
+
+test('Score: weights and models, no randomness', () => {
+  const rows = [{ email_opens: 80, site_visits: 50, purchases: 200 }];
+  assert.equal(scoreRows(rows, { field_weights: 'email_opens: 0.3\nsite_visits: 0.4\npurchases: 0.3', output_field: 's' })[0].s, 74);
+  assert.equal(scoreRows([{ engagement_score: 70 }], { model: 'churn' })[0].score, 30);
+  assert.equal(scoreRows([{}], { model: 'engagement' })[0].score, 0);
+  assert.throws(() => scoreRows(rows, { field_weights: 'opens 0.3' }), /can't read weight/);
+});
+
+test('Batch numbers rows from 1', () => {
+  const r = batchRows([{}, {}, {}, {}, {}], { batch_size: 2 });
+  assert.deepEqual(r.rows.map((x) => x._batch_number), [1, 1, 2, 2, 3]);
+  assert.equal(r.batches, 3);
+  assert.equal(batchRows([{}], { batch_size: 0 }).size, 1000);
+});
+
+/* ---------------- Lookup (database) ---------------- */
+
+test('Lookup brings one column back from a reference schema, with a default', async () => {
+  const db = fakeDb({
+    schema_definitions: [{ table_name: 'cs_countries', status: 'published', slug: 'countries', name: 'Countries' }],
+    cs_countries: [{ code: 'IN', country_name: 'India' }, { code: 'US', country_name: 'United States' }],
+  });
+  const res = await getExecutor('transform_lookup')!(ctxWith(db), node('transform_lookup', {
+    lookup_table: 'countries', local_key: 'cc', lookup_key: 'code', return_field: 'country_name', default_value: 'Unknown',
+  }), ds([{ cc: 'IN' }, { cc: 'FR' }, { cc: '' }]));
+  assert.deepEqual(res.out.rows.map((r) => r.country_name), ['India', 'Unknown', 'Unknown']);
+  assert.deepEqual(res.checkpoint, { found: 1, missing: 2 });
+  assert.ok(db.calls.some((c) => c.table === 'cs_countries' && c.op === 'eq' && c.args[0] === 'tenant_id' && c.args[1] === 't1'));
+  await assert.rejects(getExecutor('transform_lookup')!(ctxWith(db), node('transform_lookup', { lookup_table: 'countries', local_key: 'cc', return_field: 'x;drop' }), ds([])), /Return field/);
+});
+
+/* ---------------- Frequency Cap (database) ---------------- */
+
+test('Frequency cap counts real sends per person in 1 / 7 / 30 days', async () => {
+  const id1 = '11111111-1111-4111-8111-111111111111';
+  const id2 = '22222222-2222-4222-8222-222222222222';
+  const id3 = '33333333-3333-4333-8333-333333333333';
+  const ago = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+  const db = fakeDb({
+    customer_delivery_log: [
+      { customer_id: id1, timestamp: ago(1), status: 'sent', channel: 'web_push' }, { customer_id: id1, timestamp: ago(2), status: 'delivered', channel: 'web_push' }, // 2 today
+      { customer_id: id2, timestamp: ago(48), status: 'sent', channel: 'web_push' }, { customer_id: id2, timestamp: ago(72), status: 'sent', channel: 'web_push' }, { customer_id: id2, timestamp: ago(96), status: 'sent', channel: 'web_push' }, // 3 this week
+      { customer_id: id3, timestamp: ago(1), status: 'pending', channel: 'web_push' }, { customer_id: id3, timestamp: ago(1), status: 'failed', channel: 'web_push' }, // not sends
+      { customer_id: id3, timestamp: ago(1), status: 'sent', channel: 'email' }, { customer_id: id3, timestamp: ago(2), status: 'sent', channel: 'email' }, // other channel
+    ],
+  });
+  const res = await getExecutor('decision_freq_cap')!(ctxWith(db), node('decision_freq_cap', { channel: 'push', max_per_day: 2, max_per_week: 3, max_per_month: 0 }),
+    ds([{ customer_id: id1 }, { customer_id: id2 }, { customer_id: id3 }, { customer_id: '' }]));
+  assert.deepEqual(res.branches?.pass.rows.map((r) => r.customer_id), [id3, '']);
+  assert.deepEqual(res.branches?.capped.rows.map((r) => r._capped_reason), ['2 sent today (limit 2)', '3 sent in 7 days (limit 3)']);
+  // Only real sends count, push maps to the web_push channel, and the query is scoped to the tenant.
+  assert.ok(db.calls.some((c) => c.op === 'in' && c.args[0] === 'status' && !(c.args[1] as string[]).includes('pending')));
+  assert.ok(db.calls.some((c) => c.op === 'in' && c.args[0] === 'channel' && (c.args[1] as string[]).includes('web_push')));
+  assert.ok(db.calls.some((c) => c.op === 'eq' && c.args[0] === 'tenant_id' && c.args[1] === 't1'));
+});
+
+test('Frequency cap with no limits set passes everyone without reading history', async () => {
+  const db = fakeDb({});
+  const res = await getExecutor('decision_freq_cap')!(ctxWith(db), node('decision_freq_cap', { max_per_day: 0 }), ds([{ id: 'x' }]));
+  assert.equal(res.out.rows.length, 1);
+  assert.equal(db.calls.length, 0);
+});
+
+/* ---------------- simple executors ---------------- */
+
+test('Select, Format, Score, Batch and End executors run on the server', async () => {
+  const c = noDb();
+  assert.deepEqual((await getExecutor('transform_select')!(c, node('transform_select', { fields: 'a' }), ds([{ a: 1, b: 2 }]))).out.rows, [{ a: 1 }]);
+  assert.deepEqual((await getExecutor('transform_format')!(c, node('transform_format', { field: 'a', operation: 'uppercase' }), ds([{ a: 'x' }]))).out.rows, [{ a: 'X' }]);
+  assert.equal((await getExecutor('decision_score')!(c, node('decision_score', { field_weights: 'a: 1' }), ds([{ a: 42 }]))).out.rows[0].score, 42);
+  assert.equal((await getExecutor('flow_batch')!(c, node('flow_batch', { batch_size: 1 }), ds([{}, {}]))).out.rows[1]._batch_number, 2);
+  const end = await getExecutor('flow_end')!(c, node('flow_end'), ds([{ a: 1 }], [[{ a: 1 }]]));
+  assert.equal(end.out.streams, undefined, 'passthrough must not carry streams into stored outputs');
+});

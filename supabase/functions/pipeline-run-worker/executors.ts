@@ -4,11 +4,10 @@
 // in-memory row batches for the slice; the interface is deliberately the seam
 // where streaming / object-storage handles slot in later (D2 follow-on).
 //
-// Implemented: source (Read Schema: filters, sort, offset, limit, dedupe, fields), filter, transform_map, transform_expression, validate,
-// target, target_export, merge_streams, branch_if, transform_split, trigger_*,
-// action_push (campaign Web Push, gated — see campaign-send.ts).
-// source_query / source_db_query fail with a clear message (no server engine yet).
-// Any other node type returns null from getExecutor() and is marked 'skipped'.
+// Every live step either has an executor here or is listed in step-catalog.ts NOT_ON_SERVER_YET,
+// which stops the run before it starts (D-041); tests/worker-steps.test.ts checks this for the
+// whole palette. Pure row logic for Select/Format/Union/Intersection/Exclusion/Eligibility/Score/
+// Batch lives in row-steps.ts (shared with the builder preview).
 
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import type { GNode, Graph } from './graph.ts';
@@ -16,6 +15,9 @@ import { executeCampaignPush } from './campaign-send.ts';
 import {
   filterStepPaths, hasConditions, matchesFilter, pickFields, routeFilterRow, safeColumn, safeSchemaKey, schemaReadable, type FilterGroup,
 } from './read-schema.ts';
+import {
+  batchRows, excludeStreams, formatRows, intersectStreams, scoreRows, selectFields, splitEligible, unionStreams,
+} from './row-steps.ts';
 
 /** Read Schema pages through the table (PostgREST returns at most ~1000 rows per request). */
 const SOURCE_PAGE = 1000;
@@ -23,7 +25,8 @@ const SOURCE_PAGE = 1000;
 const SOURCE_SCAN_CAP = 250_000;
 
 export type Row = Record<string, unknown>;
-export type Dataset = { rows: Row[]; truncated: boolean };
+/** `streams`: one batch per incoming link, in link order (set steps need them apart). `rows` is all of them together. */
+export type Dataset = { rows: Row[]; truncated: boolean; streams?: Row[][] };
 
 export type ExecContext = {
   supabase: SupabaseClient;
@@ -208,11 +211,23 @@ async function scheduleResume(ctx: ExecContext, nodeId: string, resumeAt: string
 type Executor = (ctx: ExecContext, node: GNode, input: Dataset) => Promise<ExecResult>;
 
 const passthrough = (input: Dataset): ExecResult => ({
-  out: input,
+  out: { rows: input.rows, truncated: input.truncated },
   recordsIn: input.rows.length,
   recordsOut: input.rows.length,
   recordsFailed: 0,
 });
+
+/** Same rows count in and out; no branches. */
+const rowsResult = (input: Dataset, rows: Row[]): ExecResult => ({
+  out: { rows, truncated: input.truncated },
+  recordsIn: input.rows.length,
+  recordsOut: rows.length,
+  recordsFailed: 0,
+});
+
+const CUSTOMER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** Delivery-log statuses that mean a message really went out (pending/failed/cancelled do not count). */
+const SENT_STATUSES = ['queued', 'sent', 'delivered', 'opened', 'clicked'];
 
 const EXECUTORS: Record<string, Executor> = {
   trigger_schedule: async (_c, _n, input) => passthrough(input),
@@ -889,6 +904,165 @@ const EXECUTORS: Record<string, Executor> = {
       recordsIn: input.rows.length,
       recordsOut: match.length,
       recordsFailed: 0,
+    };
+  },
+
+  /* ---- D-041: steps that were silently passed through before ---- */
+
+  transform_select: async (ctx, node, input) => {
+    const rows = selectFields(input.rows, node.config);
+    await ctx.log('info', `${node.config.exclude === true ? 'Removed' : 'Kept'} columns on ${rows.length} row(s)`, node.id);
+    return rowsResult(input, rows);
+  },
+  transform_format: async (ctx, node, input) => {
+    const rows = formatRows(input.rows, node.config);
+    await ctx.log('info', `Formatted "${str(node.config.field)}" (${str(node.config.operation) || 'lowercase'}) on ${rows.length} row(s)`, node.id);
+    return rowsResult(input, rows);
+  },
+  set_union: async (ctx, node, input) => {
+    const streams = input.streams ?? [input.rows];
+    const { rows, duplicates } = unionStreams(streams, node.config);
+    await ctx.log('info', `Union of ${streams.length} input(s): ${rows.length} row(s)${duplicates ? `, ${duplicates} duplicate(s) removed` : ''}`, node.id);
+    return rowsResult(input, rows);
+  },
+  set_intersection: async (ctx, node, input) => {
+    const streams = input.streams ?? [input.rows];
+    const rows = intersectStreams(streams, node.config);
+    await ctx.log('info', `Intersection of ${streams.length} inputs: ${rows.length} of ${streams[0].length} row(s) are in all of them`, node.id);
+    return rowsResult(input, rows);
+  },
+  set_exclusion: async (ctx, node, input) => {
+    const streams = input.streams ?? [input.rows];
+    const { kept, excluded } = excludeStreams(streams, node.config);
+    await ctx.log('info', `Exclusion: kept ${kept.length}, removed ${excluded.length} found in the other input(s)`, node.id);
+    return {
+      out: { rows: kept, truncated: input.truncated },
+      branches: { excluded: { rows: excluded, truncated: input.truncated } },
+      recordsIn: streams[0].length,
+      recordsOut: kept.length,
+      recordsFailed: 0,
+      checkpoint: { excluded: excluded.length },
+    };
+  },
+  decision_eligibility: async (ctx, node, input) => {
+    const { eligible, ineligible, rules } = splitEligible(input.rows, node.config);
+    await ctx.log('info', `Eligibility (${rules} rule(s)): ${eligible.length} eligible, ${ineligible.length} not`, node.id);
+    return {
+      out: { rows: eligible, truncated: input.truncated },
+      branches: { eligible: { rows: eligible, truncated: input.truncated }, ineligible: { rows: ineligible, truncated: input.truncated } },
+      recordsIn: input.rows.length,
+      recordsOut: eligible.length,
+      recordsFailed: 0,
+      checkpoint: { ineligible: ineligible.length },
+    };
+  },
+  decision_score: async (ctx, node, input) => {
+    const rows = scoreRows(input.rows, node.config);
+    await ctx.log('info', `Scored ${rows.length} row(s) into "${str(node.config.output_field) || 'score'}"`, node.id);
+    return rowsResult(input, rows);
+  },
+  flow_batch: async (ctx, node, input) => {
+    const { rows, batches, size } = batchRows(input.rows, node.config);
+    await ctx.log('info', `${rows.length} row(s) in ${batches} batch(es) of up to ${size}`, node.id);
+    return rowsResult(input, rows);
+  },
+
+  // Lookup: adds one column from a reference schema, matched on a key (case-insensitive).
+  transform_lookup: async (ctx, node, input) => {
+    const c = node.config;
+    const localKey = str(c.local_key).trim();
+    const lookupKey = safeColumn(str(c.lookup_key).trim() || localKey);
+    const returnField = safeColumn(str(c.return_field).trim());
+    if (!localKey) throw new Error('Lookup: pick the column to match on (Local key)');
+    if (!lookupKey) throw new Error('Lookup: the lookup key is not a valid column name');
+    if (!returnField) throw new Error('Lookup: set the column to bring back (Return field)');
+    const table = await resolveTable(ctx, c.lookup_table);
+    const wanted = Array.from(new Set(input.rows.map((r) => str(r[localKey]).trim()).filter(Boolean)));
+    const index = new Map<string, unknown>();
+    for (let i = 0; i < wanted.length; i += 200) {
+      const { data, error } = await ctx.supabase
+        .from(table)
+        .select(`${lookupKey},${returnField}`)
+        .eq('tenant_id', ctx.tenantId)
+        .eq('environment', ctx.environment)
+        .in(lookupKey, wanted.slice(i, i + 200));
+      if (error) throw new Error(`Lookup failed: ${error.message}`);
+      for (const r of (data ?? []) as Row[]) {
+        const k = str(r[lookupKey]).trim().toLowerCase();
+        if (!index.has(k)) index.set(k, r[returnField]);
+      }
+    }
+    const fallback = str(c.default_value);
+    let found = 0;
+    const rows = input.rows.map((r) => {
+      const k = str(r[localKey]).trim().toLowerCase();
+      if (k && index.has(k)) { found++; return { ...r, [returnField]: index.get(k) }; }
+      return { ...r, [returnField]: fallback === '' ? null : fallback };
+    });
+    await ctx.log('info', `Lookup in ${table}: found ${found} of ${rows.length} row(s)`, node.id);
+    return { ...rowsResult(input, rows), checkpoint: { found, missing: rows.length - found } };
+  },
+
+  // Frequency Cap: counts what each person was actually sent (customer_delivery_log) in the last day,
+  // 7 days and 30 days. Over any limit → Capped. A limit of 0 or empty means no limit.
+  decision_freq_cap: async (ctx, node, input) => {
+    const c = node.config;
+    const limit = (v: unknown) => { const n = Math.floor(Number(v)); return Number.isFinite(n) && n > 0 ? n : null; };
+    const maxDay = limit(c.max_per_day);
+    const maxWeek = limit(c.max_per_week);
+    const maxMonth = limit(c.max_per_month);
+    const channel = str(c.channel) || 'all';
+    const channels = channel === 'push' ? ['web_push', 'push'] : channel === 'all' ? null : [channel];
+    const idOf = (r: Row) => str(Object.prototype.hasOwnProperty.call(r, 'customer_id') ? r.customer_id : r.id).trim().toLowerCase();
+    const ids = Array.from(new Set(input.rows.map(idOf).filter((id) => CUSTOMER_ID_RE.test(id))));
+    const now = Date.now();
+    const counts = new Map<string, { d: number; w: number; m: number }>();
+    if (maxDay || maxWeek || maxMonth) {
+      const since = new Date(now - 30 * 86_400_000).toISOString();
+      for (let i = 0; i < ids.length; i += 200) {
+        let q = ctx.supabase
+          .from('customer_delivery_log')
+          .select('customer_id,timestamp')
+          .eq('tenant_id', ctx.tenantId)
+          .eq('environment', ctx.environment)
+          .in('customer_id', ids.slice(i, i + 200))
+          .in('status', SENT_STATUSES)
+          .gte('timestamp', since)
+          .limit(50_000);
+        if (channels) q = q.in('channel', channels);
+        const { data, error } = await q;
+        if (error) throw new Error(`Frequency cap could not read send history: ${error.message}`);
+        for (const r of (data ?? []) as Row[]) {
+          const id = str(r.customer_id).toLowerCase();
+          const age = now - new Date(str(r.timestamp)).getTime();
+          const cur = counts.get(id) ?? { d: 0, w: 0, m: 0 };
+          cur.m++;
+          if (age <= 7 * 86_400_000) cur.w++;
+          if (age <= 86_400_000) cur.d++;
+          counts.set(id, cur);
+        }
+      }
+    }
+    const pass: Row[] = [];
+    const capped: Row[] = [];
+    for (const r of input.rows) {
+      const n = counts.get(idOf(r));
+      const reason = !n ? ''
+        : maxDay && n.d >= maxDay ? `${n.d} sent today (limit ${maxDay})`
+        : maxWeek && n.w >= maxWeek ? `${n.w} sent in 7 days (limit ${maxWeek})`
+        : maxMonth && n.m >= maxMonth ? `${n.m} sent in 30 days (limit ${maxMonth})`
+        : '';
+      if (reason) capped.push({ ...r, _capped_reason: reason });
+      else pass.push(r);
+    }
+    await ctx.log('info', `Frequency cap (${channel}): ${pass.length} pass, ${capped.length} capped`, node.id);
+    return {
+      out: { rows: pass, truncated: input.truncated },
+      branches: { pass: { rows: pass, truncated: input.truncated }, capped: { rows: capped, truncated: input.truncated } },
+      recordsIn: input.rows.length,
+      recordsOut: pass.length,
+      recordsFailed: 0,
+      checkpoint: { capped: capped.length },
     };
   },
 };

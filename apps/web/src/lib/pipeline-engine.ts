@@ -5,6 +5,9 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { filterStepPaths, routeFilterRow } from './filter-rules';
+import {
+  batchRows, excludeStreams, formatRows, intersectStreams, listSetting, scoreRows, selectFields, splitEligible, unionStreams,
+} from './row-steps';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -714,21 +717,12 @@ const executors: Record<string, (ctx: ExecContext) => ExecResult | Promise<ExecR
   },
 
   // ─── TRANSFORM ───────────────────────────────────────────────────
+  // D-041: Select / Format / Union / Intersection / Exclusion / Eligibility / Score / Batch use
+  // lib/row-steps.ts, an exact copy of the worker's row-steps.ts, so the preview matches the run.
   transform_select: ({ config, inputRows }) => {
-    const fieldList = str(config, 'fields').split(/[\n,]/).map((f) => f.trim()).filter(Boolean);
-    if (!fieldList.length) return { rows: inputRows, summary: 'No fields specified — pass-through' };
-    const exclude = bool(config, 'exclude');
-    const rows = inputRows.map((row) => {
-      if (exclude) {
-        const out = { ...row };
-        fieldList.forEach((f) => delete out[f]);
-        return out;
-      }
-      const out: DataRow = {};
-      fieldList.forEach((f) => { if (f in row) out[f] = row[f]; });
-      return out;
-    });
-    return { rows, summary: `${exclude ? 'Excluded' : 'Selected'} ${fieldList.length} fields → ${rows.length} rows` };
+    const rows = selectFields(inputRows, config);
+    const n = listSetting(config.fields).length;
+    return { rows, summary: n ? `${config.exclude === true ? 'Removed' : 'Kept'} ${n} column(s) on ${rows.length} rows` : 'No columns listed — rows unchanged' };
   },
 
   transform_map: ({ config, inputRows }) => {
@@ -784,29 +778,8 @@ const executors: Record<string, (ctx: ExecContext) => ExecResult | Promise<ExecR
   },
 
   transform_format: ({ config, inputRows }) => {
-    const field = str(config, 'field');
-    const operation = str(config, 'operation');
-    if (!field) return { rows: inputRows, summary: 'No field — pass-through' };
-    const rows = inputRows.map((row) => {
-      const v = val(row, field);
-      const s = v != null ? String(v) : '';
-      let result: unknown = s;
-      switch (operation) {
-        case 'lowercase': result = s.toLowerCase(); break;
-        case 'uppercase': result = s.toUpperCase(); break;
-        case 'trim': result = s.trim(); break;
-        case 'titlecase': result = s.replace(/\b\w/g, (c) => c.toUpperCase()); break;
-        case 'slug': result = s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''); break;
-        case 'phone_format': result = s.replace(/\D/g, '').replace(/^(\d)(\d{3})(\d{3})(\d{4})$/, '+$1$2$3$4'); break;
-        case 'date_format': {
-          try { const d = new Date(s); result = d.toISOString().split('T')[0]; } catch { result = s; }
-          break;
-        }
-        default: result = s;
-      }
-      return { ...row, [field]: result };
-    });
-    return { rows, summary: `${operation} on "${field}" → ${rows.length} rows` };
+    const rows = formatRows(inputRows, config);
+    return { rows, summary: `${str(config, 'operation') || 'lowercase'} on "${str(config, 'field')}" → ${rows.length} rows` };
   },
 
   transform_join: async ({ config, inputRows, allInputs, ctx }) => {
@@ -1104,89 +1077,21 @@ const executors: Record<string, (ctx: ExecContext) => ExecResult | Promise<ExecR
 
   // ─── SET OPERATIONS (multi-input) ─────────────────────────────
   set_union: ({ config, inputRows, allInputs }) => {
-    const keyFields = str(config, 'key_fields').split(',').map((k) => k.trim()).filter(Boolean);
-    let combined: DataRow[] = [];
-    const streamSizes: number[] = [];
-    if (allInputs && Object.keys(allInputs).length > 0) {
-      for (const [, rows] of Object.entries(allInputs)) {
-        streamSizes.push(rows.length);
-        combined = combined.concat(rows);
-      }
-    } else {
-      combined = inputRows;
-      streamSizes.push(inputRows.length);
-    }
-    if (combined.length === 0) return { rows: [], summary: `Union — no input data` };
-    const keys = keyFields.length > 0 ? keyFields : Object.keys(combined[0] ?? {});
-    const seen = new Set<string>();
-    const rows = combined.filter((row) => {
-      const k = keys.map((f) => String(val(row, f) ?? '')).join('|');
-      if (seen.has(k)) return false;
-      seen.add(k);
-      return true;
-    });
-    const dupes = combined.length - rows.length;
-    return { rows, summary: `Union of ${streamSizes.length} streams (${streamSizes.join('+')}): ${combined.length} total → ${rows.length} unique, ${dupes} duplicates removed` };
+    const streams = allInputs && Object.keys(allInputs).length ? Object.values(allInputs) : [inputRows];
+    const { rows, duplicates } = unionStreams(streams, config);
+    return { rows, summary: `Union of ${streams.length} input(s): ${rows.length} rows${duplicates ? `, ${duplicates} duplicates removed` : ''}` };
   },
 
-  set_intersection: ({ config, allInputs }) => {
-    const keyFields = str(config, 'key_fields').split(',').map((k) => k.trim()).filter(Boolean);
-    const streams: DataRow[][] = [];
-    if (allInputs && Object.keys(allInputs).length >= 2) {
-      for (const [, rows] of Object.entries(allInputs)) streams.push(rows);
-    } else {
-      return { rows: [], summary: `Intersection — requires at least 2 input streams (connect 2+ nodes)` };
-    }
-    if (streams.length < 2) return { rows: [], summary: `Intersection — requires at least 2 input streams` };
-
-    const firstStream = streams[0];
-    const keys = keyFields.length > 0 ? keyFields : Object.keys(firstStream[0] ?? {});
-    const rowKey = (row: DataRow) => keys.map((f) => String(val(row, f) ?? '')).join('|');
-
-    // Build key sets for all streams except the first
-    const otherKeySets = streams.slice(1).map((stream) => {
-      const set = new Set<string>();
-      stream.forEach((r) => set.add(rowKey(r)));
-      return set;
-    });
-
-    // Keep rows from first stream that exist in ALL other streams
-    const rows = firstStream.filter((row) => {
-      const k = rowKey(row);
-      return otherKeySets.every((set) => set.has(k));
-    });
-
-    const sizesStr = streams.map((s) => s.length).join(' ∩ ');
-    return { rows, summary: `Intersection (${sizesStr}): ${rows.length} rows present in all ${streams.length} streams` };
+  set_intersection: ({ config, inputRows, allInputs }) => {
+    const streams = allInputs && Object.keys(allInputs).length ? Object.values(allInputs) : [inputRows];
+    const rows = intersectStreams(streams, config);
+    return { rows, summary: `Intersection of ${streams.length} inputs: ${rows.length} rows in all of them` };
   },
 
   set_exclusion: ({ config, inputRows, allInputs }) => {
-    const keyFields = str(config, 'key_fields').split(',').map((k) => k.trim()).filter(Boolean);
-    let primaryStream: DataRow[] = [];
-    let excludeStreams: DataRow[][] = [];
-
-    if (allInputs && Object.keys(allInputs).length >= 2) {
-      const inputKeys = Object.keys(allInputs);
-      primaryStream = allInputs[inputKeys[0]] ?? [];
-      excludeStreams = inputKeys.slice(1).map((k) => allInputs[k] ?? []);
-    } else {
-      return { rows: inputRows, summary: `Exclusion — requires at least 2 input streams (first = keep, rest = exclude)` };
-    }
-
-    if (primaryStream.length === 0) return { rows: [], summary: `Exclusion — primary stream is empty` };
-
-    const keys = keyFields.length > 0 ? keyFields : Object.keys(primaryStream[0] ?? {});
-    const rowKey = (row: DataRow) => keys.map((f) => String(val(row, f) ?? '')).join('|');
-
-    // Build exclude set from all exclude streams
-    const excludeSet = new Set<string>();
-    excludeStreams.forEach((stream) => {
-      stream.forEach((r) => excludeSet.add(rowKey(r)));
-    });
-
-    const rows = primaryStream.filter((row) => !excludeSet.has(rowKey(row)));
-    const excluded = primaryStream.length - rows.length;
-    return { rows, summary: `Exclusion: ${primaryStream.length} primary − ${excludeSet.size} exclude keys → ${rows.length} rows (${excluded} excluded)` };
+    const streams = allInputs && Object.keys(allInputs).length ? Object.values(allInputs) : [inputRows];
+    const { kept, excluded } = excludeStreams(streams, config);
+    return { rows: kept, branches: { excluded }, summary: `Exclusion: kept ${kept.length}, removed ${excluded.length}` };
   },
 
   transform_expression: ({ config, inputRows }) => {
@@ -1282,50 +1187,46 @@ const executors: Record<string, (ctx: ExecContext) => ExecResult | Promise<ExecR
   },
 
   decision_eligibility: ({ config, inputRows }) => {
-    const eligible: DataRow[] = [], ineligible: DataRow[] = [];
-    const rulesText = str(config, 'rules');
-    const rules = rulesText ? rulesText.split('\n').filter(Boolean).map((line: string) => {
-      const m = line.trim().match(/^(\w[\w.]*)\s+(in|not_in|equals|not_equals|gt|lt|gte|lte|contains|is_empty|is_not_empty|>=|<=|>|<|==|!=)\s*(.*)/i);
-      if (!m) return null;
-      return { field: m[1], operator: m[2], value: m[3].replace(/^\[|\]$/g, '').trim() };
-    }).filter(Boolean) as { field: string; operator: string; value: string }[] : [];
-
-    inputRows.forEach((row) => {
-      let pass = true;
-      for (const rule of rules) {
-        if (!evalOp(val(row, rule.field), rule.operator, rule.value)) {
-          pass = false;
-          break;
-        }
-      }
-      if (!rules.length) pass = true;
-      if (pass) eligible.push({ ...row, _eligible: true });
-      else ineligible.push({ ...row, _eligible: false });
-    });
-    return { rows: eligible, branches: { eligible, ineligible }, summary: `Eligibility (${rules.length} rules): ${eligible.length} pass / ${ineligible.length} fail` };
+    const { eligible, ineligible, rules } = splitEligible(inputRows, config);
+    return { rows: eligible, branches: { eligible, ineligible }, summary: `Eligibility (${rules} rules): ${eligible.length} eligible / ${ineligible.length} not` };
   },
 
-  decision_freq_cap: ({ config, inputRows }) => {
-    const maxDay = num(config, 'max_per_day', 3);
-    const maxWeek = num(config, 'max_per_week', 10);
-    const maxMonth = num(config, 'max_per_month', 30);
+  // Same counting as the worker: real sends from customer_delivery_log in the last 1 / 7 / 30 days.
+  decision_freq_cap: async ({ config, inputRows, ctx }) => {
+    const limit = (k: string) => { const n = Math.floor(Number(config[k])); return Number.isFinite(n) && n > 0 ? n : null; };
+    const maxDay = limit('max_per_day'), maxWeek = limit('max_per_week'), maxMonth = limit('max_per_month');
     const channel = str(config, 'channel') || 'all';
-    const pass: DataRow[] = [], capped: DataRow[] = [];
-    inputRows.forEach((row) => {
-      const campaignCount = Number(val(row, 'campaign_count') ?? 0);
-      const dayCount = Math.min(campaignCount, Math.ceil(campaignCount / 30));
-      const weekCount = Math.min(campaignCount, Math.ceil(campaignCount / 4));
-      if (dayCount >= maxDay) {
-        capped.push({ ...row, _capped_reason: `${dayCount}/${maxDay} daily`, _cap_channel: channel });
-      } else if (weekCount >= maxWeek) {
-        capped.push({ ...row, _capped_reason: `${weekCount}/${maxWeek} weekly`, _cap_channel: channel });
-      } else if (campaignCount >= maxMonth) {
-        capped.push({ ...row, _capped_reason: `${campaignCount}/${maxMonth} monthly`, _cap_channel: channel });
-      } else {
-        pass.push(row);
+    if (!ctx) return { rows: inputRows, branches: { pass: inputRows, capped: [] }, summary: `Frequency cap (${channel}): send history is checked when the workflow runs` };
+    const idOf = (r: DataRow) => String((Object.prototype.hasOwnProperty.call(r, 'customer_id') ? r.customer_id : r.id) ?? '').trim().toLowerCase();
+    const ids = Array.from(new Set(inputRows.map(idOf).filter((id) => /^[0-9a-f-]{36}$/.test(id))));
+    const counts = new Map<string, { d: number; w: number; m: number }>();
+    const now = Date.now();
+    if (maxDay || maxWeek || maxMonth) {
+      for (let i = 0; i < ids.length; i += 200) {
+        let q = ctx.supabase.from('customer_delivery_log').select('customer_id,timestamp')
+          .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment)
+          .in('customer_id', ids.slice(i, i + 200)).in('status', ['queued', 'sent', 'delivered', 'opened', 'clicked'])
+          .gte('timestamp', new Date(now - 30 * 86_400_000).toISOString()).limit(50_000);
+        if (channel !== 'all') q = q.in('channel', channel === 'push' ? ['web_push', 'push'] : [channel]);
+        const { data } = await q;
+        for (const r of (data ?? []) as DataRow[]) {
+          const id = String(r.customer_id).toLowerCase();
+          const age = now - new Date(String(r.timestamp)).getTime();
+          const c = counts.get(id) ?? { d: 0, w: 0, m: 0 };
+          c.m++; if (age <= 7 * 86_400_000) c.w++; if (age <= 86_400_000) c.d++;
+          counts.set(id, c);
+        }
       }
-    });
-    return { rows: pass, branches: { pass, capped }, summary: `Freq cap (${channel}): ${pass.length} pass / ${capped.length} capped (${maxDay}/d, ${maxWeek}/w, ${maxMonth}/m)` };
+    }
+    const pass: DataRow[] = [], capped: DataRow[] = [];
+    for (const r of inputRows) {
+      const n = counts.get(idOf(r));
+      const reason = !n ? '' : maxDay && n.d >= maxDay ? `${n.d} sent today (limit ${maxDay})`
+        : maxWeek && n.w >= maxWeek ? `${n.w} sent in 7 days (limit ${maxWeek})`
+        : maxMonth && n.m >= maxMonth ? `${n.m} sent in 30 days (limit ${maxMonth})` : '';
+      if (reason) capped.push({ ...r, _capped_reason: reason }); else pass.push(r);
+    }
+    return { rows: pass, branches: { pass, capped }, summary: `Frequency cap (${channel}): ${pass.length} pass / ${capped.length} capped` };
   },
 
   decision_suppression: async ({ config, inputRows, ctx }) => {
@@ -1383,37 +1284,10 @@ const executors: Record<string, (ctx: ExecContext) => ExecResult | Promise<ExecR
   },
 
   decision_score: ({ config, inputRows }) => {
-    const outputField = str(config, 'output_field') || 'score';
-    const model = str(config, 'model') || 'engagement';
-    const weightsText = str(config, 'field_weights');
-    const weights = weightsText ? weightsText.split('\n').filter(Boolean).map((line: string) => {
-      const [field, w] = line.split(':').map((s: string) => s.trim());
-      return { field: field || '', weight: parseFloat(w) || 0 };
-    }).filter((w) => w.field && w.weight) : [];
-
-    const rows = inputRows.map((row) => {
-      let score: number;
-      if (weights.length) {
-        score = weights.reduce((sum, w) => {
-          const v = Number(val(row, w.field) ?? 0);
-          const normalized = Math.min(Math.max(v, 0), 100);
-          return sum + normalized * w.weight;
-        }, 0);
-        score = Math.round(Math.min(Math.max(score, 0), 100) * 100) / 100;
-      } else {
-        const engagement = Number(val(row, 'engagement_score') ?? rng.next() * 100);
-        const ltv = Number(val(row, 'lifetime_value') ?? 0);
-        const recency = Number(val(row, 'campaign_count') ?? 0);
-        if (model === 'engagement') score = Math.round(engagement * 100) / 100;
-        else if (model === 'propensity') score = Math.round((engagement * 0.4 + Math.min(ltv / 50, 100) * 0.4 + Math.min(recency * 2, 100) * 0.2) * 100) / 100;
-        else if (model === 'churn') score = Math.round((100 - engagement) * 100) / 100;
-        else if (model === 'lead') score = Math.round((engagement * 0.5 + Math.min(recency * 5, 100) * 0.5) * 100) / 100;
-        else score = Math.round(engagement * 100) / 100;
-      }
-      return { ...row, [outputField]: score, [`${outputField}_model`]: model };
-    });
-    return { rows, summary: `${model} score (${weights.length ? weights.length + ' weights' : 'default'}): ${rows.length} scored` };
+    const rows = scoreRows(inputRows, config);
+    return { rows, summary: `${str(config, 'model') || 'engagement'} score into "${str(config, 'output_field') || 'score'}": ${rows.length} scored` };
   },
+
 
   // ─── AI & PERSONALIZATION ────────────────────────────────────────
   ai_generate: ({ config, inputRows }) => {
@@ -2044,10 +1918,8 @@ const executors: Record<string, (ctx: ExecContext) => ExecResult | Promise<ExecR
   },
 
   flow_batch: ({ config, inputRows }) => {
-    const batchSize = num(config, 'batch_size', 1000);
-    const batches = Math.ceil(inputRows.length / batchSize);
-    const rows = inputRows.map((r, i) => ({ ...r, _batch_number: Math.floor(i / batchSize) + 1, _batch_size: batchSize }));
-    return { rows, summary: `Batched ${inputRows.length} rows into ${batches} batches of ${batchSize}` };
+    const { rows, batches, size } = batchRows(inputRows, config);
+    return { rows, summary: `${rows.length} rows in ${batches} batches of up to ${size}` };
   },
 
   flow_parallel: ({ config, inputRows }) => {

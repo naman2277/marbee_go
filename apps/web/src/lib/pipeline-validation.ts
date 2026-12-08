@@ -1,7 +1,7 @@
 import type { Edge, Node } from 'reactflow';
 import type { WorkflowNodeData } from '@/lib/data-jobs';
 import { filterStepPaths, hasConditions } from '@/lib/filter-rules';
-import { MERGED_STEPS, MERGE_TARGET_LABELS, REMOVED_STEPS, stepShowIn, type WorkflowKind } from '@/lib/workflow-catalog';
+import { MERGED_STEPS, MERGE_TARGET_LABELS, NOT_ON_SERVER_YET, REMOVED_STEPS, stepShowIn, type WorkflowKind } from '@/lib/workflow-catalog';
 
 /* ================================================================
    Phase D — pipeline validation engine. Runs client-side on the
@@ -93,6 +93,8 @@ export function validatePipeline(
     } else if (Object.prototype.hasOwnProperty.call(MERGED_STEPS, t)) {
       const into = MERGE_TARGET_LABELS[MERGED_STEPS[t]] ?? MERGED_STEPS[t];
       add('error', `"${n.data.label}" uses a step that was merged into ${into}. Replace it with ${into}.`, n);
+    } else if (NOT_ON_SERVER_YET.includes(t)) {
+      add('error', `"${n.data.label}" can't run on the server yet. Turn it off or remove it to start this workflow.`, n);
     } else if (kind) {
       const showIn = stepShowIn(t);
       if (showIn !== 'both' && showIn !== kind) {

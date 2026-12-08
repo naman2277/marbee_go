@@ -48,6 +48,28 @@ const MERGE_TARGET_LABELS: Readonly<Record<string, string>> = {
   action_db_write: 'Database Write',
 };
 
+/**
+ * Live steps the server cannot run yet (D-041). They stay in the palette so a workflow can be drafted,
+ * but an enabled one blocks Start in the builder and the worker refuses the run, instead of the old
+ * behaviour of silently passing rows through (which let a Suppression step suppress no one).
+ * tests/worker-steps.test.ts checks every live step is either here or has a server executor.
+ */
+const NOT_ON_SERVER_YET: readonly string[] = [
+  'trigger_file', 'trigger_workflow',
+  'source_connector', 'source_file',
+  'decision_suppression', 'decision_engine',
+  'ai_generate', 'ai_classify', 'ai_translate', 'ai_personalize',
+  'action_email', 'action_sms', 'action_whatsapp',
+  'action_webhook', 'action_http', 'action_audience', 'action_export',
+];
+
+/** Errors that stop a run: enabled steps the server cannot run yet. */
+function notOnServerErrors(nodes: ReadonlyArray<{ type: string; label: string; disabled?: boolean }>): string[] {
+  return nodes
+    .filter((n) => !n.disabled && NOT_ON_SERVER_YET.includes(n.type))
+    .map((n) => `"${n.label}" can't run on the server yet. Turn it off or remove it to start this workflow.`);
+}
+
 /** Steps shown only in one kind of workflow. Every other live step shows in both. */
 const SHOW_IN_ONLY: Readonly<Record<string, ShowIn>> = {
   trigger_schedule: 'campaign',
@@ -226,6 +248,8 @@ function buildPlan(g: Graph): Plan {
     errors.push('Add at least one destination or Send step');
   // D-032: removed and merged steps have no engine code any more; refuse them instead of skipping them.
   errors.push(...retiredStepErrors(g.nodes));
+  // D-041: steps with no server code yet are refused too, never silently passed through.
+  errors.push(...notOnServerErrors(g.nodes));
 
   return { order, bySource, byTarget, errors };
 }
@@ -982,6 +1006,288 @@ function routeFilterRow(
   return null;
 }
 
+// ---- pipeline-run-worker/row-steps.ts ----------------------------------------------------------------
+// Row steps that need no database (D-041): Select Fields, Format, Union, Intersection, Exclusion,
+// Eligibility, Score and Batch. Import-free so Node tests load it. The web app keeps an identical
+// copy in apps/web/src/lib/row-steps.ts for the builder preview; tests/row-steps.test.ts fails if
+// they drift, so the preview and the server always give the same answer.
+
+type StepRow = Record<string, unknown>;
+
+const text = (v: unknown) => (v === null || v === undefined ? '' : String(v));
+
+/** Splits a settings box into entries: one per line, commas also separate. */
+function listSetting(v: unknown): string[] {
+  if (Array.isArray(v)) return v.map((x) => text(x).trim()).filter(Boolean);
+  return text(v).split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
+}
+
+/* ---------------- Select Fields ---------------- */
+
+/** Keeps only the listed columns, or with `exclude` removes them. No columns listed: rows unchanged. */
+function selectFields(rows: StepRow[], config: Record<string, unknown>): StepRow[] {
+  const fields = listSetting(config.fields);
+  if (!fields.length) return rows;
+  if (config.exclude === true) {
+    return rows.map((row) => {
+      const out = { ...row };
+      for (const f of fields) delete out[f];
+      return out;
+    });
+  }
+  return rows.map((row) => {
+    const out: StepRow = {};
+    for (const f of fields) if (Object.prototype.hasOwnProperty.call(row, f)) out[f] = row[f];
+    return out;
+  });
+}
+
+/* ---------------- Format ---------------- */
+
+const FORMAT_OPERATIONS = ['lowercase', 'uppercase', 'trim', 'titlecase', 'date_format', 'number_format', 'phone_format', 'slug'] as const;
+
+const pad = (n: number, w = 2) => String(n).padStart(w, '0');
+
+/** Date tokens YYYY MM DD HH mm ss (UTC). Empty pattern: YYYY-MM-DD. Not a date: value unchanged. */
+function formatDate(value: unknown, pattern: string): unknown {
+  const s = text(value).trim();
+  if (!s) return value;
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return value;
+  const p = pattern.trim() || 'YYYY-MM-DD';
+  return p.replace(/YYYY|MM|DD|HH|mm|ss/g, (t) => {
+    switch (t) {
+      case 'YYYY': return String(d.getUTCFullYear());
+      case 'MM': return pad(d.getUTCMonth() + 1);
+      case 'DD': return pad(d.getUTCDate());
+      case 'HH': return pad(d.getUTCHours());
+      case 'mm': return pad(d.getUTCMinutes());
+      default: return pad(d.getUTCSeconds());
+    }
+  });
+}
+
+/** Pattern like `0.00` sets decimals, a comma in it (`#,##0.00`) adds thousands separators. Not a number: unchanged. */
+function formatNumber(value: unknown, pattern: string): unknown {
+  const s = text(value).trim();
+  if (!s) return value;
+  const n = Number(s);
+  if (!Number.isFinite(n)) return value;
+  const p = pattern.trim();
+  const dot = p.indexOf('.');
+  const decimals = dot >= 0 ? p.length - dot - 1 : p ? 0 : 2;
+  const fixed = n.toFixed(decimals);
+  if (!p.includes(',')) return fixed;
+  const [int, frac] = fixed.split('.');
+  const sign = int.startsWith('-') ? '-' : '';
+  const grouped = int.replace('-', '').replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return sign + grouped + (frac ? `.${frac}` : '');
+}
+
+/** E.164-style: digits only, with + when the value had one or carries a country code (more than 10 digits). */
+function formatPhone(value: unknown): unknown {
+  const s = text(value).trim();
+  if (!s) return value;
+  const digits = s.replace(/\D/g, '');
+  if (!digits) return value;
+  return s.startsWith('+') || digits.length > 10 ? `+${digits}` : digits;
+}
+
+function formatValue(value: unknown, operation: string, pattern = ''): unknown {
+  if (value === null || value === undefined) return value;
+  const s = text(value);
+  switch (operation) {
+    case 'lowercase': return s.toLowerCase();
+    case 'uppercase': return s.toUpperCase();
+    case 'trim': return s.trim();
+    case 'titlecase': return s.toLowerCase().replace(/(^|[\s\-_'(])(\p{L})/gu, (_m, pre, c) => pre + c.toUpperCase());
+    case 'slug': return s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    case 'date_format': return formatDate(value, pattern);
+    case 'number_format': return formatNumber(value, pattern);
+    case 'phone_format': return formatPhone(value);
+    default: return value;
+  }
+}
+
+/** Formats one column in place. Throws when the column or operation is missing, so a run never silently skips it. */
+function formatRows(rows: StepRow[], config: Record<string, unknown>): StepRow[] {
+  const field = text(config.field).trim();
+  const op = text(config.operation).trim() || 'lowercase';
+  if (!field) throw new Error('Format: pick the column to format');
+  if (!(FORMAT_OPERATIONS as readonly string[]).includes(op)) throw new Error(`Format: unknown operation "${op}"`);
+  const pattern = text(config.format_string);
+  return rows.map((row) => (Object.prototype.hasOwnProperty.call(row, field) ? { ...row, [field]: formatValue(row[field], op, pattern) } : row));
+}
+
+/* ---------------- Union / Intersection / Exclusion ---------------- */
+
+/** Key columns for set steps: the configured ones, else customer_id, id or email (first one the rows have). */
+function setKeyFields(config: Record<string, unknown>, streams: StepRow[][]): string[] {
+  const configured = listSetting(config.key_fields);
+  if (configured.length) return configured;
+  const sample = streams.flat().slice(0, 50);
+  for (const k of ['customer_id', 'id', 'email']) if (sample.some((r) => text(r[k]) !== '')) return [k];
+  throw new Error('Pick the key fields that identify the same person in each input');
+}
+
+const keyOf = (row: StepRow, keys: string[]) => keys.map((k) => text(row[k]).trim().toLowerCase()).join('\u0001');
+const hasKey = (row: StepRow, keys: string[]) => keys.some((k) => text(row[k]).trim() !== '');
+
+/** All rows of every input. With key fields and `remove_duplicates` on (default), the first row per key wins. */
+function unionStreams(streams: StepRow[][], config: Record<string, unknown>): { rows: StepRow[]; duplicates: number } {
+  const all = streams.flat();
+  const keys = listSetting(config.key_fields);
+  if (config.remove_duplicates === false || !keys.length) return { rows: all, duplicates: 0 };
+  const seen = new Set<string>();
+  const rows: StepRow[] = [];
+  for (const row of all) {
+    if (!hasKey(row, keys)) { rows.push(row); continue; }
+    const k = keyOf(row, keys);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    rows.push(row);
+  }
+  return { rows, duplicates: all.length - rows.length };
+}
+
+/** Rows of the first input whose key is in every other input. Needs 2+ inputs. */
+function intersectStreams(streams: StepRow[][], config: Record<string, unknown>): StepRow[] {
+  if (streams.length < 2) throw new Error('Intersection needs at least 2 incoming links');
+  const keys = setKeyFields(config, streams);
+  const others = streams.slice(1).map((s) => new Set(s.filter((r) => hasKey(r, keys)).map((r) => keyOf(r, keys))));
+  return streams[0].filter((r) => hasKey(r, keys) && others.every((set) => set.has(keyOf(r, keys))));
+}
+
+/** Rows of the first input whose key is in none of the other inputs; the others go to `excluded`. Needs 2+ inputs. */
+function excludeStreams(streams: StepRow[][], config: Record<string, unknown>): { kept: StepRow[]; excluded: StepRow[] } {
+  if (streams.length < 2) throw new Error('Exclusion needs at least 2 incoming links: the first is kept, the others are removed from it');
+  const keys = setKeyFields(config, streams);
+  const remove = new Set<string>();
+  for (const s of streams.slice(1)) for (const r of s) if (hasKey(r, keys)) remove.add(keyOf(r, keys));
+  const kept: StepRow[] = [];
+  const excluded: StepRow[] = [];
+  for (const r of streams[0]) (hasKey(r, keys) && remove.has(keyOf(r, keys)) ? excluded : kept).push(r);
+  return { kept, excluded };
+}
+
+/* ---------------- Eligibility ---------------- */
+
+type EligibilityRule = { field: string; operator: string; value: string };
+
+const OP_ALIASES: Record<string, string> = {
+  '==': 'equals', '=': 'equals', eq: 'equals', '!=': 'not_equals', ne: 'not_equals',
+  '>': 'gt', '<': 'lt', '>=': 'gte', '<=': 'lte', is_not_empty: 'not_empty',
+};
+const RULE_OPS = ['equals', 'not_equals', 'contains', 'not_contains', 'gt', 'lt', 'gte', 'lte', 'in', 'not_in', 'is_empty', 'not_empty'];
+const RULE_RE = /^([A-Za-z_][\w.]*)\s+(not_in|in|equals|not_equals|eq|ne|gte|lte|gt|lt|contains|not_contains|is_empty|is_not_empty|not_empty|>=|<=|==|!=|=|>|<)(?:\s+(.*))?$/i;
+
+/** One rule per line, e.g. `loyalty_tier in [Gold, Platinum]`, `age >= 18`, `email is_not_empty`. Bad lines throw. */
+function parseEligibilityRules(v: unknown): EligibilityRule[] {
+  const out: EligibilityRule[] = [];
+  for (const raw of text(v).split('\n')) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const m = line.match(RULE_RE);
+    if (!m) throw new Error(`Eligibility: can't read rule "${line}". Write it as: field operator value`);
+    const op0 = m[2].toLowerCase();
+    const operator = OP_ALIASES[op0] ?? op0;
+    if (!RULE_OPS.includes(operator)) throw new Error(`Eligibility: unknown operator "${m[2]}"`);
+    out.push({ field: m[1], operator, value: (m[3] ?? '').trim().replace(/^\[|\]$/g, '').trim() });
+  }
+  return out;
+}
+
+function ruleMatches(row: StepRow, rule: EligibilityRule): boolean {
+  const raw = row[rule.field];
+  const s = text(raw).trim();
+  const v = rule.value.replace(/^["']|["']$/g, '');
+  const list = () => v.split(',').map((x) => x.trim().replace(/^["']|["']$/g, '').toLowerCase());
+  const num = (x: string) => (x === '' ? NaN : Number(x));
+  switch (rule.operator) {
+    case 'equals': return s.toLowerCase() === v.toLowerCase();
+    case 'not_equals': return s.toLowerCase() !== v.toLowerCase();
+    case 'contains': return s.toLowerCase().includes(v.toLowerCase());
+    case 'not_contains': return !s.toLowerCase().includes(v.toLowerCase());
+    case 'gt': return num(s) > num(v);
+    case 'lt': return num(s) < num(v);
+    case 'gte': return num(s) >= num(v);
+    case 'lte': return num(s) <= num(v);
+    case 'in': return list().includes(s.toLowerCase());
+    case 'not_in': return !list().includes(s.toLowerCase());
+    case 'is_empty': return s === '';
+    case 'not_empty': return s !== '';
+    default: return false;
+  }
+}
+
+/** Every rule must pass. No rules: everyone is eligible. */
+function splitEligible(rows: StepRow[], config: Record<string, unknown>): { eligible: StepRow[]; ineligible: StepRow[]; rules: number } {
+  const rules = parseEligibilityRules(config.rules);
+  const eligible: StepRow[] = [];
+  const ineligible: StepRow[] = [];
+  for (const row of rows) {
+    const failed = rules.find((r) => !ruleMatches(row, r));
+    if (failed) ineligible.push({ ...row, _ineligible_reason: `${failed.field} ${failed.operator}${failed.value ? ` ${failed.value}` : ''}` });
+    else eligible.push(row);
+  }
+  return { eligible, ineligible, rules: rules.length };
+}
+
+/* ---------------- Score ---------------- */
+
+type ScoreWeight = { field: string; weight: number };
+
+/** `field: weight` per line. Bad lines throw. */
+function parseScoreWeights(v: unknown): ScoreWeight[] {
+  const out: ScoreWeight[] = [];
+  for (const raw of text(v).split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    const m = line.match(/^([A-Za-z_][\w.]*)\s*[:=]\s*(-?\d+(?:\.\d+)?)$/);
+    if (!m) throw new Error(`Score: can't read weight "${line}". Write it as: field: 0.3`);
+    out.push({ field: m[1], weight: Number(m[2]) });
+  }
+  return out;
+}
+
+const clamp100 = (n: number) => Math.min(Math.max(Number.isFinite(n) ? n : 0, 0), 100);
+const round2 = (n: number) => Math.round(n * 100) / 100;
+const numOf = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+
+/** Weighted sum of columns (each capped 0–100), result capped 0–100. Without weights the model uses known columns; missing ones count 0. */
+function scoreRow(row: StepRow, model: string, weights: ScoreWeight[]): number {
+  if (weights.length) return round2(clamp100(weights.reduce((sum, w) => sum + clamp100(numOf(row[w.field])) * w.weight, 0)));
+  const engagement = clamp100(numOf(row.engagement_score));
+  const ltv = clamp100(numOf(row.lifetime_value) / 50);
+  const activity = numOf(row.campaign_count);
+  switch (model) {
+    case 'propensity': return round2(engagement * 0.4 + ltv * 0.4 + clamp100(activity * 2) * 0.2);
+    case 'churn': return round2(100 - engagement);
+    case 'lead': return round2(engagement * 0.5 + clamp100(activity * 5) * 0.5);
+    default: return round2(engagement);
+  }
+}
+
+function scoreRows(rows: StepRow[], config: Record<string, unknown>): StepRow[] {
+  const field = text(config.output_field).trim() || 'score';
+  const model = text(config.model).trim() || 'engagement';
+  const weights = parseScoreWeights(config.field_weights);
+  return rows.map((row) => ({ ...row, [field]: scoreRow(row, model, weights) }));
+}
+
+/* ---------------- Batch ---------------- */
+
+/** Numbers rows into batches (`_batch_number`, from 1) so later steps can act per batch. */
+function batchRows(rows: StepRow[], config: Record<string, unknown>): { rows: StepRow[]; batches: number; size: number } {
+  const n = Math.floor(Number(config.batch_size));
+  const size = Number.isFinite(n) && n >= 1 ? n : 1000;
+  return {
+    rows: rows.map((r, i) => ({ ...r, _batch_number: Math.floor(i / size) + 1 })),
+    batches: Math.ceil(rows.length / size),
+    size,
+  };
+}
+
 // ---- pipeline-run-worker/executors.ts ----------------------------------------------------------------
 // Node executors for the Phase B vertical slice.
 //
@@ -989,11 +1295,10 @@ function routeFilterRow(
 // in-memory row batches for the slice; the interface is deliberately the seam
 // where streaming / object-storage handles slot in later (D2 follow-on).
 //
-// Implemented: source (Read Schema: filters, sort, offset, limit, dedupe, fields), filter, transform_map, transform_expression, validate,
-// target, target_export, merge_streams, branch_if, transform_split, trigger_*,
-// action_push (campaign Web Push, gated — see campaign-send.ts).
-// source_query / source_db_query fail with a clear message (no server engine yet).
-// Any other node type returns null from getExecutor() and is marked 'skipped'.
+// Every live step either has an executor here or is listed in step-catalog.ts NOT_ON_SERVER_YET,
+// which stops the run before it starts (D-041); tests/worker-steps.test.ts checks this for the
+// whole palette. Pure row logic for Select/Format/Union/Intersection/Exclusion/Eligibility/Score/
+// Batch lives in row-steps.ts (shared with the builder preview).
 
 
 /** Read Schema pages through the table (PostgREST returns at most ~1000 rows per request). */
@@ -1002,7 +1307,8 @@ const SOURCE_PAGE = 1000;
 const SOURCE_SCAN_CAP = 250_000;
 
 type Row = Record<string, unknown>;
-type Dataset = { rows: Row[]; truncated: boolean };
+/** `streams`: one batch per incoming link, in link order (set steps need them apart). `rows` is all of them together. */
+type Dataset = { rows: Row[]; truncated: boolean; streams?: Row[][] };
 
 type ExecContext = {
   supabase: SupabaseClient;
@@ -1187,11 +1493,23 @@ async function scheduleResume(ctx: ExecContext, nodeId: string, resumeAt: string
 type Executor = (ctx: ExecContext, node: GNode, input: Dataset) => Promise<ExecResult>;
 
 const passthrough = (input: Dataset): ExecResult => ({
-  out: input,
+  out: { rows: input.rows, truncated: input.truncated },
   recordsIn: input.rows.length,
   recordsOut: input.rows.length,
   recordsFailed: 0,
 });
+
+/** Same rows count in and out; no branches. */
+const rowsResult = (input: Dataset, rows: Row[]): ExecResult => ({
+  out: { rows, truncated: input.truncated },
+  recordsIn: input.rows.length,
+  recordsOut: rows.length,
+  recordsFailed: 0,
+});
+
+const CUSTOMER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** Delivery-log statuses that mean a message really went out (pending/failed/cancelled do not count). */
+const SENT_STATUSES = ['queued', 'sent', 'delivered', 'opened', 'clicked'];
 
 const EXECUTORS: Record<string, Executor> = {
   trigger_schedule: async (_c, _n, input) => passthrough(input),
@@ -1870,6 +2188,165 @@ const EXECUTORS: Record<string, Executor> = {
       recordsFailed: 0,
     };
   },
+
+  /* ---- D-041: steps that were silently passed through before ---- */
+
+  transform_select: async (ctx, node, input) => {
+    const rows = selectFields(input.rows, node.config);
+    await ctx.log('info', `${node.config.exclude === true ? 'Removed' : 'Kept'} columns on ${rows.length} row(s)`, node.id);
+    return rowsResult(input, rows);
+  },
+  transform_format: async (ctx, node, input) => {
+    const rows = formatRows(input.rows, node.config);
+    await ctx.log('info', `Formatted "${str(node.config.field)}" (${str(node.config.operation) || 'lowercase'}) on ${rows.length} row(s)`, node.id);
+    return rowsResult(input, rows);
+  },
+  set_union: async (ctx, node, input) => {
+    const streams = input.streams ?? [input.rows];
+    const { rows, duplicates } = unionStreams(streams, node.config);
+    await ctx.log('info', `Union of ${streams.length} input(s): ${rows.length} row(s)${duplicates ? `, ${duplicates} duplicate(s) removed` : ''}`, node.id);
+    return rowsResult(input, rows);
+  },
+  set_intersection: async (ctx, node, input) => {
+    const streams = input.streams ?? [input.rows];
+    const rows = intersectStreams(streams, node.config);
+    await ctx.log('info', `Intersection of ${streams.length} inputs: ${rows.length} of ${streams[0].length} row(s) are in all of them`, node.id);
+    return rowsResult(input, rows);
+  },
+  set_exclusion: async (ctx, node, input) => {
+    const streams = input.streams ?? [input.rows];
+    const { kept, excluded } = excludeStreams(streams, node.config);
+    await ctx.log('info', `Exclusion: kept ${kept.length}, removed ${excluded.length} found in the other input(s)`, node.id);
+    return {
+      out: { rows: kept, truncated: input.truncated },
+      branches: { excluded: { rows: excluded, truncated: input.truncated } },
+      recordsIn: streams[0].length,
+      recordsOut: kept.length,
+      recordsFailed: 0,
+      checkpoint: { excluded: excluded.length },
+    };
+  },
+  decision_eligibility: async (ctx, node, input) => {
+    const { eligible, ineligible, rules } = splitEligible(input.rows, node.config);
+    await ctx.log('info', `Eligibility (${rules} rule(s)): ${eligible.length} eligible, ${ineligible.length} not`, node.id);
+    return {
+      out: { rows: eligible, truncated: input.truncated },
+      branches: { eligible: { rows: eligible, truncated: input.truncated }, ineligible: { rows: ineligible, truncated: input.truncated } },
+      recordsIn: input.rows.length,
+      recordsOut: eligible.length,
+      recordsFailed: 0,
+      checkpoint: { ineligible: ineligible.length },
+    };
+  },
+  decision_score: async (ctx, node, input) => {
+    const rows = scoreRows(input.rows, node.config);
+    await ctx.log('info', `Scored ${rows.length} row(s) into "${str(node.config.output_field) || 'score'}"`, node.id);
+    return rowsResult(input, rows);
+  },
+  flow_batch: async (ctx, node, input) => {
+    const { rows, batches, size } = batchRows(input.rows, node.config);
+    await ctx.log('info', `${rows.length} row(s) in ${batches} batch(es) of up to ${size}`, node.id);
+    return rowsResult(input, rows);
+  },
+
+  // Lookup: adds one column from a reference schema, matched on a key (case-insensitive).
+  transform_lookup: async (ctx, node, input) => {
+    const c = node.config;
+    const localKey = str(c.local_key).trim();
+    const lookupKey = safeColumn(str(c.lookup_key).trim() || localKey);
+    const returnField = safeColumn(str(c.return_field).trim());
+    if (!localKey) throw new Error('Lookup: pick the column to match on (Local key)');
+    if (!lookupKey) throw new Error('Lookup: the lookup key is not a valid column name');
+    if (!returnField) throw new Error('Lookup: set the column to bring back (Return field)');
+    const table = await resolveTable(ctx, c.lookup_table);
+    const wanted = Array.from(new Set(input.rows.map((r) => str(r[localKey]).trim()).filter(Boolean)));
+    const index = new Map<string, unknown>();
+    for (let i = 0; i < wanted.length; i += 200) {
+      const { data, error } = await ctx.supabase
+        .from(table)
+        .select(`${lookupKey},${returnField}`)
+        .eq('tenant_id', ctx.tenantId)
+        .eq('environment', ctx.environment)
+        .in(lookupKey, wanted.slice(i, i + 200));
+      if (error) throw new Error(`Lookup failed: ${error.message}`);
+      for (const r of (data ?? []) as Row[]) {
+        const k = str(r[lookupKey]).trim().toLowerCase();
+        if (!index.has(k)) index.set(k, r[returnField]);
+      }
+    }
+    const fallback = str(c.default_value);
+    let found = 0;
+    const rows = input.rows.map((r) => {
+      const k = str(r[localKey]).trim().toLowerCase();
+      if (k && index.has(k)) { found++; return { ...r, [returnField]: index.get(k) }; }
+      return { ...r, [returnField]: fallback === '' ? null : fallback };
+    });
+    await ctx.log('info', `Lookup in ${table}: found ${found} of ${rows.length} row(s)`, node.id);
+    return { ...rowsResult(input, rows), checkpoint: { found, missing: rows.length - found } };
+  },
+
+  // Frequency Cap: counts what each person was actually sent (customer_delivery_log) in the last day,
+  // 7 days and 30 days. Over any limit → Capped. A limit of 0 or empty means no limit.
+  decision_freq_cap: async (ctx, node, input) => {
+    const c = node.config;
+    const limit = (v: unknown) => { const n = Math.floor(Number(v)); return Number.isFinite(n) && n > 0 ? n : null; };
+    const maxDay = limit(c.max_per_day);
+    const maxWeek = limit(c.max_per_week);
+    const maxMonth = limit(c.max_per_month);
+    const channel = str(c.channel) || 'all';
+    const channels = channel === 'push' ? ['web_push', 'push'] : channel === 'all' ? null : [channel];
+    const idOf = (r: Row) => str(Object.prototype.hasOwnProperty.call(r, 'customer_id') ? r.customer_id : r.id).trim().toLowerCase();
+    const ids = Array.from(new Set(input.rows.map(idOf).filter((id) => CUSTOMER_ID_RE.test(id))));
+    const now = Date.now();
+    const counts = new Map<string, { d: number; w: number; m: number }>();
+    if (maxDay || maxWeek || maxMonth) {
+      const since = new Date(now - 30 * 86_400_000).toISOString();
+      for (let i = 0; i < ids.length; i += 200) {
+        let q = ctx.supabase
+          .from('customer_delivery_log')
+          .select('customer_id,timestamp')
+          .eq('tenant_id', ctx.tenantId)
+          .eq('environment', ctx.environment)
+          .in('customer_id', ids.slice(i, i + 200))
+          .in('status', SENT_STATUSES)
+          .gte('timestamp', since)
+          .limit(50_000);
+        if (channels) q = q.in('channel', channels);
+        const { data, error } = await q;
+        if (error) throw new Error(`Frequency cap could not read send history: ${error.message}`);
+        for (const r of (data ?? []) as Row[]) {
+          const id = str(r.customer_id).toLowerCase();
+          const age = now - new Date(str(r.timestamp)).getTime();
+          const cur = counts.get(id) ?? { d: 0, w: 0, m: 0 };
+          cur.m++;
+          if (age <= 7 * 86_400_000) cur.w++;
+          if (age <= 86_400_000) cur.d++;
+          counts.set(id, cur);
+        }
+      }
+    }
+    const pass: Row[] = [];
+    const capped: Row[] = [];
+    for (const r of input.rows) {
+      const n = counts.get(idOf(r));
+      const reason = !n ? ''
+        : maxDay && n.d >= maxDay ? `${n.d} sent today (limit ${maxDay})`
+        : maxWeek && n.w >= maxWeek ? `${n.w} sent in 7 days (limit ${maxWeek})`
+        : maxMonth && n.m >= maxMonth ? `${n.m} sent in 30 days (limit ${maxMonth})`
+        : '';
+      if (reason) capped.push({ ...r, _capped_reason: reason });
+      else pass.push(r);
+    }
+    await ctx.log('info', `Frequency cap (${channel}): ${pass.length} pass, ${capped.length} capped`, node.id);
+    return {
+      out: { rows: pass, truncated: input.truncated },
+      branches: { pass: { rows: pass, truncated: input.truncated }, capped: { rows: capped, truncated: input.truncated } },
+      recordsIn: input.rows.length,
+      recordsOut: pass.length,
+      recordsFailed: 0,
+      checkpoint: { capped: capped.length },
+    };
+  },
 };
 
 function getExecutor(type: string): Executor | null {
@@ -2258,6 +2735,8 @@ serve(async (req) => {
   };
 
   const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+  /** Stored outputs keep rows only: the per-link `streams` are rebuilt for each step and would double the pause state. */
+  const bare = (d: Dataset): Dataset => ({ rows: d.rows, truncated: d.truncated });
   const outputs = new Map<string, { default: Dataset; branches: Record<string, Dataset> }>();
   const perNode: Array<Record<string, unknown>> = [];
 
@@ -2362,15 +2841,17 @@ serve(async (req) => {
     // Gather inputs from incoming edges.
     const incoming = plan.byTarget.get(nodeId) ?? [];
     const inRows: Dataset['rows'] = [];
+    const streams: Dataset['rows'][] = [];
     let truncated = false;
     for (const e of incoming) {
       const prod = outputs.get(e.source);
       if (!prod) continue;
       const ds = e.sourceHandle ? prod.branches[e.sourceHandle] ?? prod.default : prod.default;
       inRows.push(...ds.rows);
+      streams.push(ds.rows);
       truncated = truncated || ds.truncated;
     }
-    const input: Dataset = { rows: inRows, truncated };
+    const input: Dataset = { rows: inRows, truncated, streams };
 
     const startNode = Date.now();
     await supabase.from('data_job_node_runs').upsert(
@@ -2405,7 +2886,7 @@ serve(async (req) => {
     const executor = getExecutor(node.type);
 
     if (!executor) {
-      outputs.set(nodeId, { default: input, branches: {} });
+      outputs.set(nodeId, { default: bare(input), branches: {} });
       await supabase
         .from('data_job_node_runs')
         .update({ state: 'skipped', records_out: input.rows.length, completed_at: new Date().toISOString() })
@@ -2421,7 +2902,7 @@ serve(async (req) => {
     // dry_run / preview: don't touch destinations.
     // Send steps (action_*) and webhooks never fire in a dry run: those runs only count the audience.
     if (noWrites && (node.type === 'target' || node.type === 'target_export' || node.type === 'target_webhook' || node.type.startsWith('action_'))) {
-      outputs.set(nodeId, { default: input, branches: {} });
+      outputs.set(nodeId, { default: bare(input), branches: {} });
       await supabase
         .from('data_job_node_runs')
         .update({ state: 'skipped', records_out: input.rows.length, completed_at: new Date().toISOString() })
@@ -2443,7 +2924,7 @@ serve(async (req) => {
           executor(ctx, node, input),
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`Node '${node.label}' timed out after ${NODE_TIMEOUT_MS}ms`)), NODE_TIMEOUT_MS)),
         ]);
-        outputs.set(nodeId, { default: res.out, branches: res.branches ?? {} });
+        outputs.set(nodeId, { default: bare(res.out), branches: res.branches ?? {} });
         await saveStepSample(nodeId, res.out, res.branches ?? {});
         if (node.type.startsWith('target') || node.type.startsWith('action_')) processed += res.recordsOut;
         totalFailed += res.recordsFailed;
@@ -2489,7 +2970,7 @@ serve(async (req) => {
         }
         if (e instanceof SkipError) {
           // Not sent, by rule (no authorisation, campaign paused…). The run carries on; nothing counts as sent.
-          outputs.set(nodeId, { default: input, branches: {} });
+          outputs.set(nodeId, { default: bare(input), branches: {} });
           await supabase
             .from('data_job_node_runs')
             .update({ state: 'skipped', records_out: 0, error: { message: e.message }, completed_at: new Date().toISOString() })

@@ -40,6 +40,28 @@ export const MERGE_TARGET_LABELS: Readonly<Record<string, string>> = {
   action_db_write: 'Database Write',
 };
 
+/**
+ * Live steps the server cannot run yet (D-041). They stay in the palette so a workflow can be drafted,
+ * but an enabled one blocks Start in the builder and the worker refuses the run, instead of the old
+ * behaviour of silently passing rows through (which let a Suppression step suppress no one).
+ * tests/worker-steps.test.ts checks every live step is either here or has a server executor.
+ */
+export const NOT_ON_SERVER_YET: readonly string[] = [
+  'trigger_file', 'trigger_workflow',
+  'source_connector', 'source_file',
+  'decision_suppression', 'decision_engine',
+  'ai_generate', 'ai_classify', 'ai_translate', 'ai_personalize',
+  'action_email', 'action_sms', 'action_whatsapp',
+  'action_webhook', 'action_http', 'action_audience', 'action_export',
+];
+
+/** Errors that stop a run: enabled steps the server cannot run yet. */
+export function notOnServerErrors(nodes: ReadonlyArray<{ type: string; label: string; disabled?: boolean }>): string[] {
+  return nodes
+    .filter((n) => !n.disabled && NOT_ON_SERVER_YET.includes(n.type))
+    .map((n) => `"${n.label}" can't run on the server yet. Turn it off or remove it to start this workflow.`);
+}
+
 /** Steps shown only in one kind of workflow. Every other live step shows in both. */
 export const SHOW_IN_ONLY: Readonly<Record<string, ShowIn>> = {
   trigger_schedule: 'campaign',

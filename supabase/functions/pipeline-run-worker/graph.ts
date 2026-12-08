@@ -2,7 +2,7 @@
 // Ports the shape produced by apps/web `serializeWorkflowGraph` and the legacy
 // `{ steps: [...] }` seed format.
 
-import { retiredStepErrors } from './step-catalog.ts';
+import { notOnServerErrors, retiredStepErrors } from './step-catalog.ts';
 
 export type GNode = {
   id: string;
@@ -120,6 +120,8 @@ export function buildPlan(g: Graph): Plan {
     errors.push('Add at least one destination or Send step');
   // D-032: removed and merged steps have no engine code any more; refuse them instead of skipping them.
   errors.push(...retiredStepErrors(g.nodes));
+  // D-041: steps with no server code yet are refused too, never silently passed through.
+  errors.push(...notOnServerErrors(g.nodes));
 
   return { order, bySource, byTarget, errors };
 }

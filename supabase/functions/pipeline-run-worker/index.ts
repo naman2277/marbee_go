@@ -252,6 +252,8 @@ serve(async (req) => {
   };
 
   const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+  /** Stored outputs keep rows only: the per-link `streams` are rebuilt for each step and would double the pause state. */
+  const bare = (d: Dataset): Dataset => ({ rows: d.rows, truncated: d.truncated });
   const outputs = new Map<string, { default: Dataset; branches: Record<string, Dataset> }>();
   const perNode: Array<Record<string, unknown>> = [];
 
@@ -356,15 +358,17 @@ serve(async (req) => {
     // Gather inputs from incoming edges.
     const incoming = plan.byTarget.get(nodeId) ?? [];
     const inRows: Dataset['rows'] = [];
+    const streams: Dataset['rows'][] = [];
     let truncated = false;
     for (const e of incoming) {
       const prod = outputs.get(e.source);
       if (!prod) continue;
       const ds = e.sourceHandle ? prod.branches[e.sourceHandle] ?? prod.default : prod.default;
       inRows.push(...ds.rows);
+      streams.push(ds.rows);
       truncated = truncated || ds.truncated;
     }
-    const input: Dataset = { rows: inRows, truncated };
+    const input: Dataset = { rows: inRows, truncated, streams };
 
     const startNode = Date.now();
     await supabase.from('data_job_node_runs').upsert(
@@ -399,7 +403,7 @@ serve(async (req) => {
     const executor = getExecutor(node.type);
 
     if (!executor) {
-      outputs.set(nodeId, { default: input, branches: {} });
+      outputs.set(nodeId, { default: bare(input), branches: {} });
       await supabase
         .from('data_job_node_runs')
         .update({ state: 'skipped', records_out: input.rows.length, completed_at: new Date().toISOString() })
@@ -415,7 +419,7 @@ serve(async (req) => {
     // dry_run / preview: don't touch destinations.
     // Send steps (action_*) and webhooks never fire in a dry run: those runs only count the audience.
     if (noWrites && (node.type === 'target' || node.type === 'target_export' || node.type === 'target_webhook' || node.type.startsWith('action_'))) {
-      outputs.set(nodeId, { default: input, branches: {} });
+      outputs.set(nodeId, { default: bare(input), branches: {} });
       await supabase
         .from('data_job_node_runs')
         .update({ state: 'skipped', records_out: input.rows.length, completed_at: new Date().toISOString() })
@@ -437,7 +441,7 @@ serve(async (req) => {
           executor(ctx, node, input),
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`Node '${node.label}' timed out after ${NODE_TIMEOUT_MS}ms`)), NODE_TIMEOUT_MS)),
         ]);
-        outputs.set(nodeId, { default: res.out, branches: res.branches ?? {} });
+        outputs.set(nodeId, { default: bare(res.out), branches: res.branches ?? {} });
         await saveStepSample(nodeId, res.out, res.branches ?? {});
         if (node.type.startsWith('target') || node.type.startsWith('action_')) processed += res.recordsOut;
         totalFailed += res.recordsFailed;
@@ -483,7 +487,7 @@ serve(async (req) => {
         }
         if (e instanceof SkipError) {
           // Not sent, by rule (no authorisation, campaign paused…). The run carries on; nothing counts as sent.
-          outputs.set(nodeId, { default: input, branches: {} });
+          outputs.set(nodeId, { default: bare(input), branches: {} });
           await supabase
             .from('data_job_node_runs')
             .update({ state: 'skipped', records_out: 0, error: { message: e.message }, completed_at: new Date().toISOString() })

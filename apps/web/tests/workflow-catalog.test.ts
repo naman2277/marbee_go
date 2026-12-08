@@ -64,7 +64,7 @@ test('the worker refuses a graph with a removed step and accepts the replacement
     nodes: [
       { id: 'a', data: { stepType: 'trigger_manual', label: 'Start' } },
       { id: 'b', data: { stepType: mid, label: 'Middle' } },
-      { id: 'c', data: { stepType: 'action_email', label: 'Send' } },
+      { id: 'c', data: { stepType: 'action_push', label: 'Send' } },
     ],
     edges: [{ source: 'a', target: 'b' }, { source: 'b', target: 'c' }],
   });
