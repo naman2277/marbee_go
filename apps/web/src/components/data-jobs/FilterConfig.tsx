@@ -1,6 +1,6 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Columns3, FolderPlus, Plus, Trash2, X } from 'lucide-react';
-import { filterStepGroup, hasConditions, matchesFilter, type FilterCondition, type FilterGroup } from '@/lib/filter-rules';
+import { MAX_FILTER_PATHS, filterStepPaths, hasConditions, routeFilterRow, type FilterCondition, type FilterGroup } from '@/lib/filter-rules';
 
 /**
  * Filter step panel (D-039). Saves { filter_group, emit_no_match }: the same AND/OR rule tree Read Schema uses,
@@ -77,7 +77,11 @@ export function FilterConfig({
   columns: string[];
   sampleRows: Record<string, unknown>[];
 }) {
-  const root = useMemo(() => withIds(filterStepGroup(config) as Group), [config]);
+  const paths = useMemo(() => filterStepPaths(config), [config]);
+  const [active, setActive] = useState(0);
+  const idx = Math.min(active, paths.length - 1);
+  const path = paths[idx];
+  const root = useMemo(() => withIds(path.group as Group), [path]);
   const emitNoMatch = config.emit_no_match !== false;
 
   const cols = useMemo(() => {
@@ -91,52 +95,127 @@ export function FilterConfig({
     return m;
   }, [cols, sampleRows]);
 
-  // Saving always writes the new shape and clears the older keys (mode / conditions / conditions_text / expression).
-  const save = (g: Group) => onPatch({ filter_group: g, mode: undefined, conditions: undefined, conditions_text: undefined, condition_expression: undefined });
-  const update = (id: string, patch: Partial<Cond> | Partial<Group>) => save(mapTree(root, (c) => ((c as Cond).id === id ? { ...c, ...patch } : c)));
+  // Paths 2–8 as saved (config.paths), so edits keep each one's id, name and rules.
+  const extra = paths.slice(1).map((p) => ({ id: p.id, label: p.label, filter_group: p.group }));
+  // Path 1 keeps the original keys (and clears the older mode / conditions / conditions_text / expression keys).
+  const save = (g: Group) =>
+    idx === 0
+      ? onPatch({ filter_group: g, mode: undefined, conditions: undefined, conditions_text: undefined, condition_expression: undefined })
+      : onPatch({ paths: extra.map((p) => (p.id === path.id ? { ...p, filter_group: g } : p)) });
+  const rename = (label: string) =>
+    idx === 0 ? onPatch({ match_label: label }) : onPatch({ paths: extra.map((p) => (p.id === path.id ? { ...p, label } : p)) });
+  const addPath = () => {
+    const used = new Set(paths.map((p) => p.id));
+    const id = [2, 3, 4, 5, 6, 7, 8].map((n) => `path_${n}`).find((x) => !used.has(x));
+    if (!id) return;
+    onPatch({ paths: [...extra, { id, label: `Path ${id.slice(5)}`, filter_group: { id: uid(), logic: 'and', conditions: [blankRule()] } }] });
+    setActive(paths.length);
+  };
+  const removePath = () => {
+    onPatch({ paths: extra.filter((p) => p.id !== path.id) });
+    setActive(Math.max(0, idx - 1));
+  };
+
+  const update = (id: string, patch: Partial<Cond> | Partial<Group>) =>
+    save(id === root.id ? { ...root, ...patch } : mapTree(root, (c) => ((c as Cond).id === id ? { ...c, ...patch } : c)));
   const remove = (id: string) => save(mapTree(root, (c) => ((c as Cond).id === id ? null : c)));
   const addTo = (groupId: string, item: Cond | Group) =>
     save(groupId === root.id ? { ...root, conditions: [...(root.conditions ?? []), item] } : mapTree(root, (c) => (isGroup(c) && c.id === groupId ? { ...c, conditions: [...(c.conditions ?? []), item] } : c)));
 
-  const active = hasConditions(root);
+  const anyRules = paths.some((p) => hasConditions(p.group));
+  // Where the last run's rows would go: first matching path wins.
   const preview = useMemo(() => {
-    if (!active || !sampleRows.length) return null;
+    if (!anyRules || !sampleRows.length) return null;
     const now = Date.now();
-    let m = 0;
+    const counts: Record<string, number> = {};
+    let none = 0;
     try {
-      for (const r of sampleRows) if (matchesFilter(r, root, now)) m++;
+      for (const r of sampleRows) {
+        const id = routeFilterRow(r, paths, now);
+        if (id) counts[id] = (counts[id] ?? 0) + 1;
+        else none++;
+      }
     } catch (e) {
       return { error: e instanceof Error ? e.message : String(e) };
     }
-    return { match: m, total: sampleRows.length };
-  }, [active, root, sampleRows]);
+    return { counts, none, total: sampleRows.length };
+  }, [anyRules, paths, sampleRows]);
 
   return (
     <div className="space-y-3">
+      {/* Path tabs: each one is its own output on the canvas */}
+      <div>
+        <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Filter paths">
+          {paths.map((p, i) => (
+            <button
+              key={p.id}
+              type="button"
+              role="tab"
+              aria-selected={i === idx}
+              onClick={() => setActive(i)}
+              className={`inline-flex max-w-[140px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold ${i === idx ? 'bg-indigo-600 text-white shadow-sm' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
+              title={p.label}
+            >
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${i === idx ? 'bg-white' : 'bg-emerald-500'}`} />
+              <span className="truncate">{p.label}</span>
+            </button>
+          ))}
+          {paths.length < MAX_FILTER_PATHS && (
+            <button type="button" onClick={addPath} className="inline-flex items-center gap-1 rounded-lg border border-dashed border-gray-300 px-2.5 py-1.5 text-xs font-semibold text-gray-500 hover:border-indigo-300 hover:text-indigo-700" title="Add a path with its own rules and its own output">
+              <Plus className="h-3.5 w-3.5" /> Add path
+            </button>
+          )}
+        </div>
+        <p className="mt-1.5 text-[11px] text-gray-500">
+          {paths.length > 1
+            ? `${paths.length} of ${MAX_FILTER_PATHS} paths. Each row takes the first path whose rules it meets, left to right.`
+            : 'Add a path to send rows that meet other rules down their own link (up to 8).'}
+        </p>
+      </div>
+
       <section className="rounded-xl border border-gray-200 bg-white p-3">
+        <div className="mb-3 flex items-center gap-2">
+          <input
+            value={idx === 0 ? String(config.match_label ?? '') : path.label}
+            placeholder={idx === 0 ? 'Match' : `Path ${path.id.slice(5)}`}
+            onChange={(e) => rename(e.target.value)}
+            maxLength={40}
+            className={`${sel} min-w-0 flex-1 font-semibold`}
+            aria-label="Path name"
+          />
+          {idx > 0 && (
+            <button type="button" onClick={removePath} className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-gray-500 hover:bg-red-50 hover:text-red-600" title="Remove this path and its link">
+              <Trash2 className="h-3.5 w-3.5" /> Remove
+            </button>
+          )}
+        </div>
         <GroupEditor group={root} depth={0} cols={cols} types={types} onUpdate={update} onRemove={remove} onAdd={addTo} />
       </section>
 
       <section className="rounded-xl border border-gray-200 bg-gray-50/60 px-3 py-2.5 text-[11px]">
-        {!active ? (
+        {!anyRules ? (
           <p className="text-gray-500">No rules yet: every row passes. Add a rule to keep only the rows you want.</p>
         ) : preview && 'error' in preview ? (
           <p className="text-red-600">{preview.error}</p>
         ) : preview ? (
           <>
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="font-semibold text-gray-800">
-                {preview.match.toLocaleString()} of {preview.total.toLocaleString()} rows match
-              </span>
-              <span className="text-gray-400">last run sample</span>
+            <div className="mb-1.5 flex items-baseline justify-between gap-2">
+              <span className="font-semibold text-gray-800">Where the last run's {preview.total.toLocaleString()} rows go</span>
             </div>
-            <div className="mt-1.5 flex h-1.5 overflow-hidden rounded-full bg-red-100" aria-hidden>
-              <div className="h-full bg-emerald-500" style={{ width: `${(preview.match / preview.total) * 100}%` }} />
-            </div>
-            <p className="mt-1 text-gray-500">{(preview.total - preview.match).toLocaleString()} would go to No match{emitNoMatch ? '' : ' (dropped: the No match path is off)'}.</p>
+            <ul className="space-y-1">
+              {[...paths.map((p) => ({ id: p.id, label: p.label, n: preview.counts[p.id] ?? 0, tone: 'bg-emerald-500' })), { id: 'no_match', label: emitNoMatch ? 'No match' : 'No match (dropped)', n: preview.none, tone: 'bg-red-400' }].map((x) => (
+                <li key={x.id} className="grid grid-cols-[minmax(0,1fr)_80px_32px] items-center gap-2">
+                  <span className="truncate text-gray-600">{x.label}</span>
+                  <span className="h-1.5 overflow-hidden rounded-full bg-gray-200" aria-hidden>
+                    <span className={`block h-full ${x.tone}`} style={{ width: `${(x.n / preview.total) * 100}%` }} />
+                  </span>
+                  <span className="text-right font-mono tabular-nums text-gray-800">{x.n.toLocaleString()}</span>
+                </li>
+              ))}
+            </ul>
           </>
         ) : (
-          <p className="text-gray-500">Run the workflow to see how many rows match.</p>
+          <p className="text-gray-500">Run the workflow to see where its rows go.</p>
         )}
       </section>
 
@@ -144,7 +223,7 @@ export function FilterConfig({
         <span className="min-w-0">
           <span className="block text-xs font-semibold text-gray-800">Send non-matching rows to a No match path</span>
           <span className="mt-0.5 block text-[11px] leading-relaxed text-gray-500">
-            Adds a red No match output to connect to another step. Off: rows that do not match are dropped.
+            Adds a red No match output for rows that meet no path. Off: those rows are dropped.
           </span>
         </span>
         <input type="checkbox" checked={emitNoMatch} onChange={(e) => onPatch({ emit_no_match: e.target.checked })} className="mt-0.5 h-4 w-4 shrink-0 accent-indigo-600" />
@@ -253,11 +332,11 @@ function RuleEditor({
       );
     }
     if (op === 'in_last' || op === 'in_next') {
-      const [amt, unit] = value.split(/\s+/);
+      const [amt = '', unit = 'days'] = value.split(' ');
       return (
         <div className="flex min-w-0 flex-1 gap-1.5">
-          <input type="number" min={1} value={amt || '30'} onChange={(e) => onUpdate({ value: `${e.target.value} ${unit || 'days'}` })} className={`${sel} w-20`} aria-label="Amount" />
-          <select value={unit || 'days'} onChange={(e) => onUpdate({ value: `${amt || '30'} ${e.target.value}` })} className={`${sel} flex-1`} aria-label="Unit">
+          <input type="number" min={1} value={amt} placeholder="30" onChange={(e) => onUpdate({ value: `${e.target.value} ${unit}` })} className={`${sel} w-20`} aria-label="Amount" />
+          <select value={unit} onChange={(e) => onUpdate({ value: `${amt} ${e.target.value}` })} className={`${sel} flex-1`} aria-label="Unit">
             {['hours', 'days', 'weeks', 'months'].map((u) => <option key={u} value={u}>{u}</option>)}
           </select>
         </div>
@@ -306,7 +385,7 @@ function RuleEditor({
             value={field}
             onChange={(e) => {
               const t = types[e.target.value] ?? 'string';
-              onUpdate({ field: e.target.value, operator: OPS[t][0][0], value: '', valueType: 'static' });
+              onUpdate({ field: e.target.value, operator: OPS[t][0][0], value: OPS[t][0][0] === 'in_last' ? '30 days' : '', valueType: 'static' });
             }}
             className={`${sel} min-w-0 flex-1 font-mono ${field ? '' : 'text-gray-400'}`}
             aria-label="Column"
@@ -317,7 +396,7 @@ function RuleEditor({
         ) : (
           <input value={field} onChange={(e) => onUpdate({ field: e.target.value.trim() })} placeholder="column_name" className={`${sel} min-w-0 flex-1 font-mono`} aria-label="Column" />
         )}
-        <select value={opKnown ? op : ''} onChange={(e) => onUpdate({ operator: e.target.value, value: NO_VALUE.has(e.target.value) ? '' : value })} className={`${sel} w-[132px]`} aria-label="Operator">
+        <select value={opKnown ? op : ''} onChange={(e) => onUpdate({ operator: e.target.value, value: NO_VALUE.has(e.target.value) ? '' : e.target.value === 'in_last' || e.target.value === 'in_next' ? '30 days' : op === 'in_last' || op === 'in_next' ? '' : value })} className={`${sel} w-[132px]`} aria-label="Operator">
           {!opKnown && <option value="">{op}</option>}
           {ops.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </select>

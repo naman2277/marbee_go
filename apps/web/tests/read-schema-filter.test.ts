@@ -106,3 +106,25 @@ test('filter: nested AND/OR, column-to-column comparison and empty checks', () =
   assert.equal(mf(row({ city: 'Delhi', email: '' }), group), false, 'empty email');
   assert.equal(mf(row({ city: 'Delhi', last_order: '2025-12-01' }), group), false, 'ordered before signup');
 });
+
+import { filterStepPaths, routeFilterRow, MAX_FILTER_PATHS } from '../../../supabase/functions/pipeline-run-worker/read-schema.ts';
+
+test('filter paths (D-040): path 1 keeps the old keys, paths 2–8 from config.paths, first match wins', () => {
+  const cfg = {
+    filter_group: { logic: 'and', conditions: [{ field: 'tier', operator: 'equals', value: 'gold' }] },
+    paths: [
+      { id: 'path_2', label: 'Big spenders', filter_group: { logic: 'and', conditions: [{ field: 'spend', operator: 'gte', value: '500' }] } },
+      { id: 'path_2', label: 'duplicate id ignored' },
+      { id: 'evil', label: 'bad id ignored' },
+      { id: 'path_3', label: '', filter_group: { logic: 'and', conditions: [{ field: 'city', operator: 'equals', value: 'Pune' }] } },
+    ],
+  };
+  const paths = filterStepPaths(cfg);
+  assert.deepEqual(paths.map((p) => [p.id, p.label]), [['match', 'Match'], ['path_2', 'Big spenders'], ['path_3', 'Path 3']]);
+  assert.equal(routeFilterRow({ tier: 'gold', spend: 900 }, paths), 'match', 'first match wins');
+  assert.equal(routeFilterRow({ tier: 'silver', spend: 900 }, paths), 'path_2');
+  assert.equal(routeFilterRow({ tier: 'silver', spend: 10, city: 'Pune' }, paths), 'path_3');
+  assert.equal(routeFilterRow({ tier: 'silver', spend: 10, city: 'Goa' }, paths), null);
+  const many = filterStepPaths({ paths: [2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({ id: `path_${n}` })) });
+  assert.equal(many.length, MAX_FILTER_PATHS, 'path_9 is not allowed');
+});

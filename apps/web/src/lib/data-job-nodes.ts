@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react';
-import { filterStepGroup, type FilterCondition, type FilterGroup } from './filter-rules';
+import { filterStepPaths, type FilterCondition, type FilterGroup } from './filter-rules';
 import {
   Activity,
   ArrowLeftRight,
@@ -546,7 +546,7 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'transform_select': return str('fields') || 'Select fields';
     case 'transform_map': return str('target_schema') ? `→ ${str('target_schema')}` : 'Map fields';
     case 'transform_rename': return str('renames') || 'Set renames';
-    case 'filter': { const ct = countRules(filterStepGroup(config)); return ct > 0 ? `${ct} rule${ct === 1 ? '' : 's'}${config.emit_no_match === false ? '' : ' · + no match'}` : 'Add rules'; }
+    case 'filter': { const ps = filterStepPaths(config); const ct = ps.reduce((t, p) => t + countRules(p.group), 0); if (!ct) return 'Add rules'; const head = ps.length > 1 ? `${ps.length} paths · ${ct} rules` : `${ct} rule${ct === 1 ? '' : 's'}`; return `${head}${config.emit_no_match === false ? '' : ' · + no match'}`; }
     case 'transform_calculate': return str('expression') || 'Set expression';
     case 'transform_format': return str('operation') || 'Set format';
     case 'transform_join': return `${str('join_type') || 'left'} join on ${str('left_key') || '?'}`;

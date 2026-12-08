@@ -4,7 +4,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { filterStepGroup, hasConditions, matchesFilter } from './filter-rules';
+import { filterStepPaths, routeFilterRow } from './filter-rules';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -760,17 +760,19 @@ const executors: Record<string, (ctx: ExecContext) => ExecResult | Promise<ExecR
     return { rows, summary: `Renamed ${renames.length} fields → ${rows.length} rows` };
   },
 
-  // Same rules as the server (lib/filter-rules.ts is a copy of the worker's read-schema.ts), D-039.
+  // Same rules as the server (lib/filter-rules.ts is a copy of the worker's read-schema.ts), D-039 / D-040.
   filter: ({ config, inputRows }) => {
-    const group = filterStepGroup(config);
-    if (!hasConditions(group)) return { rows: inputRows, summary: 'No rules yet: every row passes', branches: { match: inputRows } };
+    const paths = filterStepPaths(config);
     const now = Date.now();
-    const matchRows: DataRow[] = [];
+    const branches: Record<string, DataRow[]> = Object.fromEntries(paths.map((p) => [p.id, [] as DataRow[]]));
     const noMatchRows: DataRow[] = [];
-    for (const row of inputRows) (matchesFilter(row, group, now) ? matchRows : noMatchRows).push(row);
-    const branches: Record<string, DataRow[]> = { match: matchRows };
+    for (const row of inputRows) {
+      const id = routeFilterRow(row, paths, now);
+      (id ? branches[id] : noMatchRows).push(row);
+    }
     if (config.emit_no_match !== false) branches.no_match = noMatchRows;
-    return { rows: matchRows, summary: `Filter: ${matchRows.length} of ${inputRows.length} matched, ${noMatchRows.length} did not`, branches };
+    const parts = paths.map((p) => `${p.label} ${branches[p.id].length}`).join(', ');
+    return { rows: branches.match, summary: `Filter: ${parts}, no match ${noMatchRows.length} (of ${inputRows.length})`, branches };
   },
 
   transform_calculate: ({ config, inputRows }) => {

@@ -1,6 +1,6 @@
 import type { Edge, Node } from 'reactflow';
 import type { WorkflowNodeData } from '@/lib/data-jobs';
-import { filterStepGroup, hasConditions } from '@/lib/filter-rules';
+import { filterStepPaths, hasConditions } from '@/lib/filter-rules';
 import { MERGED_STEPS, MERGE_TARGET_LABELS, REMOVED_STEPS, stepShowIn, type WorkflowKind } from '@/lib/workflow-catalog';
 
 /* ================================================================
@@ -127,7 +127,11 @@ export function validatePipeline(
       if (isBlank(cfg[r.key])) add('warn', `"${n.data.label}" has no ${r.label}`, n);
     }
     // Filter keeps its rules as a tree (D-039); with none, every row passes.
-    if (type(n) === 'filter' && !hasConditions(filterStepGroup(cfg))) add('warn', `"${n.data.label}" has no rules yet, so every row passes`, n);
+    if (type(n) === 'filter') {
+      const paths = filterStepPaths(cfg);
+      if (!paths.some((p) => hasConditions(p.group))) add('warn', `"${n.data.label}" has no rules yet, so every row passes`, n);
+      else for (const p of paths) if (!hasConditions(p.group)) add('warn', `"${n.data.label}": path "${p.label}" has no rules, so it takes every row that reaches it`, n);
+    }
   }
   if (nodes.length > 1) {
     for (const n of nodes) {

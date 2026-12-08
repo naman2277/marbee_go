@@ -180,3 +180,36 @@ export function filterStepGroup(config: Record<string, unknown>): FilterGroup {
   }
   return { logic, conditions: conds };
 }
+
+/** Most paths one Filter step can have (each one is its own output). */
+export const MAX_FILTER_PATHS = 8;
+export type FilterPath = { id: string; label: string; group: FilterGroup };
+
+/**
+ * The Filter step's paths, in order (D-040). Path 1 keeps the original keys (filter_group, handle "match") so
+ * existing links keep working; paths 2–8 live in config.paths as { id: "path_N", label, filter_group }.
+ */
+export function filterStepPaths(config: Record<string, unknown>): FilterPath[] {
+  const first: FilterPath = { id: 'match', label: String(config.match_label ?? '').trim() || 'Match', group: filterStepGroup(config) };
+  const seen = new Set<string>();
+  const rest: FilterPath[] = [];
+  for (const p of Array.isArray(config.paths) ? (config.paths as Array<Record<string, unknown>>) : []) {
+    const id = String(p?.id ?? '');
+    if (!/^path_[2-8]$/.test(id) || seen.has(id) || rest.length >= MAX_FILTER_PATHS - 1) continue;
+    seen.add(id);
+    const g = p.filter_group as FilterGroup | undefined;
+    rest.push({ id, label: String(p.label ?? '').trim() || `Path ${id.slice(5)}`, group: g && Array.isArray(g.conditions) ? g : { logic: 'and', conditions: [] } });
+  }
+  return [first, ...rest];
+}
+
+/** The path a row takes: the first whose rules it meets (a path with no rules takes every row); null = No match. */
+export function routeFilterRow(
+  row: Row,
+  paths: FilterPath[],
+  now: number = Date.now(),
+  resolve: (v: string) => string = (v) => v,
+): string | null {
+  for (const p of paths) if (!hasConditions(p.group) || matchesFilter(row, p.group, now, resolve)) return p.id;
+  return null;
+}

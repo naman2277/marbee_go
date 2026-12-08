@@ -46,6 +46,7 @@ import { SendEmailActivityConfigurator } from '@/components/channels/SendEmailAc
 import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
 import { DedupeConfig } from '@/components/data-jobs/DedupeConfig';
 import { FilterConfig } from '@/components/data-jobs/FilterConfig';
+import { filterStepPaths } from '@/lib/filter-rules';
 import { upstreamSources, type UpstreamSource } from '@/lib/push-columns';
 
 // ─── Canvas node / edge types ─────────────────────────────────────────────
@@ -129,11 +130,22 @@ const NODE_H = 80;
 
 /** Output handles a step shows now: Deduplicate / Filter show their second output only when it is switched on. */
 function visibleOutputs(node: CanvasNode): { id: string; label: string }[] | undefined {
+  // Filter: one output per path (up to 8, D-040), then No match when it is on.
+  if (node.stepType === 'filter') {
+    const outs = filterStepPaths(node.config).map((p) => ({ id: p.id, label: p.label }));
+    if (node.config.emit_no_match !== false) outs.push({ id: 'no_match', label: 'No match' });
+    return outs.length > 1 ? outs : undefined;
+  }
   const outs = paletteItem(node.stepType)?.outputs;
   if (!outs || outs.length < 2) return outs;
   if (node.stepType === 'transform_dedupe' && !node.config.output_duplicates) return undefined;
-  if (node.stepType === 'filter' && node.config.emit_no_match === false) return undefined;
   return outs;
+}
+
+/** Steps with many outputs (a Filter with several paths) grow taller so each output has room. */
+function nodeH(node: CanvasNode): number {
+  const n = visibleOutputs(node)?.length ?? 1;
+  return n > 3 ? Math.max(NODE_H, (n + 1) * 20) : NODE_H;
 }
 
 function getOutputPos(node: CanvasNode, handle?: string): { x: number; y: number } {
@@ -144,13 +156,13 @@ function getOutputPos(node: CanvasNode, handle?: string): { x: number; y: number
     const idx = outs.findIndex((o) => o.id === h);
     const count = outs.length;
     const frac = (idx + 1) / (count + 1);
-    return { x: node.x + NODE_W, y: node.y + NODE_H * frac };
+    return { x: node.x + NODE_W, y: node.y + nodeH(node) * frac };
   }
-  return { x: node.x + NODE_W, y: node.y + NODE_H / 2 };
+  return { x: node.x + NODE_W, y: node.y + nodeH(node) / 2 };
 }
 
 function getInputPos(node: CanvasNode): { x: number; y: number } {
-  return { x: node.x, y: node.y + NODE_H / 2 };
+  return { x: node.x, y: node.y + nodeH(node) / 2 };
 }
 
 function buildBezierPath(from: { x: number; y: number }, to: { x: number; y: number }): string {
@@ -1080,7 +1092,7 @@ export function DataJobDetailPage() {
             const nX1 = n.x;
             const nX2 = n.x + NODE_W;
             const nY1 = n.y;
-            const nY2 = n.y + NODE_H;
+            const nY2 = n.y + nodeH(n);
             if (nX1 < x2 && nX2 > x1 && nY1 < y2 && nY2 > y1) {
               selected.add(n.id);
             }
@@ -1703,7 +1715,7 @@ export function DataJobDetailPage() {
     const minX = Math.min(...nodes.map((n) => n.x));
     const minY = Math.min(...nodes.map((n) => n.y));
     const maxX = Math.max(...nodes.map((n) => n.x + NODE_W));
-    const maxY = Math.max(...nodes.map((n) => n.y + NODE_H));
+    const maxY = Math.max(...nodes.map((n) => n.y + nodeH(n)));
     const cw = canvasRef.current?.clientWidth || 800;
     const ch = canvasRef.current?.clientHeight || 600;
     const gw = maxX - minX + 100;
@@ -2178,6 +2190,8 @@ export function DataJobDetailPage() {
                   const toNode = displayNodes.find((n) => n.id === edge.toId);
                   if (!fromNode || !toNode) return null;
                   const from = getOutputPos(fromNode, edge.fromHandle);
+                  // Named outputs show their current name (a renamed Filter path), else the saved label.
+                  const edgeLabel = (edge.fromHandle && visibleOutputs(fromNode)?.find((o) => o.id === edge.fromHandle)?.label) || edge.label;
                   const to = getInputPos(toNode);
                   const path = buildBezierPath(from, to);
                   // Server run: a link is "taken" once its source step finished and its target started or finished.
@@ -2246,8 +2260,8 @@ export function DataJobDetailPage() {
                       })()}
 
                       {/* Edge label (branch name) when not hovered */}
-                      {edge.label && !isHovered && (
-                        <text x={midX} y={midY - 8} textAnchor="middle" className="text-[10px] fill-gray-400 select-none pointer-events-none">{edge.label}</text>
+                      {edgeLabel && !isHovered && (
+                        <text x={midX} y={midY - 8} textAnchor="middle" className="text-[10px] fill-gray-400 select-none pointer-events-none">{edgeLabel}</text>
                       )}
 
                       {/* Joint dots at endpoints — hover shows hand, mouseDown to reconnect/disconnect */}
@@ -2337,7 +2351,7 @@ export function DataJobDetailPage() {
                     className={cn('absolute select-none group rounded-xl', node.disabled && 'opacity-50',
                       isServerCurrent && 'ring-4 ring-emerald-400/70 animate-pulse',
                       isServerPaused && 'ring-4 ring-amber-400')}
-                    style={{ left: node.x, top: node.y, width: NODE_W, height: NODE_H }}
+                    style={{ left: node.x, top: node.y, width: NODE_W, height: nodeH(node) }}
                     title={nodeTooltip}
                     onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSelectedNode(node.id); setStepMenu({ nodeId: node.id, x: e.clientX, y: e.clientY }); }}
                     onMouseDown={(e) => { if (e.button !== 0) return; handleNodeMouseDown(e, node.id); }}
@@ -2508,9 +2522,11 @@ export function DataJobDetailPage() {
                       effectiveOutputs!.map((out, i) => {
                         const frac = (i + 1) / (effectiveOutputs!.length + 1);
                         const hasConn = edges.some((e) => e.fromId === node.id && e.fromHandle === out.id);
-                        const isPositive = out.id === 'true' || out.id === 'match' || out.id === 'unique' || out.id === 'pass' || out.id === 'eligible';
+                        const isPositive = out.id === 'true' || out.id === 'match' || out.id.startsWith('path_') || out.id === 'unique' || out.id === 'pass' || out.id === 'eligible';
                         return (
                           <div key={out.id} className="absolute right-0 translate-x-1/2 -translate-y-1/2 z-10 flex items-center" style={{ top: `${frac * 100}%` }}>
+                            {/* Output name, inside the step beside its handle */}
+                            <span className={`pointer-events-none absolute right-full mr-1.5 max-w-[92px] truncate text-right text-[9px] font-medium ${isPositive ? 'text-gray-400' : 'text-red-400'}`}>{out.label}</span>
                             <div
                               onMouseDown={(e) => handleOutputMouseDown(e, node.id, out.id)}
                               className={`w-3 h-3 rounded-full border-2 bg-white hover:bg-indigo-50 transition-colors cursor-crosshair ${isPositive ? 'border-emerald-400' : 'border-red-400'} ${!hasConn ? 'animate-pulse' : ''}`}
@@ -3151,8 +3167,10 @@ export function DataJobDetailPage() {
                             if (updated.stepType === 'transform_dedupe' && !updated.config.output_duplicates) {
                               setEdges((prev) => prev.filter((e) => !(e.fromId === updated.id && e.fromHandle === 'duplicates')));
                             }
-                            if (updated.stepType === 'filter' && updated.config.emit_no_match === false) {
-                              setEdges((prev) => prev.filter((e) => !(e.fromId === updated.id && e.fromHandle === 'no_match')));
+                            if (updated.stepType === 'filter') {
+                              // A removed path (or No match switched off) takes its links with it.
+                              const ids = new Set((visibleOutputs(updated) ?? []).map((o) => o.id));
+                              setEdges((prev) => prev.filter((e) => !(e.fromId === updated.id && e.fromHandle && !ids.has(e.fromHandle))));
                             }
                           }}
                           onStudioOpenChange={setIsEmailStudioOpen}

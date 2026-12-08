@@ -14,7 +14,7 @@ import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import type { GNode, Graph } from './graph.ts';
 import { executeCampaignPush } from './campaign-send.ts';
 import {
-  filterStepGroup, hasConditions, matchesFilter, pickFields, safeColumn, safeSchemaKey, schemaReadable, type FilterGroup,
+  filterStepPaths, hasConditions, matchesFilter, pickFields, routeFilterRow, safeColumn, safeSchemaKey, schemaReadable, type FilterGroup,
 } from './read-schema.ts';
 
 /** Read Schema pages through the table (PostgREST returns at most ~1000 rows per request). */
@@ -363,28 +363,30 @@ const EXECUTORS: Record<string, Executor> = {
     throw new Error('The Database Query step cannot run on the server yet. Use Read Schema, or a connector sync into a schema, instead.');
   },
 
-  // Filter (D-039): the same AND/OR rule tree as Read Schema. Matching rows leave on "match" (and the default
-  // output); the rest on "no_match" when the step emits it. Rows that do not match are not failures.
+  // Filter (D-039, D-040): up to 8 paths, each an AND/OR rule tree like Read Schema's. A row takes the first path
+  // whose rules it meets; the rest leave on "no_match" when the step emits it. Rows that match no path are not failures.
   filter: async (ctx, node, input) => {
-    const group = filterStepGroup(node.config);
+    const paths = filterStepPaths(node.config);
     const resolve = (v: string) => resolveTemplate(v, { runId: ctx.runId, startedAt: ctx.runStartedAt });
     const now = Date.now();
-    const match: Row[] = [];
+    const buckets = new Map<string, Row[]>(paths.map((p) => [p.id, []]));
     const noMatch: Row[] = [];
-    if (!hasConditions(group)) {
-      match.push(...input.rows);
-      await ctx.log('warn', 'Filter has no rules yet, so every row passes.', node.id);
-    } else {
-      for (const row of input.rows) (matchesFilter(row, group, now, resolve) ? match : noMatch).push(row);
-      await ctx.log('info', `Filter: ${match.length} of ${input.rows.length} matched, ${noMatch.length} did not`, node.id);
+    if (!paths.some((p) => hasConditions(p.group))) await ctx.log('warn', 'Filter has no rules yet, so every row passes.', node.id);
+    for (const row of input.rows) {
+      const id = routeFilterRow(row, paths, now, resolve);
+      (id ? buckets.get(id)! : noMatch).push(row);
     }
+    const matched = input.rows.length - noMatch.length;
+    await ctx.log('info', `Filter: ${paths.map((p) => `${p.label} ${buckets.get(p.id)!.length}`).join(', ')}, no match ${noMatch.length} (of ${input.rows.length})`, node.id);
     const emitNoMatch = node.config.emit_no_match !== false && node.config.emit_no_match !== 'false';
-    const matched = { rows: match, truncated: input.truncated };
+    const branches: Record<string, { rows: Row[]; truncated: boolean }> = {};
+    for (const p of paths) branches[p.id] = { rows: buckets.get(p.id)!, truncated: input.truncated };
+    if (emitNoMatch) branches.no_match = { rows: noMatch, truncated: false };
     return {
-      out: matched,
-      branches: emitNoMatch ? { match: matched, no_match: { rows: noMatch, truncated: false } } : { match: matched },
+      out: branches.match,
+      branches,
       recordsIn: input.rows.length,
-      recordsOut: match.length,
+      recordsOut: matched,
       recordsFailed: 0,
       checkpoint: { no_match: noMatch.length },
     };

@@ -470,3 +470,14 @@ converted on first edit; the expression box is removed. New panel: `components/d
 type-aware operators and a live "N of M rows match" count from the last run's sample.
 **Rollback.** Revert the commit and redeploy pipeline-run-worker; saved `filter_group` configs would then pass
 every row (the old worker ignores them), so re-enter rules as text if rolled back.
+
+## D-040 · Filter paths: up to 8 rule sets, each its own output (2026-12-09)
+
+**Decision.** A Filter step can have up to 8 paths (tabs in its panel). Each path has its own name, its own AND/OR
+rules and its own output link; a row takes the **first** path whose rules it meets (left to right), else No match.
+Path 1 keeps the original keys (`filter_group`, `match_label`, handle `match`) so existing links keep working;
+paths 2–8 are `config.paths[] = { id: 'path_N', label, filter_group }`. Routing (`filterStepPaths`,
+`routeFilterRow`) lives in the shared rule file used by the worker and the builder. A step with more than three
+outputs grows taller and shows each output's name; removing a path removes its link.
+**Why first-match.** Every row goes down exactly one path, so counts add up and nobody gets two messages from one
+split. **Rollback.** Revert; extra paths would be ignored by the old worker (their rows go nowhere).
