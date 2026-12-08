@@ -2439,7 +2439,7 @@ export function DataJobDetailPage() {
                               )}
                             </div>
                           )}
-                          {node.lastExecutionTimeMs != null && !isRunning && (
+                          {node.lastExecutionTimeMs != null && !isRunning && !hasMultiOutput && (
                             <span className="text-[9px] text-gray-400 flex-shrink-0">{node.lastExecutionTimeMs}ms</span>
                           )}
                         </div>
@@ -2500,7 +2500,7 @@ export function DataJobDetailPage() {
                               )}
                             </div>
                           )}
-                          {node.lastExecutionTimeMs && !isRunning && !triggerIsWaiting && node.stepType !== 'flow_wait' && (
+                          {node.lastExecutionTimeMs && !isRunning && !triggerIsWaiting && node.stepType !== 'flow_wait' && !hasMultiOutput && (
                             <span className="text-[9px] text-gray-400 flex-shrink-0">{node.lastExecutionTimeMs}ms</span>
                           )}
                         </div>

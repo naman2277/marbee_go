@@ -262,6 +262,11 @@ const EXECUTORS: Record<string, Executor> = {
     return passthrough(input);
   },
   merge_streams: async (_c, _n, input) => passthrough(input),
+  // End: marks where a path finishes. It does nothing to the rows; it succeeds so the run shows the path as done.
+  flow_end: async (ctx, node, input) => {
+    await ctx.log('info', `Reached End with ${input.rows.length} row(s)`, node.id);
+    return passthrough(input);
+  },
 
   flow_wait: async (ctx, node, input) => {
     const waitType = str(node.config.wait_type) || 'duration';
