@@ -306,7 +306,7 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('decision_ab_test',      'A/B Test',        'Decisioning', 'Randomly split traffic into experiment variants',    'ab_test',        ['experiment','variant'], { outputs: [{ id: 'a', label: 'Variant A' }, { id: 'b', label: 'Variant B' }] }),
   n('decision_eligibility',  'Eligibility',     'Decisioning', 'Check offer/campaign eligibility rules',             'eligibility',    ['rules','qualify'], { outputs: [{ id: 'eligible', label: 'Eligible' }, { id: 'ineligible', label: 'Ineligible' }] }),
   n('decision_freq_cap',     'Frequency Cap',   'Decisioning', 'Suppress contacts who exceeded frequency limits',    'frequency_cap',  ['throttle','limit'], { outputs: [{ id: 'pass', label: 'Pass' }, { id: 'capped', label: 'Capped' }] }),
-  n('decision_suppression',  'Suppression',     'Decisioning', 'Remove contacts matching suppression list',           'suppression',    ['exclude','blocklist'], { outputs: [{ id: 'pass', label: 'Pass' }, { id: 'suppressed', label: 'Suppressed' }] }),
+  n('decision_suppression',  'Suppression',     'Decisioning', 'Remove people on the exclusion list or without consent', 'suppression',    ['exclude','blocklist'], { outputs: [{ id: 'pass', label: 'Pass' }, { id: 'suppressed', label: 'Suppressed' }] }),
   n('decision_engine',       'Decisioning',     'Decisioning', 'Run multi-criteria decision matrix for next action',  'decisioning',    ['nba','matrix']),
   n('decision_score',        'Score',           'Decisioning', 'Calculate engagement or propensity score',             'score',          ['lead','propensity']),
 
@@ -447,7 +447,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'decision_ab_test': return { split_ratio: 50, seed: '', persist_assignment: true };
     case 'decision_eligibility': return { rules: '', check_offers: true, check_campaigns: true };
     case 'decision_freq_cap': return { channel: 'all', max_per_day: 3, max_per_week: 10, max_per_month: 30, lookback_hours: 24 };
-    case 'decision_suppression': return { list_id: '', match_field: 'email' };
+    case 'decision_suppression': return { channel: 'all', require_consent: true };
     case 'decision_engine': return { strategy: 'highest_score', criteria: '', fallback: 'skip' };
     case 'decision_score': return { model: 'engagement', field_weights: '', output_field: 'score' };
     // AI
@@ -571,7 +571,7 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'decision_ab_test': return `${str('split_ratio') || 50}/${100 - Number(config.split_ratio || 50)} split`;
     case 'decision_eligibility': return 'Eligibility check';
     case 'decision_freq_cap': return str('max_per_day') ? `${str('max_per_day')}/day` : 'Set caps';
-    case 'decision_suppression': return str('list_id') ? 'List linked' : 'Pick suppression list';
+    case 'decision_suppression': return `${str('channel') && str('channel') !== 'all' ? str('channel') : 'All channels'}${config.require_consent === true ? ' · consent required' : ''}`;
     case 'decision_engine': return str('strategy') || 'Set strategy';
     case 'decision_score': return str('model') ? `${str('model')} model` : 'Set model';
     // AI
@@ -1139,8 +1139,14 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
     { kind: 'number', key: 'lookback_hours', label: 'Lookback (hours)', min: 1, max: 8760 },
   ],
   decision_suppression: [
-    { kind: 'text', key: 'list_id', label: 'Suppression list ID', placeholder: 'sup_12345' },
-    { kind: 'column_picker', key: 'match_field', label: 'Match field', placeholder: 'email' },
+    { kind: 'select', key: 'channel', label: 'Exclusion list for', options: [
+      { value: 'all', label: 'Any channel' },
+      { value: 'email', label: 'Email' },
+      { value: 'web_push', label: 'Web Push' },
+      { value: 'sms', label: 'SMS' },
+      { value: 'whatsapp', label: 'WhatsApp' },
+    ], hint: 'People with an active exclusion for this channel (or for all channels) go to Suppressed. Exclusions are matched on customer_id, else id.' },
+    { kind: 'toggle', key: 'require_consent', label: 'Only people who gave marketing consent', hint: 'Suppresses people whose profile has no marketing consent, and rows with no customer profile.' },
   ],
   decision_engine: [
     { kind: 'select', key: 'strategy', label: 'Strategy', options: [
@@ -1610,7 +1616,6 @@ const REQUIRED_FIELDS: Record<string, ValidationRule[]> = {
   transform_lookup: [{ key: 'lookup_table', label: 'Lookup table' }, { key: 'local_key', label: 'Local key' }],
   transform_split: [{ key: 'field', label: 'Split field' }],
   decision_condition: [{ key: 'field', label: 'Field' }],
-  decision_suppression: [{ key: 'list_id', label: 'Suppression list' }],
   action_email: [{ key: 'to', label: 'Recipient field' }, { key: 'subject', label: 'Subject' }],
   action_sms: [{ key: 'to_field', label: 'Phone field' }, { key: 'message', label: 'Message' }],
   action_whatsapp: [{ key: 'to_field', label: 'Phone field' }, { key: 'template_id', label: 'Template' }],

@@ -16,7 +16,8 @@ import {
   filterStepPaths, hasConditions, matchesFilter, pickFields, routeFilterRow, safeColumn, safeSchemaKey, schemaReadable, type FilterGroup,
 } from './read-schema.ts';
 import {
-  batchRows, excludeStreams, formatRows, intersectStreams, scoreRows, selectFields, splitEligible, unionStreams,
+  batchRows, excludeStreams, formatRows, intersectStreams, loadSuppressionFacts, scoreRows, selectFields, splitEligible, suppressRows,
+  unionStreams, type LookupClient,
 } from './row-steps.ts';
 
 /** Read Schema pages through the table (PostgREST returns at most ~1000 rows per request). */
@@ -1005,6 +1006,23 @@ const EXECUTORS: Record<string, Executor> = {
 
   // Frequency Cap: counts what each person was actually sent (customer_delivery_log) in the last day,
   // 7 days and 30 days. Over any limit → Capped. A limit of 0 or empty means no limit.
+  // Suppression (D-042): removes people on the exclusion list for the channel and, when asked, people
+  // without marketing consent. Same lookup and rule as the builder preview (row-steps.ts).
+  decision_suppression: async (ctx, node, input) => {
+    const facts = await loadSuppressionFacts(ctx.supabase as unknown as LookupClient, ctx, input.rows, node.config);
+    const { pass, suppressed, byReason } = suppressRows(input.rows, node.config, facts);
+    const why = Object.entries(byReason).map(([k, n]) => `${k} ${n}`).join(', ');
+    await ctx.log('info', `Suppression (${str(node.config.channel) || 'all'}): ${pass.length} pass, ${suppressed.length} suppressed${why ? ` (${why})` : ''}`, node.id);
+    return {
+      out: { rows: pass, truncated: input.truncated },
+      branches: { pass: { rows: pass, truncated: input.truncated }, suppressed: { rows: suppressed, truncated: input.truncated } },
+      recordsIn: input.rows.length,
+      recordsOut: pass.length,
+      recordsFailed: 0,
+      checkpoint: { suppressed: suppressed.length, by_reason: byReason },
+    };
+  },
+
   decision_freq_cap: async (ctx, node, input) => {
     const c = node.config;
     const limit = (v: unknown) => { const n = Math.floor(Number(v)); return Number.isFinite(n) && n > 0 ? n : null; };

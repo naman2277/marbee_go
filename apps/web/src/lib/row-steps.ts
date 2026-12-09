@@ -278,3 +278,107 @@ export function batchRows(rows: StepRow[], config: Record<string, unknown>): { r
     size,
   };
 }
+
+/* ---------------- Suppression ---------------- */
+
+/** Channel setting → exclusion-list channel values that apply (null = every exclusion applies). */
+export function suppressionChannels(channel: unknown): string[] | null {
+  const c = text(channel).trim() || 'all';
+  if (c === 'all') return null;
+  return c === 'push' || c === 'web_push' ? ['web_push', 'push'] : [c];
+}
+
+/** The person a row is about: its customer_id column when it has one, else id. Lower-case. */
+export function rowCustomerId(row: StepRow): string {
+  const v = Object.prototype.hasOwnProperty.call(row, 'customer_id') ? row.customer_id : row.id;
+  return text(v).trim().toLowerCase();
+}
+
+/**
+ * Splits rows using facts the caller looked up: `excluded` (customer id → exclusion reason, already
+ * filtered to active, matching-channel entries) and `consented` (ids with marketing consent).
+ * With `require_consent` on, a row with no customer profile is suppressed: its consent can't be checked.
+ */
+export function suppressRows(
+  rows: StepRow[],
+  config: Record<string, unknown>,
+  facts: { excluded: Map<string, string>; consented: Set<string> },
+): { pass: StepRow[]; suppressed: StepRow[]; byReason: Record<string, number> } {
+  const requireConsent = config.require_consent === true;
+  const pass: StepRow[] = [];
+  const suppressed: StepRow[] = [];
+  const byReason: Record<string, number> = {};
+  for (const row of rows) {
+    const id = rowCustomerId(row);
+    let reason = '';
+    if (id && facts.excluded.has(id)) reason = `On exclusion list: ${facts.excluded.get(id) || 'no reason given'}`;
+    else if (requireConsent && !id) reason = 'No customer profile to check consent';
+    else if (requireConsent && !facts.consented.has(id)) reason = 'No marketing consent';
+    if (reason) {
+      const key = reason.startsWith('On exclusion list') ? 'On exclusion list' : reason;
+      byReason[key] = (byReason[key] ?? 0) + 1;
+      suppressed.push({ ...row, _suppression_reason: reason });
+    } else pass.push(row);
+  }
+  return { pass, suppressed, byReason };
+}
+
+/** The few query-builder calls the lookup needs; both the worker's and the web app's Supabase client fit. */
+type LookupQuery = PromiseLike<{ data: unknown[] | null; error: { message: string } | null }> & {
+  select(columns: string): LookupQuery;
+  eq(column: string, value: unknown): LookupQuery;
+  in(column: string, values: unknown[]): LookupQuery;
+  limit(n: number): LookupQuery;
+};
+export type LookupClient = { from(table: string): LookupQuery };
+
+const CUSTOMER_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Reads what Suppression needs for these rows: active exclusions (exclusions table, same rule the
+ * delivery's suppress step uses: started, not ended, channel empty or matching) and, when consent is
+ * required, which customers gave marketing consent (customers.global_consent).
+ */
+export async function loadSuppressionFacts(
+  client: LookupClient,
+  scope: { tenantId: string; environment: string },
+  rows: StepRow[],
+  config: Record<string, unknown>,
+  today = new Date().toISOString().slice(0, 10),
+): Promise<{ excluded: Map<string, string>; consented: Set<string> }> {
+  const ids = Array.from(new Set(rows.map(rowCustomerId).filter((id) => CUSTOMER_UUID.test(id))));
+  const channels = suppressionChannels(config.channel);
+  const excluded = new Map<string, string>();
+  const consented = new Set<string>();
+  for (let i = 0; i < ids.length; i += 200) {
+    const chunk = ids.slice(i, i + 200);
+    const { data, error } = await client.from('exclusions')
+      .select('customer_id,channel,reason,start_date,end_date')
+      .eq('tenant_id', scope.tenantId)
+      .in('customer_id', chunk)
+      .limit(10_000);
+    if (error) throw new Error(`Suppression could not read the exclusion list: ${error.message}`);
+    for (const e of (data ?? []) as StepRow[]) {
+      const start = text(e.start_date).slice(0, 10);
+      const end = text(e.end_date).slice(0, 10);
+      const ch = text(e.channel).trim();
+      if (start && start > today) continue;
+      if (end && end < today) continue;
+      if (channels && ch && !channels.includes(ch)) continue;
+      const id = text(e.customer_id).toLowerCase();
+      if (!excluded.has(id)) excluded.set(id, text(e.reason).trim());
+    }
+    if (config.require_consent === true) {
+      const res = await client.from('customers')
+        .select('id')
+        .eq('tenant_id', scope.tenantId)
+        .eq('environment', scope.environment)
+        .eq('global_consent', true)
+        .in('id', chunk)
+        .limit(chunk.length);
+      if (res.error) throw new Error(`Suppression could not read consent: ${res.error.message}`);
+      for (const c of (res.data ?? []) as StepRow[]) consented.add(text(c.id).toLowerCase());
+    }
+  }
+  return { excluded, consented };
+}

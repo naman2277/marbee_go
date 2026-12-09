@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   batchRows, excludeStreams, formatRows, formatValue, intersectStreams, parseEligibilityRules, scoreRows,
-  selectFields, splitEligible, unionStreams,
+  selectFields, splitEligible, suppressRows, unionStreams,
 } from '../../../supabase/functions/pipeline-run-worker/row-steps.ts';
 import { getExecutor, type Dataset, type ExecContext } from '../../../supabase/functions/pipeline-run-worker/executors.ts';
 import { NOT_ON_SERVER_YET, stepAllowedIn } from '../../../supabase/functions/pipeline-run-worker/step-catalog.ts';
@@ -77,7 +77,7 @@ test('a workflow with an enabled step the server cannot run is refused; disabled
   const g = (disabled: boolean) => parseGraph({
     nodes: [
       { id: 'a', type: 'pipelineNode', data: { stepType: 'source', label: 'Read' } },
-      { id: 'b', type: 'pipelineNode', data: { stepType: 'decision_suppression', label: 'Suppress', disabled } },
+      { id: 'b', type: 'pipelineNode', data: { stepType: 'decision_engine', label: 'Suppress', disabled } },
       { id: 'c', type: 'pipelineNode', data: { stepType: 'action_db_write', label: 'Write' } },
     ],
     edges: [{ id: 'e1', source: 'a', target: 'b' }, { id: 'e2', source: 'b', target: 'c' }],
@@ -265,4 +265,42 @@ test('Select, Format, Score, Batch and End executors run on the server', async (
   assert.equal((await getExecutor('flow_batch')!(c, node('flow_batch', { batch_size: 1 }), ds([{}, {}]))).out.rows[1]._batch_number, 2);
   const end = await getExecutor('flow_end')!(c, node('flow_end'), ds([{ a: 1 }], [[{ a: 1 }]]));
   assert.equal(end.out.streams, undefined, 'passthrough must not carry streams into stored outputs');
+});
+
+/* ---------------- Suppression (database) ---------------- */
+
+test('Suppression rule: exclusion list first, then consent', () => {
+  const facts = { excluded: new Map([['c1', 'Asked to stop']]), consented: new Set(['c1', 'c2']) };
+  const rows = [{ customer_id: 'C1' }, { customer_id: 'c2' }, { customer_id: 'c3' }, { email: 'x@y' }];
+  const off = suppressRows(rows, { require_consent: false }, facts);
+  assert.deepEqual(off.suppressed.map((r) => r._suppression_reason), ['On exclusion list: Asked to stop']);
+  assert.equal(off.pass.length, 3);
+  const on = suppressRows(rows, { require_consent: true }, facts);
+  assert.deepEqual(on.pass.map((r) => r.customer_id), ['c2']);
+  assert.deepEqual(on.byReason, { 'On exclusion list': 1, 'No marketing consent': 1, 'No customer profile to check consent': 1 });
+});
+
+test('Suppression executor reads active, matching-channel exclusions and consent for the tenant', async () => {
+  const id = (n: number) => `${n}${n}${n}${n}${n}${n}${n}${n}-0000-4000-8000-000000000000`;
+  const today = new Date().toISOString().slice(0, 10);
+  const db = fakeDb({
+    exclusions: [
+      { customer_id: id(1), channel: null, reason: 'Complaint', start_date: '2026-01-01', end_date: null },
+      { customer_id: id(2), channel: 'sms', reason: 'SMS only', start_date: '2026-01-01', end_date: null },
+      { customer_id: id(3), channel: 'email', reason: 'Ended', start_date: '2026-01-01', end_date: '2026-01-31' },
+      { customer_id: id(4), channel: 'email', reason: 'Not yet', start_date: '2999-01-01', end_date: null },
+      { customer_id: id(5), channel: 'email', reason: 'Bounced', start_date: today, end_date: null },
+    ],
+    customers: [{ id: id(1) }, { id: id(2) }, { id: id(3) }, { id: id(4) }],
+  });
+  const rows = [1, 2, 3, 4, 5, 6].map((n) => ({ customer_id: id(n) }));
+  const res = await getExecutor('decision_suppression')!(ctxWith(db), node('decision_suppression', { channel: 'email', require_consent: true }), ds(rows));
+  assert.deepEqual(res.branches?.pass.rows.map((r) => r.customer_id), [id(2), id(3), id(4)]);
+  assert.deepEqual(res.branches?.suppressed.rows.map((r) => r._suppression_reason), ['On exclusion list: Complaint', 'On exclusion list: Bounced', 'No marketing consent']);
+  assert.ok(db.calls.some((c) => c.table === 'exclusions' && c.op === 'eq' && c.args[0] === 'tenant_id' && c.args[1] === 't1'));
+  assert.ok(db.calls.some((c) => c.table === 'customers' && c.op === 'eq' && c.args[0] === 'global_consent' && c.args[1] === true));
+  // Consent off: customers table is not read.
+  const db2 = fakeDb({ exclusions: [] });
+  await getExecutor('decision_suppression')!(ctxWith(db2), node('decision_suppression', { channel: 'all' }), ds(rows));
+  assert.ok(!db2.calls.some((c) => c.table === 'customers'));
 });

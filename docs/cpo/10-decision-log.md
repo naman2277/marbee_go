@@ -499,3 +499,14 @@ A test fails if a live step is neither on the server nor on that list.
 **Effect on existing data.** Six dev workflows (file sources, Suppression + Email templates) will now be refused
 until those steps are turned off; they were producing fake results before.
 **Rollback.** Revert and redeploy the worker; steps go back to silent pass-through.
+
+## D-042 · Suppression step uses the exclusion list and consent (2026-12-09)
+
+**Decision.** The Suppression step runs on the server. It moves to its Suppressed output anyone with an active
+`exclusions` row for the chosen channel (or for all channels): the same rule the delivery's suppress step applies.
+With "Only people who gave marketing consent" on (default for new steps), it also suppresses people whose
+`customers.global_consent` is false and rows with no customer profile. Each suppressed row carries a reason. The
+made-up "suppression list ID" setting is gone; no new table is needed. Lookup and rule are shared by the worker and
+the builder preview (`row-steps.ts`). **Note.** On dev today no customer has consent, so a consent-required step
+suppresses everyone; turn the toggle off to test. There is no screen to add exclusions yet (Customer 360 only shows
+them). **Rollback.** Revert; the step goes back to being blocked (D-041).

@@ -6,7 +6,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { filterStepPaths, routeFilterRow } from './filter-rules';
 import {
-  batchRows, excludeStreams, formatRows, intersectStreams, listSetting, scoreRows, selectFields, splitEligible, unionStreams,
+  batchRows, excludeStreams, formatRows, intersectStreams, listSetting, loadSuppressionFacts, scoreRows, selectFields, splitEligible,
+  suppressRows, unionStreams, type LookupClient,
 } from './row-steps';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1229,25 +1230,12 @@ const executors: Record<string, (ctx: ExecContext) => ExecResult | Promise<ExecR
     return { rows: pass, branches: { pass, capped }, summary: `Frequency cap (${channel}): ${pass.length} pass / ${capped.length} capped` };
   },
 
+  // Same lookup and rule as the worker (row-steps.ts, D-042).
   decision_suppression: async ({ config, inputRows, ctx }) => {
-    const listId = str(config, 'list_id');
-    const matchField = str(config, 'match_field') || 'email';
-    const pass: DataRow[] = [], suppressed: DataRow[] = [];
-
-    let suppressionSet: Set<string> | null = null;
-    if (ctx && listId) {
-      const { data: entries } = await ctx.supabase
-        .from('suppression_lists').select('value').eq('tenant_id', ctx.tenantId).eq('list_id', listId).limit(50000);
-      if (entries) suppressionSet = new Set(entries.map((e: DataRow) => String(e.value).toLowerCase()));
-    }
-
-    inputRows.forEach((row) => {
-      const fieldVal = String(val(row, matchField) ?? '').toLowerCase();
-      const isSuppressed = suppressionSet ? suppressionSet.has(fieldVal) : false;
-      if (isSuppressed) suppressed.push({ ...row, _suppression_reason: `matched on ${matchField}` });
-      else pass.push(row);
-    });
-    return { rows: pass, branches: { pass, suppressed }, summary: `Suppression "${listId || 'list'}": ${suppressed.length} suppressed, ${pass.length} pass` };
+    if (!ctx) return { rows: inputRows, branches: { pass: inputRows, suppressed: [] }, summary: 'Suppression: the exclusion list and consent are checked when the workflow runs' };
+    const facts = await loadSuppressionFacts(ctx.supabase as unknown as LookupClient, ctx, inputRows, config);
+    const { pass, suppressed } = suppressRows(inputRows, config, facts);
+    return { rows: pass, branches: { pass, suppressed }, summary: `Suppression (${str(config, 'channel') || 'all'}): ${pass.length} pass / ${suppressed.length} suppressed` };
   },
 
   decision_engine: ({ config, inputRows }) => {
