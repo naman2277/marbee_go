@@ -14,6 +14,7 @@ import type { GNode, Graph } from './graph.ts';
 import { executeCampaignPush } from './campaign-send.ts';
 import { assertPublicHttpUrl } from '../_shared/net-guard.ts';
 import { fillVars, loadStepVars, signatureHeaders, type StepVars } from './step-vars.ts';
+import { runAudienceStep } from './audience-step.ts';
 import {
   filterStepPaths, hasConditions, matchesFilter, pickFields, routeFilterRow, safeColumn, safeSchemaKey, schemaReadable, type FilterGroup,
 } from './read-schema.ts';
@@ -1029,6 +1030,7 @@ const EXECUTORS: Record<string, Executor> = {
   action_http: (ctx, node, input) => callWebhook(ctx, node, input),
 
   action_push: (ctx, node, input) => executeCampaignPush(ctx, node, input),
+  action_audience: (ctx, node, input) => runAudienceStep(ctx, node, input),
 
   branch_if: async (_c, node, input) => {
     const field = str(node.config.field);

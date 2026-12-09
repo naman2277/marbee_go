@@ -327,7 +327,7 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('action_http',        'HTTP API',          'Actions', 'Older step: now runs as Webhook',                       'http_api',     ['rest','integration'], { outputs: [{ id: 'sent', label: 'Sent' }, { id: 'failed', label: 'Failed' }] }),
   n('action_crm',         'CRM Update',        'Actions', 'Update records in CRM connector',                       'crm_update',   ['salesforce','hubspot']),
   n('action_db_write',    'Database Write',    'Actions', 'Insert/update/upsert into database or schema',          'db_write',     ['upsert','insert'], { popular: true }),
-  n('action_audience',    'Add to Audience',   'Actions', 'Add or remove contacts from an audience segment',       'add_audience', ['segment','cohort']),
+  n('action_audience',    'Audience',          'Actions', 'Add, remove or replace people in a static audience',   'add_audience', ['segment','cohort','list'], { outputs: [{ id: 'matched', label: 'Matched' }, { id: 'unmatched', label: 'No profile' }] }),
   n('action_export',      'Export File',       'Actions', 'Save the rows as a CSV / JSON file to download',                'export_file',  ['csv','download'], { popular: true }),
 
   // ─── CONTROL FLOW (8) ─────────────────────────────────────────────
@@ -466,7 +466,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'action_http': return { url: '', method: 'POST', auth_type: 'none', auth_credential: '', headers: '{}', query_params: '{}', body: '', body_content_type: 'json', timeout: 30, retry: 3, follow_redirects: true, response_type: 'json', success_codes: '200-299', pagination_type: 'none', pagination_cursor_path: '', pagination_limit: 100, pagination_max_pages: 100, rate_limit: 0 };
     case 'action_crm': return { connector_id: '', object: '', operation: 'upsert', match_field: 'email', field_mapping: '' };
     case 'action_db_write': return { schema: '', mode: 'upsert', match_key: 'email', batch_size: 500 };
-    case 'action_audience': return { audience_id: '', audience_name: '', operation: 'add', match_field: 'email' };
+    case 'action_audience': return { audience_id: '', operation: 'add', create_if_missing: false, match_field: 'customer_id' };
     case 'action_export': return { format: 'csv', filename: 'export_{date}', compress: false };
     // Control Flow
     case 'flow_wait': return { wait_type: 'duration', weeks: 0, days: 0, hours: 0, minutes: 5, seconds: 0, until_datetime: '' };
@@ -593,8 +593,7 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'action_audience': {
       const op = str('operation') || 'add';
       const name = str('audience_name') || str('audience_id') || 'Audience';
-      if (op === 'create') return `Create "${name}"`;
-      if (op === 'purge_refresh') return `Purge & refresh "${name}"`;
+      if (op === 'replace' || op === 'purge_refresh') return `Replace "${name}"`;
       if (op === 'remove') return `Remove from "${name}"`;
       return `Add to "${name}"`;
     }
@@ -1365,15 +1364,19 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
   ],
   action_audience: [
     { kind: 'select', key: 'operation', label: 'Operation', options: [
-      { value: 'add', label: 'Add to audience (Add if not exist)' },
-      { value: 'purge_refresh', label: 'Purge and refresh audience' },
-      { value: 'remove', label: 'Remove from audience' },
-      { value: 'create', label: 'Create audience' },
+      { value: 'add', label: 'Add the people in the stream' },
+      { value: 'remove', label: 'Remove the people in the stream' },
+      { value: 'replace', label: 'Replace the members with the people in the stream' },
     ]},
-    { kind: 'text', key: 'audience_name', label: 'Audience Name Pattern', placeholder: 'VIP_Segment_{{date}}', showWhen: { key: 'operation', equals: 'create' }, hint: 'Supports dynamic date expressions (e.g. {{date}}, {{now}}, {{timestamp}})' },
-    { kind: 'text', key: 'audience_id', label: 'Audience ID / Name', placeholder: 'aud_12345 or Audience_{{date}}', showWhen: { key: 'operation', equals: '__not_create__' }, hint: 'Target audience identifier. Supports dynamic date expressions.' },
-    { kind: 'column_picker', key: 'match_field', label: 'Match key(s)', placeholder: 'email or email, customer_id', hint: 'Specify single key (e.g. email) or multiple keys separated by comma (e.g. email, customer_id)' },
+    { kind: 'text', key: 'audience_id', label: 'Static audience', placeholder: 'VIP buyers or VIP_{date}', hint: 'Name (or ID) of a static audience in Customer → Audience. {date} is filled in. Rule-based audiences can't be changed by a workflow.' },
+    { kind: 'toggle', key: 'create_if_missing', label: 'Create it if it doesn't exist' },
+    { kind: 'select', key: 'match_field', label: 'Match people by', options: [
+      { value: 'customer_id', label: 'Customer ID (customer_id or id)' },
+      { value: 'email', label: 'Email' },
+      { value: 'mobile', label: 'Mobile' },
+    ], hint: 'Each row is looked up in this workspace's customers. Rows with no customer leave on "No profile".' },
   ],
+
   action_export: [
     { kind: 'select', key: 'format', label: 'Format', options: [
       { value: 'csv', label: 'CSV' }, { value: 'json', label: 'JSON' }, { value: 'jsonl', label: 'JSONL (one row per line)' },

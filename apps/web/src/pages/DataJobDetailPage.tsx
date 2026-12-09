@@ -1773,7 +1773,7 @@ export function DataJobDetailPage() {
                   // The source step finished: the rows it sent down this link are known, even if the next step has not run yet.
                   const srcDone = serverNodeRuns ? isNodeDone(fromNode) : executedNodes.has(edge.fromId);
                   // Links that carry removed / excluded rows (e.g. Deduplicate → duplicates) are drawn red and dashed.
-                  const isExclusion = edge.fromHandle === 'duplicates' || edge.fromHandle === 'excluded' || edge.fromHandle === 'suppressed' || edge.fromHandle === 'no_match' || edge.fromHandle === 'failed';
+                  const isExclusion = edge.fromHandle === 'duplicates' || edge.fromHandle === 'excluded' || edge.fromHandle === 'suppressed' || edge.fromHandle === 'no_match' || edge.fromHandle === 'failed' || edge.fromHandle === 'unmatched';
 
                   let stroke = '#cbd5e1', marker = 'url(#pa)', sw = 2;
                   if (isExclusion) { stroke = srcDone ? '#ef4444' : '#fca5a5'; marker = 'url(#pa-fail)'; sw = srcDone ? 2.5 : 2; }

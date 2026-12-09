@@ -52,7 +52,6 @@ export const NOT_ON_SERVER_YET: readonly string[] = [
   'decision_engine',
   'ai_generate', 'ai_classify', 'ai_translate', 'ai_personalize',
   'action_email', 'action_sms', 'action_whatsapp',
-  'action_audience',
 ];
 
 /** Errors that stop a run: enabled steps the server cannot run yet. */

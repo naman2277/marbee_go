@@ -74,6 +74,14 @@ const CONFIG_CHECKS: Record<string, (cfg: Record<string, unknown>, inputs: numbe
   set_exclusion: (_c, n) => { if (n < 2) throw new Error('Exclusion needs at least 2 incoming links: the first is kept, the others are removed from it'); },
   action_webhook: webhookCheck,
   action_http: webhookCheck,
+  // Same rules as the worker's audienceSettings (audience-step.ts).
+  action_audience: (c) => {
+    const op = String(c.operation ?? 'add');
+    if (!['add', 'remove', 'replace', 'purge_refresh', 'create'].includes(op)) throw new Error(`Audience: unknown operation "${op}"`);
+    if (!String(c.audience_id ?? c.audience_name ?? '').trim()) throw new Error('Audience: pick the static audience');
+    const m = String(c.match_field ?? 'customer_id').toLowerCase().split(',')[0].trim() || 'customer_id';
+    if (!['customer_id', 'id', 'email', 'mobile', 'phone'].includes(m)) throw new Error(`Audience: match people by customer ID, email or mobile (not "${m}")`);
+  },
   action_export: (c) => {
     const f = String(c.format ?? 'csv').toLowerCase();
     if (!['csv', 'json', 'jsonl'].includes(f)) throw new Error(`Export: format "${f}" is not supported yet (use CSV, JSON or JSONL)`);

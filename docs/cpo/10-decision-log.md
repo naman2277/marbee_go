@@ -666,3 +666,23 @@ possible later hardening (not built).
 for `global-variables`.
 
 **Rollback.** Revert the commit. `{{vars.X}}` then stays literal text in headers.
+
+## D-047 · S3: Audience step runs on the server (2026-12-10)
+
+**Decision.** The Audience step can add, remove or replace the people in the stream in a **static** audience.
+- It can create the audience if it doesn't exist; rule-based audiences are refused.
+- People are matched by customer ID, email or mobile. Each row is looked up in this workspace's customers, so
+  ids from another workspace never get in.
+- It writes a new `cohort_snapshots` row (what the cohort studio shows), keeps `cohort_members` (what "in cohort"
+  rules read) in step, and updates `member_count`.
+- Replace with nobody is refused. The cap is 250,000 members.
+- Outputs: **Matched** and **No profile**. Older settings (`purge_refresh`, `create`) map onto the new ones.
+
+**Known limits.**
+- Emails match as written in the row or in lower case, because customer emails are not normalised. A
+  `lower(email)` index would allow true case-insensitive matching.
+- Two runs writing the same audience at once can race, because the update is read-then-write.
+
+**Not yet verified.** Typecheck, lint and the browser check were not run for this change.
+
+**Rollback.** Revert; the step goes back to being blocked.
