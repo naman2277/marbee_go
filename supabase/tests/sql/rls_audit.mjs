@@ -7,7 +7,7 @@ const stub = src.slice(src.indexOf('await db.exec(`') + 'await db.exec(`'.length
 const db = new PGlite();
 await db.exec(stub);
 const strip = (s) => s.replace(/CREATE\s+EXTENSION[^;]*;/gi, ';').replace(/^\s*ALTER\s+DEFAULT\s+PRIVILEGES[^;]*;/gim, ';');
-for (const f of readdirSync('supabase/sql').filter((f) => /^\d+_.*\.sql$/.test(f) && !/^0[03]_/.test(f)).sort()) {
+for (const f of readdirSync('supabase/sql').filter((f) => /^\d+_.*\.sql$/.test(f) && !/^0[03]_/.test(f)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10) || a.localeCompare(b))) {
   try { await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8'))); } catch (e) { console.log(`(chain error in ${f}: ${e.message.split('\n')[0]})`); try { await db.exec('ROLLBACK'); } catch {} }
 }
 const r = await db.query(`
