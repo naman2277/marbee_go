@@ -3,7 +3,7 @@
 - **Date:** 2026-12-10 · **Author:** AI CTO · **Decision:** D-045 (Proposed) · **Priority:** P1
 - **Founder brief (verbatim):** [`2026-12-rtm-engine-founder-brief.md`](2026-12-rtm-engine-founder-brief.md)
 - **API contract:** [`2026-12-rtm-engine-openapi.yaml`](2026-12-rtm-engine-openapi.yaml)
-- **Status:** waiting for the founder's verdict. No code until then.
+- **Status:** Approved by the founder 2026-12-10 (A–D as recommended). In build on `claude/rtm-engine`.
 
 Labels used: *verified* (read in the code on `main` @ ee6c936), *assumption*, *recommendation*, *estimate*.
 
