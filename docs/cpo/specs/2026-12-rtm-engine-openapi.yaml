@@ -1,0 +1,230 @@
+openapi: 3.1.0
+info:
+  title: Marbee Real-Time Messaging API
+  version: 1.0.0-draft
+  description: |
+    Send an event; Marbee maps it to the delivery templates configured for that event, personalises them
+    from the payload, checks consent and sends them. Processing is asynchronous: the API acknowledges in
+    milliseconds and never waits for delivery.
+
+    Spec: docs/cpo/specs/2026-12-rtm-engine.md (D-045). Status: DRAFT, pending founder approval.
+
+    **Authentication.** Every request carries a secret source key (`mrb_live_…` or `mrb_test_…`) created in
+    Real-Time → API & Sources. The key decides the workspace, environment and source system. Keep it on your
+    server; never put it in a browser or mobile app.
+servers:
+  - url: https://{project}.supabase.co/functions/v1/rtm-events
+    variables:
+      project:
+        default: your-project-ref
+security:
+  - ApiKeyHeader: []
+  - BearerKey: []
+paths:
+  /v1/events/trigger:
+    post:
+      operationId: triggerEvent
+      summary: Trigger a real-time event
+      description: |
+        Idempotent on (workspace, source, eventId): sending the same eventId again returns 200 DUPLICATE with
+        the original referenceId and never sends twice. If eventId is omitted Marbee generates one and the call
+        cannot be de-duplicated.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EventRequest' }
+            examples:
+              flightBooking:
+                value:
+                  eventName: FLIGHT_BOOKING_CONFIRMED
+                  source: INDIGO_WEBSITE
+                  eventId: EVT_10001234
+                  customerId: CUST_98765
+                  timestamp: '2026-12-10T10:30:00Z'
+                  payload:
+                    customerName: Rahul
+                    email: rahul@example.com
+                    mobile: '9876543210'
+                    bookingReference: PNR123456
+                    flightNumber: 6E203
+                    origin: DEL
+                    destination: BOM
+                    departureDate: '2026-12-15'
+                    departureTime: '08:30'
+      responses:
+        '202':
+          description: Accepted for processing
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EventAck' }
+              example:
+                success: true
+                eventId: EVT_10001234
+                referenceId: rtm_evt_8f3a2c1e9b7d4f60a1c2
+                status: ACCEPTED
+                message: Event received successfully
+                receivedAt: '2026-12-10T10:30:00.412Z'
+        '200':
+          description: Duplicate — this eventId was already accepted from this source
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EventAck' }
+              example:
+                success: true
+                eventId: EVT_10001234
+                referenceId: rtm_evt_8f3a2c1e9b7d4f60a1c2
+                status: DUPLICATE
+                message: Event already received; not processed again
+                receivedAt: '2026-12-10T10:30:00.412Z'
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '422':
+          description: Rejected — unknown/inactive event, missing envelope field or payload fails the event schema
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example:
+                success: false
+                eventId: EVT_10001234
+                referenceId: rtm_evt_1b2c3d4e5f60718293a4
+                status: REJECTED
+                error:
+                  code: PAYLOAD_INVALID
+                  message: Payload failed validation for FLIGHT_BOOKING_CONFIRMED
+                  retryable: false
+                  fields:
+                    - { field: payload.flightNumber, message: flightNumber is required }
+        '429':
+          description: Rate limited for this source
+          headers:
+            Retry-After: { schema: { type: integer }, description: Seconds to wait }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example:
+                success: false
+                status: REJECTED
+                error: { code: RATE_LIMITED, message: Source limit of 50 events/second reached, retryable: true }
+        '500': { $ref: '#/components/responses/Error' }
+  /v1/events/{eventId}:
+    get:
+      operationId: getEvent
+      summary: Get an event's processing and delivery status
+      description: Only events sent by the same source key's source are visible. Contact details are masked.
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          description: Your eventId, or Marbee's referenceId
+          schema: { type: string, maxLength: 128 }
+      responses:
+        '200':
+          description: Event status
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EventStatus' }
+              example:
+                eventId: EVT_10001234
+                referenceId: rtm_evt_8f3a2c1e9b7d4f60a1c2
+                eventName: FLIGHT_BOOKING_CONFIRMED
+                status: COMPLETED
+                receivedAt: '2026-12-10T10:30:00.412Z'
+                completedAt: '2026-12-10T10:30:01.930Z'
+                dispatches:
+                  - templateName: Flight Booking Confirmation (Web Push)
+                    templateVersion: 3
+                    channel: web_push
+                    recipient: 'cust …765 · 2 devices'
+                    status: DELIVERED
+                    queuedAt: '2026-12-10T10:30:00.690Z'
+                    sentAt: '2026-12-10T10:30:01.512Z'
+                    deliveredAt: '2026-12-10T10:30:01.512Z'
+                    error: null
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    ApiKeyHeader: { type: apiKey, in: header, name: X-Api-Key }
+    BearerKey: { type: http, scheme: bearer, description: 'Authorization: Bearer mrb_live_…' }
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    EventRequest:
+      type: object
+      additionalProperties: false
+      required: [eventName, payload]
+      properties:
+        eventName: { type: string, pattern: '^[A-Z][A-Z0-9_]{2,63}$', description: Registered event name }
+        source: { type: string, maxLength: 64, description: Optional; must equal the key's source code if sent }
+        eventId: { type: string, minLength: 1, maxLength: 128, description: Your unique id for this occurrence (idempotency key) }
+        customerId: { type: string, maxLength: 128, description: Marbee customer id or your own customer id (matched to customer identities) }
+        timestamp: { type: string, format: date-time, description: When the event happened in your system }
+        locale: { type: string, maxLength: 16 }
+        payload: { type: object, description: 'Event data; validated against the event schema. Max request size 64 KB.' }
+    EventAck:
+      type: object
+      required: [success, referenceId, status, message]
+      properties:
+        success: { type: boolean }
+        eventId: { type: string }
+        referenceId: { type: string }
+        status: { type: string, enum: [ACCEPTED, DUPLICATE] }
+        message: { type: string }
+        receivedAt: { type: string, format: date-time }
+    EventStatus:
+      type: object
+      properties:
+        eventId: { type: string }
+        referenceId: { type: string }
+        eventName: { type: string }
+        status:
+          type: string
+          enum: [RECEIVED, VALIDATED, MAPPED, PROCESSING, COMPLETED, PARTIAL, FAILED, NO_MAPPING, REJECTED, DEAD_LETTER]
+        receivedAt: { type: string, format: date-time }
+        completedAt: { type: [string, 'null'], format: date-time }
+        dispatches:
+          type: array
+          items:
+            type: object
+            properties:
+              templateName: { type: string }
+              templateVersion: { type: integer }
+              channel: { type: string, enum: [web_push, email, sms, whatsapp, rcs, app_push] }
+              recipient: { type: string, description: masked }
+              status: { type: string, enum: [PERSONALIZED, QUEUED, SENT, DELIVERED, FAILED, SUPPRESSED, DEAD_LETTER] }
+              queuedAt: { type: [string, 'null'], format: date-time }
+              sentAt: { type: [string, 'null'], format: date-time }
+              deliveredAt: { type: [string, 'null'], format: date-time }
+              error: { oneOf: [{ $ref: '#/components/schemas/ErrorBody' }, { type: 'null' }] }
+    Error:
+      type: object
+      required: [success, error]
+      properties:
+        success: { type: boolean, const: false }
+        eventId: { type: string }
+        referenceId: { type: string }
+        status: { type: string, enum: [REJECTED] }
+        error: { $ref: '#/components/schemas/ErrorBody' }
+    ErrorBody:
+      type: object
+      required: [code, message, retryable]
+      properties:
+        code:
+          type: string
+          enum: [INVALID_JSON, PAYLOAD_TOO_LARGE, MISSING_FIELD, INVALID_FIELD, UNAUTHORIZED, SOURCE_MISMATCH,
+                 SOURCE_INACTIVE, EVENT_NOT_ALLOWED_FOR_SOURCE, EVENT_UNKNOWN, EVENT_INACTIVE, PAYLOAD_INVALID,
+                 RATE_LIMITED, NOT_FOUND, NO_MAPPING, TEMPLATE_INACTIVE, TEMPLATE_NOT_APPROVED, RECIPIENT_NOT_FOUND,
+                 INVALID_CONTACT, NO_ENDPOINT, CONSENT_MISSING, SUPPRESSED, MISSING_VARIABLE, INVALID_VARIABLE,
+                 CHANNEL_NOT_CONFIGURED, PROVIDER_ERROR, PROVIDER_REJECTED, DELIVERY_TIMEOUT, ENGINE_ERROR]
+        message: { type: string }
+        retryable: { type: boolean }
+        fields:
+          type: array
+          items: { type: object, properties: { field: { type: string }, message: { type: string } } }
