@@ -323,12 +323,12 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('action_sms',         'Send SMS',          'Actions', 'Send SMS via configured SMS gateway',                   'sms',          ['text','mobile']),
   n('action_whatsapp',    'Send WhatsApp',     'Actions', 'Send WhatsApp message via BSP',                         'whatsapp',     ['chat','template']),
   n('action_push',        'Web Push',          'Actions', 'Send a Web Push through a configured channel or template', 'push',      ['web push','browser','template','channel']),
-  n('action_webhook',     'Webhook POST',      'Actions', 'Send payload to external HTTP endpoint',                'webhook_out',  ['http','notify']),
-  n('action_http',        'HTTP API',          'Actions', 'Call any REST API as an action step',                    'http_api',     ['rest','integration']),
+  n('action_webhook',     'Webhook',           'Actions', 'Call a URL once per row (webhook or REST API)',          'webhook_out',  ['http','notify','api','rest'], { outputs: [{ id: 'sent', label: 'Sent' }, { id: 'failed', label: 'Failed' }] }),
+  n('action_http',        'HTTP API',          'Actions', 'Older step: now runs as Webhook',                       'http_api',     ['rest','integration'], { outputs: [{ id: 'sent', label: 'Sent' }, { id: 'failed', label: 'Failed' }] }),
   n('action_crm',         'CRM Update',        'Actions', 'Update records in CRM connector',                       'crm_update',   ['salesforce','hubspot']),
   n('action_db_write',    'Database Write',    'Actions', 'Insert/update/upsert into database or schema',          'db_write',     ['upsert','insert'], { popular: true }),
   n('action_audience',    'Add to Audience',   'Actions', 'Add or remove contacts from an audience segment',       'add_audience', ['segment','cohort']),
-  n('action_export',      'Export File',       'Actions', 'Write CSV, JSON, or Parquet to storage',                'export_file',  ['csv','download'], { popular: true }),
+  n('action_export',      'Export File',       'Actions', 'Save the rows as a CSV / JSON file to download',                'export_file',  ['csv','download'], { popular: true }),
 
   // ─── CONTROL FLOW (8) ─────────────────────────────────────────────
   n('flow_wait',          'Wait / Delay',   'Control Flow', 'Pause for a duration or until a specific date/time',   'wait',         ['pause','timer','delay','until','schedule']),
@@ -462,12 +462,12 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'action_sms': return { provider: 'twilio', to_field: 'mobile', message: '', sender_id: '' };
     case 'action_whatsapp': return { provider: 'meta', to_field: 'mobile', template_id: '', language: 'en', media_url: '' };
     case 'action_push': return { provider: 'web', provider_id: '', provider_name: '', content_template_id: '', template_name: '', title: '', body: '', icon: '', image: '', url: '' };
-    case 'action_webhook': return { url: '', method: 'POST', payload_template: '{{row}}', headers: '{}', retry: 3 };
+    case 'action_webhook': return { url: '', method: 'POST', payload_template: '{{row}}', query_params: '{}', headers: '{}', retry: 3, timeout: 10 };
     case 'action_http': return { url: '', method: 'POST', auth_type: 'none', auth_credential: '', headers: '{}', query_params: '{}', body: '', body_content_type: 'json', timeout: 30, retry: 3, follow_redirects: true, response_type: 'json', success_codes: '200-299', pagination_type: 'none', pagination_cursor_path: '', pagination_limit: 100, pagination_max_pages: 100, rate_limit: 0 };
     case 'action_crm': return { connector_id: '', object: '', operation: 'upsert', match_field: 'email', field_mapping: '' };
     case 'action_db_write': return { schema: '', mode: 'upsert', match_key: 'email', batch_size: 500 };
     case 'action_audience': return { audience_id: '', audience_name: '', operation: 'add', match_field: 'email' };
-    case 'action_export': return { format: 'csv', destination: 'storage', filename: 'export_{date}', compress: false };
+    case 'action_export': return { format: 'csv', filename: 'export_{date}', compress: false };
     // Control Flow
     case 'flow_wait': return { wait_type: 'duration', weeks: 0, days: 0, hours: 0, minutes: 5, seconds: 0, until_datetime: '' };
     case 'flow_loop': return { input_field: 'items', variable_name: 'item', max_iterations: 10000 };
@@ -1324,58 +1324,29 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
     { kind: 'text', key: 'image', label: 'Image URL', placeholder: 'https://…' },
   ],
   action_webhook: [
-    { kind: 'text', key: 'url', label: 'Endpoint URL', placeholder: 'https://…' },
-    { kind: 'select', key: 'method', label: 'Method', options: [{ value: 'POST', label: 'POST' }, { value: 'PUT', label: 'PUT' }] },
-    { kind: 'textarea', key: 'payload_template', label: 'Payload template', rows: 4, mono: true, placeholder: '{"customerId": "{{customer_id}}", "event": "…"}' },
-    { kind: 'textarea', key: 'headers', label: 'Headers (JSON)', rows: 2, mono: true },
-    { kind: 'number', key: 'retry', label: 'Retry count', min: 0, max: 10 },
-  ],
-  action_http: [
-    { kind: 'text', key: 'url', label: 'URL', placeholder: 'https://api.example.com/…', hint: 'Supports {{field}} expressions. Private IPs blocked by default (SSRF protection).' },
+    { kind: 'text', key: 'url', label: 'URL', placeholder: 'https://api.example.com/hooks/{{customer_id}}', hint: 'Public http(s) address only. {{field}} fills a value from the row.' },
     { kind: 'select', key: 'method', label: 'Method', options: [
-      { value: 'GET', label: 'GET' }, { value: 'POST', label: 'POST' }, { value: 'PUT', label: 'PUT' },
-      { value: 'PATCH', label: 'PATCH' }, { value: 'DELETE', label: 'DELETE' },
-      { value: 'HEAD', label: 'HEAD' }, { value: 'OPTIONS', label: 'OPTIONS' },
+      { value: 'POST', label: 'POST' }, { value: 'PUT', label: 'PUT' }, { value: 'PATCH', label: 'PATCH' },
+      { value: 'DELETE', label: 'DELETE' }, { value: 'GET', label: 'GET' },
     ]},
-    { kind: 'select', key: 'auth_type', label: 'Authentication', options: [
-      { value: 'none', label: 'None' },
-      { value: 'api_key', label: 'API Key' },
-      { value: 'bearer', label: 'Bearer Token' },
-      { value: 'basic', label: 'Basic Auth' },
-      { value: 'oauth2', label: 'OAuth 2.0' },
+    { kind: 'textarea', key: 'payload_template', label: 'Body', rows: 4, mono: true, placeholder: '{"customerId": "{{customer_id}}", "event": "signup"}', hint: '{{row}} sends the whole row as JSON. Put {{field}} inside quotes; values are JSON-escaped. Not sent for GET.' },
+    { kind: 'textarea', key: 'query_params', label: 'Query params (JSON)', rows: 2, mono: true, placeholder: '{"source": "marbee"}' },
+    { kind: 'textarea', key: 'headers', label: 'Headers (JSON)', rows: 2, mono: true, placeholder: '{"X-Api-Key": "…"}', hint: 'Stored in the workflow as plain text until the secrets vault ships (D-044 S2). Use a key you can rotate.' },
+    { kind: 'number', key: 'retry', label: 'Retries', min: 0, max: 5, hint: 'Retries network errors, 429 and 5xx. Other errors fail the row at once.' },
+    { kind: 'number', key: 'timeout', label: 'Timeout (seconds)', min: 1, max: 30 },
+  ],
+  // Hidden from the palette (D-045): runs the Webhook code; old steps keep their settings.
+  action_http: [
+    { kind: 'text', key: 'url', label: 'URL', placeholder: 'https://api.example.com/hooks/{{customer_id}}', hint: 'Public http(s) address only. {{field}} fills a value from the row.' },
+    { kind: 'select', key: 'method', label: 'Method', options: [
+      { value: 'POST', label: 'POST' }, { value: 'PUT', label: 'PUT' }, { value: 'PATCH', label: 'PATCH' },
+      { value: 'DELETE', label: 'DELETE' }, { value: 'GET', label: 'GET' },
     ]},
-    { kind: 'text', key: 'auth_credential', label: 'Credential reference', placeholder: 'Select credential' },
-    { kind: 'textarea', key: 'headers', label: 'Headers (JSON)', rows: 2, mono: true, placeholder: '{"X-Custom":"value"}' },
-    { kind: 'textarea', key: 'query_params', label: 'Query params (JSON)', rows: 2, mono: true, placeholder: '{"page":"1","limit":"100"}' },
-    { kind: 'select', key: 'body_content_type', label: 'Body content type', options: [
-      { value: 'json', label: 'JSON' },
-      { value: 'form_urlencoded', label: 'Form URL-encoded' },
-      { value: 'multipart', label: 'Multipart' },
-      { value: 'raw', label: 'Raw text' },
-      { value: 'xml', label: 'XML' },
-    ]},
-    { kind: 'textarea', key: 'body', label: 'Body', rows: 4, mono: true, placeholder: '{"key":"{{value}}"}' },
-    { kind: 'toggle', key: 'follow_redirects', label: 'Follow redirects', hint: 'Max 5 redirects' },
-    { kind: 'select', key: 'response_type', label: 'Expected response', options: [
-      { value: 'json', label: 'JSON' },
-      { value: 'text', label: 'Text' },
-      { value: 'binary', label: 'Binary' },
-      { value: 'xml', label: 'XML' },
-    ]},
-    { kind: 'text', key: 'success_codes', label: 'Success status codes', placeholder: '200-299', hint: 'e.g. 200-299,302. Other codes treated as error.' },
-    { kind: 'select', key: 'pagination_type', label: 'Pagination', options: [
-      { value: 'none', label: 'None' },
-      { value: 'cursor', label: 'Cursor' },
-      { value: 'page_number', label: 'Page number' },
-      { value: 'offset', label: 'Offset' },
-      { value: 'link_header', label: 'Link header' },
-    ]},
-    { kind: 'text', key: 'pagination_cursor_path', label: 'Cursor path', placeholder: '$.metadata.nextCursor', hint: 'JSONPath to next cursor in response' },
-    { kind: 'number', key: 'pagination_limit', label: 'Page size', min: 1, max: 10000 },
-    { kind: 'number', key: 'pagination_max_pages', label: 'Max pages', min: 1, max: 1000 },
-    { kind: 'number', key: 'rate_limit', label: 'Rate limit (req/min)', min: 0, max: 10000, hint: '0 = no limit' },
-    { kind: 'number', key: 'timeout', label: 'Timeout (seconds)', min: 1, max: 300 },
-    { kind: 'number', key: 'retry', label: 'Retry count', min: 0, max: 10 },
+    { kind: 'textarea', key: 'payload_template', label: 'Body', rows: 4, mono: true, placeholder: '{"customerId": "{{customer_id}}", "event": "signup"}', hint: '{{row}} sends the whole row as JSON. Put {{field}} inside quotes; values are JSON-escaped. Not sent for GET.' },
+    { kind: 'textarea', key: 'query_params', label: 'Query params (JSON)', rows: 2, mono: true, placeholder: '{"source": "marbee"}' },
+    { kind: 'textarea', key: 'headers', label: 'Headers (JSON)', rows: 2, mono: true, placeholder: '{"X-Api-Key": "…"}', hint: 'Stored in the workflow as plain text until the secrets vault ships (D-044 S2). Use a key you can rotate.' },
+    { kind: 'number', key: 'retry', label: 'Retries', min: 0, max: 5, hint: 'Retries network errors, 429 and 5xx. Other errors fail the row at once.' },
+    { kind: 'number', key: 'timeout', label: 'Timeout (seconds)', min: 1, max: 30 },
   ],
   action_crm: [
     { kind: 'connector', key: 'connector_id', label: 'CRM Connector' },
@@ -1402,14 +1373,10 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
     { kind: 'column_picker', key: 'match_field', label: 'Match key(s)', placeholder: 'email or email, customer_id', hint: 'Specify single key (e.g. email) or multiple keys separated by comma (e.g. email, customer_id)' },
   ],
   action_export: [
-    { kind: 'select', key: 'format', label: 'Format', options: FILE_FORMAT_OPTS },
-    { kind: 'select', key: 'destination', label: 'Destination', options: [
-      { value: 'storage', label: 'Storage bucket' },
-      { value: 'sftp', label: 'SFTP' },
-      { value: 's3', label: 'Amazon S3' },
-      { value: 'download', label: 'Direct download' },
+    { kind: 'select', key: 'format', label: 'Format', options: [
+      { value: 'csv', label: 'CSV' }, { value: 'json', label: 'JSON' }, { value: 'jsonl', label: 'JSONL (one row per line)' },
     ]},
-    { kind: 'text', key: 'filename', label: 'Filename pattern', placeholder: 'export_{date}.csv' },
+    { kind: 'text', key: 'filename', label: 'File name', placeholder: 'export_{date}', hint: '{date}, {time} and {run_id} are filled in. The file is listed on the run with a download link for 7 days.' },
     { kind: 'toggle', key: 'compress', label: 'Gzip compress' },
   ],
 

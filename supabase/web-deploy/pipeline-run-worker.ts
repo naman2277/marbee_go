@@ -60,7 +60,7 @@ const NOT_ON_SERVER_YET: readonly string[] = [
   'decision_engine',
   'ai_generate', 'ai_classify', 'ai_translate', 'ai_personalize',
   'action_email', 'action_sms', 'action_whatsapp',
-  'action_webhook', 'action_http', 'action_audience', 'action_export',
+  'action_audience',
 ];
 
 /** Errors that stop a run: enabled steps the server cannot run yet. */
@@ -69,6 +69,12 @@ function notOnServerErrors(nodes: ReadonlyArray<{ type: string; label: string; d
     .filter((n) => !n.disabled && NOT_ON_SERVER_YET.includes(n.type))
     .map((n) => `"${n.label}" can't run on the server yet. Turn it off or remove it to start this workflow.`);
 }
+
+/**
+ * Steps that still run (old workflows keep working) but are no longer offered in the palette (D-045):
+ * HTTP Request action was folded into Webhook, which takes the same settings.
+ */
+const HIDDEN_STEPS: readonly string[] = ['action_http'];
 
 /** Steps shown only in one kind of workflow. Every other live step shows in both. */
 const SHOW_IN_ONLY: Readonly<Record<string, ShowIn>> = {
@@ -88,7 +94,7 @@ function stepShowIn(type: string): ShowIn {
 }
 
 function stepAllowedIn(type: string, kind: WorkflowKind): boolean {
-  if (isRetiredStep(type)) return false;
+  if (isRetiredStep(type) || HIDDEN_STEPS.includes(type)) return false;
   const s = stepShowIn(type);
   return s === 'both' || s === kind;
 }
@@ -796,6 +802,129 @@ async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset
     recordsFailed: 0,
     checkpoint: { channel: 'web_push', delivery_id: deliveryId, delivery_status: 'ready', ...counts, no_customer_id: noId, not_a_customer: notACustomer, duplicates },
   };
+}
+
+// ---- _shared/net-guard.ts ------------------------------------
+// Outbound request guard against SSRF (Phase 0 · SEC-08).
+//
+// Any edge function that fetches a URL supplied by a tenant (connector tests, outbound
+// webhooks, API lookups) must call assertPublicHttpUrl() first and fetch with
+// redirect: 'manual'. Otherwise a tenant could make Marbee's servers reach internal
+// services — e.g. the cloud metadata endpoint 169.254.169.254, localhost admin ports,
+// or other hosts inside the provider's network.
+
+class BlockedUrlError extends Error {}
+
+const BLOCKED_HOSTNAMES = new Set(['localhost', 'metadata', 'metadata.google.internal', 'instance-data']);
+const BLOCKED_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home.arpa', '.intranet', '.corp'];
+
+function ipv4ToInt(ip: string): number | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  let n = 0;
+  for (const p of parts) {
+    if (!/^\d{1,3}$/.test(p)) return null;
+    const v = Number(p);
+    if (v > 255) return null;
+    n = n * 256 + v;
+  }
+  return n >>> 0;
+}
+
+function inCidr(ip: number, base: string, bits: number): boolean {
+  const b = ipv4ToInt(base)!;
+  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+  return (ip & mask) === (b & mask);
+}
+
+const PRIVATE_V4: Array<[string, number]> = [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15],
+  ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
+];
+
+/** True for loopback, private, link-local (incl. cloud metadata), CGNAT, multicast, reserved. */
+function isPrivateAddress(addr: string): boolean {
+  const a = addr.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const v4 = ipv4ToInt(a);
+  if (v4 !== null) return PRIVATE_V4.some(([base, bits]) => inCidr(v4, base, bits));
+  if (!a.includes(':')) return false;
+  // IPv6
+  if (a === '::' || a === '::1') return true;
+  // IPv4-mapped (::ffff:a.b.c.d) — URL parsing normalises it to hex (::ffff:7f00:1).
+  const mapped = a.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if (mapped) return isPrivateAddress(mapped[1]);
+  const mappedHex = a.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (mappedHex) {
+    const hi = parseInt(mappedHex[1], 16), lo = parseInt(mappedHex[2], 16);
+    return isPrivateAddress(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+  }
+  // IPv4-compatible / NAT64 forms embedding an IPv4 address: treat as private to be safe.
+  if (/^::(ffff:0:)?[0-9a-f]{1,4}:[0-9a-f]{1,4}$/.test(a) || a.startsWith('64:ff9b:')) return true;
+  const first = parseInt(a.split(':')[0] || '0', 16);
+  if ((first & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
+  if ((first & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((first & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  return false;
+}
+
+function isIpLiteral(host: string): boolean {
+  return ipv4ToInt(host) !== null || host.includes(':');
+}
+
+/**
+ * Throws BlockedUrlError unless `raw` is an http(s) URL to a public host.
+ * Resolves the hostname (when the runtime allows) and rejects if ANY address is private,
+ * which also stops "public name → internal IP" tricks at check time.
+ */
+async function assertPublicHttpUrl(raw: string): Promise<URL> {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new BlockedUrlError('Invalid URL');
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new BlockedUrlError('Only http(s) URLs are allowed');
+  if (url.username || url.password) throw new BlockedUrlError('URLs with embedded credentials are not allowed');
+
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!host) throw new BlockedUrlError('URL has no host');
+  if (BLOCKED_HOSTNAMES.has(host) || BLOCKED_SUFFIXES.some((s) => host.endsWith(s))) {
+    throw new BlockedUrlError('Internal hostnames are not allowed');
+  }
+  if (isIpLiteral(host)) {
+    if (isPrivateAddress(host)) throw new BlockedUrlError('Private or internal IP addresses are not allowed');
+    return url;
+  }
+  if (!host.includes('.')) throw new BlockedUrlError('Single-label hostnames are not allowed');
+
+  // deno-lint-ignore no-explicit-any
+  const resolve = (globalThis as any).Deno?.resolveDns as undefined | ((h: string, t: string) => Promise<string[]>);
+  if (resolve) {
+    const addrs: string[] = [];
+    let notFound = 0;
+    let lookupUnavailable = 0;
+    for (const type of ['A', 'AAAA']) {
+      try {
+        addrs.push(...await resolve(host, type));
+      } catch (e) {
+        // "NotFound" = the name genuinely has no such records. Anything else (permission
+        // denied, resolver unsupported/timeout) means DNS checks aren't possible here.
+        if (e instanceof Error && /NotFound|NXDOMAIN|no data|not found/i.test(`${e.name} ${e.message}`)) notFound += 1;
+        else lookupUnavailable += 1;
+      }
+    }
+    if (addrs.length > 0) {
+      if (addrs.some(isPrivateAddress)) throw new BlockedUrlError('Hostname resolves to a private or internal address');
+    } else if (notFound === 2) {
+      throw new BlockedUrlError('Hostname does not resolve');
+    } else if (lookupUnavailable > 0) {
+      // Degrade safely: hostname + IP-literal checks above still apply; never block every
+      // legitimate connector just because this runtime can't do DNS lookups.
+      console.warn('net-guard: DNS lookup unavailable; relying on hostname/IP checks for', host);
+    }
+  }
+  return url;
 }
 
 // ---- pipeline-run-worker/read-schema.ts --------------------------------------------------------------
@@ -1651,6 +1780,28 @@ const EMPTY: Dataset = { rows: [], truncated: false };
 
 const str = (v: unknown) => (v === null || v === undefined ? '' : String(v));
 
+/**
+ * SSRF guard for every URL a workspace supplies (SEC-08, D-045): the URL rules shared with the builder
+ * (row-steps refusedUrlReason) plus the DNS check in _shared/net-guard, so a public name that points at an
+ * internal address is refused too. Fetch with redirect: 'manual' after this. Results are cached per host.
+ */
+async function assertSafeUrl(raw: string, cache?: Map<string, string>): Promise<void> {
+  const why = refusedUrlReason(raw);
+  if (why) throw new Error(`the URL ${why}`);
+  const host = new URL(raw).host;
+  const known = cache?.get(host);
+  if (known === 'ok') return;
+  if (known) throw new Error(known);
+  try {
+    await assertPublicHttpUrl(raw);
+    cache?.set(host, 'ok');
+  } catch (e) {
+    const msg = `the URL is not allowed: ${e instanceof Error ? e.message : String(e)}`;
+    cache?.set(host, msg);
+    throw new Error(msg);
+  }
+}
+
 function lines(v: unknown): string[] {
   return str(v)
     .split('\n')
@@ -1725,15 +1876,196 @@ function applyFx(expr: string, value: unknown): unknown {
   }
 }
 
-async function csvFromRows(rows: Row[]): Promise<{ text: string; columns: string[] }> {
+
+/* ---------------- Export (D-045) ---------------- */
+
+const EXPORT_FORMATS = ['csv', 'json', 'jsonl'];
+
+/** A cell a spreadsheet would run as a formula (=, +, -, @, tab, CR) gets a leading ' (CSV injection). */
+function csvSafeCell(v: unknown): string {
+  const s = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+/** File name from the pattern: {date} {time} {run_id} tokens, safe characters only, no extension. */
+function exportFileName(pattern: string, runId: string, now = new Date(), fallback = 'export'): string {
+  const iso = now.toISOString();
+  const name = (pattern || fallback)
+    .replace(/\{date\}/g, iso.slice(0, 10))
+    .replace(/\{time\}/g, iso.slice(11, 19).replace(/:/g, '-'))
+    .replace(/\{run_id\}/g, runId.slice(0, 8))
+    .replace(/\.(csv|json|jsonl|gz)$/i, '')
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/^[._]+/, '')
+    .slice(0, 80);
+  return name || fallback;
+}
+
+/** Rows as file text in the chosen format. */
+function exportText(rows: Row[], format: string): { text: string; columns: string[]; contentType: string } {
   const columns = Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
-  const esc = (v: unknown) => {
-    const s = str(v);
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  if (format === 'json') return { text: JSON.stringify(rows), columns, contentType: 'application/json' };
+  if (format === 'jsonl') return { text: rows.map((r) => JSON.stringify(r)).join('\n'), columns, contentType: 'application/x-ndjson' };
+  const head = columns.map(csvSafeCell).join(',');
+  const body = rows.map((r) => columns.map((c) => csvSafeCell(r[c])).join(',')).join('\n');
+  return { text: rows.length ? `${head}\n${body}` : head, columns, contentType: 'text/csv' };
+}
+
+async function gzip(text: string): Promise<Uint8Array> {
+  const stream = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/**
+ * Save the rows as a file in the tenant's folder of the private data-artifacts bucket (sql/116), listed on the
+ * run with a 7-day download link. Storage is the only destination for now (SFTP / S3 / email: D-044 deferred).
+ */
+async function exportFile(ctx: ExecContext, node: GNode, input: Dataset): Promise<ExecResult> {
+  const c = node.config;
+  const format = (str(c.format) || 'csv').toLowerCase();
+  if (!EXPORT_FORMATS.includes(format)) throw new Error(`Export: format "${format}" is not supported yet (use CSV, JSON or JSONL)`);
+  const destination = str(c.destination) || 'storage';
+  if (destination !== 'storage') throw new Error(`Export: destination "${destination}" is not supported yet (use Storage)`);
+  const { text, columns, contentType } = exportText(input.rows, format);
+  const compress = c.compress === true;
+  const payload: Uint8Array | string = compress ? await gzip(text) : text;
+  const name = `${exportFileName(str(c.filename), ctx.runId, new Date(), node.id)}.${format}${compress ? '.gz' : ''}`;
+  const path = `${ctx.tenantId}/${ctx.runId}/${name}`;
+  const type = compress ? 'application/gzip' : contentType;
+  const { error: upErr } = await ctx.supabase.storage.from('data-artifacts').upload(path, new Blob([payload]), { upsert: true, contentType: type });
+  if (upErr) throw new Error(`Export upload failed: ${upErr.message}`);
+  // Insert; a retry of the same step hits the unique idempotency key (sql/108, partial index) and is fine.
+  const { error: artErr } = await ctx.supabase.from('data_job_run_artifacts').insert({
+    run_id: ctx.runId,
+    node_id: node.id,
+    kind: 'export',
+    storage_bucket: 'data-artifacts',
+    storage_path: path,
+    content_type: type,
+    byte_size: typeof payload === 'string' ? new TextEncoder().encode(payload).length : payload.length,
+    row_count: input.rows.length,
+    idempotency_key: `${ctx.runId}:${node.id}:export`,
+    expires_at: new Date(Date.now() + 7 * 864e5).toISOString(),
+  });
+  if (artErr && artErr.code !== '23505') throw new Error(`Export saved but could not be listed on the run: ${artErr.message}`);
+  await ctx.log('info', `Exported ${input.rows.length} row(s), ${columns.length} column(s) → ${name}`, node.id);
+  return { out: input, recordsIn: input.rows.length, recordsOut: input.rows.length, recordsFailed: 0, checkpoint: { file: name } };
+}
+
+/* ---------------- Webhook / API call (D-045) ---------------- */
+
+const WEBHOOK_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE', 'GET'];
+
+/**
+ * Fill {{field}} / {{row.field}} (plus now, today, run.id) for a webhook, escaped for where it lands:
+ * 'json' → JSON string content (write "{{name}}" inside quotes), 'path' → URL-encoded, 'text' → no line breaks
+ * (headers, query values; URLSearchParams encodes those).
+ */
+function fillWebhookTemplate(tpl: string, row: Row, run: { runId: string; startedAt: string }, mode: 'json' | 'path' | 'text'): string {
+  if (!tpl.includes('{{')) return tpl;
+  return tpl.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_m, raw) => {
+    const key = String(raw).trim();
+    let v: unknown;
+    if (key === 'now') v = new Date().toISOString();
+    else if (key === 'today') v = new Date().toISOString().slice(0, 10);
+    else if (key === 'run.id') v = run.runId;
+    else if (key === 'run.started_at') v = run.startedAt;
+    else v = row[key.startsWith('row.') ? key.slice(4) : key];
+    const text = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+    if (mode === 'json') return JSON.stringify(text).slice(1, -1);
+    if (mode === 'path') return encodeURIComponent(text);
+    return text.replace(/[\r\n]+/g, ' ');
+  });
+}
+
+/** Parse a JSON-object setting ("Headers", "Query params"). Empty → {}. */
+function jsonObjectSetting(raw: unknown, label: string): Record<string, string> {
+  const t = str(raw).trim();
+  if (!t || t === '{}') return {};
+  let v: unknown;
+  try { v = JSON.parse(t); } catch { throw new Error(`Webhook: ${label} must be JSON, e.g. {"X-Api-Key": "…"}`); }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`Webhook: ${label} must be a JSON object`);
+  return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, str(x)]));
+}
+
+/**
+ * One call per row to a public URL. URL, query params, header values and the body may use {{field}}.
+ * Retries network errors, 429 and 5xx with backoff; a 2xx is success, anything else fails the row.
+ * Rows that succeed leave on the default output, failed rows on "failed" with the reason in `_webhook_error`.
+ * Used by Webhook (action_webhook), the older HTTP Request action (action_http) and target_webhook.
+ */
+async function callWebhook(ctx: ExecContext, node: GNode, input: Dataset): Promise<ExecResult> {
+  const c = node.config;
+  const run = { runId: ctx.runId, startedAt: ctx.runStartedAt };
+  const urlTpl = str(c.url).trim();
+  if (!urlTpl) throw new Error('Webhook: set the endpoint URL');
+  const method = (str(c.method) || 'POST').toUpperCase();
+  if (!WEBHOOK_METHODS.includes(method)) throw new Error(`Webhook: method ${method} is not supported (use ${WEBHOOK_METHODS.join(', ')})`);
+  const headerTpl = jsonObjectSetting(c.headers, 'Headers');
+  const queryTpl = jsonObjectSetting(c.query_params, 'Query params');
+  // Older HTTP Request steps keep their body in `body`.
+  const bodyTpl = (str(c.payload_template) || str(c.body)).trim() || '{{row}}';
+  const retries = Math.min(Math.max(Math.trunc(Number(c.retry ?? 3)) || 0, 0), 5);
+  const timeoutMs = Math.min(Math.max(Number(c.timeout) || 10, 1), 30) * 1000;
+  const hostChecks = new Map<string, string>();
+
+  const sendOne = async (row: Row, index: number): Promise<string | null> => {
+    let target: URL;
+    try {
+      target = new URL(fillWebhookTemplate(urlTpl, row, run, 'path'));
+      for (const [k, v] of Object.entries(queryTpl)) target.searchParams.set(k, fillWebhookTemplate(v, row, run, 'text'));
+      await assertSafeUrl(target.toString(), hostChecks);
+    } catch (e) {
+      return e instanceof TypeError ? 'the URL is not valid' : e instanceof Error ? e.message : String(e);
+    }
+    const headers: Record<string, string> = { 'Idempotency-Key': `${ctx.runId}:${node.id}:${index}` };
+    for (const [k, v] of Object.entries(headerTpl)) headers[k] = fillWebhookTemplate(v, row, run, 'text');
+    let body: string | undefined;
+    if (method !== 'GET') {
+      body = bodyTpl === '{{row}}' ? JSON.stringify(row) : fillWebhookTemplate(bodyTpl, row, run, 'json');
+      if (!Object.keys(headers).some((h) => h.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json';
+    }
+    let last = '';
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, 250 * 2 ** (attempt - 1)));
+      try {
+        const res = await fetch(target, { method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+        await res.body?.cancel();
+        if (res.status >= 200 && res.status < 300) return null;
+        last = res.status >= 300 && res.status < 400 ? `HTTP ${res.status} redirect (redirects are not followed)` : `HTTP ${res.status}`;
+        if (res.status !== 429 && res.status < 500) return last; // a 4xx won't change on retry
+      } catch (e) {
+        last = e instanceof Error && e.name === 'TimeoutError' ? `no answer within ${timeoutMs / 1000}s` : `could not connect (${e instanceof Error ? e.message : e})`;
+      }
+    }
+    return last;
   };
-  const head = columns.map(esc).join(',');
-  const body = rows.map((r) => columns.map((c) => esc(r[c])).join(',')).join('\n');
-  return { text: `${head}\n${body}`, columns };
+
+  const sent: Row[] = [];
+  const failed: Row[] = [];
+  const reasons = new Map<string, number>();
+  const concurrency = 10;
+  for (let i = 0; i < input.rows.length; i += concurrency) {
+    const batch = input.rows.slice(i, i + concurrency);
+    const results = await Promise.all(batch.map((row, k) => sendOne(row, i + k)));
+    results.forEach((err, k) => {
+      if (err === null) { sent.push(batch[k]); return; }
+      failed.push({ ...batch[k], _webhook_error: err });
+      reasons.set(err, (reasons.get(err) ?? 0) + 1);
+    });
+  }
+  let host = urlTpl;
+  try { host = new URL(urlTpl).host; } catch { /* templated host */ }
+  const top = [...reasons.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([r, n]) => `${n}× ${r}`).join('; ');
+  await ctx.log(failed.length ? 'warn' : 'info', `${method} ${host}: ${sent.length} sent, ${failed.length} failed${top ? ` (${top})` : ''}`, node.id);
+  return {
+    out: { rows: sent, truncated: input.truncated },
+    branches: { sent: { rows: sent, truncated: input.truncated }, failed: { rows: failed, truncated: input.truncated } },
+    recordsIn: input.rows.length,
+    recordsOut: sent.length,
+    recordsFailed: failed.length,
+  };
 }
 
 /* ---------------- wait/delay helpers ---------------- */
@@ -2247,10 +2579,10 @@ const EXECUTORS: Record<string, Executor> = {
     const timeoutMs = Math.min(Math.max(Number(c.timeout) || 30, 1), 60) * 1000;
     const retries = Math.min(Math.max(Math.trunc(Number(c.retry_count ?? 2)) || 0, 0), 5);
     const pagination = str(c.pagination) || 'none';
+    const hostChecks = new Map<string, string>();
 
     const fetchJson = async (target: string): Promise<unknown> => {
-      const refused = refusedUrlReason(target);
-      if (refused) throw new Error(`HTTP Request: the URL ${refused}`);
+      try { await assertSafeUrl(target, hostChecks); } catch (e) { throw new Error(`HTTP Request: ${e instanceof Error ? e.message : e}`); }
       let lastErr = '';
       for (let attempt = 0; attempt <= retries; attempt++) {
         if (attempt) await new Promise((r) => setTimeout(r, 500 * 2 ** (attempt - 1)));
@@ -2373,75 +2705,12 @@ const EXECUTORS: Record<string, Executor> = {
     return { out: { rows: input.rows, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: inserted + updated, recordsFailed: 0 };
   },
 
-  target_export: async (ctx, node, input) => {
-    const format = str(node.config.format) || 'csv';
-    const { text, columns } = await csvFromRows(input.rows);
-    const nameHint = resolveTemplate(str(node.config.filename), { runId: ctx.runId, startedAt: ctx.runStartedAt });
-    const safeName = nameHint.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || node.id;
-    const path = `${ctx.tenantId}/${ctx.runId}/${safeName}.${format === 'json' ? 'json' : 'csv'}`;
-    const payload = format === 'json' ? JSON.stringify(input.rows) : text;
-    const { error: upErr } = await ctx.supabase.storage
-      .from('data-artifacts')
-      .upload(path, new Blob([payload]), { upsert: true, contentType: format === 'json' ? 'application/json' : 'text/csv' });
-    if (upErr) throw new Error(`Export upload failed: ${upErr.message}`);
-    await ctx.supabase.from('data_job_run_artifacts').insert({
-      run_id: ctx.runId,
-      node_id: node.id,
-      kind: 'export',
-      storage_bucket: 'data-artifacts',
-      storage_path: path,
-      content_type: format === 'json' ? 'application/json' : 'text/csv',
-      byte_size: payload.length,
-      row_count: input.rows.length,
-      idempotency_key: `${ctx.runId}:${node.id}:export`,
-      expires_at: new Date(Date.now() + 7 * 864e5).toISOString(),
-    }, { onConflict: 'idempotency_key' });
-    await ctx.log('info', `Exported ${input.rows.length} row(s), ${columns.length} column(s) → ${path}`, node.id);
-    return { out: input, recordsIn: input.rows.length, recordsOut: input.rows.length, recordsFailed: 0 };
-  },
+  target_export: (ctx, node, input) => exportFile(ctx, node, input),
+  action_export: (ctx, node, input) => exportFile(ctx, node, input),
 
-  target_webhook: async (ctx, node, input) => {
-    const url = resolveTemplate(str(node.config.url), { runId: ctx.runId, startedAt: ctx.runStartedAt });
-    const method = str(node.config.method) || 'POST';
-    const tpl = str(node.config.payload_template) || '{{row}}';
-    if (!url) throw new Error('Webhook node has no URL');
-    let sent = 0;
-    let failed = 0;
-    const concurrency = 20;
-    const sendOne = async (row: Row, index: number) => {
-      const body =
-        tpl.trim() === '{{row}}'
-          ? JSON.stringify(row)
-          : resolveTemplate(tpl, { runId: ctx.runId, startedAt: ctx.runStartedAt, row });
-        for (let attempt = 0; attempt < 3; attempt++) {
-          try {
-            const res = await fetch(url, {
-              method,
-              headers: {
-                'Content-Type': 'application/json',
-                'Idempotency-Key': `${ctx.runId}:${node.id}:${index}`,
-              },
-              body,
-              signal: AbortSignal.timeout(10_000),
-            });
-            if (res.ok) return true;
-          } catch {
-            // Retry transient network and timeout failures below.
-          }
-          if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
-        }
-        return false;
-    };
-    for (let i = 0; i < input.rows.length; i += concurrency) {
-      const results = await Promise.all(
-        input.rows.slice(i, i + concurrency).map((row, offset) => sendOne(row, i + offset)),
-      );
-      sent += results.filter(Boolean).length;
-      failed += results.filter((ok) => !ok).length;
-    }
-    await ctx.log(failed ? 'warn' : 'info', `Webhook ${method} ${url} — ${sent} ok, ${failed} failed`, node.id);
-    return { out: input, recordsIn: input.rows.length, recordsOut: sent, recordsFailed: failed };
-  },
+  target_webhook: (ctx, node, input) => callWebhook(ctx, node, input),
+  action_webhook: (ctx, node, input) => callWebhook(ctx, node, input),
+  action_http: (ctx, node, input) => callWebhook(ctx, node, input),
 
   action_push: (ctx, node, input) => executeCampaignPush(ctx, node, input),
 

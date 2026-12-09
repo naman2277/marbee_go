@@ -52,7 +52,7 @@ export const NOT_ON_SERVER_YET: readonly string[] = [
   'decision_engine',
   'ai_generate', 'ai_classify', 'ai_translate', 'ai_personalize',
   'action_email', 'action_sms', 'action_whatsapp',
-  'action_webhook', 'action_http', 'action_audience', 'action_export',
+  'action_audience',
 ];
 
 /** Errors that stop a run: enabled steps the server cannot run yet. */
@@ -61,6 +61,12 @@ export function notOnServerErrors(nodes: ReadonlyArray<{ type: string; label: st
     .filter((n) => !n.disabled && NOT_ON_SERVER_YET.includes(n.type))
     .map((n) => `"${n.label}" can't run on the server yet. Turn it off or remove it to start this workflow.`);
 }
+
+/**
+ * Steps that still run (old workflows keep working) but are no longer offered in the palette (D-045):
+ * HTTP Request action was folded into Webhook, which takes the same settings.
+ */
+export const HIDDEN_STEPS: readonly string[] = ['action_http'];
 
 /** Steps shown only in one kind of workflow. Every other live step shows in both. */
 export const SHOW_IN_ONLY: Readonly<Record<string, ShowIn>> = {
@@ -80,7 +86,7 @@ export function stepShowIn(type: string): ShowIn {
 }
 
 export function stepAllowedIn(type: string, kind: WorkflowKind): boolean {
-  if (isRetiredStep(type)) return false;
+  if (isRetiredStep(type) || HIDDEN_STEPS.includes(type)) return false;
   const s = stepShowIn(type);
   return s === 'both' || s === kind;
 }

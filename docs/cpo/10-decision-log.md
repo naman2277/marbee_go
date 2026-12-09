@@ -595,3 +595,43 @@ them). **Rollback.** Revert; the step goes back to being blocked (D-041).
 - The HTTP Request URL check (D-043) doesn't resolve DNS.
 
 Both are fixed in S1. **Rollback.** Per increment.
+
+## D-045 · S1: SSRF fixes, Webhook and Export run on the server (2026-12-10)
+
+**Security fixes.**
+- The worker's webhook code (old `target_webhook`) fetched any URL with no SSRF guard.
+- The HTTP Request URL check (D-043) didn't resolve DNS.
+- Every workspace-supplied URL now passes `assertSafeUrl`: the shared URL rules plus `_shared/net-guard`'s DNS
+  check. Requests use `redirect: 'manual'`.
+
+**Webhook** (`action_webhook`).
+- One call per row: POST / PUT / PATCH / DELETE / GET.
+- `{{field}}` works in the URL, query params, headers and body. Values are escaped for where they land (JSON
+  string, URL path, header line).
+- `{{row}}` sends the whole row.
+- Retries network errors, 429 and 5xx with backoff; a 4xx fails the row at once. Timeout is 1–30 s.
+- Each call carries an `Idempotency-Key`.
+- Outputs: **Sent** and **Failed**. Failed rows carry `_webhook_error`, and the run log shows the top reasons.
+- Dry runs never call out (unchanged).
+
+**HTTP Request action** (`action_http`).
+- Hidden from the palette (new `HIDDEN_STEPS`).
+- Existing steps run the same Webhook code with their settings (`body` is still read).
+
+**Export** (`action_export`; old `target_export` shares the code).
+- Formats: CSV, JSON, JSONL. Gzip optional.
+- File-name tokens `{date}`, `{time}`, `{run_id}`. Saved to the tenant's folder in `data-artifacts`, with a
+  7-day link on the run.
+- CSV cells starting with `= + - @` get a leading `'`, so spreadsheets don't run them as formulas.
+- Destinations other than storage, and Parquet / Excel / XML, are refused with a reason. Those options were
+  removed from the panel.
+- The artifact row was written with an ignored `onConflict`. It is now an insert where a duplicate on retry is
+  fine.
+
+**Builder checks** for Webhook (URL, method, Headers / Query JSON) and Export (format, destination).
+
+**Still open.** Webhook headers hold secrets in plain text until the S2 secrets vault ships. HMAC signing waits
+for S2 too.
+
+**Rollback.** Revert the commit and redeploy `pipeline-run-worker`. Webhook / Export go back to blocked, and
+`target_webhook` goes back to unguarded, so don't roll back without a reason.

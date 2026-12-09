@@ -22,6 +22,28 @@ export type PipelineIssue = {
   nodeLabel?: string;
 };
 
+const jsonObject = (raw: unknown, what: string) => {
+  const h = String(raw ?? '').trim();
+  if (!h || h === '{}') return;
+  let v: unknown;
+  try { v = JSON.parse(h); } catch { throw new Error(`${what} must be JSON`); }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`${what} must be a JSON object`);
+};
+
+/** Webhook / HTTP Request action (D-045): same rules as the worker's callWebhook. */
+const webhookCheck = (c: Record<string, unknown>) => {
+  const url = String(c.url ?? '').trim();
+  // Only a URL whose host is fixed can be checked here; the server checks every call (including DNS).
+  if (url && !/^[a-z]+:\/\/[^/]*\{\{/i.test(url)) {
+    const why = refusedUrlReason(url.replace(/\{\{[^}]*\}\}/g, 'x'));
+    if (why) throw new Error(`Webhook: the URL ${why}`);
+  }
+  const m = String(c.method ?? 'POST').toUpperCase();
+  if (!['POST', 'PUT', 'PATCH', 'DELETE', 'GET'].includes(m)) throw new Error(`Webhook: method ${m} is not supported`);
+  jsonObject(c.headers, 'Webhook: Headers');
+  jsonObject(c.query_params, 'Webhook: Query params');
+};
+
 /**
  * Settings checks that use the same code the server runs (D-043), so a bad setting blocks Start here
  * instead of failing the run. Each throws a readable error.
@@ -36,6 +58,14 @@ const CONFIG_CHECKS: Record<string, (cfg: Record<string, unknown>, inputs: numbe
   merge_streams: (c) => { mergeStreams([], c); },
   set_intersection: (_c, n) => { if (n < 2) throw new Error('Intersection needs at least 2 incoming links'); },
   set_exclusion: (_c, n) => { if (n < 2) throw new Error('Exclusion needs at least 2 incoming links: the first is kept, the others are removed from it'); },
+  action_webhook: webhookCheck,
+  action_http: webhookCheck,
+  action_export: (c) => {
+    const f = String(c.format ?? 'csv').toLowerCase();
+    if (!['csv', 'json', 'jsonl'].includes(f)) throw new Error(`Export: format "${f}" is not supported yet (use CSV, JSON or JSONL)`);
+    const d = String(c.destination ?? 'storage');
+    if (d !== 'storage') throw new Error(`Export: destination "${d}" is not supported yet (Storage only)`);
+  },
   source_api: (c) => {
     const url = String(c.url ?? '').trim();
     if (url && !url.includes('{{')) { const why = refusedUrlReason(url); if (why) throw new Error(`HTTP Request: the URL ${why}`); }
