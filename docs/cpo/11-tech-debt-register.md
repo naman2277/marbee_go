@@ -4,7 +4,7 @@ Severity H/M/L. Security findings live in `09-security-baseline.md`; this regist
 
 | ID | Sev | Debt | Location | Plan |
 |---|---|---|---|---|
-| TD-01 | H | Engines duplicated in browser and server (pipeline, journey blast) | `lib/pipeline-engine.ts`, `lib/journey-runner.ts`, `functions/pipeline-run-worker` | D-005 |
+| TD-01 | H | Engines duplicated in browser and server (journey blast; the pipeline browser engine was removed in D-043) | `lib/journey-runner.ts`, `functions/pipeline-run-worker` | D-005, D-043 |
 | TD-02 | H | localStorage fallback stores in ~15 lib modules | `lib/ai-engine-config.ts`, `decision-engine.ts`, `cohorts/store.ts`, `coupons.ts`, `automations.ts`, `web-analytics.ts`, … | Remove; fail visibly |
 | TD-03 | H | No automated tests / CI | repo | Vitest + GitHub Actions (Roadmap Phase 1) |
 | TD-04 | H | Two migration trails, manual SQL deploy, no staging | `supabase/sql`, `supabase/migrations` | D-006 |

@@ -13,7 +13,7 @@ import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 import { buildPlan, parseGraph, unreachedNodes, type GNode } from './graph.ts';
 import { getExecutor, profileRows, WaitError, type Dataset, type ExecContext } from './executors.ts';
 import { GateError, SkipError } from './campaign-send.ts';
-import { cronNext } from './cron.ts';
+import { cronNext, scheduleNext, scheduleToCron } from './cron.ts';
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -137,13 +137,24 @@ serve(async (req) => {
       .insert({ run_id: runId, node_id: nodeId ?? null, level, message, context: context ?? null })
       .then(() => {});
 
-  // Recurring schedules (TD-37): enqueue_due_pipeline_runs clears next_run_at and the database cannot
-  // parse cron, so the worker sets the next fire time as soon as a scheduled run starts; a failed run
-  // never stops the schedule. cron.ts is an exact copy of apps/web/src/lib/cron.ts (UTC).
+  // Recurring schedules (TD-37 / D-043): enqueue_due_pipeline_runs clears next_run_at and the database cannot
+  // parse cron, so the worker sets the next fire time as soon as a scheduled run starts; a failed run never
+  // stops the schedule. An enabled Schedule step is the source of truth (timezone, start/end date, once);
+  // otherwise the job's own schedule_cron + schedule_tz. cron.ts is an exact copy of apps/web/src/lib/cron.ts.
   if (run.trigger_source === 'schedule') {
-    const { data: sched } = await supabase.from('data_jobs').select('schedule_cron, schedule_enabled').eq('id', run.job_id).maybeSingle();
-    const next = sched?.schedule_cron && sched.schedule_enabled !== false ? cronNext(String(sched.schedule_cron), new Date()) : null;
+    const { data: sched } = await supabase.from('data_jobs').select('schedule_cron, schedule_enabled, schedule_tz, workflow_json').eq('id', run.job_id).maybeSingle();
+    let next: Date | null = null;
+    if (sched && sched.schedule_enabled !== false) {
+      const step = parseGraph(sched.workflow_json).nodes.find((n) => n.type === 'trigger_schedule' && !n.disabled);
+      if (step) {
+        try { next = scheduleNext(scheduleToCron(step.config), new Date(), new Date()); }
+        catch (e) { await log('warn', `Schedule not renewed: ${e instanceof Error ? e.message : e}`, step.id); }
+      } else if (sched.schedule_cron) {
+        next = cronNext(String(sched.schedule_cron), new Date(), String(sched.schedule_tz || 'UTC'));
+      }
+    }
     if (next) await supabase.from('data_jobs').update({ next_run_at: next.toISOString() }).eq('id', run.job_id).is('next_run_at', null);
+    else await log('info', 'No further scheduled runs');
   }
 
   try {
@@ -294,6 +305,7 @@ serve(async (req) => {
 
   // Disabled steps end their branch: they and the steps only they lead to are not run.
   const unreached = unreachedNodes(graph, plan.order);
+  const endedSteps = new Map<string, string>();
 
   /** Save what the run has produced so far and park it before `nodeId`. */
   const park = async (nodeId: string, reason: 'requested' | 'step') => {
@@ -393,8 +405,10 @@ serve(async (req) => {
         .eq('run_id', runId)
         .eq('node_id', nodeId)
         .eq('worker_token', workerToken);
-      const cut = unreached.get(nodeId);
-      await log('info', node.disabled ? `'${node.label}' is disabled: the workflow ends here on this path` : `'${node.label}' not run: it comes after the disabled step '${cut}'`, nodeId);
+      const cut = unreached.get(nodeId) ?? '';
+      await log('info', node.disabled ? `'${node.label}' is disabled: the workflow ends here on this path`
+        : cut.startsWith('ended:') ? `'${node.label}' not run: '${cut.slice(6)}' found no records and is set to end the workflow`
+        : `'${node.label}' not run: it comes after the disabled step '${cut}'`, nodeId);
       perNode.push({ node_id: nodeId, type: node.type, state: 'skipped', ms: 0 });
       done.add(nodeId);
       continue;
@@ -468,6 +482,11 @@ serve(async (req) => {
           .eq('worker_token', workerToken);
         perNode.push({ node_id: nodeId, type: node.type, state: 'succeeded', ms: Date.now() - startNode, out: res.recordsOut });
         ok = true;
+        // A step that ends its path (Read Schema: no records + End workflow) cuts off what only it leads to.
+        if (res.checkpoint?.end_path === true) {
+          endedSteps.set(nodeId, node.label);
+          for (const [k, v] of unreachedNodes(graph, plan.order, endedSteps)) if (!unreached.has(k)) unreached.set(k, v);
+        }
       } catch (e) {
         if (e instanceof WaitError) {
           await log('info', `Node '${node.label}' is waiting: ${e.message}`, nodeId);

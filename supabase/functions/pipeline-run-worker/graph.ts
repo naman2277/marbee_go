@@ -130,8 +130,10 @@ export function buildPlan(g: Graph): Plan {
  * Steps the run will not reach: disabled steps, plus every step whose inputs all come from steps
  * that are not reached (so a disabled step ends its branch, and a linear workflow finishes there).
  * A step with no inputs (a source) is reached unless it is disabled itself.
+ * `ended` (D-043): steps that ran but ended their path (Read Schema found nothing, set to End workflow);
+ * what only they lead to is cut too, with the reason `ended:<label>`.
  */
-export function unreachedNodes(graph: Graph, order: string[]): Map<string, string> {
+export function unreachedNodes(graph: Graph, order: string[], ended: ReadonlyMap<string, string> = new Map()): Map<string, string> {
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
   const incoming = new Map<string, string[]>();
   for (const e of graph.edges) push(incoming, e.target, e.source);
@@ -141,7 +143,11 @@ export function unreachedNodes(graph: Graph, order: string[]): Map<string, strin
     if (!n) continue;
     if (n.disabled) { out.set(id, n.label); continue; }
     const parents = (incoming.get(id) ?? []).filter((p) => byId.has(p));
-    if (parents.length && parents.every((p) => out.has(p))) out.set(id, out.get(parents[0])!);
+    const cut = (p: string) => out.has(p) || ended.has(p);
+    if (parents.length && parents.every(cut)) {
+      const first = parents[0];
+      out.set(id, out.get(first) ?? `ended:${ended.get(first)}`);
+    }
   }
   return out;
 }

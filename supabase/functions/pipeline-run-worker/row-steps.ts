@@ -382,3 +382,183 @@ export async function loadSuppressionFacts(
   }
   return { excluded, consented };
 }
+
+/* ---------------- Deduplicate ---------------- */
+
+/** Same text for the same row regardless of column order (keyless dedupe / distinct). */
+export function wholeRowKey(row: StepRow): string {
+  return JSON.stringify(Object.keys(row).sort().map((k) => [k, row[k]]));
+}
+
+/**
+ * Keeps the first (or last) row per key plus up to `max_duplicates` extra copies (-1 = keep all, tagged
+ * `_duplicate_number`). No keys: whole-row duplicates. Removed rows are returned for the Duplicates output.
+ */
+export function dedupeRows(rows: StepRow[], config: Record<string, unknown>): { kept: StepRow[]; removed: StepRow[]; keys: string[] } {
+  const keys = listSetting(config.keys);
+  const keepLast = text(config.keep) === 'last';
+  const maxRaw = Math.trunc(Number(config.max_duplicates ?? 0));
+  const maxDupes = Number.isFinite(maxRaw) ? maxRaw : 0;
+  const ordered = keepLast ? [...rows].reverse() : rows;
+  const seen = new Map<string, number>();
+  const kept: StepRow[] = [];
+  const removed: StepRow[] = [];
+  for (const row of ordered) {
+    const k = keys.length ? keys.map((f) => text(row[f]).trim().toLowerCase()).join('\u0001') : wholeRowKey(row);
+    const count = seen.get(k) ?? 0;
+    seen.set(k, count + 1);
+    if (count === 0) kept.push(row);
+    else if (maxDupes === -1 || count <= maxDupes) kept.push({ ...row, _duplicate_number: count });
+    else removed.push(row);
+  }
+  if (keepLast) { kept.reverse(); removed.reverse(); }
+  return { kept, removed, keys };
+}
+
+/* ---------------- Aggregate ---------------- */
+
+export type AggregateMetric = { fn: string; field: string; alias: string };
+const AGG_FNS = ['count', 'count_distinct', 'sum', 'avg', 'min', 'max'];
+
+/** `fn field alias` per line (e.g. `sum order_value revenue`). Also reads the older `metrics` list. Default: count → total. */
+export function parseMetrics(config: Record<string, unknown>): AggregateMetric[] {
+  const out: AggregateMetric[] = [];
+  const raw = text(config.metrics_text).trim();
+  if (raw) {
+    for (const line of raw.split('\n')) {
+      const parts = line.trim().split(/\s+/).filter(Boolean);
+      if (!parts.length) continue;
+      const fn = parts[0].toLowerCase();
+      if (!AGG_FNS.includes(fn)) throw new Error(`Aggregate: unknown function "${parts[0]}". Use ${AGG_FNS.join(', ')}`);
+      const field = parts[1] === '*' ? '' : parts[1] ?? '';
+      if (fn !== 'count' && !field) throw new Error(`Aggregate: "${line.trim()}" needs a column, e.g. ${fn} order_value`);
+      out.push({ fn, field, alias: parts[2] ?? (field ? `${fn}_${field}` : fn) });
+    }
+  } else if (Array.isArray(config.metrics)) {
+    for (const m of config.metrics as Array<Record<string, unknown>>) {
+      const fn = text(m?.fn).toLowerCase() || 'count';
+      if (!AGG_FNS.includes(fn)) continue;
+      const field = text(m?.field);
+      out.push({ fn, field, alias: text(m?.alias) || (field ? `${fn}_${field}` : fn) });
+    }
+  }
+  return out.length ? out : [{ fn: 'count', field: '', alias: 'total' }];
+}
+
+/** One row per group (no group-by: one total row). Numbers that don't parse are ignored; empty groups give null. */
+export function aggregateRows(rows: StepRow[], config: Record<string, unknown>): StepRow[] {
+  const groupBy = listSetting(config.group_by);
+  const metrics = parseMetrics(config);
+  const groups = new Map<string, StepRow[]>();
+  for (const row of rows) {
+    const k = JSON.stringify(groupBy.map((f) => row[f] ?? null));
+    const g = groups.get(k);
+    if (g) g.push(row); else groups.set(k, [row]);
+  }
+  if (!groupBy.length && !groups.size) groups.set('[]', []);
+  const out: StepRow[] = [];
+  for (const [k, members] of groups) {
+    const rec: StepRow = {};
+    const vals = JSON.parse(k) as unknown[];
+    groupBy.forEach((f, i) => { rec[f] = vals[i]; });
+    for (const m of metrics) {
+      if (m.fn === 'count') { rec[m.alias] = m.field ? members.filter((r) => text(r[m.field]) !== '').length : members.length; continue; }
+      if (m.fn === 'count_distinct') { rec[m.alias] = new Set(members.map((r) => text(r[m.field])).filter((v) => v !== '')).size; continue; }
+      const nums = members.map((r) => r[m.field]).filter((v) => v !== null && v !== undefined && text(v).trim() !== '').map(Number).filter(Number.isFinite);
+      if (!nums.length) { rec[m.alias] = m.fn === 'sum' ? 0 : null; continue; }
+      const sum = nums.reduce((a, b) => a + b, 0);
+      rec[m.alias] = m.fn === 'sum' ? round2(sum)
+        : m.fn === 'avg' ? round2(sum / nums.length)
+        : m.fn === 'min' ? Math.min(...nums)
+        : Math.max(...nums);
+    }
+    out.push(rec);
+  }
+  return out;
+}
+
+/* ---------------- Split Stream ---------------- */
+
+/** Match / Other. Operators: equals, contains, in (comma list) — case-insensitive — and regex (as written). */
+export function splitRows(rows: StepRow[], config: Record<string, unknown>): { match: StepRow[]; other: StepRow[] } {
+  const field = text(config.field).trim();
+  if (!field) throw new Error('Split Stream: pick the column to split on');
+  const op = text(config.operator).trim() || 'equals';
+  const value = text(config.value);
+  let test: (s: string) => boolean;
+  switch (op) {
+    case 'equals': test = (s) => s.toLowerCase() === value.trim().toLowerCase(); break;
+    case 'contains': test = (s) => s.toLowerCase().includes(value.trim().toLowerCase()); break;
+    case 'in': {
+      const set = new Set(value.split(',').map((v) => v.trim().toLowerCase()).filter(Boolean));
+      test = (s) => set.has(s.toLowerCase());
+      break;
+    }
+    case 'regex': {
+      let re: RegExp;
+      try { re = new RegExp(value); } catch { throw new Error(`Split Stream: "${value}" is not a valid pattern`); }
+      test = (s) => re.test(s);
+      break;
+    }
+    default: throw new Error(`Split Stream: unknown operator "${op}"`);
+  }
+  const match: StepRow[] = [];
+  const other: StepRow[] = [];
+  for (const row of rows) (test(text(row[field]).trim()) ? match : other).push(row);
+  return { match, other };
+}
+
+/* ---------------- Merge Streams ---------------- */
+
+/**
+ * append: all rows, input after input. interleave: one row from each input in turn. union: distinct rows.
+ * Dedupe keys (any mode): first row per key wins. union without keys: whole-row distinct.
+ */
+export function mergeStreams(streams: StepRow[][], config: Record<string, unknown>): { rows: StepRow[]; removed: number } {
+  const mode = text(config.mode).trim() || 'append';
+  if (!['append', 'union', 'interleave'].includes(mode)) throw new Error(`Merge Streams: unknown mode "${mode}"`);
+  let all: StepRow[];
+  if (mode === 'interleave') {
+    all = [];
+    const longest = Math.max(0, ...streams.map((s) => s.length));
+    for (let i = 0; i < longest; i++) for (const s of streams) if (i < s.length) all.push(s[i]);
+  } else all = streams.flat();
+  const keys = listSetting(config.dedupe_keys);
+  if (!keys.length && mode !== 'union') return { rows: all, removed: 0 };
+  const seen = new Set<string>();
+  const rows = all.filter((row) => {
+    const k = keys.length ? keys.map((f) => text(row[f]).trim().toLowerCase()).join('\u0001') : wholeRowKey(row);
+    if (keys.length && keys.every((f) => text(row[f]).trim() === '')) return true; // no key: can't be a duplicate
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  return { rows, removed: all.length - rows.length };
+}
+
+/* ---------------- HTTP Request: address check ---------------- */
+
+/**
+ * Only public http(s) addresses: never localhost, private / link-local / carrier-grade NAT ranges, cloud
+ * metadata, or internal host names. Returns the reason it's refused, or '' when allowed.
+ * (Names that resolve to private addresses are not caught here; redirects are refused by the caller.)
+ */
+export function refusedUrlReason(raw: string): string {
+  let u: URL;
+  try { u = new URL(raw); } catch { return 'is not a valid address'; }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return 'must start with https:// or http://';
+  if (u.username || u.password) return 'must not contain a user name or password; put credentials in Headers';
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host.includes('.') && !host.includes(':')) return 'must be a public address';
+  if (host === 'localhost' || /\.(localhost|local|internal|lan|home|corp)$/.test(host)) return 'must be a public address';
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224) return 'must be a public address';
+  }
+  if (host.includes(':') && (host === '::1' || host === '::' || /^f[cd]/.test(host) || /^fe[89ab]/.test(host) || host.startsWith('::ffff:'))) {
+    return 'must be a public address';
+  }
+  return '';
+}

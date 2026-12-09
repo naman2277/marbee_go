@@ -48,7 +48,7 @@ async function fetchSchedules(tenantId: string, environment: string): Promise<Sc
   const result: ScheduleRow[] = rows.map((r) => {
     let next = r.next_run_at;
     if (!next && r.schedule_cron && r.schedule_enabled) {
-      const n = cronNext(r.schedule_cron, now);
+      const n = cronNext(r.schedule_cron, now, r.schedule_tz || 'UTC');
       if (n) {
         next = n.toISOString();
         fixes.push({ id: r.id, next });
@@ -77,8 +77,8 @@ export function usePipelineSchedules(tenantId: string | null | undefined, enviro
 export function useToggleSchedule() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async ({ id, enabled, cron }: { id: string; enabled: boolean; cron: string }) => {
-      const next = enabled ? cronNext(cron, new Date())?.toISOString() ?? null : null;
+    mutationFn: async ({ id, enabled, cron, tz }: { id: string; enabled: boolean; cron: string; tz?: string }) => {
+      const next = enabled ? cronNext(cron, new Date(), tz || 'UTC')?.toISOString() ?? null : null;
       const { error } = await supabase
         .from('data_jobs')
         .update({ schedule_enabled: enabled, next_run_at: next })

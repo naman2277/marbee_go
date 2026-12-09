@@ -16,7 +16,7 @@ import {
   filterStepPaths, hasConditions, matchesFilter, pickFields, routeFilterRow, safeColumn, safeSchemaKey, schemaReadable, type FilterGroup,
 } from './read-schema.ts';
 import {
-  batchRows, excludeStreams, formatRows, intersectStreams, loadSuppressionFacts, scoreRows, selectFields, splitEligible, suppressRows,
+  aggregateRows, batchRows, dedupeRows, excludeStreams, formatRows, mergeStreams, refusedUrlReason, splitRows, intersectStreams, loadSuppressionFacts, scoreRows, selectFields, splitEligible, suppressRows,
   unionStreams, type LookupClient,
 } from './row-steps.ts';
 
@@ -277,7 +277,13 @@ const EXECUTORS: Record<string, Executor> = {
     }
     return passthrough(input);
   },
-  merge_streams: async (_c, _n, input) => passthrough(input),
+  // Merge Streams (D-043): append / interleave / union distinct over the separate inputs, optional dedupe keys.
+  merge_streams: async (ctx, node, input) => {
+    const streams = input.streams ?? [input.rows];
+    const { rows, removed } = mergeStreams(streams, node.config);
+    await ctx.log('info', `Merged ${streams.length} input(s) (${str(node.config.mode) || 'append'}): ${rows.length} row(s)${removed ? `, ${removed} duplicate(s) removed` : ''}`, node.id);
+    return { ...rowsResult(input, rows), checkpoint: { removed } };
+  },
   // End: marks where a path finishes. It does nothing to the rows; it succeeds so the run shows the path as done.
   flow_end: async (ctx, node, input) => {
     await ctx.log('info', `Reached End with ${input.rows.length} row(s)`, node.id);
@@ -328,6 +334,30 @@ const EXECUTORS: Record<string, Executor> = {
     const dedupeOn = c.deduplicate === true ? safeColumn(c.deduplicate_field) : null;
     const resolve = (v: string) => resolveTemplate(v, { runId: ctx.runId, startedAt: ctx.runStartedAt });
     const now = Date.now();
+    const onError = str(c.on_error) || 'stop';
+    const empty = async (why: string): Promise<ExecResult> => {
+      await ctx.log('warn', `${why} — continuing with no records (On query error: Continue with empty result)`, node.id);
+      return { out: { rows: [], truncated: false }, recordsIn: 0, recordsOut: 0, recordsFailed: 0 };
+    };
+
+    // Incremental (D-043): only records whose field is newer than the start of the last successful full run.
+    let since: string | null = null;
+    const incField = c.incremental === true ? safeColumn(str(c.incremental_field) || 'updated_at') : null;
+    if (c.incremental === true && !incField) throw new Error(`Incremental field "${str(c.incremental_field)}" is not a valid column`);
+    if (incField && ctx.run?.jobId) {
+      const { data: last } = await ctx.supabase
+        .from('data_job_runs')
+        .select('started_at')
+        .eq('job_id', ctx.run.jobId)
+        .eq('status', 'succeeded')
+        .eq('run_mode', 'full')
+        .neq('id', ctx.runId)
+        .not('started_at', 'is', null)
+        .order('started_at', { ascending: false })
+        .limit(1);
+      since = (last?.[0] as { started_at?: string } | undefined)?.started_at ?? null;
+      await ctx.log('info', since ? `Incremental: records with ${incField} after ${since} (last successful run)` : 'Incremental: first run, reading all records', node.id);
+    }
 
     const kept: Row[] = [];
     const seen = new Set<string>();
@@ -337,11 +367,14 @@ const EXECUTORS: Record<string, Executor> = {
     for (let from = 0; kept.length < wanted; from += SOURCE_PAGE) {
       if (scanned >= SOURCE_SCAN_CAP) break;
       let q = ctx.supabase.from(table).select('*').eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment);
+      if (incField && since) q = q.gt(incField, since);
       if (sortCol) q = q.order(sortCol, { ascending, nullsFirst: false });
       q = q.order('id', { ascending: true }).range(from, from + SOURCE_PAGE - 1);
       const { data, error } = await q;
       if (error) {
         if (sortCol && /column/i.test(error.message)) throw new Error(`Read ${table} failed: sort field "${sortCol}" does not exist`);
+        if (incField && /column/i.test(error.message)) throw new Error(`Read ${table} failed: incremental field "${incField}" does not exist`);
+        if (onError === 'continue_empty') return await empty(`Read ${table} failed: ${error.message}`);
         throw new Error(`Read ${table} failed: ${error.message}`);
       }
       const page = (data ?? []) as Row[];
@@ -370,10 +403,12 @@ const EXECUTORS: Record<string, Executor> = {
     if (!exhausted && kept.length < wanted && scanned >= SOURCE_SCAN_CAP) {
       await ctx.log('warn', `Stopped scanning after ${SOURCE_SCAN_CAP.toLocaleString()} records: narrow the filter or raise the limit with support. Later records were not checked.`, node.id);
     }
+    const endPath = !rows.length && str(c.on_empty) === 'end';
     if (!rows.length) {
-      await ctx.log('warn', filtering ? 'No records matched the filter, so the steps after this one get nobody.' : `${table} has no records in ${ctx.environment}.`, node.id);
+      const what = filtering ? 'No records matched the filter' : since ? `No new records since ${since}` : `${table} has no records in ${ctx.environment}`;
+      await ctx.log('warn', endPath ? `${what}: the workflow ends here on this path (When no records found: End workflow).` : `${what}, so the steps after this one get nobody.`, node.id);
     }
-    return { out: { rows, truncated }, recordsIn: scanned, recordsOut: rows.length, recordsFailed: 0 };
+    return { out: { rows, truncated }, recordsIn: scanned, recordsOut: rows.length, recordsFailed: 0, checkpoint: endPath ? { end_path: true } : undefined };
   },
 
   // These steps have no server engine yet. Fail clearly instead of passing on nobody.
@@ -467,31 +502,10 @@ const EXECUTORS: Record<string, Executor> = {
     return { out: { rows: out, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: out.length, recordsFailed: failed };
   },
 
+  // Deduplicate (D-037 / D-043): shared rule in row-steps.ts. Removed rows go to Duplicates when that output is on.
   transform_dedupe: async (ctx, node, input) => {
-    const keys = str(node.config.keys)
-      .split(',')
-      .map((k) => k.trim())
-      .filter(Boolean);
-    // Same rules as the builder (apps/web/src/lib/pipeline-engine.ts): keep the first (or last) row of each key,
-    // plus up to max_duplicates extra copies (-1 = keep all, tagged _duplicate_number). With output_duplicates the
-    // removed rows go out on the "duplicates" handle and the kept ones on "unique" (D-037).
-    const keep = str(node.config.keep) === 'last' ? 'last' : 'first';
-    const maxRaw = Number(node.config.max_duplicates ?? 0);
-    const maxDupes = Number.isFinite(maxRaw) ? Math.trunc(maxRaw) : 0;
+    const { kept, removed, keys } = dedupeRows(input.rows, node.config);
     const outputDuplicates = node.config.output_duplicates === true || node.config.output_duplicates === 'true';
-    const seen = new Map<string, number>();
-    const ordered = keep === 'last' ? [...input.rows].reverse() : input.rows;
-    const kept: Row[] = [];
-    const removed: Row[] = [];
-    for (const row of ordered) {
-      const k = keys.length ? keys.map((f) => str(row[f])).join('\u0001') : JSON.stringify(row);
-      const count = seen.get(k) ?? 0;
-      seen.set(k, count + 1);
-      if (count === 0) kept.push(row);
-      else if (maxDupes === -1 || count <= maxDupes) kept.push({ ...row, _duplicate_number: count });
-      else removed.push(row);
-    }
-    if (keep === 'last') { kept.reverse(); removed.reverse(); }
     await ctx.log('info', `Deduplicated ${input.rows.length} → ${kept.length} kept, ${removed.length} duplicate(s) removed on ${keys.join(', ') || 'whole row'}`, node.id);
     const unique = { rows: kept, truncated: input.truncated };
     return {
@@ -506,34 +520,7 @@ const EXECUTORS: Record<string, Executor> = {
   },
 
   transform_aggregate: async (ctx, node, input) => {
-    const groupBy = str(node.config.group_by)
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const metrics = lines(node.config.metrics_text).map((l) => {
-      const [fn, field, alias] = l.split(/\s+/);
-      return { fn: (fn || 'count').toLowerCase(), field: field || 'id', alias: alias || `${fn}_${field}` };
-    });
-    const groups = new Map<string, Row[]>();
-    for (const row of input.rows) {
-      const k = groupBy.map((f) => str(row[f])).join('\u0001');
-      (groups.get(k) ?? groups.set(k, []).get(k)!).push(row);
-    }
-    const out: Row[] = [];
-    for (const [k, rows] of groups) {
-      const rec: Row = {};
-      groupBy.forEach((f, i) => (rec[f] = k.split('\u0001')[i]));
-      for (const m of metrics) {
-        const nums = rows.map((r) => Number(r[m.field])).filter((n) => !isNaN(n));
-        rec[m.alias] =
-          m.fn === 'sum' ? nums.reduce((a, b) => a + b, 0)
-          : m.fn === 'avg' ? (nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : 0)
-          : m.fn === 'min' ? Math.min(...nums)
-          : m.fn === 'max' ? Math.max(...nums)
-          : rows.length; // count
-      }
-      out.push(rec);
-    }
+    const out = aggregateRows(input.rows, node.config);
     await ctx.log('info', `Aggregated ${input.rows.length} rows into ${out.length} group(s)`, node.id);
     return { out: { rows: out, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: out.length, recordsFailed: 0 };
   },
@@ -671,53 +658,64 @@ const EXECUTORS: Record<string, Executor> = {
     return { out: { rows: out, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: out.length, recordsFailed: flagged };
   },
 
+  // HTTP Request (D-043): public http(s) addresses only, no redirects, timeout + retries from the step.
   source_api: async (ctx, node) => {
-    const url = resolveTemplate(str(node.config.url), { runId: ctx.runId, startedAt: ctx.runStartedAt });
-    if (!url) throw new Error('HTTP request node has no URL');
-    const method = str(node.config.method) || 'GET';
+    const c = node.config;
+    const url = resolveTemplate(str(c.url), { runId: ctx.runId, startedAt: ctx.runStartedAt }).trim();
+    if (!url) throw new Error('HTTP Request: set the API URL');
+    const method = (str(c.method) || 'GET').toUpperCase();
+    if (!['GET', 'POST'].includes(method)) throw new Error(`HTTP Request: method ${method} is not allowed for reading data (use GET or POST)`);
     let headers: Record<string, string> = { Accept: 'application/json' };
-    try {
-      const h = JSON.parse(str(node.config.headers) || '{}');
-      if (h && typeof h === 'object') headers = { ...headers, ...h };
-    } catch { /* ignore bad header JSON */ }
-    const pagination = str(node.config.pagination) || 'none';
+    const rawHeaders = str(c.headers).trim();
+    if (rawHeaders && rawHeaders !== '{}') {
+      let h: unknown;
+      try { h = JSON.parse(rawHeaders); } catch { throw new Error('HTTP Request: Headers must be JSON, e.g. {"Authorization": "Bearer …"}'); }
+      if (!h || typeof h !== 'object' || Array.isArray(h)) throw new Error('HTTP Request: Headers must be a JSON object');
+      for (const [k, v] of Object.entries(h as Record<string, unknown>)) headers[k] = str(v);
+    }
+    const timeoutMs = Math.min(Math.max(Number(c.timeout) || 30, 1), 60) * 1000;
+    const retries = Math.min(Math.max(Math.trunc(Number(c.retry_count ?? 2)) || 0, 0), 5);
+    const pagination = str(c.pagination) || 'none';
+
+    const fetchJson = async (target: string): Promise<unknown> => {
+      const refused = refusedUrlReason(target);
+      if (refused) throw new Error(`HTTP Request: the URL ${refused}`);
+      let lastErr = '';
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        if (attempt) await new Promise((r) => setTimeout(r, 500 * 2 ** (attempt - 1)));
+        let res: Response;
+        try {
+          res = await fetch(target, { method, headers, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+        } catch (e) {
+          lastErr = e instanceof Error && e.name === 'TimeoutError' ? `no answer within ${timeoutMs / 1000}s` : `could not connect (${e instanceof Error ? e.message : e})`;
+          continue;
+        }
+        if (res.status >= 300 && res.status < 400) throw new Error(`HTTP Request: ${target} redirects (HTTP ${res.status}); use the final address`);
+        if (res.status === 429 || res.status >= 500) { lastErr = `HTTP ${res.status}`; continue; }
+        if (!res.ok) throw new Error(`HTTP Request: ${method} ${target} → HTTP ${res.status}`);
+        const textBody = await res.text();
+        try { return JSON.parse(textBody); } catch { throw new Error(`HTTP Request: ${target} did not return JSON`); }
+      }
+      throw new Error(`HTTP Request: ${method} ${target} failed after ${retries + 1} attempt(s): ${lastErr}`);
+    };
 
     const rows: Row[] = [];
     let next: string | null = url;
     let page = 0;
     while (next && page < 20 && rows.length < ctx.rowCap) {
       page++;
-      const res = await fetch(next, { method, headers, signal: AbortSignal.timeout(15_000) });
-      if (!res.ok) throw new Error(`API ${method} ${next} → HTTP ${res.status}`);
-      const body = await res.json();
-      const batch: unknown[] = Array.isArray(body)
-        ? body
-        : Array.isArray((body as Record<string, unknown>)?.data)
-          ? ((body as Record<string, unknown>).data as unknown[])
-          : Array.isArray((body as Record<string, unknown>)?.results)
-            ? ((body as Record<string, unknown>).results as unknown[])
-            : [body];
-      for (const item of batch) if (item && typeof item === 'object') rows.push(item as Row);
-
-      const b = body as Record<string, unknown>;
-      if (pagination === 'cursor' && b?.next_cursor) {
-        const u = new URL(url);
-        u.searchParams.set('cursor', String(b.next_cursor));
-        next = u.toString();
-      } else if (pagination === 'page' && batch.length) {
-        const u = new URL(url);
-        u.searchParams.set('page', String(page + 1));
-        next = u.toString();
-      } else if (pagination === 'offset' && batch.length) {
-        const u = new URL(url);
-        u.searchParams.set('offset', String(rows.length));
-        next = u.toString();
-      } else {
-        next = null;
-      }
+      const body = await fetchJson(next);
+      const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+      const batch: unknown[] = Array.isArray(body) ? body : Array.isArray(b.data) ? b.data : Array.isArray(b.results) ? b.results : [body];
+      for (const item of batch) if (item && typeof item === 'object' && !Array.isArray(item)) rows.push(item as Row);
+      const u = new URL(url);
+      if (pagination === 'cursor' && b.next_cursor) { u.searchParams.set('cursor', String(b.next_cursor)); next = u.toString(); }
+      else if (pagination === 'page' && batch.length) { u.searchParams.set('page', String(page + 1)); next = u.toString(); }
+      else if (pagination === 'offset' && batch.length) { u.searchParams.set('offset', String(rows.length)); next = u.toString(); }
+      else next = null;
     }
     await ctx.log('info', `Fetched ${rows.length} record(s) from ${url} (${page} page(s))`, node.id);
-    return { out: { rows: rows.slice(0, ctx.rowCap), truncated: rows.length >= ctx.rowCap }, recordsIn: 0, recordsOut: rows.length, recordsFailed: 0 };
+    return { out: { rows: rows.slice(0, ctx.rowCap), truncated: rows.length >= ctx.rowCap }, recordsIn: 0, recordsOut: Math.min(rows.length, ctx.rowCap), recordsFailed: 0 };
   },
 
   target: async (ctx, node, input) => {
@@ -892,13 +890,9 @@ const EXECUTORS: Record<string, Executor> = {
     };
   },
 
-  transform_split: async (_c, node, input) => {
-    const field = str(node.config.field);
-    const op = str(node.config.operator) || 'equals';
-    const value = str(node.config.value);
-    const match: Row[] = [];
-    const other: Row[] = [];
-    for (const row of input.rows) (compare(op, row[field], value) ? match : other).push(row);
+  transform_split: async (ctx, node, input) => {
+    const { match, other } = splitRows(input.rows, node.config);
+    await ctx.log('info', `Split on "${str(node.config.field)}": ${match.length} match, ${other.length} other`, node.id);
     return {
       out: { rows: match, truncated: input.truncated },
       branches: { match: { rows: match, truncated: input.truncated }, other: { rows: other, truncated: input.truncated } },

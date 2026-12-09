@@ -510,3 +510,57 @@ made-up "suppression list ID" setting is gone; no new table is needed. Lookup an
 the builder preview (`row-steps.ts`). **Note.** On dev today no customer has consent, so a consent-required step
 suppresses everyone; turn the toggle off to test. There is no screen to add exclusions yet (Customer 360 only shows
 them). **Rollback.** Revert; the step goes back to being blocked (D-041).
+
+## D-043 · Workflow settings do what they say; the builder never runs workflows (2026-12-10)
+
+**Problem.** A step-by-step check of every panel setting against the server found settings the server ignored:
+- The Schedule step's frequency, time, timezone and dates were never used. Only the separate Schedule tab's
+  cron drove runs, and cron ran in UTC.
+- The builder page ran workflows itself in the browser on its own schedule timer, on trigger broadcasts
+  and on form polling, writing real data. These were duplicates of the server runs.
+- Aggregate, Deduplicate, Split and Merge behaved differently in the preview than on the server.
+- HTTP Request could call internal addresses.
+- About a dozen settings had no effect.
+
+**Decision.**
+1. **The Schedule step is the workflow's schedule.**
+   - On save, the step becomes `schedule_cron` + `schedule_tz` + `next_run_at` (`scheduleToCron` / `scheduleNext`
+     in `cron.ts`, one copy shared by the worker and the builder).
+   - Cron runs in the chosen timezone, honouring daylight saving.
+   - The start and end dates are honoured, and the end date is inclusive in that timezone.
+   - Once runs a single time.
+   - Settings cron can't express are refused when you save or start, with the reason. Examples: every 7
+     minutes, or day 31 of the month.
+   - The countdown on the canvas uses the same code, so it matches the server.
+2. **The browser never runs a workflow.** The browser engine (`pipeline-engine.ts`) and every auto-run path in the
+   builder are removed: the schedule timer, the trigger broadcast listener, form polling and the "Fire" button.
+   Schedules, webhooks and forms start server runs, and the canvas shows those.
+3. **Shared step code.** Aggregate, Deduplicate, Split and Merge run the same `row-steps.ts` code as the server.
+   HTTP Request:
+   - is limited to GET/POST and public http(s) addresses, including every page URL;
+   - follows no redirects;
+   - fails on bad headers or a reply that isn't JSON;
+   - retries 429/5xx with backoff.
+4. **Read Schema settings now work.**
+   - Incremental reads only records newer than the last successful full run.
+   - When no records found → "End the workflow on this path" skips the steps only it leads to.
+   - On query error → "Continue with no records".
+5. **Settings removed because nothing implemented them.**
+   - Schedule: misfire, max concurrent, max executions, holiday calendar/behaviour.
+   - Eligibility: check offers / campaigns.
+   - Frequency cap: lookback hours.
+   - Batch: parallel batches, delay.
+   - Read Schema: processing mode, alternate branch / notify / retry / error-branch options.
+   - HTTP Request: auth credential.
+6. **More builder checks that block Start**, using the server's code:
+   - Schedule, Eligibility rules, Score weights, Aggregate metrics, Split, Format and Merge settings;
+   - HTTP Request URL, method and headers;
+   - Intersection/Exclusion with fewer than 2 inputs;
+   - Lookup missing its schema or keys.
+
+**Not done / follow-ups.**
+- The form trigger (sql/72) skips a submission while another run of the workflow is queued or running.
+- HTTP Request headers still hold secrets in plain text in the workflow; a credential vault is needed.
+- The Schedules page toggle recomputes the next run from the stored cron, not from start/end dates.
+
+**Rollback.** Revert the commit and redeploy `pipeline-run-worker`. Existing `schedule_cron` values keep working.

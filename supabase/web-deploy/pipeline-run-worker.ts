@@ -258,8 +258,10 @@ function buildPlan(g: Graph): Plan {
  * Steps the run will not reach: disabled steps, plus every step whose inputs all come from steps
  * that are not reached (so a disabled step ends its branch, and a linear workflow finishes there).
  * A step with no inputs (a source) is reached unless it is disabled itself.
+ * `ended` (D-043): steps that ran but ended their path (Read Schema found nothing, set to End workflow);
+ * what only they lead to is cut too, with the reason `ended:<label>`.
  */
-function unreachedNodes(graph: Graph, order: string[]): Map<string, string> {
+function unreachedNodes(graph: Graph, order: string[], ended: ReadonlyMap<string, string> = new Map()): Map<string, string> {
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
   const incoming = new Map<string, string[]>();
   for (const e of graph.edges) push(incoming, e.target, e.source);
@@ -269,7 +271,11 @@ function unreachedNodes(graph: Graph, order: string[]): Map<string, string> {
     if (!n) continue;
     if (n.disabled) { out.set(id, n.label); continue; }
     const parents = (incoming.get(id) ?? []).filter((p) => byId.has(p));
-    if (parents.length && parents.every((p) => out.has(p))) out.set(id, out.get(parents[0])!);
+    const cut = (p: string) => out.has(p) || ended.has(p);
+    if (parents.length && parents.every(cut)) {
+      const first = parents[0];
+      out.set(id, out.get(first) ?? `ended:${ended.get(first)}`);
+    }
   }
   return out;
 }
@@ -1392,6 +1398,186 @@ async function loadSuppressionFacts(
   return { excluded, consented };
 }
 
+/* ---------------- Deduplicate ---------------- */
+
+/** Same text for the same row regardless of column order (keyless dedupe / distinct). */
+function wholeRowKey(row: StepRow): string {
+  return JSON.stringify(Object.keys(row).sort().map((k) => [k, row[k]]));
+}
+
+/**
+ * Keeps the first (or last) row per key plus up to `max_duplicates` extra copies (-1 = keep all, tagged
+ * `_duplicate_number`). No keys: whole-row duplicates. Removed rows are returned for the Duplicates output.
+ */
+function dedupeRows(rows: StepRow[], config: Record<string, unknown>): { kept: StepRow[]; removed: StepRow[]; keys: string[] } {
+  const keys = listSetting(config.keys);
+  const keepLast = text(config.keep) === 'last';
+  const maxRaw = Math.trunc(Number(config.max_duplicates ?? 0));
+  const maxDupes = Number.isFinite(maxRaw) ? maxRaw : 0;
+  const ordered = keepLast ? [...rows].reverse() : rows;
+  const seen = new Map<string, number>();
+  const kept: StepRow[] = [];
+  const removed: StepRow[] = [];
+  for (const row of ordered) {
+    const k = keys.length ? keys.map((f) => text(row[f]).trim().toLowerCase()).join('\u0001') : wholeRowKey(row);
+    const count = seen.get(k) ?? 0;
+    seen.set(k, count + 1);
+    if (count === 0) kept.push(row);
+    else if (maxDupes === -1 || count <= maxDupes) kept.push({ ...row, _duplicate_number: count });
+    else removed.push(row);
+  }
+  if (keepLast) { kept.reverse(); removed.reverse(); }
+  return { kept, removed, keys };
+}
+
+/* ---------------- Aggregate ---------------- */
+
+type AggregateMetric = { fn: string; field: string; alias: string };
+const AGG_FNS = ['count', 'count_distinct', 'sum', 'avg', 'min', 'max'];
+
+/** `fn field alias` per line (e.g. `sum order_value revenue`). Also reads the older `metrics` list. Default: count → total. */
+function parseMetrics(config: Record<string, unknown>): AggregateMetric[] {
+  const out: AggregateMetric[] = [];
+  const raw = text(config.metrics_text).trim();
+  if (raw) {
+    for (const line of raw.split('\n')) {
+      const parts = line.trim().split(/\s+/).filter(Boolean);
+      if (!parts.length) continue;
+      const fn = parts[0].toLowerCase();
+      if (!AGG_FNS.includes(fn)) throw new Error(`Aggregate: unknown function "${parts[0]}". Use ${AGG_FNS.join(', ')}`);
+      const field = parts[1] === '*' ? '' : parts[1] ?? '';
+      if (fn !== 'count' && !field) throw new Error(`Aggregate: "${line.trim()}" needs a column, e.g. ${fn} order_value`);
+      out.push({ fn, field, alias: parts[2] ?? (field ? `${fn}_${field}` : fn) });
+    }
+  } else if (Array.isArray(config.metrics)) {
+    for (const m of config.metrics as Array<Record<string, unknown>>) {
+      const fn = text(m?.fn).toLowerCase() || 'count';
+      if (!AGG_FNS.includes(fn)) continue;
+      const field = text(m?.field);
+      out.push({ fn, field, alias: text(m?.alias) || (field ? `${fn}_${field}` : fn) });
+    }
+  }
+  return out.length ? out : [{ fn: 'count', field: '', alias: 'total' }];
+}
+
+/** One row per group (no group-by: one total row). Numbers that don't parse are ignored; empty groups give null. */
+function aggregateRows(rows: StepRow[], config: Record<string, unknown>): StepRow[] {
+  const groupBy = listSetting(config.group_by);
+  const metrics = parseMetrics(config);
+  const groups = new Map<string, StepRow[]>();
+  for (const row of rows) {
+    const k = JSON.stringify(groupBy.map((f) => row[f] ?? null));
+    const g = groups.get(k);
+    if (g) g.push(row); else groups.set(k, [row]);
+  }
+  if (!groupBy.length && !groups.size) groups.set('[]', []);
+  const out: StepRow[] = [];
+  for (const [k, members] of groups) {
+    const rec: StepRow = {};
+    const vals = JSON.parse(k) as unknown[];
+    groupBy.forEach((f, i) => { rec[f] = vals[i]; });
+    for (const m of metrics) {
+      if (m.fn === 'count') { rec[m.alias] = m.field ? members.filter((r) => text(r[m.field]) !== '').length : members.length; continue; }
+      if (m.fn === 'count_distinct') { rec[m.alias] = new Set(members.map((r) => text(r[m.field])).filter((v) => v !== '')).size; continue; }
+      const nums = members.map((r) => r[m.field]).filter((v) => v !== null && v !== undefined && text(v).trim() !== '').map(Number).filter(Number.isFinite);
+      if (!nums.length) { rec[m.alias] = m.fn === 'sum' ? 0 : null; continue; }
+      const sum = nums.reduce((a, b) => a + b, 0);
+      rec[m.alias] = m.fn === 'sum' ? round2(sum)
+        : m.fn === 'avg' ? round2(sum / nums.length)
+        : m.fn === 'min' ? Math.min(...nums)
+        : Math.max(...nums);
+    }
+    out.push(rec);
+  }
+  return out;
+}
+
+/* ---------------- Split Stream ---------------- */
+
+/** Match / Other. Operators: equals, contains, in (comma list) — case-insensitive — and regex (as written). */
+function splitRows(rows: StepRow[], config: Record<string, unknown>): { match: StepRow[]; other: StepRow[] } {
+  const field = text(config.field).trim();
+  if (!field) throw new Error('Split Stream: pick the column to split on');
+  const op = text(config.operator).trim() || 'equals';
+  const value = text(config.value);
+  let test: (s: string) => boolean;
+  switch (op) {
+    case 'equals': test = (s) => s.toLowerCase() === value.trim().toLowerCase(); break;
+    case 'contains': test = (s) => s.toLowerCase().includes(value.trim().toLowerCase()); break;
+    case 'in': {
+      const set = new Set(value.split(',').map((v) => v.trim().toLowerCase()).filter(Boolean));
+      test = (s) => set.has(s.toLowerCase());
+      break;
+    }
+    case 'regex': {
+      let re: RegExp;
+      try { re = new RegExp(value); } catch { throw new Error(`Split Stream: "${value}" is not a valid pattern`); }
+      test = (s) => re.test(s);
+      break;
+    }
+    default: throw new Error(`Split Stream: unknown operator "${op}"`);
+  }
+  const match: StepRow[] = [];
+  const other: StepRow[] = [];
+  for (const row of rows) (test(text(row[field]).trim()) ? match : other).push(row);
+  return { match, other };
+}
+
+/* ---------------- Merge Streams ---------------- */
+
+/**
+ * append: all rows, input after input. interleave: one row from each input in turn. union: distinct rows.
+ * Dedupe keys (any mode): first row per key wins. union without keys: whole-row distinct.
+ */
+function mergeStreams(streams: StepRow[][], config: Record<string, unknown>): { rows: StepRow[]; removed: number } {
+  const mode = text(config.mode).trim() || 'append';
+  if (!['append', 'union', 'interleave'].includes(mode)) throw new Error(`Merge Streams: unknown mode "${mode}"`);
+  let all: StepRow[];
+  if (mode === 'interleave') {
+    all = [];
+    const longest = Math.max(0, ...streams.map((s) => s.length));
+    for (let i = 0; i < longest; i++) for (const s of streams) if (i < s.length) all.push(s[i]);
+  } else all = streams.flat();
+  const keys = listSetting(config.dedupe_keys);
+  if (!keys.length && mode !== 'union') return { rows: all, removed: 0 };
+  const seen = new Set<string>();
+  const rows = all.filter((row) => {
+    const k = keys.length ? keys.map((f) => text(row[f]).trim().toLowerCase()).join('\u0001') : wholeRowKey(row);
+    if (keys.length && keys.every((f) => text(row[f]).trim() === '')) return true; // no key: can't be a duplicate
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  return { rows, removed: all.length - rows.length };
+}
+
+/* ---------------- HTTP Request: address check ---------------- */
+
+/**
+ * Only public http(s) addresses: never localhost, private / link-local / carrier-grade NAT ranges, cloud
+ * metadata, or internal host names. Returns the reason it's refused, or '' when allowed.
+ * (Names that resolve to private addresses are not caught here; redirects are refused by the caller.)
+ */
+function refusedUrlReason(raw: string): string {
+  let u: URL;
+  try { u = new URL(raw); } catch { return 'is not a valid address'; }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return 'must start with https:// or http://';
+  if (u.username || u.password) return 'must not contain a user name or password; put credentials in Headers';
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host.includes('.') && !host.includes(':')) return 'must be a public address';
+  if (host === 'localhost' || /\.(localhost|local|internal|lan|home|corp)$/.test(host)) return 'must be a public address';
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224) return 'must be a public address';
+  }
+  if (host.includes(':') && (host === '::1' || host === '::' || /^f[cd]/.test(host) || /^fe[89ab]/.test(host) || host.startsWith('::ffff:'))) {
+    return 'must be a public address';
+  }
+  return '';
+}
+
 // ---- pipeline-run-worker/executors.ts ----------------------------------------------------------------
 // Node executors for the Phase B vertical slice.
 //
@@ -1662,7 +1848,13 @@ const EXECUTORS: Record<string, Executor> = {
     }
     return passthrough(input);
   },
-  merge_streams: async (_c, _n, input) => passthrough(input),
+  // Merge Streams (D-043): append / interleave / union distinct over the separate inputs, optional dedupe keys.
+  merge_streams: async (ctx, node, input) => {
+    const streams = input.streams ?? [input.rows];
+    const { rows, removed } = mergeStreams(streams, node.config);
+    await ctx.log('info', `Merged ${streams.length} input(s) (${str(node.config.mode) || 'append'}): ${rows.length} row(s)${removed ? `, ${removed} duplicate(s) removed` : ''}`, node.id);
+    return { ...rowsResult(input, rows), checkpoint: { removed } };
+  },
   // End: marks where a path finishes. It does nothing to the rows; it succeeds so the run shows the path as done.
   flow_end: async (ctx, node, input) => {
     await ctx.log('info', `Reached End with ${input.rows.length} row(s)`, node.id);
@@ -1713,6 +1905,30 @@ const EXECUTORS: Record<string, Executor> = {
     const dedupeOn = c.deduplicate === true ? safeColumn(c.deduplicate_field) : null;
     const resolve = (v: string) => resolveTemplate(v, { runId: ctx.runId, startedAt: ctx.runStartedAt });
     const now = Date.now();
+    const onError = str(c.on_error) || 'stop';
+    const empty = async (why: string): Promise<ExecResult> => {
+      await ctx.log('warn', `${why} — continuing with no records (On query error: Continue with empty result)`, node.id);
+      return { out: { rows: [], truncated: false }, recordsIn: 0, recordsOut: 0, recordsFailed: 0 };
+    };
+
+    // Incremental (D-043): only records whose field is newer than the start of the last successful full run.
+    let since: string | null = null;
+    const incField = c.incremental === true ? safeColumn(str(c.incremental_field) || 'updated_at') : null;
+    if (c.incremental === true && !incField) throw new Error(`Incremental field "${str(c.incremental_field)}" is not a valid column`);
+    if (incField && ctx.run?.jobId) {
+      const { data: last } = await ctx.supabase
+        .from('data_job_runs')
+        .select('started_at')
+        .eq('job_id', ctx.run.jobId)
+        .eq('status', 'succeeded')
+        .eq('run_mode', 'full')
+        .neq('id', ctx.runId)
+        .not('started_at', 'is', null)
+        .order('started_at', { ascending: false })
+        .limit(1);
+      since = (last?.[0] as { started_at?: string } | undefined)?.started_at ?? null;
+      await ctx.log('info', since ? `Incremental: records with ${incField} after ${since} (last successful run)` : 'Incremental: first run, reading all records', node.id);
+    }
 
     const kept: Row[] = [];
     const seen = new Set<string>();
@@ -1722,11 +1938,14 @@ const EXECUTORS: Record<string, Executor> = {
     for (let from = 0; kept.length < wanted; from += SOURCE_PAGE) {
       if (scanned >= SOURCE_SCAN_CAP) break;
       let q = ctx.supabase.from(table).select('*').eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment);
+      if (incField && since) q = q.gt(incField, since);
       if (sortCol) q = q.order(sortCol, { ascending, nullsFirst: false });
       q = q.order('id', { ascending: true }).range(from, from + SOURCE_PAGE - 1);
       const { data, error } = await q;
       if (error) {
         if (sortCol && /column/i.test(error.message)) throw new Error(`Read ${table} failed: sort field "${sortCol}" does not exist`);
+        if (incField && /column/i.test(error.message)) throw new Error(`Read ${table} failed: incremental field "${incField}" does not exist`);
+        if (onError === 'continue_empty') return await empty(`Read ${table} failed: ${error.message}`);
         throw new Error(`Read ${table} failed: ${error.message}`);
       }
       const page = (data ?? []) as Row[];
@@ -1755,10 +1974,12 @@ const EXECUTORS: Record<string, Executor> = {
     if (!exhausted && kept.length < wanted && scanned >= SOURCE_SCAN_CAP) {
       await ctx.log('warn', `Stopped scanning after ${SOURCE_SCAN_CAP.toLocaleString()} records: narrow the filter or raise the limit with support. Later records were not checked.`, node.id);
     }
+    const endPath = !rows.length && str(c.on_empty) === 'end';
     if (!rows.length) {
-      await ctx.log('warn', filtering ? 'No records matched the filter, so the steps after this one get nobody.' : `${table} has no records in ${ctx.environment}.`, node.id);
+      const what = filtering ? 'No records matched the filter' : since ? `No new records since ${since}` : `${table} has no records in ${ctx.environment}`;
+      await ctx.log('warn', endPath ? `${what}: the workflow ends here on this path (When no records found: End workflow).` : `${what}, so the steps after this one get nobody.`, node.id);
     }
-    return { out: { rows, truncated }, recordsIn: scanned, recordsOut: rows.length, recordsFailed: 0 };
+    return { out: { rows, truncated }, recordsIn: scanned, recordsOut: rows.length, recordsFailed: 0, checkpoint: endPath ? { end_path: true } : undefined };
   },
 
   // These steps have no server engine yet. Fail clearly instead of passing on nobody.
@@ -1852,31 +2073,10 @@ const EXECUTORS: Record<string, Executor> = {
     return { out: { rows: out, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: out.length, recordsFailed: failed };
   },
 
+  // Deduplicate (D-037 / D-043): shared rule in row-steps.ts. Removed rows go to Duplicates when that output is on.
   transform_dedupe: async (ctx, node, input) => {
-    const keys = str(node.config.keys)
-      .split(',')
-      .map((k) => k.trim())
-      .filter(Boolean);
-    // Same rules as the builder (apps/web/src/lib/pipeline-engine.ts): keep the first (or last) row of each key,
-    // plus up to max_duplicates extra copies (-1 = keep all, tagged _duplicate_number). With output_duplicates the
-    // removed rows go out on the "duplicates" handle and the kept ones on "unique" (D-037).
-    const keep = str(node.config.keep) === 'last' ? 'last' : 'first';
-    const maxRaw = Number(node.config.max_duplicates ?? 0);
-    const maxDupes = Number.isFinite(maxRaw) ? Math.trunc(maxRaw) : 0;
+    const { kept, removed, keys } = dedupeRows(input.rows, node.config);
     const outputDuplicates = node.config.output_duplicates === true || node.config.output_duplicates === 'true';
-    const seen = new Map<string, number>();
-    const ordered = keep === 'last' ? [...input.rows].reverse() : input.rows;
-    const kept: Row[] = [];
-    const removed: Row[] = [];
-    for (const row of ordered) {
-      const k = keys.length ? keys.map((f) => str(row[f])).join('\u0001') : JSON.stringify(row);
-      const count = seen.get(k) ?? 0;
-      seen.set(k, count + 1);
-      if (count === 0) kept.push(row);
-      else if (maxDupes === -1 || count <= maxDupes) kept.push({ ...row, _duplicate_number: count });
-      else removed.push(row);
-    }
-    if (keep === 'last') { kept.reverse(); removed.reverse(); }
     await ctx.log('info', `Deduplicated ${input.rows.length} → ${kept.length} kept, ${removed.length} duplicate(s) removed on ${keys.join(', ') || 'whole row'}`, node.id);
     const unique = { rows: kept, truncated: input.truncated };
     return {
@@ -1891,34 +2091,7 @@ const EXECUTORS: Record<string, Executor> = {
   },
 
   transform_aggregate: async (ctx, node, input) => {
-    const groupBy = str(node.config.group_by)
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const metrics = lines(node.config.metrics_text).map((l) => {
-      const [fn, field, alias] = l.split(/\s+/);
-      return { fn: (fn || 'count').toLowerCase(), field: field || 'id', alias: alias || `${fn}_${field}` };
-    });
-    const groups = new Map<string, Row[]>();
-    for (const row of input.rows) {
-      const k = groupBy.map((f) => str(row[f])).join('\u0001');
-      (groups.get(k) ?? groups.set(k, []).get(k)!).push(row);
-    }
-    const out: Row[] = [];
-    for (const [k, rows] of groups) {
-      const rec: Row = {};
-      groupBy.forEach((f, i) => (rec[f] = k.split('\u0001')[i]));
-      for (const m of metrics) {
-        const nums = rows.map((r) => Number(r[m.field])).filter((n) => !isNaN(n));
-        rec[m.alias] =
-          m.fn === 'sum' ? nums.reduce((a, b) => a + b, 0)
-          : m.fn === 'avg' ? (nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : 0)
-          : m.fn === 'min' ? Math.min(...nums)
-          : m.fn === 'max' ? Math.max(...nums)
-          : rows.length; // count
-      }
-      out.push(rec);
-    }
+    const out = aggregateRows(input.rows, node.config);
     await ctx.log('info', `Aggregated ${input.rows.length} rows into ${out.length} group(s)`, node.id);
     return { out: { rows: out, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: out.length, recordsFailed: 0 };
   },
@@ -2056,53 +2229,64 @@ const EXECUTORS: Record<string, Executor> = {
     return { out: { rows: out, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: out.length, recordsFailed: flagged };
   },
 
+  // HTTP Request (D-043): public http(s) addresses only, no redirects, timeout + retries from the step.
   source_api: async (ctx, node) => {
-    const url = resolveTemplate(str(node.config.url), { runId: ctx.runId, startedAt: ctx.runStartedAt });
-    if (!url) throw new Error('HTTP request node has no URL');
-    const method = str(node.config.method) || 'GET';
+    const c = node.config;
+    const url = resolveTemplate(str(c.url), { runId: ctx.runId, startedAt: ctx.runStartedAt }).trim();
+    if (!url) throw new Error('HTTP Request: set the API URL');
+    const method = (str(c.method) || 'GET').toUpperCase();
+    if (!['GET', 'POST'].includes(method)) throw new Error(`HTTP Request: method ${method} is not allowed for reading data (use GET or POST)`);
     let headers: Record<string, string> = { Accept: 'application/json' };
-    try {
-      const h = JSON.parse(str(node.config.headers) || '{}');
-      if (h && typeof h === 'object') headers = { ...headers, ...h };
-    } catch { /* ignore bad header JSON */ }
-    const pagination = str(node.config.pagination) || 'none';
+    const rawHeaders = str(c.headers).trim();
+    if (rawHeaders && rawHeaders !== '{}') {
+      let h: unknown;
+      try { h = JSON.parse(rawHeaders); } catch { throw new Error('HTTP Request: Headers must be JSON, e.g. {"Authorization": "Bearer …"}'); }
+      if (!h || typeof h !== 'object' || Array.isArray(h)) throw new Error('HTTP Request: Headers must be a JSON object');
+      for (const [k, v] of Object.entries(h as Record<string, unknown>)) headers[k] = str(v);
+    }
+    const timeoutMs = Math.min(Math.max(Number(c.timeout) || 30, 1), 60) * 1000;
+    const retries = Math.min(Math.max(Math.trunc(Number(c.retry_count ?? 2)) || 0, 0), 5);
+    const pagination = str(c.pagination) || 'none';
+
+    const fetchJson = async (target: string): Promise<unknown> => {
+      const refused = refusedUrlReason(target);
+      if (refused) throw new Error(`HTTP Request: the URL ${refused}`);
+      let lastErr = '';
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        if (attempt) await new Promise((r) => setTimeout(r, 500 * 2 ** (attempt - 1)));
+        let res: Response;
+        try {
+          res = await fetch(target, { method, headers, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+        } catch (e) {
+          lastErr = e instanceof Error && e.name === 'TimeoutError' ? `no answer within ${timeoutMs / 1000}s` : `could not connect (${e instanceof Error ? e.message : e})`;
+          continue;
+        }
+        if (res.status >= 300 && res.status < 400) throw new Error(`HTTP Request: ${target} redirects (HTTP ${res.status}); use the final address`);
+        if (res.status === 429 || res.status >= 500) { lastErr = `HTTP ${res.status}`; continue; }
+        if (!res.ok) throw new Error(`HTTP Request: ${method} ${target} → HTTP ${res.status}`);
+        const textBody = await res.text();
+        try { return JSON.parse(textBody); } catch { throw new Error(`HTTP Request: ${target} did not return JSON`); }
+      }
+      throw new Error(`HTTP Request: ${method} ${target} failed after ${retries + 1} attempt(s): ${lastErr}`);
+    };
 
     const rows: Row[] = [];
     let next: string | null = url;
     let page = 0;
     while (next && page < 20 && rows.length < ctx.rowCap) {
       page++;
-      const res = await fetch(next, { method, headers, signal: AbortSignal.timeout(15_000) });
-      if (!res.ok) throw new Error(`API ${method} ${next} → HTTP ${res.status}`);
-      const body = await res.json();
-      const batch: unknown[] = Array.isArray(body)
-        ? body
-        : Array.isArray((body as Record<string, unknown>)?.data)
-          ? ((body as Record<string, unknown>).data as unknown[])
-          : Array.isArray((body as Record<string, unknown>)?.results)
-            ? ((body as Record<string, unknown>).results as unknown[])
-            : [body];
-      for (const item of batch) if (item && typeof item === 'object') rows.push(item as Row);
-
-      const b = body as Record<string, unknown>;
-      if (pagination === 'cursor' && b?.next_cursor) {
-        const u = new URL(url);
-        u.searchParams.set('cursor', String(b.next_cursor));
-        next = u.toString();
-      } else if (pagination === 'page' && batch.length) {
-        const u = new URL(url);
-        u.searchParams.set('page', String(page + 1));
-        next = u.toString();
-      } else if (pagination === 'offset' && batch.length) {
-        const u = new URL(url);
-        u.searchParams.set('offset', String(rows.length));
-        next = u.toString();
-      } else {
-        next = null;
-      }
+      const body = await fetchJson(next);
+      const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+      const batch: unknown[] = Array.isArray(body) ? body : Array.isArray(b.data) ? b.data : Array.isArray(b.results) ? b.results : [body];
+      for (const item of batch) if (item && typeof item === 'object' && !Array.isArray(item)) rows.push(item as Row);
+      const u = new URL(url);
+      if (pagination === 'cursor' && b.next_cursor) { u.searchParams.set('cursor', String(b.next_cursor)); next = u.toString(); }
+      else if (pagination === 'page' && batch.length) { u.searchParams.set('page', String(page + 1)); next = u.toString(); }
+      else if (pagination === 'offset' && batch.length) { u.searchParams.set('offset', String(rows.length)); next = u.toString(); }
+      else next = null;
     }
     await ctx.log('info', `Fetched ${rows.length} record(s) from ${url} (${page} page(s))`, node.id);
-    return { out: { rows: rows.slice(0, ctx.rowCap), truncated: rows.length >= ctx.rowCap }, recordsIn: 0, recordsOut: rows.length, recordsFailed: 0 };
+    return { out: { rows: rows.slice(0, ctx.rowCap), truncated: rows.length >= ctx.rowCap }, recordsIn: 0, recordsOut: Math.min(rows.length, ctx.rowCap), recordsFailed: 0 };
   },
 
   target: async (ctx, node, input) => {
@@ -2277,13 +2461,9 @@ const EXECUTORS: Record<string, Executor> = {
     };
   },
 
-  transform_split: async (_c, node, input) => {
-    const field = str(node.config.field);
-    const op = str(node.config.operator) || 'equals';
-    const value = str(node.config.value);
-    const match: Row[] = [];
-    const other: Row[] = [];
-    for (const row of input.rows) (compare(op, row[field], value) ? match : other).push(row);
+  transform_split: async (ctx, node, input) => {
+    const { match, other } = splitRows(input.rows, node.config);
+    await ctx.log('info', `Split on "${str(node.config.field)}": ${match.length} match, ${other.length} other`, node.id);
     return {
       out: { rows: match, truncated: input.truncated },
       branches: { match: { rows: match, truncated: input.truncated }, other: { rows: other, truncated: input.truncated } },
@@ -2512,7 +2692,9 @@ export { EMPTY };
 
 // ---- pipeline-run-worker/cron.ts ---------------------------------------------------------------------
 // Compact standard 5-field cron support (minute hour day-of-month month day-of-week).
-// Per field: "*", "a", "a-b", "a-b/n", "star/n", "a,b,c". UTC-based.
+// Per field: "*", "a", "a-b", "a-b/n", "star/n", "a,b,c". Evaluated in UTC or in an IANA timezone
+// (D-043: the schedule's timezone is honoured, e.g. 09:00 Asia/Kolkata fires at 03:30 UTC).
+// Also turns a Schedule step's settings into a cron (scheduleToCron) so the step is the one source of truth.
 
 type Field = { any: boolean; values: Set<number> };
 
@@ -2562,11 +2744,43 @@ function parseCron(expr: string): ParsedCron {
 
 const hit = (f: Field, v: number) => f.any || f.values.has(v);
 
-/** Next fire time at or after `from` (exclusive of `from` itself). UTC. */
-function cronNext(expr: string, from: Date = new Date()): Date | null {
+/** Minutes the zone is ahead of UTC at instant `at` (e.g. +330 for Asia/Kolkata). Throws on an unknown zone. */
+function zoneOffsetMin(tz: string, at: Date): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  }).formatToParts(at);
+  const n = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+  const wall = Date.UTC(n('year'), n('month') - 1, n('day'), n('hour'), n('minute'));
+  return Math.round((wall - Math.floor(at.getTime() / 60_000) * 60_000) / 60_000);
+}
+
+const isUtc = (tz?: string) => !tz || tz === 'UTC' || tz === 'Etc/UTC' || tz === 'GMT';
+
+function isValidTimeZone(tz: string): boolean {
+  if (isUtc(tz)) return true;
+  try { zoneOffsetMin(tz, new Date()); return true; } catch { return false; }
+}
+
+/** A wall-clock time in `tz` (given as a Date whose UTC fields hold the wall time) → the real instant. */
+function wallToUtc(wall: Date, tz: string): Date {
+  if (isUtc(tz)) return new Date(wall);
+  const guess = new Date(wall.getTime() - zoneOffsetMin(tz, wall) * 60_000);
+  return new Date(wall.getTime() - zoneOffsetMin(tz, guess) * 60_000);
+}
+
+/** The real instant `at` as wall-clock time in `tz` (UTC fields hold the wall time). */
+function utcToWall(at: Date, tz: string): Date {
+  if (isUtc(tz)) return new Date(at);
+  return new Date(at.getTime() + zoneOffsetMin(tz, at) * 60_000);
+}
+
+/** Next fire time strictly after `from`, with the cron read in `tz` (default UTC). null: invalid cron or zone. */
+function cronNext(expr: string, from: Date = new Date(), tz = 'UTC'): Date | null {
   const c = parseCron(expr);
   if (!c) return null;
-  const d = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), from.getUTCDate(), from.getUTCHours(), from.getUTCMinutes()));
+  if (!isValidTimeZone(tz)) return null;
+  const w = utcToWall(from, tz);
+  const d = new Date(Date.UTC(w.getUTCFullYear(), w.getUTCMonth(), w.getUTCDate(), w.getUTCHours(), w.getUTCMinutes()));
   d.setUTCMinutes(d.getUTCMinutes() + 1, 0, 0);
 
   for (let i = 0; i < 366 * 24 * 60; i++) {
@@ -2580,22 +2794,118 @@ function cronNext(expr: string, from: Date = new Date()): Date | null {
       hit(c.month, d.getUTCMonth() + 1) &&
       dayOk
     ) {
-      return new Date(d);
+      const real = wallToUtc(d, tz);
+      if (real.getTime() > from.getTime()) return real;
     }
     d.setUTCMinutes(d.getUTCMinutes() + 1);
   }
   return null;
 }
 
+/* ---------------- Schedule step → cron (D-043) ---------------- */
+
+type ScheduleStepConfig = Record<string, unknown>;
+type ScheduleSpec = { cron: string; tz: string; once: boolean; startDate: string; endDate: string };
+
+const txt = (v: unknown) => (v === null || v === undefined ? '' : String(v).trim());
+
+/** "HH:MM" → [hour, minute]; empty → 02:00 (the step's default). */
+function runTime(v: unknown): [number, number] {
+  const m = txt(v).match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return [2, 0];
+  const h = Number(m[1]), mi = Number(m[2]);
+  if (h > 23 || mi > 59) throw new Error(`Schedule: "${txt(v)}" is not a valid time`);
+  return [h, mi];
+}
+
+/**
+ * The cron the server runs for a Schedule step. Throws a readable error for settings cron can't express.
+ * once: fires on the start date (or the next `run_time`), then the schedule ends.
+ */
+function scheduleToCron(c: ScheduleStepConfig): ScheduleSpec {
+  const tz = txt(c.timezone) || 'UTC';
+  if (!isValidTimeZone(tz)) throw new Error(`Schedule: unknown timezone "${tz}"`);
+  const freq = txt(c.frequency) || 'daily';
+  const [h, m] = runTime(c.run_time);
+  const startDate = txt(c.start_date).slice(0, 10);
+  const endDate = txt(c.end_date).slice(0, 10);
+  if (startDate && endDate && endDate < startDate) throw new Error('Schedule: the end date is before the start date');
+  const spec = (cron: string, once = false): ScheduleSpec => ({ cron, tz, once, startDate, endDate });
+  switch (freq) {
+    case 'every_n_minutes': {
+      const n = Math.trunc(Number(c.interval_minutes));
+      if (!Number.isFinite(n) || n < 1) throw new Error('Schedule: set how many minutes between runs');
+      if (n < 5) throw new Error('Schedule: runs can be at most every 5 minutes');
+      if (n < 60 && 60 % n === 0) return spec(`*/${n} * * * *`);
+      if (n % 60 === 0 && 24 % (n / 60) === 0) return spec(`0 ${n === 1440 ? '0' : `*/${n / 60}`} * * *`);
+      throw new Error(`Schedule: every ${n} minutes can't be scheduled evenly; use a number that divides an hour (5, 10, 15, 20, 30) or a day (60, 120, 180, 240, 360, 480, 720)`);
+    }
+    case 'hourly': return spec(`${m} * * * *`);
+    case 'daily': return spec(`${m} ${h} * * *`);
+    case 'weekdays': return spec(`${m} ${h} * * 1-5`);
+    case 'weekly': {
+      const raw = Array.isArray(c.days_of_week) ? c.days_of_week : txt(c.days_of_week).split(',');
+      const days = Array.from(new Set(raw.filter((d) => txt(d) !== '').map((d) => Number(txt(d))).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))).sort();
+      return spec(`${m} ${h} * * ${days.length ? days.join(',') : '1'}`);
+    }
+    case 'monthly': {
+      const day = Math.trunc(Number(c.day_of_month) || 1);
+      if (day < 1 || day > 28) throw new Error('Schedule: pick a day of the month from 1 to 28 (so every month has it)');
+      return spec(`${m} ${h} ${day} * *`);
+    }
+    case 'custom_cron': {
+      const expr = txt(c.cron);
+      if (!parseCron(expr)) throw new Error('Schedule: the cron expression is not valid (5 fields, e.g. 0 9 * * 1-5)');
+      return spec(expr);
+    }
+    case 'once': {
+      if (!startDate) throw new Error('Schedule: pick the date to run on (Start date)');
+      const [, mo, d] = startDate.split('-').map(Number);
+      return spec(`${m} ${h} ${d} ${mo} *`, true);
+    }
+    default: throw new Error(`Schedule: unknown frequency "${freq}"`);
+  }
+}
+
+/** The day after a YYYY-MM-DD date. */
+function nextDay(date: string): string {
+  const [y, m, d] = date.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+}
+
+/** Midnight at the start of `date` (YYYY-MM-DD) in `tz`, as a real instant. */
+function dayStart(date: string, tz: string): Date {
+  const [y, m, d] = date.split('-').map(Number);
+  return wallToUtc(new Date(Date.UTC(y, m - 1, d)), tz);
+}
+
+/**
+ * Next run for a schedule after `from` (and after `lastRun` for once): not before the start date,
+ * null after the end date or once it has run. Used by the builder on save and by the worker after each run.
+ */
+function scheduleNext(s: ScheduleSpec, from: Date = new Date(), lastRun?: Date | null): Date | null {
+  if (s.once && lastRun) return null;
+  let after = from;
+  if (s.startDate) {
+    const start = new Date(dayStart(s.startDate, s.tz).getTime() - 60_000);
+    if (start > after) after = start;
+  }
+  const next = cronNext(s.cron, after, s.tz);
+  if (!next) return null;
+  if (s.endDate && next >= dayStart(nextDay(s.endDate), s.tz)) return null;
+  if (s.once && s.startDate && next >= dayStart(nextDay(s.startDate), s.tz)) return null; // once: only on its date
+  return next;
+}
+
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
-function cronDescribe(expr: string): string {
+function cronDescribe(expr: string, tz = 'UTC'): string {
   const c = parseCron(expr);
   if (!c) return expr || 'invalid';
   const [m, h, dom, mon, dow] = expr.trim().split(/\s+/);
   if (m === '*' && h === '*') return 'Every minute';
   if (h === '*' && dom === '*' && mon === '*' && dow === '*') return `Every hour at :${m.padStart(2, '0')}`;
-  const time = `${h.padStart(2, '0')}:${m.padStart(2, '0')} UTC`;
+  const time = `${h.padStart(2, '0')}:${m.padStart(2, '0')} ${tz}`;
   if (dom === '*' && dow === '*' && mon === '*') return `Daily at ${time}`;
   if (dom === '*' && mon === '*' && dow !== '*') {
     const days = dow.includes('-')
@@ -2741,13 +3051,24 @@ serve(async (req) => {
       .insert({ run_id: runId, node_id: nodeId ?? null, level, message, context: context ?? null })
       .then(() => {});
 
-  // Recurring schedules (TD-37): enqueue_due_pipeline_runs clears next_run_at and the database cannot
-  // parse cron, so the worker sets the next fire time as soon as a scheduled run starts; a failed run
-  // never stops the schedule. cron.ts is an exact copy of apps/web/src/lib/cron.ts (UTC).
+  // Recurring schedules (TD-37 / D-043): enqueue_due_pipeline_runs clears next_run_at and the database cannot
+  // parse cron, so the worker sets the next fire time as soon as a scheduled run starts; a failed run never
+  // stops the schedule. An enabled Schedule step is the source of truth (timezone, start/end date, once);
+  // otherwise the job's own schedule_cron + schedule_tz. cron.ts is an exact copy of apps/web/src/lib/cron.ts.
   if (run.trigger_source === 'schedule') {
-    const { data: sched } = await supabase.from('data_jobs').select('schedule_cron, schedule_enabled').eq('id', run.job_id).maybeSingle();
-    const next = sched?.schedule_cron && sched.schedule_enabled !== false ? cronNext(String(sched.schedule_cron), new Date()) : null;
+    const { data: sched } = await supabase.from('data_jobs').select('schedule_cron, schedule_enabled, schedule_tz, workflow_json').eq('id', run.job_id).maybeSingle();
+    let next: Date | null = null;
+    if (sched && sched.schedule_enabled !== false) {
+      const step = parseGraph(sched.workflow_json).nodes.find((n) => n.type === 'trigger_schedule' && !n.disabled);
+      if (step) {
+        try { next = scheduleNext(scheduleToCron(step.config), new Date(), new Date()); }
+        catch (e) { await log('warn', `Schedule not renewed: ${e instanceof Error ? e.message : e}`, step.id); }
+      } else if (sched.schedule_cron) {
+        next = cronNext(String(sched.schedule_cron), new Date(), String(sched.schedule_tz || 'UTC'));
+      }
+    }
     if (next) await supabase.from('data_jobs').update({ next_run_at: next.toISOString() }).eq('id', run.job_id).is('next_run_at', null);
+    else await log('info', 'No further scheduled runs');
   }
 
   try {
@@ -2898,6 +3219,7 @@ serve(async (req) => {
 
   // Disabled steps end their branch: they and the steps only they lead to are not run.
   const unreached = unreachedNodes(graph, plan.order);
+  const endedSteps = new Map<string, string>();
 
   /** Save what the run has produced so far and park it before `nodeId`. */
   const park = async (nodeId: string, reason: 'requested' | 'step') => {
@@ -2997,8 +3319,10 @@ serve(async (req) => {
         .eq('run_id', runId)
         .eq('node_id', nodeId)
         .eq('worker_token', workerToken);
-      const cut = unreached.get(nodeId);
-      await log('info', node.disabled ? `'${node.label}' is disabled: the workflow ends here on this path` : `'${node.label}' not run: it comes after the disabled step '${cut}'`, nodeId);
+      const cut = unreached.get(nodeId) ?? '';
+      await log('info', node.disabled ? `'${node.label}' is disabled: the workflow ends here on this path`
+        : cut.startsWith('ended:') ? `'${node.label}' not run: '${cut.slice(6)}' found no records and is set to end the workflow`
+        : `'${node.label}' not run: it comes after the disabled step '${cut}'`, nodeId);
       perNode.push({ node_id: nodeId, type: node.type, state: 'skipped', ms: 0 });
       done.add(nodeId);
       continue;
@@ -3072,6 +3396,11 @@ serve(async (req) => {
           .eq('worker_token', workerToken);
         perNode.push({ node_id: nodeId, type: node.type, state: 'succeeded', ms: Date.now() - startNode, out: res.recordsOut });
         ok = true;
+        // A step that ends its path (Read Schema: no records + End workflow) cuts off what only it leads to.
+        if (res.checkpoint?.end_path === true) {
+          endedSteps.set(nodeId, node.label);
+          for (const [k, v] of unreachedNodes(graph, plan.order, endedSteps)) if (!unreached.has(k)) unreached.set(k, v);
+        }
       } catch (e) {
         if (e instanceof WaitError) {
           await log('info', `Node '${node.label}' is waiting: ${e.message}`, nodeId);

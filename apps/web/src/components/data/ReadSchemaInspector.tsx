@@ -724,24 +724,6 @@ export function ReadSchemaInspector({ node, onChange }: Props) {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[10px] font-medium text-gray-500 mb-1">Processing</label>
-                  <select value={cfg.processing_mode} onChange={(e) => update({ processing_mode: e.target.value as 'all' | 'batch' })} className={`${selectCls} w-full`}>
-                    <option value="all">All at once</option>
-                    <option value="batch">Batch</option>
-                  </select>
-                </div>
-                {cfg.processing_mode === 'batch' && (
-                  <div>
-                    <label className="block text-[10px] font-medium text-gray-500 mb-1">Batch Size</label>
-                    <input type="number" value={cfg.batch_size} min={100} max={100000}
-                      onChange={(e) => update({ batch_size: Number(e.target.value) })}
-                      className={inputCls} />
-                  </div>
-                )}
-              </div>
-
               <label className="flex items-center gap-2 text-[11px] text-gray-600 cursor-pointer">
                 <input type="checkbox" checked={cfg.deduplicate}
                   onChange={(e) => update({ deduplicate: e.target.checked })}
@@ -782,20 +764,16 @@ export function ReadSchemaInspector({ node, onChange }: Props) {
               <div>
                 <label className="block text-[10px] font-medium text-gray-500 mb-1">When No Records Found</label>
                 <select value={cfg.on_empty} onChange={(e) => update({ on_empty: e.target.value as ReadSchemaConfig['on_empty'] })} className={`${selectCls} w-full`}>
-                  <option value="continue">Continue workflow</option>
-                  <option value="end">End workflow</option>
-                  <option value="alternate">Execute alternate branch</option>
-                  <option value="notify">Send notification</option>
+                  <option value="continue">Continue (next steps get nobody)</option>
+                  <option value="end">End the workflow on this path</option>
                 </select>
               </div>
 
               <div>
                 <label className="block text-[10px] font-medium text-gray-500 mb-1">On Query Error</label>
                 <select value={cfg.on_error} onChange={(e) => update({ on_error: e.target.value as ReadSchemaConfig['on_error'] })} className={`${selectCls} w-full`}>
-                  <option value="stop">Stop workflow</option>
-                  <option value="retry">Retry (3 attempts)</option>
-                  <option value="continue_empty">Continue with empty result</option>
-                  <option value="error_branch">Send to error branch</option>
+                  <option value="stop">Stop workflow (after 3 tries)</option>
+                  <option value="continue_empty">Continue with no records</option>
                 </select>
               </div>
             </div>

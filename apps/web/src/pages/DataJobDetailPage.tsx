@@ -35,12 +35,11 @@ import type { MarbeeForm } from '@/lib/forms';
 import { validatePipeline, summarizeIssues } from '@/lib/pipeline-validation';
 import { stepAllowedIn, workflowKindOf, type WorkflowKind } from '@/lib/workflow-catalog';
 import type { PipelineIssue } from '@/lib/pipeline-validation';
-import { cronNext } from '@/lib/cron';
+import { cronDescribe, cronNext, scheduleNext, scheduleToCron, type ScheduleSpec } from '@/lib/cron';
 import { CronEditor } from '@/components/data/CronEditor';
 import { cn } from '@/lib/utils';
 import { Badge, Button } from '@/components/ui';
-import { executeNode, resetSeed } from '@/lib/pipeline-engine';
-import type { DataRow, PipelineContext } from '@/lib/pipeline-engine';
+type DataRow = Record<string, unknown>;
 import { ReadSchemaInspector } from '@/components/data/ReadSchemaInspector';
 import { SendEmailActivityConfigurator } from '@/components/channels/SendEmailActivityConfigurator';
 import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
@@ -191,7 +190,7 @@ function ensureBlinkStyles() {
   document.head.appendChild(style);
 }
 
-// (execution engine imported from @/lib/pipeline-engine)
+// Workflows run on the server only (pipeline-run-worker); the canvas shows server runs.
 
 // ─── Color helpers ────────────────────────────────────────────────────────
 
@@ -205,113 +204,6 @@ function catFill(cat: NodeCategory): string {
 
 const RECURRING_FREQUENCIES = new Set(['every_n_minutes', 'hourly', 'daily', 'weekly', 'monthly', 'weekdays', 'custom_cron']);
 
-function calculateNextRunTime(config: Record<string, unknown>, fromDate: Date = new Date()): Date {
-  const freq = (config.frequency as string) || 'daily';
-  const runTime = (config.run_time as string) || '02:00';
-  const [hours = 2, minutes = 0] = runTime.split(':').map(Number);
-
-  // 1. Custom Cron
-  if (freq === 'custom_cron') {
-    const expr = (config.cron as string) || (config.schedule_cron as string) || '0 2 * * *';
-    const next = cronNext(expr, fromDate);
-    if (next && next.getTime() > fromDate.getTime()) return next;
-    // Invalid cron — fall back to daily rather than silently misbehaving
-    const fb = new Date(fromDate.getTime());
-    fb.setHours(hours, minutes, 0, 0);
-    if (fb.getTime() <= fromDate.getTime()) fb.setDate(fb.getDate() + 1);
-    return fb;
-  }
-
-  // 2. Every N Minutes — align to next interval boundary from midnight
-  if (freq === 'every_n_minutes') {
-    const interval = Math.max(1, Number(config.interval_minutes) || 15);
-    const midnight = new Date(fromDate.getFullYear(), fromDate.getMonth(), fromDate.getDate());
-    const minutesSinceMidnight = Math.floor((fromDate.getTime() - midnight.getTime()) / 60000);
-    const nextSlot = (Math.floor(minutesSinceMidnight / interval) + 1) * interval;
-    const next = new Date(midnight.getTime() + nextSlot * 60000);
-    return next;
-  }
-
-  // 3. Hourly
-  if (freq === 'hourly') {
-    const next = new Date(fromDate.getTime());
-    next.setMinutes(minutes, 0, 0);
-    if (next.getTime() <= fromDate.getTime()) {
-      next.setHours(next.getHours() + 1);
-    }
-    return next;
-  }
-
-  // 4. Weekdays (Mon–Fri)
-  if (freq === 'weekdays') {
-    const next = new Date(fromDate.getTime());
-    next.setHours(hours, minutes, 0, 0);
-    if (next.getTime() <= fromDate.getTime()) {
-      next.setDate(next.getDate() + 1);
-    }
-    while (next.getDay() === 0 || next.getDay() === 6) {
-      next.setDate(next.getDate() + 1);
-    }
-    return next;
-  }
-
-  // 5. Weekly
-  if (freq === 'weekly') {
-    const daysVal = config.days_of_week ?? config.day_of_week;
-    const targetDow = Array.isArray(daysVal) ? Number(daysVal[0] ?? 1) : Number(daysVal ?? 1);
-    const next = new Date(fromDate.getTime());
-    next.setHours(hours, minutes, 0, 0);
-    let diffDays = (targetDow - next.getDay() + 7) % 7;
-    if (diffDays === 0 && next.getTime() <= fromDate.getTime()) {
-      diffDays = 7;
-    }
-    next.setDate(next.getDate() + diffDays);
-    return next;
-  }
-
-  // 6. Monthly (handles day overflow — e.g. day 31 in February)
-  if (freq === 'monthly') {
-    const targetDom = Math.max(1, Math.min(31, Number(config.day_of_month ?? 1)));
-    const next = new Date(fromDate.getTime());
-    next.setHours(hours, minutes, 0, 0);
-    const tryMonth = (m: number) => {
-      next.setFullYear(fromDate.getFullYear(), m, 1);
-      const lastDay = new Date(next.getFullYear(), next.getMonth() + 1, 0).getDate();
-      next.setDate(Math.min(targetDom, lastDay));
-      next.setHours(hours, minutes, 0, 0);
-    };
-    tryMonth(fromDate.getMonth());
-    if (next.getTime() <= fromDate.getTime()) {
-      tryMonth(fromDate.getMonth() + 1);
-    }
-    return next;
-  }
-
-  // 7. Once — use start_date if provided, otherwise next occurrence of run_time
-  if (freq === 'once') {
-    if (config.start_date) {
-      const sd = new Date(config.start_date as string);
-      if (!isNaN(sd.getTime())) {
-        sd.setHours(hours, minutes, 0, 0);
-        if (sd.getTime() > fromDate.getTime()) return sd;
-      }
-    }
-    const next = new Date(fromDate.getTime());
-    next.setHours(hours, minutes, 0, 0);
-    if (next.getTime() <= fromDate.getTime()) {
-      next.setDate(next.getDate() + 1);
-    }
-    return next;
-  }
-
-  // 8. Daily (default)
-  const next = new Date(fromDate.getTime());
-  next.setHours(hours, minutes, 0, 0);
-  if (next.getTime() <= fromDate.getTime()) {
-    next.setDate(next.getDate() + 1);
-  }
-  return next;
-}
 
 function getPendingBreakdown(diffMs: number) {
   if (diffMs <= 0) {
@@ -401,59 +293,11 @@ async function purge7DayLogs(jobId?: string) {
   }
 }
 
-async function persistExecutionRunAndPurgeLogs(
-  jobId: string,
-  tenantId: string | null,
-  environment: string,
-  versionNumber: number,
-  status: 'succeeded' | 'failed' | 'partial',
-  logs: { nodeId: string; title: string; status: string; ms: number; output: unknown }[],
-  triggeredBy: string = 'Naman',
-  triggerSource: 'manual' | 'schedule' | 'webhook' | 'event' = 'manual'
-) {
-  try {
-    await purge7DayLogs(jobId);
-
-    const { data: run } = await supabase
-      .from('data_job_runs')
-      .insert({
-        job_id: jobId,
-        tenant_id: tenantId ?? undefined,
-        environment: environment || 'production',
-        version_number: versionNumber || 1,
-        status,
-        trigger_source: triggerSource,
-        triggered_by: triggeredBy,
-        run_mode: 'full',
-        records_processed: logs.reduce((acc, l) => acc + Number((l.output as Record<string, unknown>)?.rows_out ?? 0), 0),
-        records_failed: logs.reduce((acc, l) => acc + Number((l.output as Record<string, unknown>)?.rows_error ?? 0), 0),
-        queued_at: new Date().toISOString(),
-        started_at: new Date().toISOString(),
-        completed_at: new Date().toISOString(),
-      })
-      .select('id')
-      .maybeSingle();
-
-    if (run?.id && logs.length > 0) {
-      const logEntries = logs.map((l) => ({
-        run_id: run.id,
-        node_id: l.nodeId,
-        level: l.status === 'success' ? ('info' as const) : ('error' as const),
-        message: `[${triggeredBy}] Node "${l.title}" executed (${l.status}) in ${l.ms}ms`,
-        context: l.output,
-        logged_at: new Date().toISOString(),
-      }));
-      await supabase.from('data_job_run_logs').insert(logEntries);
-    }
-  } catch (err) {
-    console.warn('[ExecutionLog] Persist / Purge note:', err);
-  }
-}
 
 export function DataJobDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { tenantId, environment, displayName, user } = useAuth();
+  const { tenantId, environment, displayName } = useAuth();
   const queryClient = useQueryClient();
   const canvasRef = useRef<HTMLDivElement>(null);
   const autosaveBaselineRef = useRef(false);
@@ -521,8 +365,7 @@ export function DataJobDetailPage() {
   const reconnectHandledRef = useRef(false);
 
   // Execution
-  const [executing, setExecuting] = useState(false);
-  const executingRef = useRef(false);
+  const [executing] = useState(false);
   const [executedNodes, setExecutedNodes] = useState<Set<string>>(new Set());
   const [executingNodeId, setExecutingNodeId] = useState<string | null>(null);
   const [executionLog, setExecutionLog] = useState<{ nodeId: string; title: string; status: string; ms: number; output: unknown }[]>([]);
@@ -714,10 +557,19 @@ export function DataJobDetailPage() {
 
   const schedNode = useMemo(() => nodes.find((n) => n.stepType === 'trigger_schedule'), [nodes]);
 
-  const scheduledNextRun = useMemo(() => {
-    if (!schedNode) return null;
-    return calculateNextRunTime(schedNode.config as Record<string, unknown>);
-  }, [schedNode?.config, scheduleTriggered]);
+  // D-043: an enabled Schedule step is the workflow's schedule. Same conversion and next-run rule as the
+  // worker (lib/cron.ts is an exact copy of the worker's cron.ts), so the countdown matches the server.
+  const schedule = useMemo((): { spec: ScheduleSpec | null; error: string } => {
+    if (!schedNode || schedNode.disabled) return { spec: null, error: '' };
+    try { return { spec: scheduleToCron(schedNode.config as Record<string, unknown>), error: '' }; }
+    catch (e) { return { spec: null, error: e instanceof Error ? e.message : String(e) }; }
+  }, [schedNode]);
+  const minuteTick = Math.floor(currentTime / 60_000);
+  const scheduledNextRun = useMemo(
+    () => (schedule.spec ? scheduleNext(schedule.spec, new Date()) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- recompute each minute and after a run fires
+    [schedule.spec, scheduleTriggered, minuteTick],
+  );
 
   const pendingDiffMs = scheduledNextRun ? Math.max(0, scheduledNextRun.getTime() - currentTime) : 0;
   const pendingBreakdown = getPendingBreakdown(pendingDiffMs);
@@ -935,16 +787,21 @@ export function DataJobDetailPage() {
       const payload = {
         name: titleDraft || job?.name || 'Untitled',
         workflow_json: serializeWorkflowGraph(rfNodes, rfEdges),
-        schedule_cron: scheduleCron || null,
-        schedule_tz: scheduleTz,
+        schedule_cron: schedNode && !schedNode.disabled ? schedule.spec?.cron ?? null : scheduleCron || null,
+        schedule_tz: schedNode && !schedNode.disabled ? schedule.spec?.tz ?? 'UTC' : scheduleTz,
         alert_config: { on: alertOn, webhook: alertWebhook },
         pipeline_status: liveStatus,
         updated_at: new Date().toISOString(),
       } as Record<string, unknown>;
       // Schedule changed: set the first fire time so the server tick picks it up (the worker sets
       // each next one after that). Unchanged schedule: leave next_run_at alone so a due run isn't skipped.
-      if ((scheduleCron || null) !== ((job?.schedule_cron as string | null | undefined) ?? null)) {
-        payload.next_run_at = scheduleCron ? cronNext(scheduleCron)?.toISOString() ?? null : null;
+      if (schedNode && !schedNode.disabled) {
+        // Schedule step: recompute the first run unless one is already due (so a due run isn't skipped).
+        const dueAt = job?.next_run_at ? new Date(String(job.next_run_at)).getTime() : NaN;
+        const changed = payload.schedule_cron !== (job?.schedule_cron ?? null) || payload.schedule_tz !== (job?.schedule_tz ?? 'UTC');
+        if (changed || !(dueAt <= Date.now())) payload.next_run_at = schedule.spec ? scheduleNext(schedule.spec)?.toISOString() ?? null : null;
+      } else if ((scheduleCron || null) !== ((job?.schedule_cron as string | null | undefined) ?? null)) {
+        payload.next_run_at = scheduleCron ? cronNext(scheduleCron, new Date(), scheduleTz)?.toISOString() ?? null : null;
       }
       const { error } = await supabase
         .from('data_jobs')
@@ -1406,225 +1263,8 @@ export function DataJobDetailPage() {
 
   // ─── Execution with blink ──────────────────────────────────────────
 
-  const runTest = async () => {
-    if (nodes.length === 0 || executingRef.current) return;
-    executingRef.current = true;
-    setExecuting(true);
-    setExecutedNodes(new Set());
-    setExecutionLog([]);
-    setBlinkingNodes({});
-    setLogOpen(true);
-    setNodes((prev) => prev.map((n) => ({ ...n, lastOutput: undefined, lastStatus: undefined, lastExecutionTimeMs: undefined })));
-
-    // Reset PRNG seed so every test run produces identical data
-    resetSeed(42);
-
-    // Build pipeline context for real DB queries — include trigger payload if available
-    const pipelineCtx: PipelineContext | undefined = tenantId
-      ? { supabase, tenantId, environment, triggerPayload: triggerPayloadRef.current ?? undefined }
-      : undefined;
-
-    // Accumulated logs buffer for persistent state and DB storing
-    const accumulatedLogs: { nodeId: string; title: string; status: string; ms: number; output: unknown }[] = [];
-
-    // Data buffer: each node's output rows keyed by node id
-    browserRunRef.current = true;
-    sampleTotalsRef.current.clear();
-    setSamplesAt(null);
-    nodeDataRef.current.clear();
-    const nodeData = nodeDataRef.current;
-
-    try {
-    // Topological BFS — start from triggers/sources
-    const triggers = nodes.filter((n) => n.stepType.startsWith('trigger') || n.stepType.startsWith('source'));
-    const starts = triggers.length > 0 ? triggers : [nodes[0]];
-    const visited = new Set<string>();
-    const queue = [...starts.map((n) => n.id)];
-
-    // Track inbound edges per node for merging multiple inputs
-    const inboundEdges = new Map<string, string[]>();
-    edges.forEach((e) => {
-      if (!inboundEdges.has(e.toId)) inboundEdges.set(e.toId, []);
-      inboundEdges.get(e.toId)!.push(e.fromId);
-    });
-
-    const requeueCount = new Map<string, number>();
-    while (queue.length > 0) {
-      const cur = queue.shift()!;
-      if (visited.has(cur)) continue;
-
-      // Check all inbound parents have been visited (except for start nodes)
-      const parents = inboundEdges.get(cur) ?? [];
-      if (parents.length > 0 && !parents.every((p) => visited.has(p))) {
-        const count = (requeueCount.get(cur) ?? 0) + 1;
-        requeueCount.set(cur, count);
-        if (count < nodes.length * 2) {
-          queue.push(cur);
-        }
-        continue;
-      }
-
-      visited.add(cur);
-      const node = nodes.find((n) => n.id === cur);
-      if (!node || node.disabled) continue;
-
-      // Collect input data from inbound edges (deduplicate by data key to prevent double-counting)
-      let inputRows: DataRow[] = [];
-      const allInputs: Record<string, DataRow[]> = {};
-      const inboundEdgesList = edges.filter((e) => e.toId === cur);
-      const seenDataKeys = new Set<string>();
-      for (const edge of inboundEdgesList) {
-        const dataKey = edge.fromHandle ? `${edge.fromId}:${edge.fromHandle}` : edge.fromId;
-        if (seenDataKeys.has(dataKey)) continue;
-        seenDataKeys.add(dataKey);
-        const parentRows = nodeData.get(dataKey) ?? nodeData.get(edge.fromId) ?? [];
-        allInputs[edge.fromId] = parentRows;
-        inputRows = inputRows.concat(parentRows);
-      }
-
-      setExecutingNodeId(cur);
-      await new Promise((r) => setTimeout(r, 200 + Math.random() * 200));
-
-      const result = await executeNode(node.stepType, node.config, inputRows, node.label, pipelineCtx, allInputs);
-
-      // Store output data for downstream nodes
-      const outputData = (result.output.data as DataRow[]) ?? [];
-      nodeData.set(cur, outputData);
-
-      // Store branch-specific data if node has branches
-      if (result.branches) {
-        Object.entries(result.branches).forEach(([handle, rows]) => {
-          nodeData.set(`${cur}:${handle}`, rows as DataRow[]);
-        });
-      }
-
-      // Update node state (strip data array from lastOutput to keep UI lean)
-      const branchCounts: Record<string, number> = {};
-      if (result.branches) {
-        Object.entries(result.branches).forEach(([handle, rows]) => {
-          branchCounts[handle] = (rows as DataRow[]).length;
-        });
-      }
-      const outCols = outputData.length > 0 ? Object.keys(outputData[0]).filter((k) => !k.startsWith('_')) : undefined;
-      const outputForUI = { ...result.output, data: undefined, error_rows: undefined, branch_counts: Object.keys(branchCounts).length > 0 ? branchCounts : undefined, columns: outCols };
-      const logEntry = { nodeId: cur, title: node.label, status: result.status, ms: result.executionTimeMs, output: outputForUI };
-      accumulatedLogs.push(logEntry);
-
-      setNodes((prev) => prev.map((n) => n.id === cur ? { ...n, outputColumns: outCols ?? n.outputColumns, lastOutput: outputForUI, lastStatus: result.status, lastExecutionTimeMs: result.executionTimeMs } : n));
-      setExecutedNodes((prev) => new Set([...prev, cur]));
-      setExecutionLog((prev) => [...prev, logEntry]);
-      setBlinkingNodes((prev) => ({ ...prev, [cur]: result.status === 'success' ? 'green' : 'red' }));
-      setTimeout(() => { setBlinkingNodes((prev) => { const next = { ...prev }; delete next[cur]; return next; }); }, 2000);
-
-      if (result.status === 'success') {
-        const downstream = edges.filter((e) => e.fromId === cur).map((e) => e.toId);
-        downstream.forEach((id) => { if (!visited.has(id)) queue.push(id); });
-      }
-    }
-    } finally {
-    setExecutingNodeId(null);
-    setExecuting(false);
-    executingRef.current = false;
-    }
-
-    const hasError = accumulatedLogs.some((l) => l.status === 'failed');
-    const runStatus = hasError ? 'failed' : 'succeeded';
-    const userTriggeredBy = displayName || (user?.email ? user.email.split('@')[0] : 'Naman');
-    const currentRunNum = (runHistory.length || 0) + 1;
-    const nowFormatted = new Date().toLocaleString(undefined, {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    });
-
-    // Save run history entry for multi-run log inspection
-    const newRunEntry = {
-      id: `run-${Date.now()}`,
-      runNumber: currentRunNum,
-      triggeredBy: userTriggeredBy,
-      triggerSource: schedFiringRef.current ? 'schedule' : triggerPayloadRef.current ? 'trigger' : 'manual',
-      startedAtFormatted: nowFormatted,
-      timestamp: new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-      date: new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
-      status: runStatus,
-      version: job?.current_version ?? 1,
-      logs: accumulatedLogs,
-    };
-
-    setRunHistory((prev) => [newRunEntry, ...prev]);
-    setSelectedRunId(newRunEntry.id);
-
-    // Save execution log & run history to localStorage
-    if (id) {
-      try {
-        const savedHistoryStr = localStorage.getItem(`data_job_run_history_${id}`);
-        const existingHistory = savedHistoryStr ? JSON.parse(savedHistoryStr) : [];
-        const updatedHistory = [newRunEntry, ...existingHistory].slice(0, 25);
-        localStorage.setItem(`data_job_run_history_${id}`, JSON.stringify(updatedHistory));
-        localStorage.setItem(`data_job_exec_log_${id}`, JSON.stringify(accumulatedLogs));
-      } catch {}
-    }
-
-    // Persist past execution run into data_job_runs & log tables in DB
-    void persistExecutionRunAndPurgeLogs(
-      id!,
-      tenantId,
-      environment,
-      job?.current_version ?? 1,
-      runStatus,
-      accumulatedLogs,
-      userTriggeredBy,
-      // TD-11: was 'trigger', which data_job_runs' CHECK rejects (sql/72) — the run was never saved.
-      schedFiringRef.current ? 'schedule' : triggerPayloadRef.current ? 'event' : 'manual'
-    );
-  };
-
-  // ─── Scheduler auto-trigger: check every 1s if target schedule time reached ────
-  const schedFiringRef = useRef(false);
-  useEffect(() => {
-    if (liveStatus !== 'started' || scheduleTriggered || !schedNode || !scheduledNextRun) return;
-
-    const cfg = schedNode.config as Record<string, string>;
-    const freq = cfg.frequency || 'daily';
-    const isRecurring = RECURRING_FREQUENCIES.has(freq);
-
-    // Honour end_date: if the next run falls after it, finish the pipeline
-    if (cfg.end_date) {
-      const endDate = new Date(cfg.end_date);
-      if (!isNaN(endDate.getTime()) && scheduledNextRun.getTime() > endDate.getTime()) {
-        setLiveStatus('finished');
-        return;
-      }
-    }
-
-    schedFiringRef.current = false;
-
-    const checkSchedule = () => {
-      if (executingRef.current || schedFiringRef.current) return;
-      const now = Date.now();
-      if (now >= scheduledNextRun.getTime()) {
-        schedFiringRef.current = true;
-        setScheduleTriggered(true);
-        runTest()
-          .then(() => {
-            if (isRecurring) {
-              setScheduleTriggered(false);
-            } else {
-              setLiveStatus('finished');
-            }
-          })
-          .catch(() => {})
-          .finally(() => { schedFiringRef.current = false; });
-      }
-    };
-
-    checkSchedule();
-    const interval = setInterval(checkSchedule, 1000);
-    return () => clearInterval(interval);
-  }, [liveStatus, schedNode, scheduledNextRun, scheduleTriggered]);
+  // D-043: the browser never runs the workflow. Schedules, webhooks and forms start server runs
+  // (pipeline-run-worker cron, webhook-trigger, sql/72); the canvas shows those runs live.
 
   // Reset schedule triggered state when workflow stops
   useEffect(() => {
@@ -1633,77 +1273,6 @@ export function DataJobDetailPage() {
     }
   }, [liveStatus]);
 
-  // ─── Trigger fire handler (form, webhook, chat, workflow triggers) ───
-  const triggerPayloadRef = useRef<Record<string, unknown> | null>(null);
-
-  const executeTrigger = useCallback((triggerData?: Record<string, unknown>) => {
-    if (executingRef.current || liveStatus !== 'started') return;
-    triggerPayloadRef.current = triggerData ?? null;
-    runTest()
-      .catch(() => {})
-      .finally(() => { triggerPayloadRef.current = null; });
-  }, [liveStatus]);
-
-  // ─── Realtime: listen for external trigger events (chat, webhook, form, workflow) ───
-  useEffect(() => {
-    const hasTrigger = nodes.some(n => n.stepType.startsWith('trigger_') && n.stepType !== 'trigger_schedule');
-    if (liveStatus !== 'started' || !hasTrigger || !id) return;
-
-    const channel = supabase.channel(`workflow-trigger:${id}`);
-    channel
-      .on('broadcast', { event: 'trigger_fire' }, (msg) => {
-        const payload = msg.payload as Record<string, unknown> | undefined;
-        executeTrigger(payload);
-      })
-      .subscribe();
-
-    return () => { supabase.removeChannel(channel); };
-  }, [liveStatus, id, nodes.length > 0, executeTrigger]);
-
-  // ─── Polling fallback for form triggers (realtime broadcast can be missed) ───
-  const lastFormCheckRef = useRef<string>(new Date().toISOString());
-  useEffect(() => {
-    const formNode = nodes.find(n => n.stepType === 'trigger_form');
-    if (liveStatus !== 'started' || !formNode || !id || !tenantId) return;
-
-    const formId = (formNode.config as Record<string, string>).form_id;
-
-    lastFormCheckRef.current = new Date().toISOString();
-
-    const poll = setInterval(async () => {
-      if (executingRef.current) return;
-      try {
-        let query = supabase
-          .from('form_submissions')
-          .select('id, form_id, data, created_at')
-          .eq('tenant_id', tenantId)
-          .gt('created_at', lastFormCheckRef.current)
-          .order('created_at', { ascending: true })
-          .limit(1);
-
-        if (formId) {
-          query = query.eq('form_id', formId);
-        }
-
-        const { data: subs } = await query;
-
-        if (subs?.length) {
-          lastFormCheckRef.current = subs[0].created_at;
-          const formName = (formNode.config as Record<string, string>).form_name || 'Form';
-          executeTrigger({
-            event_type: 'form_submission',
-            form_id: subs[0].form_id ?? formId ?? '',
-            form_name: formName,
-            submission_id: subs[0].id,
-            data: subs[0].data as Record<string, unknown>,
-            submitted_at: subs[0].created_at,
-          });
-        }
-      } catch { /* polling best-effort */ }
-    }, 3000);
-
-    return () => clearInterval(poll);
-  }, [liveStatus, id, tenantId, nodes.length > 0, executeTrigger]);
 
 
   // ─── Layout helpers ─────────────────────────────────────────────────
@@ -2481,14 +2050,6 @@ export function DataJobDetailPage() {
                               </p>
                             )}
                           </div>
-                          {triggerIsWaiting && (
-                            <button
-                              onClick={(e) => { e.stopPropagation(); executeTrigger({ triggered_node_id: node.id }); }}
-                              className="flex-shrink-0 text-[8px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 font-bold hover:bg-emerald-200 transition-colors"
-                              title="Simulate trigger event">
-                              Fire
-                            </button>
-                          )}
                           {isExecuted && !isRunning && !triggerIsWaiting && (
                             <div className="flex-shrink-0">
                               {node.lastStatus === 'failed' ? (
@@ -3097,7 +2658,7 @@ export function DataJobDetailPage() {
                           <TriggerFileUploader
                             node={selectedNodeData}
                             jobId={id!}
-                            onTrigger={(nodeId) => executeTrigger({ triggered_node_id: nodeId })}
+                            onTrigger={() => undefined}
                             onUpdateConfig={(key, value) => setNodes((prev) => prev.map((n) => n.id === selectedNodeData.id ? { ...n, config: { ...n.config, [key]: value } } : n))}
                           />
                         )}
@@ -3442,11 +3003,29 @@ export function DataJobDetailPage() {
 
         <div className="max-w-lg rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
           <h3 className="font-semibold text-slate-900">Automated schedule</h3>
+          {schedNode && !schedNode.disabled ? (
+            // D-043: the Schedule step on the canvas is the schedule; this tab only shows it.
+            <div className="mt-3 rounded-lg border border-indigo-100 bg-indigo-50 p-3 text-sm text-indigo-900">
+              <p className="font-medium">Set by the "{schedNode.label}" step on the canvas.</p>
+              {schedule.error ? (
+                <p className="mt-1 text-red-700">{schedule.error}</p>
+              ) : schedule.spec ? (
+                <p className="mt-1 text-indigo-800">
+                  {cronDescribe(schedule.spec.cron, schedule.spec.tz)}
+                  {scheduledNextRun ? ` · next run ${scheduledNextRun.toLocaleString()}` : ' · no further runs'}
+                </p>
+              ) : null}
+              <p className="mt-1 text-xs text-indigo-700">Change it in the step's settings, then Save.</p>
+            </div>
+          ) : (
+          <>
           <p className="mt-1 text-sm text-slate-500">Pick a preset or write a cron expression.</p>
           <div className="mt-4">
             <CronEditor value={scheduleCron} onChange={setScheduleCron} tz={scheduleTz} onTzChange={setScheduleTz} />
           </div>
-          {scheduleCron.trim() && (
+          </>
+          )}
+          {!(schedNode && !schedNode.disabled) && scheduleCron.trim() && (
             <button type="button" onClick={() => setScheduleCron('')} className="mt-2 text-xs font-medium text-slate-500 hover:text-red-600">Clear schedule</button>
           )}
           <div className="mt-5 border-t border-slate-100 pt-4">

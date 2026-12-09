@@ -404,7 +404,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
   const t = normalizeStepType(type);
   switch (t) {
     // Triggers
-    case 'trigger_schedule': return { frequency: 'daily', run_time: '02:00', timezone: 'UTC', misfire: 'skip', max_concurrent: 1, max_executions: 0, holiday_calendar: '', holiday_behavior: 'skip' };
+    case 'trigger_schedule': return { frequency: 'daily', run_time: '09:00', timezone: 'Asia/Kolkata' };
     case 'trigger_webhook': return { path: crypto.randomUUID(), method: 'POST', auth: 'none', content_type: 'json', respond: 'immediately', response_code: 200, response_data: '', response_content_type: 'json', response_headers: '', allowed_origins: '', ip_allowlist: '', ignore_bots: false, raw_body: false, no_response_body: false, only_run_if: '', binary_field: '', idempotency_key: '', hmac_secret: '', hmac_header: 'X-Signature', hmac_algorithm: 'SHA256', payload_schema: '', response_mode: 'ASYNC', max_payload_size: 1048576, rate_limit: 1000, replay_protection: false };
     case 'trigger_event': return { event_name: '', source: 'platform', filter_expression: '', dedup_window: 0, dedup_key: '', batch_window: 0, max_batch_size: 100 };
     case 'trigger_api': return { auth: 'bearer', rate_limit: 100 };
@@ -430,7 +430,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'transform_calculate': return { output_field: '', expression: '', type: 'string' };
     case 'transform_format': return { field: '', operation: 'lowercase', format_string: '' };
     case 'transform_join': return { join_type: 'left', left_key: 'id', right_key: 'customer_id', right_schema: '' };
-    case 'transform_aggregate': return { group_by: '', metrics: [{ fn: 'count', field: 'id', alias: 'total' }] };
+    case 'transform_aggregate': return { group_by: '', metrics_text: '' };
     case 'transform_dedupe': return { keys: '', keep: 'first', max_duplicates: 0, output_duplicates: false };
     case 'enrich_lookup': return { lookup_schema: '', local_key: 'email', lookup_key: 'email', fields: '' };
     case 'transform_lookup': return { lookup_table: '', local_key: '', lookup_key: '', return_field: '', default_value: '' };
@@ -445,8 +445,8 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'decision_condition': return { field: '', operator: 'equals', value: '', evaluation_mode: 'workflow', condition_expression: '' };
     case 'decision_audience': return { audience_id: '', check_type: 'is_member' };
     case 'decision_ab_test': return { split_ratio: 50, seed: '', persist_assignment: true };
-    case 'decision_eligibility': return { rules: '', check_offers: true, check_campaigns: true };
-    case 'decision_freq_cap': return { channel: 'all', max_per_day: 3, max_per_week: 10, max_per_month: 30, lookback_hours: 24 };
+    case 'decision_eligibility': return { rules: '' };
+    case 'decision_freq_cap': return { channel: 'all', max_per_day: 3, max_per_week: 10, max_per_month: 30 };
     case 'decision_suppression': return { channel: 'all', require_consent: true };
     case 'decision_engine': return { strategy: 'highest_score', criteria: '', fallback: 'skip' };
     case 'decision_score': return { model: 'engagement', field_weights: '', output_field: 'score' };
@@ -471,7 +471,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     // Control Flow
     case 'flow_wait': return { wait_type: 'duration', weeks: 0, days: 0, hours: 0, minutes: 5, seconds: 0, until_datetime: '' };
     case 'flow_loop': return { input_field: 'items', variable_name: 'item', max_iterations: 10000 };
-    case 'flow_batch': return { batch_size: 1000, parallel_batches: 1, delay_between: 0 };
+    case 'flow_batch': return { batch_size: 1000 };
     case 'flow_parallel': return { branches: 2, wait_for_all: true };
     case 'flow_merge': return { strategy: 'wait_all', timeout: 300 };
     case 'flow_sub_workflow': return { workflow_id: '', pass_data: true, wait: true };
@@ -747,30 +747,17 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
       { value: 'weekdays', label: 'Weekdays (Mon–Fri)' },
       { value: 'custom_cron', label: 'Custom (Cron expression)' },
     ]},
-    { kind: 'number', key: 'interval_minutes', label: 'Run every (minutes)', min: 1, max: 1440, hint: 'Applies to "Every N minutes"' },
+    { kind: 'number', key: 'interval_minutes', label: 'Run every (minutes)', min: 5, max: 1440, hint: 'Every N minutes only. Must divide an hour (5, 10, 15, 20, 30) or a day (60, 120, 180, 240, 360, 480, 720, 1440).' },
     { kind: 'time', key: 'run_time', label: 'Execution time', hint: 'Time of day to run' },
     { kind: 'multi_select', key: 'days_of_week', label: 'Days of week', options: [
       { value: '1', label: 'Mon' }, { value: '2', label: 'Tue' }, { value: '3', label: 'Wed' },
       { value: '4', label: 'Thu' }, { value: '5', label: 'Fri' }, { value: '6', label: 'Sat' }, { value: '0', label: 'Sun' },
     ], hint: 'For weekly frequency' },
-    { kind: 'number', key: 'day_of_month', label: 'Day of month', min: 1, max: 31, hint: 'For monthly frequency' },
-    { kind: 'date', key: 'start_date', label: 'Start date', hint: 'When to begin scheduling' },
-    { kind: 'date', key: 'end_date', label: 'End date', hint: 'Leave empty to run indefinitely' },
+    { kind: 'number', key: 'day_of_month', label: 'Day of month', min: 1, max: 28, hint: 'For monthly frequency (1–28, so every month has it)' },
+    { kind: 'date', key: 'start_date', label: 'Start date', hint: 'No runs before this date. For Once: the date to run on.' },
+    { kind: 'date', key: 'end_date', label: 'End date', hint: 'Last day with runs (in the timezone below). Empty: no end.' },
     { kind: 'text', key: 'cron', label: 'Cron expression', placeholder: '0 2 * * *', hint: 'Standard 5-field cron (custom only)' },
     { kind: 'select', key: 'timezone', label: 'Timezone', options: TIMEZONE_OPTS },
-    { kind: 'select', key: 'misfire', label: 'If execution is missed', options: [
-      { value: 'skip', label: 'Skip missed run' },
-      { value: 'run_once', label: 'Run once to catch up' },
-      { value: 'run_all', label: 'Run all missed executions' },
-    ]},
-    { kind: 'number', key: 'max_concurrent', label: 'Max concurrent runs', min: 1, max: 10 },
-    { kind: 'number', key: 'max_executions', label: 'Max total executions', min: 0, max: 1000000, hint: '0 = unlimited' },
-    { kind: 'text', key: 'holiday_calendar', label: 'Holiday calendar', placeholder: 'e.g. IN, US, UK', hint: 'ISO country code for holiday skipping' },
-    { kind: 'select', key: 'holiday_behavior', label: 'On holiday', options: [
-      { value: 'skip', label: 'Skip execution' },
-      { value: 'next_business_day', label: 'Run next business day' },
-      { value: 'previous_business_day', label: 'Run previous business day' },
-    ]},
   ],
   trigger_webhook: [
     { kind: 'text', key: 'path', label: 'Webhook path', placeholder: 'auto-generated UUID', hint: 'Full URL: {SUPABASE_URL}/functions/v1/webhook-trigger/{path}' },
@@ -915,7 +902,6 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
     { kind: 'select', key: 'method', label: 'Method', options: HTTP_METHOD_OPTS },
     { kind: 'textarea', key: 'headers', label: 'Headers (JSON)', rows: 3, mono: true, placeholder: '{"Authorization": "Bearer …"}' },
     { kind: 'select', key: 'pagination', label: 'Pagination', options: PAGINATION_OPTS },
-    { kind: 'text', key: 'auth_credential', label: 'Credential', placeholder: 'Select credential' },
     { kind: 'number', key: 'timeout', label: 'Timeout (seconds)', min: 1, max: 300 },
     { kind: 'number', key: 'retry_count', label: 'Retry count', min: 0, max: 10 },
   ],
@@ -1014,7 +1000,7 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
   transform_aggregate: [
     { kind: 'column_picker', key: 'group_by', label: 'Group by field', placeholder: 'country' },
     { kind: 'textarea', key: 'metrics_text', label: 'Metrics', rows: 4, mono: true,
-      placeholder: 'count id total\nsum order_value revenue\navg score avg_score', hint: 'fn field alias per line' },
+      placeholder: 'count * total\nsum order_value revenue\navg score avg_score', hint: 'One per line: function column name. Functions: count, count_distinct, sum, avg, min, max (count * = rows). Empty = row count as "total". No group-by = one totals row.' },
   ],
   transform_dedupe: [
     { kind: 'column_picker', key: 'keys', label: 'Dedupe keys', placeholder: 'email, mobile', hint: 'Comma-separated fields to identify duplicates. Run the pipeline once to populate column list.' },
@@ -1122,8 +1108,6 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
   ],
   decision_eligibility: [
     { kind: 'textarea', key: 'rules', label: 'Eligibility rules', rows: 4, mono: true, placeholder: 'loyalty_tier in [Gold, Platinum]\nage >= 18' },
-    { kind: 'toggle', key: 'check_offers', label: 'Check offer eligibility' },
-    { kind: 'toggle', key: 'check_campaigns', label: 'Check campaign eligibility' },
   ],
   decision_freq_cap: [
     { kind: 'select', key: 'channel', label: 'Channel', options: [
@@ -1136,7 +1120,6 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
     { kind: 'number', key: 'max_per_day', label: 'Max per day', min: 0, max: 100 },
     { kind: 'number', key: 'max_per_week', label: 'Max per week', min: 0, max: 500 },
     { kind: 'number', key: 'max_per_month', label: 'Max per month', min: 0, max: 2000 },
-    { kind: 'number', key: 'lookback_hours', label: 'Lookback (hours)', min: 1, max: 8760 },
   ],
   decision_suppression: [
     { kind: 'select', key: 'channel', label: 'Exclusion list for', options: [
@@ -1450,8 +1433,6 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
   ],
   flow_batch: [
     { kind: 'number', key: 'batch_size', label: 'Batch size', min: 1, max: 100000 },
-    { kind: 'number', key: 'parallel_batches', label: 'Parallel batches', min: 1, max: 10 },
-    { kind: 'number', key: 'delay_between', label: 'Delay between batches (ms)', min: 0, max: 60000 },
   ],
   flow_parallel: [
     { kind: 'number', key: 'branches', label: 'Number of branches', min: 2, max: 10 },

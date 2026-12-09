@@ -1,6 +1,10 @@
 import type { Edge, Node } from 'reactflow';
 import type { WorkflowNodeData } from '@/lib/data-jobs';
 import { filterStepPaths, hasConditions } from '@/lib/filter-rules';
+import { scheduleToCron } from '@/lib/cron';
+import {
+  formatRows, mergeStreams, parseEligibilityRules, parseMetrics, parseScoreWeights, refusedUrlReason, splitRows,
+} from '@/lib/row-steps';
 import { MERGED_STEPS, MERGE_TARGET_LABELS, NOT_ON_SERVER_YET, REMOVED_STEPS, stepShowIn, type WorkflowKind } from '@/lib/workflow-catalog';
 
 /* ================================================================
@@ -16,6 +20,30 @@ export type PipelineIssue = {
   message: string;
   nodeId?: string;
   nodeLabel?: string;
+};
+
+/**
+ * Settings checks that use the same code the server runs (D-043), so a bad setting blocks Start here
+ * instead of failing the run. Each throws a readable error.
+ */
+const CONFIG_CHECKS: Record<string, (cfg: Record<string, unknown>, inputs: number) => void> = {
+  trigger_schedule: (c) => { scheduleToCron(c); },
+  decision_eligibility: (c) => { parseEligibilityRules(c.rules); },
+  decision_score: (c) => { parseScoreWeights(c.field_weights); },
+  transform_aggregate: (c) => { parseMetrics(c); },
+  transform_split: (c) => { splitRows([], c); },
+  transform_format: (c) => { formatRows([], c); },
+  merge_streams: (c) => { mergeStreams([], c); },
+  set_intersection: (_c, n) => { if (n < 2) throw new Error('Intersection needs at least 2 incoming links'); },
+  set_exclusion: (_c, n) => { if (n < 2) throw new Error('Exclusion needs at least 2 incoming links: the first is kept, the others are removed from it'); },
+  source_api: (c) => {
+    const url = String(c.url ?? '').trim();
+    if (url && !url.includes('{{')) { const why = refusedUrlReason(url); if (why) throw new Error(`HTTP Request: the URL ${why}`); }
+    const h = String(c.headers ?? '').trim();
+    if (h && h !== '{}') { try { const v = JSON.parse(h); if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(); } catch { throw new Error('HTTP Request: Headers must be a JSON object'); } }
+    const m = String(c.method ?? 'GET').toUpperCase();
+    if (!['GET', 'POST'].includes(m)) throw new Error(`HTTP Request: method ${m} is not allowed for reading data (use GET or POST)`);
+  },
 };
 
 /** Config keys that must be present (non-empty) for a node type to be runnable. */
@@ -37,7 +65,7 @@ const REQUIRED: Record<string, { key: string; label: string }[]> = {
   transform_split: [{ key: 'field', label: 'split field' }],
   branch_if: [{ key: 'field', label: 'condition field' }],
   decision_condition: [{ key: 'field', label: 'condition field' }],
-  decision_freq_cap: [{ key: 'max_per_day', label: 'daily cap' }],
+  transform_lookup: [{ key: 'lookup_table', label: 'lookup schema' }, { key: 'local_key', label: 'local key' }, { key: 'return_field', label: 'return field' }],
   ai_generate: [{ key: 'prompt', label: 'prompt' }],
   ai_classify: [{ key: 'categories', label: 'categories' }, { key: 'input_field', label: 'input field' }],
   ai_extract: [{ key: 'schema', label: 'extraction schema' }, { key: 'input_field', label: 'input field' }],
@@ -127,6 +155,11 @@ export function validatePipeline(
     }
     for (const r of SOFT_REQUIRED[type(n)] ?? []) {
       if (isBlank(cfg[r.key])) add('warn', `"${n.data.label}" has no ${r.label}`, n);
+    }
+    const check = CONFIG_CHECKS[type(n)];
+    if (check) {
+      try { check(cfg, inbound.get(n.id) ?? 0); }
+      catch (e) { add('error', `"${n.data.label}": ${e instanceof Error ? e.message : String(e)}`, n); }
     }
     // Filter keeps its rules as a tree (D-039); with none, every row passes.
     if (type(n) === 'filter') {

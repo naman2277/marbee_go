@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Plus, Search, X } from 'lucide-react';
 
 /*
- * Deduplicate step (transform_dedupe) settings. Config keys, read by the builder engine (lib/pipeline-engine.ts)
+ * Deduplicate step (transform_dedupe) settings. Config keys, read by the worker (supabase/functions/pipeline-run-worker/row-steps.ts dedupeRows)
  * and the server worker (pipeline-run-worker/executors.ts):
  *   keys               comma-separated columns that identify a duplicate
  *   keep               'first' | 'last' row of each match

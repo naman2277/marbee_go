@@ -24,7 +24,7 @@ function fakeDb(tables: Record<string, Record<string, unknown>[]>) {
     from(table: string) {
       let rows = [...(tables[table] ?? [])];
       const q: Record<string, unknown> = {};
-      for (const op of ['select', 'eq', 'gte', 'or', 'limit', 'order', 'range']) {
+      for (const op of ['select', 'eq', 'gte', 'gt', 'neq', 'not', 'or', 'limit', 'order', 'range', 'update', 'insert', 'upsert']) {
         q[op] = (...args: unknown[]) => { calls.push({ table, op, args }); return q; };
       }
       q.in = (col: string, vals: unknown[]) => {
@@ -303,4 +303,189 @@ test('Suppression executor reads active, matching-channel exclusions and consent
   const db2 = fakeDb({ exclusions: [] });
   await getExecutor('decision_suppression')!(ctxWith(db2), node('decision_suppression', { channel: 'all' }), ds(rows));
   assert.ok(!db2.calls.some((c) => c.table === 'customers'));
+});
+
+/* ---------------- D-043: Aggregate, Deduplicate, Split, Merge, HTTP Request, Join, Wait ---------------- */
+
+import {
+  aggregateRows, dedupeRows, mergeStreams, parseMetrics, refusedUrlReason, splitRows,
+} from '../../../supabase/functions/pipeline-run-worker/row-steps.ts';
+import { WaitError } from '../../../supabase/functions/pipeline-run-worker/executors.ts';
+
+test('Aggregate: groups, every function, defaults and errors', () => {
+  const rows = [
+    { city: 'Pune', v: 10, e: 'a' }, { city: 'Pune', v: '20', e: 'a' }, { city: 'Delhi', v: 'x', e: 'b' }, { city: 'Delhi', v: null, e: '' },
+  ];
+  const out = aggregateRows(rows, { group_by: 'city', metrics_text: 'count * n\nsum v total\navg v mean\nmin v lo\nmax v hi\ncount_distinct e people\ncount e with_e' });
+  assert.deepEqual(out, [
+    { city: 'Pune', n: 2, total: 30, mean: 15, lo: 10, hi: 20, people: 1, with_e: 2 },
+    { city: 'Delhi', n: 2, total: 0, mean: null, lo: null, hi: null, people: 1, with_e: 1 },
+  ]);
+  assert.deepEqual(aggregateRows(rows, {}), [{ total: 4 }]); // no group-by, no metrics: one totals row
+  assert.deepEqual(aggregateRows([], {}), [{ total: 0 }]);
+  assert.deepEqual(parseMetrics({ metrics: [{ fn: 'sum', field: 'v', alias: 's' }] }), [{ fn: 'sum', field: 'v', alias: 's' }]); // older saved list still read
+  assert.throws(() => aggregateRows(rows, { metrics_text: 'median v' }), /unknown function/);
+  assert.throws(() => aggregateRows(rows, { metrics_text: 'sum' }), /needs a column/);
+});
+
+test('Deduplicate: keys (case-insensitive), keep last, extra copies, whole-row', () => {
+  const rows = [{ id: 1, e: 'A@x' }, { id: 2, e: 'a@x ' }, { id: 3, e: 'b@x' }, { id: 4, e: 'a@x' }];
+  assert.deepEqual(dedupeRows(rows, { keys: 'e' }).kept.map((r) => r.id), [1, 3]);
+  assert.deepEqual(dedupeRows(rows, { keys: 'e', keep: 'last' }).kept.map((r) => r.id), [3, 4]);
+  const one = dedupeRows(rows, { keys: 'e', max_duplicates: '1' });
+  assert.deepEqual(one.kept.map((r) => [r.id, r._duplicate_number]), [[1, undefined], [2, 1], [3, undefined]]);
+  assert.deepEqual(one.removed.map((r) => r.id), [4]);
+  assert.equal(dedupeRows(rows, { keys: 'e', max_duplicates: -1 }).removed.length, 0);
+  assert.equal(dedupeRows([{ a: 1, b: 2 }, { b: 2, a: 1 }], {}).kept.length, 1); // whole row, column order ignored
+});
+
+test('Deduplicate executor sends removed rows to Duplicates only when asked', async () => {
+  const rows = [{ e: 'a' }, { e: 'a' }];
+  const on = await getExecutor('transform_dedupe')!(noDb(), node('transform_dedupe', { keys: 'e', output_duplicates: true }), ds(rows));
+  assert.equal(on.branches?.duplicates.rows.length, 1);
+  assert.equal(on.recordsFailed, 0);
+  const off = await getExecutor('transform_dedupe')!(noDb(), node('transform_dedupe', { keys: 'e' }), ds(rows));
+  assert.equal(off.branches, undefined);
+});
+
+test('Split Stream: every operator, and errors', () => {
+  const rows = [{ c: 'IN' }, { c: 'us' }, { c: 'United Kingdom' }, { c: '' }];
+  const ids = (cfg: Record<string, unknown>) => splitRows(rows, { field: 'c', ...cfg }).match.map((r) => r.c);
+  assert.deepEqual(ids({ operator: 'equals', value: 'in' }), ['IN']);
+  assert.deepEqual(ids({ operator: 'in', value: 'IN, US' }), ['IN', 'us']);
+  assert.deepEqual(ids({ operator: 'contains', value: 'king' }), ['United Kingdom']);
+  assert.deepEqual(ids({ operator: 'regex', value: '^[A-Z]{2}$' }), ['IN']);
+  assert.equal(splitRows(rows, { field: 'c', operator: 'equals', value: 'in' }).other.length, 3);
+  assert.throws(() => splitRows(rows, { field: '' }), /pick the column/);
+  assert.throws(() => splitRows(rows, { field: 'c', operator: 'regex', value: '(' }), /not a valid pattern/);
+});
+
+test('Merge Streams: append, interleave, union, dedupe keys', async () => {
+  const a = [{ e: 'x', s: 'a' }, { e: 'y', s: 'a' }, { e: 'z', s: 'a' }];
+  const b = [{ e: 'Y', s: 'b' }, { e: 'w', s: 'b' }];
+  assert.equal(mergeStreams([a, b], {}).rows.length, 5);
+  assert.deepEqual(mergeStreams([a, b], { mode: 'interleave' }).rows.map((r) => r.e), ['x', 'Y', 'y', 'w', 'z']);
+  assert.deepEqual(mergeStreams([a, b], { dedupe_keys: 'e' }).rows.map((r) => r.e), ['x', 'y', 'z', 'w']);
+  assert.equal(mergeStreams([[{ a: 1 }], [{ a: 1 }]], { mode: 'union' }).rows.length, 1);
+  assert.equal(mergeStreams([[{ e: '' }], [{ e: '' }]], { dedupe_keys: 'e' }).rows.length, 2); // empty key is never a duplicate
+  assert.throws(() => mergeStreams([a], { mode: 'zip' }), /unknown mode/);
+  const res = await getExecutor('merge_streams')!(noDb(), node('merge_streams', { dedupe_keys: 'e' }), ds([...a, ...b], [a, b]));
+  assert.equal(res.out.rows.length, 4);
+  assert.deepEqual(res.checkpoint, { removed: 1 });
+});
+
+test('HTTP Request refuses internal addresses', () => {
+  for (const u of ['http://localhost/x', 'http://127.0.0.1', 'http://10.1.2.3', 'http://172.20.0.1', 'http://192.168.1.1', 'http://169.254.169.254/latest',
+    'http://100.64.0.1', 'http://[::1]/', 'http://[fd00::1]/', 'http://metadata.internal', 'http://intranet', 'ftp://example.com', 'https://u:p@example.com', 'nope']) {
+    assert.notEqual(refusedUrlReason(u), '', u);
+  }
+  for (const u of ['https://api.example.com/v1?x=1', 'http://8.8.8.8/', 'https://172.15.0.1']) assert.equal(refusedUrlReason(u), '', u);
+});
+
+test('HTTP Request executor: JSON shapes, pagination, retries, errors', async () => {
+  const realFetch = globalThis.fetch;
+  const seen: string[] = [];
+  let failFirst = true;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    seen.push(`${init.method} ${url}`);
+    assert.equal(init.redirect, 'manual');
+    if (url.includes('flaky') && failFirst) { failFirst = false; return new Response('busy', { status: 503 }); }
+    if (url.includes('redirect')) return new Response('', { status: 302, headers: { location: 'http://10.0.0.1' } });
+    if (url.includes('html')) return new Response('<html>', { status: 200 });
+    if (url.includes('missing')) return new Response('no', { status: 404 });
+    const page = Number(new URL(url).searchParams.get('page') ?? 1);
+    return new Response(JSON.stringify(page <= 2 ? { data: [{ id: page }] } : { data: [] }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const run = (cfg: Record<string, unknown>) => getExecutor('source_api')!(noDb(), node('source_api', { method: 'GET', ...cfg }), ds([]));
+    const paged = await run({ url: 'https://api.example.com/flaky', pagination: 'page', retry_count: 2 });
+    assert.deepEqual(paged.out.rows, [{ id: 1 }, { id: 2 }]);
+    assert.equal(seen.filter((s) => s.includes('flaky')).length, 4); // 503 retried, then pages 1, 2, 3
+    await assert.rejects(run({ url: 'https://api.example.com/redirect' }), /redirects/);
+    await assert.rejects(run({ url: 'https://api.example.com/html' }), /did not return JSON/);
+    await assert.rejects(run({ url: 'https://api.example.com/missing' }), /HTTP 404/);
+    await assert.rejects(run({ url: 'http://169.254.169.254/latest/meta-data' }), /public address/);
+    await assert.rejects(run({ url: 'https://api.example.com/x', headers: '{bad' }), /Headers must be JSON/);
+    await assert.rejects(run({ url: 'https://api.example.com/x', method: 'DELETE' }), /not allowed/);
+    await assert.rejects(run({ url: '' }), /set the API URL/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('Join adds the matching schema rows; inner drops rows with no match', async () => {
+  const db = fakeDb({
+    schema_definitions: [{ table_name: 'cs_orders', status: 'published', slug: 'orders', name: 'Orders' }],
+    cs_orders: [{ customer_id: 'c1', total: 5 }, { customer_id: 'c1', total: 7 }, { customer_id: 'c9', total: 1 }],
+  });
+  const rows = [{ id: 'c1', name: 'A' }, { id: 'c2', name: 'B' }];
+  const left = await getExecutor('transform_join')!(ctxWith(db), node('transform_join', { right_schema: 'orders', left_key: 'id', right_key: 'customer_id', join_type: 'left' }), ds(rows));
+  assert.deepEqual(left.out.rows.map((r) => [r.name, r.total]), [['A', 5], ['A', 7], ['B', undefined]]);
+  const inner = await getExecutor('transform_join')!(ctxWith(db), node('transform_join', { right_schema: 'orders', left_key: 'id', right_key: 'customer_id', join_type: 'inner' }), ds(rows));
+  assert.equal(inner.out.rows.length, 2);
+  await assert.rejects(getExecutor('transform_join')!(ctxWith(db), node('transform_join', { right_schema: '' }), ds(rows)), /No schema selected/);
+});
+
+test('Wait: zero passes through, long waits park the run, a date in the past continues', async () => {
+  const c = noDb();
+  const zero = await getExecutor('flow_wait')!(c, node('flow_wait', { wait_type: 'duration', minutes: 0 }), ds([{ a: 1 }]));
+  assert.equal(zero.out.rows.length, 1);
+  const past = await getExecutor('flow_wait')!(c, node('flow_wait', { wait_type: 'datetime', until_datetime: '2020-01-01T00:00:00Z' }), ds([{ a: 1 }]));
+  assert.equal(past.out.rows.length, 1);
+  const db = fakeDb({});
+  await assert.rejects(getExecutor('flow_wait')!(ctxWith(db), node('flow_wait', { wait_type: 'duration', days: 1 }), ds([{ a: 1 }])), (e: unknown) => e instanceof WaitError);
+  assert.ok(db.calls.some((x) => x.table === 'data_job_runs' && x.op === 'eq'));
+});
+
+/* ---------------- Read Schema settings (D-043) ---------------- */
+
+const custSchema = [{ table_name: 'customers', status: 'published', slug: 'customers', name: 'Customers' }];
+
+test('Read Schema: Incremental reads only records after the last successful full run', async () => {
+  const db = fakeDb({
+    schema_definitions: custSchema,
+    data_job_runs: [{ started_at: '2026-12-08T00:00:00Z' }],
+    customers: [{ id: 'c1', tenant_id: 't1', updated_at: '2026-12-09T00:00:00Z' }],
+  });
+  const ctx = { ...ctxWith(db), run: { jobId: 'j1', runMode: 'full', sendAuthorization: null } };
+  const res = await getExecutor('source')!(ctx, node('source', { schema: 'customers', incremental: true, incremental_field: 'updated_at' }), ds([]));
+  assert.equal(res.out.rows.length, 1);
+  const runQ = db.calls.filter((c) => c.table === 'data_job_runs');
+  assert.ok(runQ.some((c) => c.op === 'eq' && c.args[0] === 'status' && c.args[1] === 'succeeded'));
+  assert.ok(runQ.some((c) => c.op === 'neq' && c.args[0] === 'id' && c.args[1] === 'r1'), 'not this run');
+  assert.ok(db.calls.some((c) => c.table === 'customers' && c.op === 'gt' && c.args[0] === 'updated_at' && c.args[1] === '2026-12-08T00:00:00Z'));
+  await assert.rejects(
+    getExecutor('source')!(ctx, node('source', { schema: 'customers', incremental: true, incremental_field: 'bad field;' }), ds([])),
+    /not a valid column/,
+  );
+});
+
+test('Read Schema: Incremental on the first run reads everything', async () => {
+  const db = fakeDb({ schema_definitions: custSchema, data_job_runs: [], customers: [{ id: 'c1' }] });
+  const ctx = { ...ctxWith(db), run: { jobId: 'j1', runMode: 'full', sendAuthorization: null } };
+  await getExecutor('source')!(ctx, node('source', { schema: 'customers', incremental: true, incremental_field: 'updated_at' }), ds([]));
+  assert.equal(db.calls.some((c) => c.table === 'customers' && c.op === 'gt'), false);
+});
+
+test('Read Schema: When no records found — End marks the path ended, Continue does not', async () => {
+  const end = await getExecutor('source')!(ctxWith(fakeDb({ schema_definitions: custSchema, customers: [] })), node('source', { schema: 'customers', on_empty: 'end' }), ds([]));
+  assert.deepEqual(end.checkpoint, { end_path: true });
+  const go = await getExecutor('source')!(ctxWith(fakeDb({ schema_definitions: custSchema, customers: [] })), node('source', { schema: 'customers', on_empty: 'continue' }), ds([]));
+  assert.equal(go.checkpoint, undefined);
+  const some = await getExecutor('source')!(ctxWith(fakeDb({ schema_definitions: custSchema, customers: [{ id: 'c1' }] })), node('source', { schema: 'customers', on_empty: 'end' }), ds([]));
+  assert.equal(some.checkpoint, undefined);
+});
+
+test('Read Schema: On query error — Continue with no records, or fail the step', async () => {
+  const failing = fakeDb({ schema_definitions: custSchema });
+  const from = failing.client.from;
+  failing.client.from = (t: string) => {
+    const q = from(t) as Record<string, unknown>;
+    if (t === 'schema_definitions') return q;
+    q.then = (ok: (v: unknown) => unknown) => Promise.resolve({ data: null, error: { message: 'permission denied' } }).then(ok);
+    return q;
+  };
+  const res = await getExecutor('source')!(ctxWith(failing), node('source', { schema: 'customers', on_error: 'continue_empty' }), ds([]));
+  assert.deepEqual(res.out.rows, []);
+  await assert.rejects(getExecutor('source')!(ctxWith(failing), node('source', { schema: 'customers' }), ds([])), /permission denied/);
 });
