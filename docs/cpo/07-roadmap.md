@@ -44,3 +44,10 @@ week of January rather than skipping a gate. Tell those customers early.
 
 SMS/RCS BYOP · Shopify connector (if not present) · A/B tests · unfreeze modules on demand · MENA region
 project (D-010) · then APAC, EMEA (GDPR), NA · SSO/SAML and enterprise features.
+
+**P2: AI campaign tools (D-043, proposed).** One server-side campaign tool layer, used by Buddy AI and by a Marbee
+MCP server for ChatGPT and Claude: reads and drafts only, per-user OAuth, ₹0 infra, ~9–10 dev days (*estimate*).
+It starts only after the campaign send path is stable: PR #15/#16, Phase B, and the server workflow steps a draft
+needs (spec §12, Phase 0 gate). Order: auth spike → tool layer + SQL → Buddy migration → MCP + Connect screen →
+private beta → directory listings. For the listings the founder provides the privacy policy, terms, OpenAI org
+verification and Claude directory access. Spec: `specs/2026-12-mcp-campaign-tools.md`.

@@ -249,3 +249,24 @@ supersede it with a new entry.
 - **Cost:** ₹0. **Effort:** ~2.5–3 days.
 - **Add-on (founder request, 2026-11-27):** moved out of Web Analytics to **Campaigns → Web Push Campaigns** (`/campaigns/web-push`), plus a per-campaign **Report** (`/campaigns/web-push/:id`): delivery funnel, clicks per CTA (body vs. each button), browser/OS/device split, activity timeline, time to click, failure reasons, recent clicks with customer. SQL 98 (read-only, member-checked). The service worker now sends which button was clicked; push-engage stores it as `clicked_action` (shape-checked id only, never a URL). CTO verdict: APPROVE (small, ₹0, no new send path).
 - **Add-on 2 (founder request, 2026-11-27):** campaign **folders** (`web_push_campaign_folders` + `web_push_broadcasts.folder_path`; create/rename/delete/move RPCs, delete never deletes campaigns) and **per-website targeting**: new `web_push_subscribers.site_id` = the `web_analytics_sites.site_id` the browser subscribed on, set by push-subscribe only from the verified site key; campaign filter `sites`. Existing subscribers get it on their next visit (SDK re-registers on load); single-website workspaces are back-filled. All in re-runnable SQL 97.
+
+### D-043 · Marbee MCP server for ChatGPT and Claude, on one campaign tool layer shared with Buddy AI
+- **Date:** 2026-12-09 · **Status:** Proposed. Verdict **APPROVE WITH CONDITIONS, P2 (post-launch)**; the spec awaits founder approval · **Validation:** Not started (no code until approved and condition (a) is met)
+- **Numbering:** D-027 to D-042 are already used on open branches (campaign, workflow, DBA, analytics), so this entry takes D-043 to avoid a clash when they merge.
+- **Founder's idea (2026-12-09):** let marketers build Marbee campaigns from ChatGPT and Claude through an MCP server ("Marbee Buddy AI" outside the app). The CTO recommended one shared tool layer for Buddy and MCP, drafts only, per-user OAuth, after the send path is stable. The founder said "yes, log and plan."
+- **Problem (verified):** Buddy AI can only talk: the browser pastes row counts into a prompt and makes one text call through `ai-gateway`, with no tools or actions. Campaigns are created by browser table writes. There is no server-side set of campaign actions an AI could call, and no way for an outside AI to sign a Marbee user in.
+- **Selected:**
+  - One server-side tool layer (`_shared/tools/` registry over permission-checked Postgres `ai_*` RPCs). It reuses the campaign session's RPCs and has two front doors: Buddy (new `buddy-chat` edge function with tool calling) and a remote MCP server (Streamable HTTP, stateless, edge function `mcp` behind a stable `mcp.<domain>` URL).
+  - Auth: Supabase Auth's OAuth 2.1 server (beta, free; PKCE, DCR, our own consent screen) after a 1-day spike; fallback is a small own authorization server.
+  - The workspace is chosen on the Connect screen and stored in `ai_connections`, never taken from tool input.
+  - AI tokens get a restricted `marbee_ai` database role that can only run the `ai_*` RPCs. The send, approve and launch RPCs refuse OAuth tokens.
+  - v1 tools: `get_workspace_info`, `list_audiences`, `preview_audience_size`, `list_campaigns`, `get_campaign_status`, `get_campaign_report`, `create_campaign_draft`, `update_campaign_draft`, `set_campaign_content`. v2: `schedule_campaign` (does not launch). Never: send, launch, approve, cancel, delete, export customer rows.
+  - Spec: `specs/2026-12-mcp-campaign-tools.md`.
+- **Conditions:**
+  - **(a)** Build only after the campaign server-side send path is stable: PR #15/#16, Phase B, and the workflow steps an AI draft depends on running on the server. 17 live steps can't run there today (D-041). The spec's Phase 0 gate defines "stable".
+  - **(b)** v1 is reads and drafts only. There is no send or launch through AI; approval and launch stay a human click in Marbee.
+  - **(c)** Per-user OAuth, scoped to one workspace and the user's role under the existing RLS/RBAC, with every action in the audit log (`ai_tool_calls` and `audit_logs`).
+  - **(d)** The ChatGPT/Claude directory listings need founder actions: privacy policy, terms, developer/org accounts (OpenAI org verification, Claude directory portal), and a reviewer demo account.
+- **Why:** one set of rules enforced once in Postgres; Buddy gets real actions; drafts are safe against prompt injection, while sends are not; drafting campaigns the engine can't yet send would only produce "Can't send" drafts.
+- **Cost:** **₹0 extra infra.** The AI reasoning runs on the customer's own ChatGPT/Claude subscription. Edge calls fit in Supabase Pro; the OAuth server is free in beta (risk: it may become paid; fallback B). Buddy stays on metered AI credits (D-015/D-018). Effort ~9–10 dev days (*estimate*).
+- **Rollback:** the `MCP_ENABLED` secret set to off returns 503; one SQL line revokes all connections; turn off the OAuth server; flip the Buddy flag back. All SQL is additive.
