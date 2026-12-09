@@ -30,6 +30,20 @@ const jsonObject = (raw: unknown, what: string) => {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`${what} must be a JSON object`);
 };
 
+/**
+ * A header that carries a key typed in as plain text (D-046): it is stored in the workflow JSON, visible to anyone
+ * who can open the workflow and kept in its version history. Keys belong in a Secret variable.
+ */
+export function literalSecretHeaders(raw: unknown): string[] {
+  let h: unknown;
+  try { h = JSON.parse(String(raw ?? '').trim() || '{}'); } catch { return []; }
+  if (!h || typeof h !== 'object' || Array.isArray(h)) return [];
+  return Object.entries(h as Record<string, unknown>)
+    .filter(([k, v]) => /authorization|api[-_]?key|token|secret|password|signature/i.test(k)
+      && String(v ?? '').trim() !== '' && !/\{\{\s*vars\./.test(String(v)))
+    .map(([k]) => k);
+}
+
 /** Webhook / HTTP Request action (D-045): same rules as the worker's callWebhook. */
 const webhookCheck = (c: Record<string, unknown>) => {
   const url = String(c.url ?? '').trim();
@@ -190,6 +204,10 @@ export function validatePipeline(
     if (check) {
       try { check(cfg, inbound.get(n.id) ?? 0); }
       catch (e) { add('error', `"${n.data.label}": ${e instanceof Error ? e.message : String(e)}`, n); }
+    }
+    if (['action_webhook', 'action_http', 'source_api'].includes(type(n))) {
+      const keys = literalSecretHeaders(cfg.headers);
+      if (keys.length) add('warn', `"${n.data.label}": header ${keys.join(', ')} holds a key as plain text. Store it as a Secret variable and use {{vars.NAME}}.`, n);
     }
     // Filter keeps its rules as a tree (D-039); with none, every row passes.
     if (type(n) === 'filter') {

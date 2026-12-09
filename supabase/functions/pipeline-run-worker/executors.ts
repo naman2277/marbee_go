@@ -13,6 +13,7 @@ import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import type { GNode, Graph } from './graph.ts';
 import { executeCampaignPush } from './campaign-send.ts';
 import { assertPublicHttpUrl } from '../_shared/net-guard.ts';
+import { fillVars, loadStepVars, signatureHeaders, type StepVars } from './step-vars.ts';
 import {
   filterStepPaths, hasConditions, matchesFilter, pickFields, routeFilterRow, safeColumn, safeSchemaKey, schemaReadable, type FilterGroup,
 } from './read-schema.ts';
@@ -263,7 +264,7 @@ const WEBHOOK_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE', 'GET'];
  * 'json' → JSON string content (write "{{name}}" inside quotes), 'path' → URL-encoded, 'text' → no line breaks
  * (headers, query values; URLSearchParams encodes those).
  */
-export function fillWebhookTemplate(tpl: string, row: Row, run: { runId: string; startedAt: string }, mode: 'json' | 'path' | 'text'): string {
+export function fillWebhookTemplate(tpl: string, row: Row, run: { runId: string; startedAt: string }, mode: 'json' | 'path' | 'text', vars?: StepVars): string {
   if (!tpl.includes('{{')) return tpl;
   return tpl.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_m, raw) => {
     const key = String(raw).trim();
@@ -272,6 +273,7 @@ export function fillWebhookTemplate(tpl: string, row: Row, run: { runId: string;
     else if (key === 'today') v = new Date().toISOString().slice(0, 10);
     else if (key === 'run.id') v = run.runId;
     else if (key === 'run.started_at') v = run.startedAt;
+    else if (key.startsWith('vars.')) v = vars?.get(key.slice(5))?.value ?? '';
     else v = row[key.startsWith('row.') ? key.slice(4) : key];
     const text = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
     if (mode === 'json') return JSON.stringify(text).slice(1, -1);
@@ -310,23 +312,31 @@ async function callWebhook(ctx: ExecContext, node: GNode, input: Dataset): Promi
   const retries = Math.min(Math.max(Math.trunc(Number(c.retry ?? 3)) || 0, 0), 5);
   const timeoutMs = Math.min(Math.max(Number(c.timeout) || 10, 1), 30) * 1000;
   const hostChecks = new Map<string, string>();
+  // {{vars.NAME}} (D-046): secrets in Headers only; values never logged or put on rows.
+  const signingKey = str(c.signing_secret).trim().replace(/^\{\{\s*vars\./, '').replace(/\s*\}\}$/, '');
+  const vars = await loadStepVars(ctx.supabase, ctx.tenantId, ctx.environment, {
+    headerTexts: Object.values(headerTpl),
+    otherTexts: [urlTpl, ...Object.values(queryTpl), bodyTpl],
+    signingKey: signingKey || undefined,
+  });
 
   const sendOne = async (row: Row, index: number): Promise<string | null> => {
     let target: URL;
     try {
-      target = new URL(fillWebhookTemplate(urlTpl, row, run, 'path'));
-      for (const [k, v] of Object.entries(queryTpl)) target.searchParams.set(k, fillWebhookTemplate(v, row, run, 'text'));
+      target = new URL(fillWebhookTemplate(urlTpl, row, run, 'path', vars));
+      for (const [k, v] of Object.entries(queryTpl)) target.searchParams.set(k, fillWebhookTemplate(v, row, run, 'text', vars));
       await assertSafeUrl(target.toString(), hostChecks);
     } catch (e) {
       return e instanceof TypeError ? 'the URL is not valid' : e instanceof Error ? e.message : String(e);
     }
     const headers: Record<string, string> = { 'Idempotency-Key': `${ctx.runId}:${node.id}:${index}` };
-    for (const [k, v] of Object.entries(headerTpl)) headers[k] = fillWebhookTemplate(v, row, run, 'text');
+    for (const [k, v] of Object.entries(headerTpl)) headers[k] = fillWebhookTemplate(v, row, run, 'text', vars);
     let body: string | undefined;
     if (method !== 'GET') {
-      body = bodyTpl === '{{row}}' ? JSON.stringify(row) : fillWebhookTemplate(bodyTpl, row, run, 'json');
+      body = bodyTpl === '{{row}}' ? JSON.stringify(row) : fillWebhookTemplate(bodyTpl, row, run, 'json', vars);
       if (!Object.keys(headers).some((h) => h.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json';
     }
+    if (signingKey) Object.assign(headers, await signatureHeaders(vars.get(signingKey)!.value, body ?? ''));
     let last = '';
     for (let attempt = 0; attempt <= retries; attempt++) {
       if (attempt) await new Promise((r) => setTimeout(r, 250 * 2 ** (attempt - 1)));
@@ -865,8 +875,8 @@ const EXECUTORS: Record<string, Executor> = {
   // HTTP Request (D-043): public http(s) addresses only, no redirects, timeout + retries from the step.
   source_api: async (ctx, node) => {
     const c = node.config;
-    const url = resolveTemplate(str(c.url), { runId: ctx.runId, startedAt: ctx.runStartedAt }).trim();
-    if (!url) throw new Error('HTTP Request: set the API URL');
+    const rawUrl = str(c.url).trim();
+    if (!rawUrl) throw new Error('HTTP Request: set the API URL');
     const method = (str(c.method) || 'GET').toUpperCase();
     if (!['GET', 'POST'].includes(method)) throw new Error(`HTTP Request: method ${method} is not allowed for reading data (use GET or POST)`);
     let headers: Record<string, string> = { Accept: 'application/json' };
@@ -877,6 +887,11 @@ const EXECUTORS: Record<string, Executor> = {
       if (!h || typeof h !== 'object' || Array.isArray(h)) throw new Error('HTTP Request: Headers must be a JSON object');
       for (const [k, v] of Object.entries(h as Record<string, unknown>)) headers[k] = str(v);
     }
+    // {{vars.NAME}} (D-046): secrets in Headers only.
+    const vars = await loadStepVars(ctx.supabase, ctx.tenantId, ctx.environment, { headerTexts: Object.values(headers), otherTexts: [rawUrl] })
+      .catch((e) => { throw new Error(`HTTP Request: ${e instanceof Error ? e.message : e}`); });
+    headers = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, fillVars(v, vars)]));
+    const url = resolveTemplate(fillVars(rawUrl, vars), { runId: ctx.runId, startedAt: ctx.runStartedAt }).trim();
     const timeoutMs = Math.min(Math.max(Number(c.timeout) || 30, 1), 60) * 1000;
     const retries = Math.min(Math.max(Math.trunc(Number(c.retry_count ?? 2)) || 0, 0), 5);
     const pagination = str(c.pagination) || 'none';

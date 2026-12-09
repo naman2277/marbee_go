@@ -635,3 +635,34 @@ for S2 too.
 
 **Rollback.** Revert the commit and redeploy `pipeline-run-worker`. Webhook / Export go back to blocked, and
 `target_webhook` goes back to unguarded, so don't roll back without a reason.
+
+## D-046 · S2: workflow steps use workspace variables for keys (2026-12-10)
+
+**Decision.** No new secrets table. The vault already exists: global variables (sql/62, D-019 / SEC-05), with
+Secret values sealed on the server with `MARBEE_SECRETS_KEY`, per-variable scopes, and the Settings screen
+(Settings → API → Encryption & variables). This changes the plan (D-044 S2 proposed `tenant_secrets`).
+
+Webhook, the older HTTP Request action and HTTP Request (source) now resolve `{{vars.NAME}}`
+(`pipeline-run-worker/step-vars.ts`).
+
+**Rules.** Anyone who can edit a workflow chooses where a call goes, so:
+- only variables scoped to Workflows (or Everywhere) resolve;
+- Secret variables work in Headers only, never in the URL, query or body;
+- encryption keys never resolve;
+- values are never logged, put on rows, or included in error messages (tested).
+
+**Signing.** Webhook gains an optional signing key (a Secret variable). Each call then carries:
+- `X-Marbee-Timestamp`;
+- `X-Marbee-Signature: sha256=HMAC(key, "timestamp.body")`.
+
+**Builder.** Warns when a header such as Authorization / API key / token holds a literal value instead of
+`{{vars.NAME}}`.
+
+**Residual risk.** Someone who can edit workflows can send a Workflows-scoped secret, in a header, to a URL they
+choose. An admin limits this by scoping only the secrets workflows need. A per-variable allowed-host list is a
+possible later hardening (not built).
+
+**Deploy.** No SQL. `pipeline-run-worker` needs the `MARBEE_SECRETS_KEY` function secret, which is already set
+for `global-variables`.
+
+**Rollback.** Revert the commit. `{{vars.X}}` then stays literal text in headers.

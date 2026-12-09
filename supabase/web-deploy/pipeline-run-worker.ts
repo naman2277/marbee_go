@@ -927,6 +927,194 @@ async function assertPublicHttpUrl(raw: string): Promise<URL> {
   return url;
 }
 
+// ---- _shared/secret-box.ts -----------------------------------
+// Server-side secret sealing (Phase 0 · SEC-05/SEC-07).
+//
+// Seals tenant secrets (AI provider keys, global-variable secrets) with AES-256-GCM
+// using ONE server-only master key: the edge-function secret MARBEE_SECRETS_KEY
+// (32 random bytes, base64). The database only ever stores the sealed envelope:
+//
+//     mbs1.<base64 12-byte IV>.<base64 ciphertext+tag>
+//
+// The browser never sees the master key or the plaintext. Values written before this
+// existed are plaintext ("legacy"); openSecret() still returns them so nothing breaks,
+// and callers re-seal them on next use.
+//
+// Generate a key:  node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+// Set it:          Supabase Dashboard → Edge Functions → Secrets → MARBEE_SECRETS_KEY
+
+const PREFIX = 'mbs1';
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+let cachedKey: CryptoKey | null = null;
+let cachedFrom: string | null = null;
+
+function b64(bytes: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 1) s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+}
+function unb64(s: string): Uint8Array<ArrayBuffer> {
+  const bin = atob(s);
+  const out = new Uint8Array(new ArrayBuffer(bin.length));
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function readMasterKey(): string {
+  // deno-lint-ignore no-explicit-any
+  const env = (globalThis as any).Deno?.env;
+  const v = env?.get('MARBEE_SECRETS_KEY')?.trim();
+  if (!v) throw new Error('Server misconfigured: MARBEE_SECRETS_KEY is not set');
+  return v;
+}
+
+async function masterKey(): Promise<CryptoKey> {
+  const material = readMasterKey();
+  if (cachedKey && cachedFrom === material) return cachedKey;
+  const raw = unb64(material);
+  if (raw.length !== 32) throw new Error('MARBEE_SECRETS_KEY must be 32 bytes (base64)');
+  cachedKey = await crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+  cachedFrom = material;
+  return cachedKey;
+}
+
+function isSealed(value: string | null | undefined): boolean {
+  return typeof value === 'string' && value.startsWith(`${PREFIX}.`);
+}
+
+/** Encrypt a secret for storage. */
+async function sealSecret(plaintext: string): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await masterKey(), enc.encode(plaintext)));
+  return `${PREFIX}.${b64(iv)}.${b64(ct)}`;
+}
+
+/** Decrypt a stored secret. Legacy plaintext is returned as-is; empty → null. Tampered → throws. */
+async function openSecret(stored: string | null | undefined): Promise<string | null> {
+  if (stored === null || stored === undefined) return null;
+  const v = stored.trim();
+  if (!v) return null;
+  if (!isSealed(v)) return v; // legacy plaintext — caller should re-seal
+  const [, ivB64, ctB64] = v.split('.');
+  if (!ivB64 || !ctB64) throw new Error('Malformed sealed secret');
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(ivB64) }, await masterKey(), unb64(ctB64));
+  return dec.decode(pt);
+}
+
+/** "…abcd" for display. Never reveals more than the last 4 characters. */
+function last4(plaintext: string): string {
+  const t = plaintext.trim();
+  return t.length <= 4 ? '' : t.slice(-4);
+}
+
+// ---- _shared/global-vars.ts ----------------------------------
+// Server-side access to tenant global variables (Phase 0 · SEC-05).
+// Values of kind `secret` / `encryption_key` are sealed with MARBEE_SECRETS_KEY
+// (secret-box.ts). Only edge functions (service role) can read the value column (sql/90).
+
+
+type VariableScope = 'forms' | 'workflows' | 'landing_pages' | 'imports' | 'exports' | 'connectors' | 'all';
+
+/** Plaintext of a tenant variable allowed in `scope`, or null if absent / not allowed. */
+async function loadVariablePlaintext(
+  svc: SupabaseClient,
+  tenantId: string,
+  environment: string,
+  name: string,
+  scope: VariableScope,
+): Promise<{ kind: string; plaintext: string } | null> {
+  const { data, error } = await svc.from('global_variables')
+    .select('id, kind, value, scopes')
+    .eq('tenant_id', tenantId).eq('environment', environment).eq('name', name)
+    .maybeSingle();
+  if (error || !data) return null;
+  const scopes = (data.scopes as string[] | null) ?? ['all'];
+  if (scope !== 'all' && !scopes.includes('all') && !scopes.includes(scope)) return null;
+  // Secrets and keys saved before SEC-05 are in the old browser-encrypted format (mbe1),
+  // sealed with a master key the server never had. They can't be opened here — refuse them
+  // (never hand out the envelope as if it were the value). The admin must re-enter / rotate.
+  if (data.kind !== 'plain' && !isSealed(String(data.value ?? ''))) {
+    console.warn('global variable needs re-entry (pre-SEC-05 format)', { tenantId, environment, name });
+    return null;
+  }
+  const plaintext = data.kind === 'plain' ? String(data.value ?? '') : await openSecret(String(data.value ?? ''));
+  if (!plaintext) return null;
+  await svc.from('global_variables').update({ last_used_at: new Date().toISOString() }).eq('id', data.id);
+  return { kind: String(data.kind), plaintext };
+}
+
+// ---- pipeline-run-worker/step-vars.ts ----------------------------------------------------------------
+// Workspace variables in workflow steps (D-046, plan D-044 S2).
+//
+// Webhook and HTTP Request settings may use {{vars.NAME}}: a global variable from
+// Settings → API → Encryption & variables (sql/62, sealed on the server since SEC-05 / D-019).
+// Rules, because anyone who can edit a workflow chooses where a call goes:
+//   • only variables whose scopes include Workflows (or Everywhere) resolve — the admin opts in per variable;
+//   • Secret variables resolve in Headers only (and as the webhook signing key), never in the URL, query or
+//     body, so they don't end up in someone's access logs or in a payload;
+//   • encryption keys never resolve;
+//   • values are never logged, stored on rows, or put in error messages.
+
+
+type StepVars = Map<string, { kind: string; value: string }>;
+
+/** Loader signature (the real one reads global_variables and opens sealed values). */
+type VarLoader = (
+  svc: SupabaseClient, tenantId: string, environment: string, name: string, scope: 'workflows',
+) => Promise<{ kind: string; plaintext: string } | null>;
+
+const VAR_REF = /\{\{\s*vars\.([A-Za-z0-9_]{1,64})\s*\}\}/g;
+
+/** Variable names referenced as {{vars.NAME}} in the given texts, each once. */
+function varRefs(...texts: string[]): string[] {
+  const out = new Set<string>();
+  for (const t of texts) for (const m of t.matchAll(VAR_REF)) out.add(m[1]);
+  return [...out];
+}
+
+const WHERE = 'Settings → API → Encryption & variables';
+
+/**
+ * Load the variables a step uses. `headerTexts` may use secrets; `otherTexts` (URL, query, body) may not.
+ * `signingKey` is a variable name that must be a Secret. Throws a readable error naming the variable only.
+ */
+async function loadStepVars(
+  svc: SupabaseClient,
+  tenantId: string,
+  environment: string,
+  use: { headerTexts: string[]; otherTexts: string[]; signingKey?: string },
+  loader: VarLoader = loadVariablePlaintext as VarLoader,
+): Promise<StepVars> {
+  const inOther = new Set(varRefs(...use.otherTexts));
+  const names = new Set([...varRefs(...use.headerTexts), ...inOther, ...(use.signingKey ? [use.signingKey] : [])]);
+  const vars: StepVars = new Map();
+  for (const name of names) {
+    const v = await loader(svc, tenantId, environment, name, 'workflows');
+    if (!v) throw new Error(`Variable {{vars.${name}}} was not found, has no value, or is not allowed in workflows (${WHERE}: add Workflows to its scopes)`);
+    if (v.kind === 'encryption_key') throw new Error(`{{vars.${name}}} is an encryption key and can't be used in a workflow step`);
+    if (v.kind === 'secret' && inOther.has(name)) throw new Error(`{{vars.${name}}} is a secret: use it only in Headers, not in the URL, query params or body`);
+    if (name === use.signingKey && v.kind !== 'secret') throw new Error(`Signing key ${name} must be a Secret variable (${WHERE})`);
+    vars.set(name, { kind: v.kind, value: v.plaintext });
+  }
+  return vars;
+}
+
+/** Replace {{vars.NAME}} with loaded values (missing names were refused by loadStepVars). */
+function fillVars(text: string, vars: StepVars): string {
+  if (!vars.size || !text.includes('vars.')) return text;
+  return text.replace(VAR_REF, (m, name: string) => vars.get(name)?.value ?? m);
+}
+
+/** HMAC-SHA256 signature headers for a webhook body: X-Marbee-Timestamp and X-Marbee-Signature: sha256=<hex>. */
+async function signatureHeaders(secret: string, body: string, nowSec = Math.floor(Date.now() / 1000)): Promise<Record<string, string>> {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${nowSec}.${body}`)));
+  const hex = Array.from(sig, (b) => b.toString(16).padStart(2, '0')).join('');
+  return { 'X-Marbee-Timestamp': String(nowSec), 'X-Marbee-Signature': `sha256=${hex}` };
+}
+
 // ---- pipeline-run-worker/read-schema.ts --------------------------------------------------------------
 // Read Schema ("Query") step — the pure parts, import-free so Node tests can load them.
 //
@@ -1962,7 +2150,7 @@ const WEBHOOK_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE', 'GET'];
  * 'json' → JSON string content (write "{{name}}" inside quotes), 'path' → URL-encoded, 'text' → no line breaks
  * (headers, query values; URLSearchParams encodes those).
  */
-function fillWebhookTemplate(tpl: string, row: Row, run: { runId: string; startedAt: string }, mode: 'json' | 'path' | 'text'): string {
+function fillWebhookTemplate(tpl: string, row: Row, run: { runId: string; startedAt: string }, mode: 'json' | 'path' | 'text', vars?: StepVars): string {
   if (!tpl.includes('{{')) return tpl;
   return tpl.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_m, raw) => {
     const key = String(raw).trim();
@@ -1971,6 +2159,7 @@ function fillWebhookTemplate(tpl: string, row: Row, run: { runId: string; starte
     else if (key === 'today') v = new Date().toISOString().slice(0, 10);
     else if (key === 'run.id') v = run.runId;
     else if (key === 'run.started_at') v = run.startedAt;
+    else if (key.startsWith('vars.')) v = vars?.get(key.slice(5))?.value ?? '';
     else v = row[key.startsWith('row.') ? key.slice(4) : key];
     const text = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
     if (mode === 'json') return JSON.stringify(text).slice(1, -1);
@@ -2009,23 +2198,31 @@ async function callWebhook(ctx: ExecContext, node: GNode, input: Dataset): Promi
   const retries = Math.min(Math.max(Math.trunc(Number(c.retry ?? 3)) || 0, 0), 5);
   const timeoutMs = Math.min(Math.max(Number(c.timeout) || 10, 1), 30) * 1000;
   const hostChecks = new Map<string, string>();
+  // {{vars.NAME}} (D-046): secrets in Headers only; values never logged or put on rows.
+  const signingKey = str(c.signing_secret).trim().replace(/^\{\{\s*vars\./, '').replace(/\s*\}\}$/, '');
+  const vars = await loadStepVars(ctx.supabase, ctx.tenantId, ctx.environment, {
+    headerTexts: Object.values(headerTpl),
+    otherTexts: [urlTpl, ...Object.values(queryTpl), bodyTpl],
+    signingKey: signingKey || undefined,
+  });
 
   const sendOne = async (row: Row, index: number): Promise<string | null> => {
     let target: URL;
     try {
-      target = new URL(fillWebhookTemplate(urlTpl, row, run, 'path'));
-      for (const [k, v] of Object.entries(queryTpl)) target.searchParams.set(k, fillWebhookTemplate(v, row, run, 'text'));
+      target = new URL(fillWebhookTemplate(urlTpl, row, run, 'path', vars));
+      for (const [k, v] of Object.entries(queryTpl)) target.searchParams.set(k, fillWebhookTemplate(v, row, run, 'text', vars));
       await assertSafeUrl(target.toString(), hostChecks);
     } catch (e) {
       return e instanceof TypeError ? 'the URL is not valid' : e instanceof Error ? e.message : String(e);
     }
     const headers: Record<string, string> = { 'Idempotency-Key': `${ctx.runId}:${node.id}:${index}` };
-    for (const [k, v] of Object.entries(headerTpl)) headers[k] = fillWebhookTemplate(v, row, run, 'text');
+    for (const [k, v] of Object.entries(headerTpl)) headers[k] = fillWebhookTemplate(v, row, run, 'text', vars);
     let body: string | undefined;
     if (method !== 'GET') {
-      body = bodyTpl === '{{row}}' ? JSON.stringify(row) : fillWebhookTemplate(bodyTpl, row, run, 'json');
+      body = bodyTpl === '{{row}}' ? JSON.stringify(row) : fillWebhookTemplate(bodyTpl, row, run, 'json', vars);
       if (!Object.keys(headers).some((h) => h.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json';
     }
+    if (signingKey) Object.assign(headers, await signatureHeaders(vars.get(signingKey)!.value, body ?? ''));
     let last = '';
     for (let attempt = 0; attempt <= retries; attempt++) {
       if (attempt) await new Promise((r) => setTimeout(r, 250 * 2 ** (attempt - 1)));
@@ -2564,8 +2761,8 @@ const EXECUTORS: Record<string, Executor> = {
   // HTTP Request (D-043): public http(s) addresses only, no redirects, timeout + retries from the step.
   source_api: async (ctx, node) => {
     const c = node.config;
-    const url = resolveTemplate(str(c.url), { runId: ctx.runId, startedAt: ctx.runStartedAt }).trim();
-    if (!url) throw new Error('HTTP Request: set the API URL');
+    const rawUrl = str(c.url).trim();
+    if (!rawUrl) throw new Error('HTTP Request: set the API URL');
     const method = (str(c.method) || 'GET').toUpperCase();
     if (!['GET', 'POST'].includes(method)) throw new Error(`HTTP Request: method ${method} is not allowed for reading data (use GET or POST)`);
     let headers: Record<string, string> = { Accept: 'application/json' };
@@ -2576,6 +2773,11 @@ const EXECUTORS: Record<string, Executor> = {
       if (!h || typeof h !== 'object' || Array.isArray(h)) throw new Error('HTTP Request: Headers must be a JSON object');
       for (const [k, v] of Object.entries(h as Record<string, unknown>)) headers[k] = str(v);
     }
+    // {{vars.NAME}} (D-046): secrets in Headers only.
+    const vars = await loadStepVars(ctx.supabase, ctx.tenantId, ctx.environment, { headerTexts: Object.values(headers), otherTexts: [rawUrl] })
+      .catch((e) => { throw new Error(`HTTP Request: ${e instanceof Error ? e.message : e}`); });
+    headers = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, fillVars(v, vars)]));
+    const url = resolveTemplate(fillVars(rawUrl, vars), { runId: ctx.runId, startedAt: ctx.runStartedAt }).trim();
     const timeoutMs = Math.min(Math.max(Number(c.timeout) || 30, 1), 60) * 1000;
     const retries = Math.min(Math.max(Math.trunc(Number(c.retry_count ?? 2)) || 0, 0), 5);
     const pagination = str(c.pagination) || 'none';
