@@ -564,3 +564,34 @@ them). **Rollback.** Revert; the step goes back to being blocked (D-041).
 - The Schedules page toggle recomputes the next run from the stored cron, not from start/end dates.
 
 **Rollback.** Revert the commit and redeploy `pipeline-run-worker`. Existing `schedule_cron` values keep working.
+
+## D-044 · Plan for the 13 steps that still block the run (2026-12-10)
+
+**Decision.** Build the remaining non-channel steps in seven increments (`specs/2026-12-10-remaining-workflow-steps.md`):
+
+| Increment | Contents |
+|---|---|
+| S1 | SSRF fixes, Webhook, Export |
+| S2 | Secrets vault |
+| S3 | Audience |
+| S4 | Workflow Finished |
+| S5 | File source + File Arrival |
+| S6 | Decision Engine |
+| S7 | AI Generate + Classify |
+
+**Merged.** HTTP Request action into Webhook; AI Translate and AI Personalize into AI Generate as presets.
+
+**Deferred (P2).**
+- Connector source, because there is no sync engine.
+- Excel files.
+- Export destinations other than storage.
+
+**Rules.**
+- Decision Engine uses the Offer policies held in the DB, not Decision Studio's browser-stored policies.
+- AI steps have hard row caps and a credit check.
+
+**Why.** Two security findings come first:
+- The worker's webhook code calls any URL a workspace enters, with no SSRF guard.
+- The HTTP Request URL check (D-043) doesn't resolve DNS.
+
+Both are fixed in S1. **Rollback.** Per increment.
