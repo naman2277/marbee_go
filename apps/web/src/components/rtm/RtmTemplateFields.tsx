@@ -210,6 +210,63 @@ export function ConditionDialog({ fields, ctx, onInsert, onClose }: {
 
 // ---------------------------------------------------------------------------------------------- text field
 
+/** The "Insert field" popover: pick a field of the sample request, then a format and a fallback. Returns the token. */
+export function FieldPicker({ fields, onInsert, onClose, align = 'right' }: {
+  fields: SampleField[]; onInsert: (token: string) => void; onClose: () => void; align?: 'left' | 'right';
+}) {
+  const [pick, setPick] = useState<SampleField | null>(null);
+  const [fmt, setFmt] = useState('');
+  const [fallback, setFallback] = useState('');
+  const [q, setQ] = useState('');
+  const leaves = fields.filter((f) => !Array.isArray(f.value) && (!q || f.path.toLowerCase().includes(q.toLowerCase())));
+  const insert = () => {
+    if (!pick) return;
+    const fm = FORMATS.find((x) => x.key === fmt);
+    const fb = fallback.replace(/"/g, '').trim();
+    onInsert(`{{${pick.path}${fm ? fm.filter : ''}${fb ? ` | default:"${fb}"` : ''}}}`);
+  };
+  return (
+    <div className={cn('absolute top-full z-40 mt-1 w-72 rounded-xl border border-slate-200 bg-white p-2 text-left shadow-xl', align === 'right' ? 'right-0' : 'left-0')}
+      onMouseDown={(e) => { if ((e.target as HTMLElement).tagName !== 'INPUT' && (e.target as HTMLElement).tagName !== 'SELECT') e.preventDefault(); }}>
+      {!pick ? (
+        <>
+          <p className="px-1 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Fields from the sample request</p>
+          {fields.length > 8 && <input className={cn(input, 'mb-1 py-1')} placeholder="Search fields" value={q} onChange={(e) => setQ(e.target.value)} autoFocus aria-label="Search fields" />}
+          <div className="max-h-64 overflow-y-auto">
+            {leaves.length === 0 && <p className="px-1 py-2 text-[11px] text-slate-500">{fields.length ? 'No match.' : 'Add a sample request (top of this tab) to see its fields.'}</p>}
+            {leaves.map((f) => (
+              <button key={f.path} type="button" onClick={() => setPick(f)} className="flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left hover:bg-brand-50">
+                <span className="truncate font-mono text-[11px] text-slate-800">{f.path}</span>
+                <span className="max-w-[45%] shrink-0 truncate text-[10px] text-slate-400">{show(f.value)}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      ) : (
+        <div className="space-y-2 p-1">
+          <p className="font-mono text-xs font-bold text-slate-900">{pick.path} <span className="font-sans font-normal text-slate-400">{show(pick.value)}</span></p>
+          <label className="block space-y-0.5">
+            <span className="text-[10px] font-bold text-slate-600">Format</span>
+            <select className={input} value={fmt} onChange={(e) => setFmt(e.target.value)}>
+              <option value="">As sent</option>
+              {FORMATS.filter((x) => x.when(pick.value)).map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
+            </select>
+          </label>
+          <label className="block space-y-0.5">
+            <span className="text-[10px] font-bold text-slate-600">If missing, show</span>
+            <input className={input} value={fallback} onChange={(e) => setFallback(e.target.value)} placeholder="Leave empty = the message fails if missing" />
+          </label>
+          <div className="flex justify-between">
+            <button type="button" onClick={() => setPick(null)} className="text-[11px] font-semibold text-slate-500">Back</button>
+            <button type="button" onClick={insert} className="rounded-lg bg-brand-600 px-2.5 py-1 text-[11px] font-bold text-white">Insert</button>
+          </div>
+        </div>
+      )}
+      <button type="button" onClick={onClose} className="mt-1 w-full rounded-md py-1 text-[10px] font-semibold text-slate-400 hover:bg-slate-50">Close</button>
+    </div>
+  );
+}
+
 /** Text input/area with "Insert field" (payload fields, format, fallback) and "Condition" (conditional text). */
 export function VarField({ label, value, onChange, fields, ctx, area, max, hint, mono, placeholder, noConditions }: {
   label: string; value: string; onChange: (v: string) => void; fields: SampleField[]; ctx: RenderContext;
@@ -217,10 +274,6 @@ export function VarField({ label, value, onChange, fields, ctx, area, max, hint,
 }) {
   const ref = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   const [open, setOpen] = useState(false);
-  const [pick, setPick] = useState<SampleField | null>(null);
-  const [fmt, setFmt] = useState('');
-  const [fallback, setFallback] = useState('');
-  const [q, setQ] = useState('');
   const [cond, setCond] = useState(false);
   const insertText = (token: string) => {
     const el = ref.current;
@@ -228,14 +281,6 @@ export function VarField({ label, value, onChange, fields, ctx, area, max, hint,
     onChange(value.slice(0, s) + token + value.slice(e));
     requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(s + token.length, s + token.length); });
   };
-  const insertField = () => {
-    if (!pick) return;
-    const f = FORMATS.find((x) => x.key === fmt);
-    const fb = fallback.replace(/"/g, '').trim();
-    insertText(`{{${pick.path}${f ? f.filter : ''}${fb ? ` | default:"${fb}"` : ''}}}`);
-    setOpen(false); setPick(null); setFmt(''); setFallback(''); setQ('');
-  };
-  const leaves = fields.filter((f) => !Array.isArray(f.value) && (!q || f.path.toLowerCase().includes(q.toLowerCase())));
   const count = [...value].length;
   return (
     <div className="space-y-1">
@@ -250,45 +295,7 @@ export function VarField({ label, value, onChange, fields, ctx, area, max, hint,
           <span className="relative">
             <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-bold text-brand-700 hover:bg-brand-50">
               <Braces className="h-3 w-3" />Insert field</button>
-            {open && (
-              <div className="absolute right-0 top-full z-30 mt-1 w-72 rounded-xl border border-slate-200 bg-white p-2 shadow-xl">
-                {!pick ? (
-                  <>
-                    <p className="px-1 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Fields from the sample request</p>
-                    {fields.length > 8 && <input className={cn(input, 'mb-1 py-1')} placeholder="Search fields" value={q} onChange={(e) => setQ(e.target.value)} autoFocus aria-label="Search fields" />}
-                    <div className="max-h-64 overflow-y-auto">
-                      {leaves.length === 0 && <p className="px-1 py-2 text-[11px] text-slate-500">{fields.length ? 'No match.' : 'Add a sample request (top of this tab) to see its fields.'}</p>}
-                      {leaves.map((f) => (
-                        <button key={f.path} type="button" onClick={() => setPick(f)} className="flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left hover:bg-brand-50">
-                          <span className="truncate font-mono text-[11px] text-slate-800">{f.path}</span>
-                          <span className="max-w-[45%] shrink-0 truncate text-[10px] text-slate-400">{show(f.value)}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                ) : (
-                  <div className="space-y-2 p-1">
-                    <p className="font-mono text-xs font-bold text-slate-900">{pick.path} <span className="font-sans font-normal text-slate-400">{show(pick.value)}</span></p>
-                    <label className="block space-y-0.5">
-                      <span className="text-[10px] font-bold text-slate-600">Format</span>
-                      <select className={input} value={fmt} onChange={(e) => setFmt(e.target.value)}>
-                        <option value="">As sent</option>
-                        {FORMATS.filter((x) => x.when(pick.value)).map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
-                      </select>
-                    </label>
-                    <label className="block space-y-0.5">
-                      <span className="text-[10px] font-bold text-slate-600">If missing, show</span>
-                      <input className={input} value={fallback} onChange={(e) => setFallback(e.target.value)} placeholder="Leave empty = the message fails if missing" />
-                    </label>
-                    <div className="flex justify-between">
-                      <button type="button" onClick={() => setPick(null)} className="text-[11px] font-semibold text-slate-500">Back</button>
-                      <button type="button" onClick={insertField} className="rounded-lg bg-brand-600 px-2.5 py-1 text-[11px] font-bold text-white">Insert</button>
-                    </div>
-                  </div>
-                )}
-                <button type="button" onClick={() => { setOpen(false); setPick(null); }} className="mt-1 w-full rounded-md py-1 text-[10px] font-semibold text-slate-400 hover:bg-slate-50">Close</button>
-              </div>
-            )}
+            {open && <FieldPicker fields={fields} onClose={() => setOpen(false)} onInsert={(t) => { insertText(t); setOpen(false); }} />}
           </span>
         </span>
       </div>

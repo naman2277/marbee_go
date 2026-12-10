@@ -11,6 +11,7 @@ import { StudioSection } from '@/components/content-templates/channel-studio/stu
 import type { RenderContext } from '@rtm-engine/personalize.ts';
 import type { Channel } from '@/lib/rtm-console';
 import { cn } from '@/lib/utils';
+import { EmailBodyEditor } from './RtmEmailBodyEditor';
 import { ShowIfEditor, VarField, input, type Cond, type SampleField } from './RtmTemplateFields';
 
 type Content = Record<string, unknown>;
@@ -78,14 +79,13 @@ export function ContentEditor({ channel, content, onChange, fields, ctx, waBody,
   if (channel === 'email') {
     return (
       <>
-        <StudioSection title="Envelope">
+        <StudioSection title="Inbox" description="What people see before they open it.">
           {vf('from_name', 'From name', { placeholder: 'IndiGo Bookings' })}
           {vf('subject', 'Subject', { max: 200 })}
           {vf('preheader', 'Preview text', { max: 200, hint: 'Shown after the subject in the inbox.' })}
         </StudioSection>
-        <StudioSection title="Body" description="Use Condition to show a paragraph only for some events. Field values are HTML-escaped.">
-          {vf('html', 'HTML', { area: true, mono: true })}
-          {vf('text', 'Plain-text version (optional)', { area: true })}
+        <StudioSection title="Body" description="Design visually or in HTML. Fields and conditions work in both; inserted values are HTML-escaped.">
+          <EmailBodyEditor html={str(content, 'html')} text={str(content, 'text')} onHtml={(v) => onChange('html', v)} onText={(v) => onChange('text', v)} fields={fields} ctx={ctx} />
         </StudioSection>
       </>
     );

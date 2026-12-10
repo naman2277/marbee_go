@@ -4,7 +4,7 @@
 // the chosen event's payload fields, so personalisation is pick-and-click. Only an approved version is ever sent.
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { ArrowLeft, Check, CheckCircle2, Clock, Monitor, Power, Send, ShieldCheck, Smartphone, Trash2, XCircle } from 'lucide-react';
+import { ArrowLeft, Check, CheckCircle2, ChevronDown, Clock, FileJson, Monitor, Power, Send, ShieldCheck, Smartphone, Trash2, XCircle } from 'lucide-react';
 import { renderForChannel } from '@rtm-engine/mapping.ts';
 import { extractVariables } from '@rtm-engine/personalize.ts';
 import { CHANNEL_SPECS, withoutVisibility } from '@rtm-engine/channels.ts';
@@ -57,6 +57,7 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
   }));
   const [dirty, setDirty] = useState(!detail);
   const [tab, setTab] = useState<'content' | 'settings' | 'versions'>('content');
+  const [sampleOpen, setSampleOpen] = useState(!detail);
   const [surface, setSurface] = useState<'desktop' | 'android'>('desktop');
   const [msg, setMsg] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -147,7 +148,8 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
           <div className="min-w-0">
             <input className="w-64 truncate rounded-md border border-transparent bg-transparent px-1 text-sm font-bold text-slate-900 hover:border-slate-200 focus:border-brand-400 focus:outline-none disabled:hover:border-transparent"
               value={f.name} placeholder="Untitled template" onChange={(e) => patch({ name: e.target.value })} disabled={!editable} aria-label="Template name" />
-            <p className="px-1 text-[10px] font-medium text-slate-400">{CHANNEL_LABEL[f.channel]} · {f.category === 'marketing' ? 'Marketing' : 'Transactional'}{detail ? ` · v${latest?.version ?? 1}` : ' · new'}{dirty && detail ? ' · unsaved changes' : ''}</p>
+            <p className="px-1 text-[10px] font-medium text-slate-400">{CHANNEL_LABEL[f.channel]} · {f.category === 'marketing' ? 'Marketing' : 'Transactional'}{detail ? ` · v${latest?.version ?? 1}` : ' · new'}{dirty && detail ? ' · unsaved changes' : ''}
+              {!live && <span className="ml-1.5 rounded-full bg-amber-50 px-1.5 py-px text-[9px] font-bold text-amber-700" title="Only Web Push sends today. You can design and approve it now.">Not sending yet</span>}</p>
           </div>
         </div>
         <ol className="hidden items-center lg:flex" aria-label="Approval progress">
@@ -196,7 +198,6 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
           <div className="min-h-0 flex-1 overflow-y-auto bg-slate-50/60 p-4 lg:p-6">
             <div className="mx-auto max-w-3xl space-y-4">
             {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
-            {!live && <Notice tone="warn">{CHANNEL_LABEL[f.channel]} cannot send yet — only Web Push is live. You can design and approve it now.</Notice>}
             {isPending && (
               <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3">
                 <p className="flex items-center gap-1.5 text-xs font-bold text-amber-900"><Clock className="h-4 w-4" />v{latest!.version} is waiting for approval</p>
@@ -229,21 +230,38 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
                     </div>
                   </StudioSection>
                 )}
-                <StudioSection title="Sample request" description="What your system sends for this event. Everything in it can be personalised and used in conditions: {{event.email}}, {{event.mobile}}, {{event.eventName}}, {{event.payload.yourField}}. Use made-up values, not real customer data.">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[11px] font-semibold text-slate-600">Fill from event</span>
-                    <select className={cn(input, 'w-auto font-mono')} value={eventName} onChange={(e) => fillFromEvent(e.target.value)} aria-label="Fill sample from event">
-                      {events.length === 0 && <option value="">No events yet</option>}
-                      {events.map((e) => <option key={e.id} value={e.event_name}>{e.event_name}</option>)}
-                    </select>
-                    <span className="text-[10px] text-slate-400">{fields.filter((x) => !Array.isArray(x.value)).length} fields to use</span>
-                  </div>
-                  <textarea className={cn(input, 'h-56 font-mono')} value={sampleText} onChange={(e) => onSample(e.target.value)} aria-label="Sample request"
-                    placeholder={'{ "eventName": "ORDER_PAID", "email": "a@example.com", "payload": { "amount": 1250 } }'} spellCheck={false} />
-                  <p className="text-[10px] text-slate-500">The <code>token</code> is used only to deliver push, never inside a message.</p>
-                  {!sample.ok && <p className="text-xs text-red-600">Not valid JSON — the last valid sample is kept.</p>}
-                  {sample.ok && sampleText.length > MAX_SAMPLE && <p className="text-xs text-amber-700">Larger than 16 KB: it is used for the preview but not saved. Trim it.</p>}
-                </StudioSection>
+                {/* Sample request: compact summary; opens to edit. Its fields are what Insert field and conditions offer. */}
+                <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
+                  <button type="button" onClick={() => setSampleOpen(!sampleOpen)} aria-expanded={sampleOpen}
+                    className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-slate-50/70">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-violet-50 text-violet-700"><FileJson className="h-4 w-4" /></span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-xs font-bold text-slate-900">Sample request{eventName ? <span className="ml-1.5 font-mono font-semibold text-slate-500">{eventName}</span> : null}</span>
+                      <span className="block truncate text-[11px] text-slate-500">
+                        {fields.filter((x) => !Array.isArray(x.value)).length} fields to personalise with · {fields.filter((x) => !Array.isArray(x.value)).slice(0, 5).map((x) => x.path.replace(/^event\./, '')).join(', ')}{fields.length > 5 ? '…' : ''}
+                      </span>
+                    </span>
+                    {!sample.ok && <span className="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-bold text-red-700">Invalid JSON</span>}
+                    <span className="text-[11px] font-semibold text-brand-700">{sampleOpen ? 'Hide' : 'Edit'}</span>
+                    <ChevronDown className={cn('h-4 w-4 text-slate-400 transition', sampleOpen && 'rotate-180')} />
+                  </button>
+                  {sampleOpen && (
+                    <div className="space-y-2 border-t border-slate-100 px-4 py-3">
+                      <p className="text-[11px] text-slate-500">What your system sends. Use made-up values, never real customer data. Anything in it can be used as <code className="rounded bg-slate-100 px-1">{'{{event.email}}'}</code>, <code className="rounded bg-slate-100 px-1">{'{{event.payload.yourField}}'}</code> and in conditions. The <code>token</code> only delivers push and never appears in a message.</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] font-semibold text-slate-600">Fill from event</span>
+                        <select className={cn(input, 'w-auto font-mono')} value={eventName} onChange={(e) => fillFromEvent(e.target.value)} aria-label="Fill sample from event">
+                          {events.length === 0 && <option value="">No events yet</option>}
+                          {events.map((e) => <option key={e.id} value={e.event_name}>{e.event_name}</option>)}
+                        </select>
+                      </div>
+                      <textarea className={cn(input, 'h-56 font-mono')} value={sampleText} onChange={(e) => onSample(e.target.value)} aria-label="Sample request"
+                        placeholder={'{ "eventName": "ORDER_PAID", "email": "a@example.com", "payload": { "amount": 1250 } }'} spellCheck={false} />
+                      {!sample.ok && <p className="text-xs text-red-600">Not valid JSON — the last valid sample is kept.</p>}
+                      {sample.ok && sampleText.length > MAX_SAMPLE && <p className="text-xs text-amber-700">Larger than 16 KB: it is used for the preview but not saved. Trim it.</p>}
+                    </div>
+                  )}
+                </section>
                 <ContentEditor channel={f.channel} content={f.content} onChange={setContent} fields={fields} ctx={ctx}
                   waBody={f.settings.wa_body ?? ''} onWaBody={(v) => patch({ settings: { ...f.settings, wa_body: v } })} />
                 {vars.errors.length > 0 && <Notice tone="error">Template syntax: {vars.errors.map((e) => `${e.field}: ${e.message}`).join(' · ')}</Notice>}
