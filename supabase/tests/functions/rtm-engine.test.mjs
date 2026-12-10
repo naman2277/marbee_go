@@ -270,5 +270,26 @@ ok(!rcsV.ok && rcsV.code === 'CONTENT_INVALID', 'rcs: url chip without a link is
 const emailV = M.renderForChannel('email', { id: 'v', version: 1, content: { subject: 's', html: '<p>{{customerName}}</p>' } }, { payload: { customerName: '<script>' } });
 ok(emailV.ok && emailV.rendered.html === '<p>&lt;script&gt;</p>', 'email: values are HTML-escaped');
 
+// ------------------------------------------------------------------ direct contacts + event.* (sql/136)
+{
+  const env = V.validateEnvelope({ eventName: 'ORDER_PAID', email: ' Ana@Example.COM ', mobile: '+91 98765 43210',
+    token: 'fcmTok_abc:APA91bHk-123456789', payload: { amount: 1250 } });
+  ok(env.ok && env.value.email === 'ana@example.com' && env.value.mobile === '+91 98765 43210' && env.value.token === 'fcmTok_abc:APA91bHk-123456789',
+    'envelope accepts email (lower-cased), mobile, token');
+  const bad = V.validateEnvelope({ eventName: 'ORDER_PAID', email: 'x@', mobile: 'abc', token: 'has spaces in it but long enough', payload: {} });
+  eq(bad.ok ? [] : bad.errors.map((e) => e.field).sort(), ['email', 'mobile', 'token'], 'bad email / mobile / token → field errors');
+  const ev = P.eventContext({ eventName: 'ORDER_PAID', eventId: 'O-1', email: 'ana@example.com', mobile: null, payload: { amount: 1250, items: [{ n: 'Tea' }] } });
+  const c2 = { payload: { amount: 1250, items: [{ n: 'Tea' }] }, event: ev };
+  eq(R('{{event.eventName}} {{event.eventId}} {{event.email}} ₹{{event.payload.amount}} {{event.payload.items.0.n}}', c2).text,
+    'ORDER_PAID O-1 ana@example.com ₹1250 Tea', 'event.eventName / eventId / email / payload.x resolve');
+  eq(R('{{event.name}} {{event.id}} {{amount}}', c2).text, 'ORDER_PAID O-1 1250', 'older event.name / event.id and bare payload paths still work');
+  ok(R('{{event.mobile}}', c2).issues[0]?.code === 'MISSING_VARIABLE', 'event.mobile absent → required variable missing');
+  eq(R('{{event.mobile | default:"no phone"}}', c2).text, 'no phone', 'event.mobile with default');
+  ok(!('token' in ev), 'token never reaches templates');
+  ok(V.evaluateCondition({ rules: [{ path: 'event.payload.amount', op: 'gt', value: 1000 }, { path: 'event.email', op: 'exists' }] }, c2),
+    'mapping conditions read event.payload.x and event.email');
+  eq(K.maskRecipient({ token: 'fcmTok_abc:APA91bHk-123456789' }), 'push token …6789', 'token recipient label masked');
+}
+
 console.log(`\n${count - failures}/${count} passed`);
 if (failures) { console.log(`${failures} FAILED`); process.exit(1); }

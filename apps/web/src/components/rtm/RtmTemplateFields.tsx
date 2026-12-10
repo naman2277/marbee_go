@@ -2,10 +2,10 @@
 //   * VarField      text input/area with "Insert field" (payload fields only, with format + fallback) and "Add condition"
 //   * ConditionDialog  builds {{#if …}}…{{else if …}}…{{else}}…{{/if}} from rules on payload fields, previewed live
 //   * ShowIfEditor  "Show this block only when…" for buttons, images, chips (stored as show_if, evaluated by the engine)
-// Every field offered comes from the template's sample payload, so authors pick, never type, field names.
+// Every field offered comes from the template's sample request (event.email, event.payload.x …), so authors pick, never type, names.
 import { useMemo, useRef, useState } from 'react';
 import { Braces, Eye, EyeOff, GitBranch, Plus, Trash2, X } from 'lucide-react';
-import { renderField } from '@rtm-engine/personalize.ts';
+import { renderField, type RenderContext } from '@rtm-engine/personalize.ts';
 import { evaluateCondition } from '@rtm-engine/validate.ts';
 import { cn } from '@/lib/utils';
 
@@ -146,8 +146,8 @@ const ruleValid = (r: Rule) => Boolean(r.path) && (!opInfo(r.op).needsValue || S
 
 type Case = { cond: Cond; text: string };
 
-export function ConditionDialog({ fields, sample, onInsert, onClose }: {
-  fields: SampleField[]; sample: Record<string, unknown>; onInsert: (snippet: string) => void; onClose: () => void;
+export function ConditionDialog({ fields, ctx, onInsert, onClose }: {
+  fields: SampleField[]; ctx: RenderContext; onInsert: (snippet: string) => void; onClose: () => void;
 }) {
   const [cases, setCases] = useState<Case[]>([{ cond: { match: 'all', rules: [{ path: fields[0]?.path ?? '', op: 'exists' }] }, text: '' }]);
   const [otherwise, setOtherwise] = useState('');
@@ -159,7 +159,7 @@ export function ConditionDialog({ fields, sample, onInsert, onClose }: {
     if (otherwise) out += `{{else}}${otherwise}`;
     return `${out}{{/if}}`;
   }, [cases, otherwise, valid, fields]);
-  const preview = useMemo(() => (snippet ? renderField(snippet, { payload: sample }) : null), [snippet, sample]);
+  const preview = useMemo(() => (snippet ? renderField(snippet, ctx) : null), [snippet, ctx]);
   const setCase = (i: number, p: Partial<Case>) => setCases(cases.map((c, j) => (j === i ? { ...c, ...p } : c)));
 
   return (
@@ -173,7 +173,7 @@ export function ConditionDialog({ fields, sample, onInsert, onClose }: {
           <button type="button" onClick={onClose} aria-label="Close" className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"><X className="h-4 w-4" /></button>
         </div>
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-5">
-          {fields.length === 0 && <p className="rounded-xl bg-amber-50 p-3 text-xs text-amber-900">Add a sample payload first: its fields are what conditions can check.</p>}
+          {fields.length === 0 && <p className="rounded-xl bg-amber-50 p-3 text-xs text-amber-900">Add a sample request first: its fields are what conditions can check.</p>}
           {cases.map((c, i) => (
             <div key={i} className="space-y-2 rounded-2xl border border-slate-200 p-3">
               <div className="flex items-center justify-between">
@@ -181,17 +181,17 @@ export function ConditionDialog({ fields, sample, onInsert, onClose }: {
                 {i > 0 && <button type="button" aria-label="Remove this case" onClick={() => setCases(cases.filter((_, j) => j !== i))} className="rounded p-1 text-slate-400 hover:text-red-600"><Trash2 className="h-3.5 w-3.5" /></button>}
               </div>
               <RuleRows cond={c.cond} onChange={(x) => setCase(i, { cond: x })} fields={fields} />
-              <VarField label="Show this text" value={c.text} onChange={(t) => setCase(i, { text: t })} fields={fields} sample={sample} area noConditions placeholder="e.g. Your seat is {{seatNumber}}" />
+              <VarField label="Show this text" value={c.text} onChange={(t) => setCase(i, { text: t })} fields={fields} ctx={ctx} area noConditions placeholder="e.g. Your seat is {{seatNumber}}" />
             </div>
           ))}
           <button type="button" onClick={() => setCases([...cases, { cond: { match: 'all', rules: [{ path: '', op: 'eq', value: '' }] }, text: '' }])}
             className="inline-flex items-center gap-1 text-[11px] font-bold text-brand-700"><Plus className="h-3.5 w-3.5" />Add another case (else if)</button>
           <div className="rounded-2xl border border-dashed border-slate-300 p-3">
-            <VarField label="Otherwise show (optional)" value={otherwise} onChange={setOtherwise} fields={fields} sample={sample} area noConditions placeholder="Leave empty to show nothing" />
+            <VarField label="Otherwise show (optional)" value={otherwise} onChange={setOtherwise} fields={fields} ctx={ctx} area noConditions placeholder="Leave empty to show nothing" />
           </div>
           {snippet && (
             <div className="space-y-1 rounded-2xl bg-slate-50 p-3">
-              <p className="text-[11px] font-bold text-slate-700">With the sample payload this shows:</p>
+              <p className="text-[11px] font-bold text-slate-700">With the sample request this shows:</p>
               {preview && preview.issues.length === 0
                 ? <p className="whitespace-pre-wrap rounded-lg bg-white px-2 py-1.5 text-xs text-slate-800">{preview.text || <span className="italic text-slate-400">(nothing)</span>}</p>
                 : <p className="text-xs text-red-600">{preview?.issues.map((x) => x.message).join(' · ')}</p>}
@@ -211,8 +211,8 @@ export function ConditionDialog({ fields, sample, onInsert, onClose }: {
 // ---------------------------------------------------------------------------------------------- text field
 
 /** Text input/area with "Insert field" (payload fields, format, fallback) and "Condition" (conditional text). */
-export function VarField({ label, value, onChange, fields, sample, area, max, hint, mono, placeholder, noConditions }: {
-  label: string; value: string; onChange: (v: string) => void; fields: SampleField[]; sample: Record<string, unknown>;
+export function VarField({ label, value, onChange, fields, ctx, area, max, hint, mono, placeholder, noConditions }: {
+  label: string; value: string; onChange: (v: string) => void; fields: SampleField[]; ctx: RenderContext;
   area?: boolean; max?: number; hint?: string; mono?: boolean; placeholder?: string; noConditions?: boolean;
 }) {
   const ref = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
@@ -254,10 +254,10 @@ export function VarField({ label, value, onChange, fields, sample, area, max, hi
               <div className="absolute right-0 top-full z-30 mt-1 w-72 rounded-xl border border-slate-200 bg-white p-2 shadow-xl">
                 {!pick ? (
                   <>
-                    <p className="px-1 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Fields from the sample payload</p>
+                    <p className="px-1 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Fields from the sample request</p>
                     {fields.length > 8 && <input className={cn(input, 'mb-1 py-1')} placeholder="Search fields" value={q} onChange={(e) => setQ(e.target.value)} autoFocus aria-label="Search fields" />}
                     <div className="max-h-64 overflow-y-auto">
-                      {leaves.length === 0 && <p className="px-1 py-2 text-[11px] text-slate-500">{fields.length ? 'No match.' : 'Add a sample payload (top of this tab) to see its fields.'}</p>}
+                      {leaves.length === 0 && <p className="px-1 py-2 text-[11px] text-slate-500">{fields.length ? 'No match.' : 'Add a sample request (top of this tab) to see its fields.'}</p>}
                       {leaves.map((f) => (
                         <button key={f.path} type="button" onClick={() => setPick(f)} className="flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left hover:bg-brand-50">
                           <span className="truncate font-mono text-[11px] text-slate-800">{f.path}</span>
@@ -296,7 +296,7 @@ export function VarField({ label, value, onChange, fields, sample, area, max, hi
         ? <textarea ref={ref} className={cn(input, 'min-h-[80px] resize-y leading-relaxed', mono && 'font-mono')} value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} aria-label={label} />
         : <input ref={ref} className={cn(input, mono && 'font-mono')} value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} aria-label={label} />}
       {hint && <p className="text-[10px] text-slate-400">{hint}</p>}
-      {cond && <ConditionDialog fields={fields} sample={sample} onClose={() => setCond(false)} onInsert={(s) => { insertText(s); setCond(false); }} />}
+      {cond && <ConditionDialog fields={fields} ctx={ctx} onClose={() => setCond(false)} onInsert={(s) => { insertText(s); setCond(false); }} />}
     </div>
   );
 }
@@ -304,14 +304,14 @@ export function VarField({ label, value, onChange, fields, sample, area, max, hi
 // ---------------------------------------------------------------------------------------------- block visibility
 
 /** "Always show" / "Show only when…" for one block. value undefined = always shown. */
-export function ShowIfEditor({ value, onChange, fields, sample, what = 'this block' }: {
-  value: Cond | undefined; onChange: (c: Cond | undefined) => void; fields: SampleField[]; sample: Record<string, unknown>; what?: string;
+export function ShowIfEditor({ value, onChange, fields, ctx, what = 'this block' }: {
+  value: Cond | undefined; onChange: (c: Cond | undefined) => void; fields: SampleField[]; ctx: RenderContext; what?: string;
 }) {
   const on = Boolean(value);
   const shownNow = useMemo(() => {
     if (!value || !value.rules.length || !value.rules.every(ruleValid)) return null;
-    return evaluateCondition(value, { payload: sample }); // the exact check the server runs
-  }, [value, sample]);
+    return evaluateCondition(value, ctx); // the exact check the server runs
+  }, [value, ctx]);
   return (
     <div className={cn('rounded-xl border px-2.5 py-2', on ? 'border-violet-200 bg-violet-50/50' : 'border-slate-200 bg-white')}>
       <div className="flex items-center justify-between gap-2">
@@ -327,7 +327,7 @@ export function ShowIfEditor({ value, onChange, fields, sample, what = 'this blo
           <RuleRows cond={value!} onChange={(c) => onChange(c.rules.length ? c : undefined)} fields={fields} />
           {shownNow !== null && (
             <p className={cn('flex items-center gap-1 text-[10px] font-semibold', shownNow ? 'text-emerald-700' : 'text-slate-500')}>
-              {shownNow ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}With the sample payload it is {shownNow ? 'shown' : 'hidden'}.</p>
+              {shownNow ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}With the sample request it is {shownNow ? 'shown' : 'hidden'}.</p>
           )}
         </div>
       )}

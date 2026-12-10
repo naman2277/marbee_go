@@ -11,7 +11,9 @@ External systems POST events to a new `rtm-events` API. Marbee:
 
 **Per-source IP allowlist** (sql/135): each source can list the IP addresses or ranges allowed to call with its keys, on top of the key. Other IPs get `403 IP_NOT_ALLOWED`. It is checked before the body is read (45 s cache) and again in SQL at ingest. Only admins can change it, every change is audited, and wide ranges or lockouts need a confirm.
 
-**Template authoring:** editors and device previews for all six channels; only Web Push sends today. Personalisation offers only the fields of the template’s sample payload, with format and fallback options. A condition builder shows text or hides a whole block (button, image, chip) based on any payload field.
+**Template authoring:** editors and device previews for all six channels; only Web Push sends today. Each template keeps a sample **request**; personalisation offers only its fields (`event.email`, `event.mobile`, `event.eventName`, `event.payload.x` …), with format and fallback options. A condition builder shows text or hides a whole block (button, image, chip) based on any of them.
+
+**Direct contacts** (sql/136): a request may carry `email`, `mobile` and `token`. No customer is needed: a `token` sends Web Push to exactly that browser; email/mobile are used by those channels once they go live. Customers are still never created; when one matches, its consent and exclusions apply.
 
 The `/real-time` page is replaced by a 5-tab console: Overview, Activity (with "Needs attention"), Events, Templates and Settings. Templates use maker–checker approval, with an opt-in self-approval setting.
 
@@ -23,8 +25,8 @@ The `/real-time` page is replaced by a 5-tab console: Overview, Activity (with "
 
 ## Tests
 - SQL (PGlite): 237/237 (includes IP allowlist: RLS/tenant isolation, permissions, validation, audit, fail-closed, aggregation)
-- Integration: 46/46 (includes a spoofed X-Forwarded-For being ignored; an allowed IP passing end to end; a denied call getting 403 with nothing stored)
-- Engine unit tests: 161/161 (includes and/or/not/contains/else-if conditions, show/hide blocks, every channel); IP helper + gate: 91/91
+- Integration: 63/63 (includes a spoofed X-Forwarded-For being ignored; an allowed IP passing end to end; a denied call getting 403 with nothing stored; token-only Web Push with no customer, only that device, unknown and other-workspace tokens refused, exclusions via the token's customer, per-device limit, `event.*` personalisation)
+- Engine unit tests: 170/170 (includes and/or/not/contains/else-if conditions, show/hide blocks, every channel); IP helper + gate: 91/91
 - `sql:dryrun` passes; build passes.
 
 ## Security
@@ -33,7 +35,7 @@ The `/real-time` page is replaced by a 5-tab console: Overview, Activity (with "
 - No secrets in the browser.
 - The worker endpoint needs a secret of at least 32 characters, compared in constant time.
 - Maker–checker approval on templates. A template's type (marketing/transactional) is locked once a version is approved, which closes a consent bypass.
-- Customers are never created from events.
+- Customers are never created from events. A push token is looked up only inside the key's workspace and environment, and is never exposed to templates or screens (masked label only). Request contacts are cleared after 30 days.
 - Payloads are masked unless the member has `customers.read`.
 - IP allowlist: the client IP comes only from the proxy header chosen after the dev check (`RTM_TRUSTED_IP_HEADER`), never from the caller-controlled left of `X-Forwarded-For`. Private or loopback results are never trusted. With no trusted IP, restricted sources fail closed. IPs are personal data: they are masked for non-admins and cleared after 30 days.
 
@@ -43,10 +45,10 @@ Medium. The change is new tables and functions only; existing Web Push code is u
 ## Rollback
 1. Revert the merge to bring back the old `/real-time` screens.
 2. Undeploy `rtm-events` (or remove `RTM_WORKER_SECRET` so the worker refuses all calls).
-3. The SQL is additive. The RTM tables can stay, or be dropped following the rollback notes at the top of scripts 135 → 130.
+3. The SQL is additive. The RTM tables can stay, or be dropped following the rollback notes at the top of scripts 136 → 130.
 
 ## Steps after merge (staging/production, when those exist)
-1. Run SQL 130 → 135, in order.
+1. Run SQL 130 → 136, in order.
 2. Deploy `rtm-events` by pasting `supabase/web-deploy/rtm-events.ts`, with **JWT verification OFF**.
 3. Set the `RTM_WORKER_SECRET` edge secret (64-character random string).
 4. Add Vault secrets `rtm_worker_url` (`https://<project>.supabase.co/functions/v1/rtm-events/worker`) and `rtm_worker_key` (the same secret).

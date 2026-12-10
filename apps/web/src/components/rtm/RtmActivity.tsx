@@ -289,6 +289,7 @@ function TestEvent({ api, qk, samples, onClose, onOpen }: ScreenProps & { sample
   const events = useQuery({ queryKey: [...qk, 'event-types'], queryFn: () => api.eventTypes() });
   const [name, setName] = useState('');
   const [customerId, setCustomerId] = useState('');
+  const [to, setTo] = useState({ email: '', mobile: '', token: '' });
   const [payload, setPayload] = useState('');
   const [res, setRes] = useState<IngestResponse | null>(null);
   const pick = (n: string) => {
@@ -302,7 +303,8 @@ function TestEvent({ api, qk, samples, onClose, onOpen }: ScreenProps & { sample
     mutationFn: async () => {
       let p: unknown;
       try { p = JSON.parse(payload); } catch { throw new Error('Payload is not valid JSON'); }
-      return api.sendTest({ eventName: name, eventId: `TEST_${Date.now()}`, ...(customerId.trim() ? { customerId: customerId.trim() } : {}), timestamp: new Date().toISOString(), payload: p });
+      const contacts = Object.fromEntries(Object.entries(to).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
+      return api.sendTest({ eventName: name, eventId: `TEST_${Date.now()}`, ...(customerId.trim() ? { customerId: customerId.trim() } : {}), ...contacts, timestamp: new Date().toISOString(), payload: p });
     },
     onSuccess: (r) => { setRes(r); void qc.invalidateQueries({ queryKey: qk }); },
   });
@@ -310,9 +312,17 @@ function TestEvent({ api, qk, samples, onClose, onOpen }: ScreenProps & { sample
     <Drawer open title="Send a test event" subtitle="Runs the full engine — validation, mapping, consent, sending — and is marked as a test." onClose={onClose}
       footer={<><Button variant="secondary" onClick={onClose}>Close</Button><Button onClick={() => send.mutate()} disabled={!name || send.isPending}>{send.isPending ? 'Sending…' : 'Send test event'}</Button></>}>
       <div className="space-y-3">
-        <Notice tone="warn">A test event sends a <b>real</b> message to the customer you name, if they have a Web Push subscription.</Notice>
+        <Notice tone="warn">A test event sends a <b>real</b> message: to the push token you give, or to the customer you name if they have a Web Push subscription.</Notice>
         <Field label="Event"><select className={selectCls} value={name} onChange={(e) => pick(e.target.value)}>{(events.data ?? []).map((e) => <option key={e.id} value={e.event_name}>{e.event_name}</option>)}</select></Field>
-        <Field label="Customer id" hint="Your Marbee customer id or the external id (e.g. CUST_98765). Leave blank to use email/mobile from the payload."><input className={`${inputCls} font-mono`} value={customerId} onChange={(e) => setCustomerId(e.target.value)} /></Field>
+        <fieldset className="space-y-2 rounded-xl border border-slate-200 p-3">
+          <legend className="px-1 text-xs font-semibold text-slate-700">Send to (all optional; no customer needed)</legend>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Field label="Push token" hint="From the Marbee SDK in your site: Web Push goes to that browser only."><input className={`${inputCls} font-mono`} value={to.token} onChange={(e) => setTo({ ...to, token: e.target.value })} /></Field>
+            <Field label="Customer id" hint="Marbee id or your own (e.g. CUST_98765)."><input className={`${inputCls} font-mono`} value={customerId} onChange={(e) => setCustomerId(e.target.value)} /></Field>
+            <Field label="Email"><input className={inputCls} type="email" value={to.email} onChange={(e) => setTo({ ...to, email: e.target.value })} /></Field>
+            <Field label="Mobile" hint="With country code, e.g. +919876543210"><input className={inputCls} value={to.mobile} onChange={(e) => setTo({ ...to, mobile: e.target.value })} /></Field>
+          </div>
+        </fieldset>
         <Field label="Payload"><textarea className={`${inputCls} h-56 font-mono text-xs`} value={payload} onChange={(e) => setPayload(e.target.value)} /></Field>
         {send.error && <Notice tone="error">{errMsg(send.error)}</Notice>}
         {res && (res.success

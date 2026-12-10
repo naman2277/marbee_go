@@ -282,7 +282,8 @@ async function ingest(body: unknown, isTest: boolean, instant = false): Promise<
     }]));
     const result = buildResult({
       event: { id, received_at: base.received_at, tenant_id: T, environment: 'production', event_name: env.eventName, external_event_id: base.external_event_id,
-        customer_ref: env.customerId, event_ts: env.timestamp, locale: env.locale, payload: env.payload, source_code: base.source_code, is_test: isTest, attempts: 1 },
+        customer_ref: env.customerId, event_ts: env.timestamp, locale: env.locale, payload: env.payload, source_code: base.source_code, is_test: isTest, attempts: 1,
+        contact: { email: env.email, mobile: env.mobile, token: env.token } },
       event_type: { id: et.id, status: et.status, payload_schema: et.payload_schema },
       mappings: db.mappings.filter((m) => m.event_type_id === et.id).map((m) => ({ id: m.id, template_id: m.template_id, priority: m.priority, status: m.status, condition: m.condition })),
       // deno-lint-ignore no-explicit-any
@@ -297,8 +298,9 @@ async function ingest(body: unknown, isTest: boolean, instant = false): Promise<
     for (const d of result.dispatches ?? []) {
       let status: EventDetail['dispatches'][number]['status'] = d.action === 'skip' ? 'SKIPPED' : d.action === 'fail' ? 'FAILED' : 'QUEUED';
       let code = (d.code as string) ?? null;
-      if (status === 'QUEUED' && !cust) { status = 'FAILED'; code = 'RECIPIENT_NOT_FOUND'; }
-      else if (status === 'QUEUED' && d.category === 'marketing' && !cust?.consent) { status = 'SUPPRESSED'; code = 'CONSENT_MISSING'; }
+      // Same rules as sql/136: a push token needs no customer; consent applies when a customer is known.
+      if (status === 'QUEUED' && !cust && !(d.channel === 'web_push' && env.token)) { status = 'FAILED'; code = 'RECIPIENT_NOT_FOUND'; }
+      else if (status === 'QUEUED' && d.category === 'marketing' && cust && !cust.consent) { status = 'SUPPRESSED'; code = 'CONSENT_MISSING'; }
       base.dispatches.push({
         id: uid(), mapping_id: d.mapping_id as string, template_id: d.template_id as string, template_name: d.template_name as string,
         template_version: (d.template_version as number) ?? null, channel: d.channel as Channel, category: d.category as string, status,

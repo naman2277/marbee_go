@@ -1,5 +1,5 @@
 // RTM console → event editor: an event Marbee accepts and the payload it carries (used by the Events screen).
-// Every request has the same fixed envelope (eventName, source, eventId, customerId, timestamp, locale, payload);
+// Every request has the same fixed envelope (eventName, source, eventId, customerId, timestamp, locale, email, mobile, token, payload);
 // only `payload` is yours. Paste your payload (or a whole request) and its fields are detected automatically — those
 // fields are what templates can personalise with. The server validates every event against this schema at ingest
 // (sql/132 mirrors @rtm-engine/validate.ts).
@@ -9,6 +9,7 @@ import { CheckCircle2, ClipboardPaste, Lock, Plus, Trash2, Wand2 } from 'lucide-
 import { inferSchema, validateSchemaDefinition } from '@rtm-engine/validate.ts';
 import { Button } from '@/components/ui';
 import { CHANNEL_LABEL, type Channel, type SchemaField } from '@/lib/rtm-console';
+import { REQUEST_FIELDS, exampleRequest } from '@/lib/rtm-request';
 import { cn } from '@/lib/utils';
 import { CopyButton, Drawer, Field, Notice, Toggle, errMsg, inputCls, selectCls, type ScreenProps } from './RtmUi';
 
@@ -20,16 +21,8 @@ export type EventDraft = { id: string | null; event_name: string; display_name: 
 
 export const blankEvent = (): EventDraft => ({ id: null, event_name: '', display_name: '', description: '', category: 'general', payload_schema: [], supported_channels: ['web_push'], status: 'active' });
 
-/** The fixed part of every request — the same for every event. */
-const ENVELOPE: { key: string; need: 'required' | 'recommended' | 'optional'; text: string }[] = [
-  { key: 'eventName', need: 'required', text: 'This event’s name, exactly as below.' },
-  { key: 'eventId', need: 'recommended', text: 'Your unique id for this event. The same id twice is never sent twice.' },
-  { key: 'customerId', need: 'recommended', text: 'Who gets the message: a Marbee customer id or your own customer id. Without it, email / mobile in the payload are used.' },
-  { key: 'source', need: 'optional', text: 'Your source code (Settings → Connect your systems). Checked against the API key.' },
-  { key: 'timestamp', need: 'optional', text: 'When it happened, ISO 8601 (e.g. 2026-12-10T10:30:00Z).' },
-  { key: 'locale', need: 'optional', text: 'Language/region for dates and numbers, e.g. en-IN.' },
-  { key: 'payload', need: 'required', text: 'Your data — the fields on the left. Use them in messages as {{fieldName}}.' },
-];
+/** The fixed part of every request — the same for every event (shared with the API reference). */
+const ENVELOPE = REQUEST_FIELDS;
 
 /** Example payload built from the schema (nested paths become nested objects). */
 export function sampleFromSchema(schema: SchemaField[]): Record<string, unknown> {
@@ -53,7 +46,7 @@ function detect(text: string, existing: SchemaField[]): Detected {
   try { parsed = JSON.parse(text); } catch { return { ok: false, error: 'Not valid JSON yet — check commas and quotes.' }; }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, error: 'Paste a JSON object, e.g. { "customerName": "Rahul" }.' };
   const o = parsed as Record<string, unknown>;
-  const envelope = typeof o.payload === 'object' && o.payload !== null && ('eventName' in o || 'eventId' in o || 'customerId' in o);
+  const envelope = typeof o.payload === 'object' && o.payload !== null && ['eventName', 'eventId', 'customerId', 'email', 'mobile', 'token'].some((k) => k in o);
   const fields = inferSchema(envelope ? o.payload : o) as SchemaField[];
   const known = new Set(existing.map((f) => f.path));
   return { ok: true, fields, fresh: fields.filter((f) => !known.has(f.path)), envelope, eventName: envelope && typeof o.eventName === 'string' ? o.eventName : undefined };
@@ -80,10 +73,7 @@ export function EventEditor({ api, draft: initial, readOnly, onClose, onSaved }:
     setAdded(r.fresh.length);
   };
 
-  const request = useMemo(() => ({
-    eventName: d.event_name || 'YOUR_EVENT_NAME', source: 'YOUR_SOURCE', eventId: 'ORDER-10045-CONFIRMED', customerId: 'CUST_98765',
-    timestamp: '2026-12-10T10:30:00Z', locale: 'en-IN', payload: sampleFromSchema(d.payload_schema),
-  }), [d.event_name, d.payload_schema]);
+  const request = useMemo(() => exampleRequest(d.event_name, sampleFromSchema(d.payload_schema)), [d.event_name, d.payload_schema]);
   const requestText = JSON.stringify(request, null, 2);
 
   return (
@@ -124,7 +114,7 @@ export function EventEditor({ api, draft: initial, readOnly, onClose, onSaved }:
           <section className="rounded-xl border border-slate-200">
             <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5">
               <div><p className="text-xs font-bold uppercase tracking-wider text-slate-500">3 · Payload fields ({d.payload_schema.length})</p>
-                <p className="text-xs text-slate-500">Available in messages as <code className="rounded bg-slate-100 px-1">{'{{fieldName}}'}</code>. Required fields must be in every event.</p></div>
+                <p className="text-xs text-slate-500">Available in messages as <code className="rounded bg-slate-100 px-1">{'{{event.payload.fieldName}}'}</code>. Required fields must be in every event.</p></div>
               <Button size="sm" variant="secondary" onClick={() => setD({ ...d, payload_schema: [...d.payload_schema, { path: '', type: 'string', required: false }] })}><Plus className="mr-1 h-3.5 w-3.5" />Field</Button>
             </div>
             {d.payload_schema.length === 0 ? (

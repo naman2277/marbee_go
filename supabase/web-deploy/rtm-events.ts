@@ -175,6 +175,8 @@ const MAX_BODY_BYTES = 64 * 1024;
 const EVENT_NAME_RE = /^[A-Z][A-Z0-9_]{2,63}$/;
 const SOURCE_CODE_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:\-]{0,127}$/;
+const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]{2,}$/;
+const PHONE_RE = /^\+?[0-9][0-9 \-()]{5,19}$/;
 const ISO_DT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:?\d{2})$/;
 
 type SchemaFieldType =
@@ -200,10 +202,16 @@ type EventEnvelope = {
   customerId: string | null;
   timestamp: string | null;
   locale: string | null;
+  /** Direct contacts (optional): Real-time messages need no customer record. */
+  email: string | null;
+  mobile: string | null;
+  /** Device push token (Web Push: the token the Marbee SDK registered in this workspace). Never personalisable. */
+  token: string | null;
   payload: Record<string, unknown>;
 };
 
-const ENVELOPE_KEYS = new Set(['eventName', 'source', 'eventId', 'customerId', 'timestamp', 'locale', 'payload']);
+const ENVELOPE_KEYS = new Set(['eventName', 'source', 'eventId', 'customerId', 'timestamp', 'locale', 'email', 'mobile', 'token', 'payload']);
+const TOKEN_RE = /^[A-Za-z0-9_.:\-]{20,4096}$/;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -251,6 +259,11 @@ function validateEnvelope(body: unknown): { ok: true; value: EventEnvelope } | {
   const timestamp = str('timestamp', ISO_DT, false, 'must be an ISO 8601 date-time with a time zone, e.g. 2026-12-10T10:30:00Z');
   if (timestamp && isNaN(Date.parse(timestamp))) errors.push({ field: 'timestamp', message: 'is not a real date-time' });
   const locale = str('locale', /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$/, false, 'must look like en or en-IN');
+  const emailRaw = str('email', EMAIL_RE, false, 'must be an email address');
+  const email = emailRaw ? emailRaw.toLowerCase() : null;
+  const mobile = str('mobile', PHONE_RE, false, 'must be a phone number, e.g. +919876543210');
+  if (mobile && mobile.replace(/\D/g, '').length < 6) errors.push({ field: 'mobile', message: 'must be a phone number, e.g. +919876543210' });
+  const token = str('token', TOKEN_RE, false, 'must be the push token from the Marbee SDK (20–4096 letters, digits or _ . : -)');
 
   let payload: Record<string, unknown> = {};
   if (body.payload === undefined || body.payload === null) { missing = true; errors.push({ field: 'payload', message: 'is required' }); }
@@ -258,11 +271,9 @@ function validateEnvelope(body: unknown): { ok: true; value: EventEnvelope } | {
   else { payload = body.payload; checkJsonShape(payload, 'payload', 0, errors); }
 
   if (errors.length) return { ok: false, code: missing ? 'MISSING_FIELD' : 'INVALID_FIELD', errors };
-  return { ok: true, value: { eventName: eventName!, source, eventId, customerId, timestamp, locale, payload } };
+  return { ok: true, value: { eventName: eventName!, source, eventId, customerId, timestamp, locale, email, mobile, token, payload } };
 }
 
-const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]{2,}$/;
-const PHONE_RE = /^\+?[0-9][0-9 \-()]{5,19}$/;
 
 function getPath(root: unknown, path: string): unknown {
   let cur = root;
@@ -455,10 +466,11 @@ function maskPayload(payload: Record<string, unknown>, schema: SchemaField[] = [
 }
 
 /** Short masked label for a recipient (activity log). */
-function maskRecipient(r: { customerRef?: string | null; email?: string | null; mobile?: string | null }): string {
+function maskRecipient(r: { customerRef?: string | null; email?: string | null; mobile?: string | null; token?: string | null }): string {
   if (r.customerRef) return r.customerRef.length > 6 ? `…${r.customerRef.slice(-4)}` : maskText(r.customerRef);
   if (r.email) return maskEmail(r.email);
   if (r.mobile) return maskPhone(r.mobile);
+  if (r.token) return `push token …${r.token.slice(-4)}`;
   return 'unknown';
 }
 
@@ -469,7 +481,8 @@ function maskRecipient(r: { customerRef?: string | null; email?: string | null; 
 // Grammar (safe Handlebars-like subset):
 //   {{customerName}}  {{booking.pnr}}  {{items.0.name}}        payload paths (nested, array index)
 //   {{payload.event}}                                         explicit payload root (when a key clashes)
-//   {{event.name}} {{event.id}} {{event.timestamp}} {{event.source}}   event metadata
+//   {{event.eventName}} {{event.email}} {{event.mobile}} {{event.payload.amount}}   the request (see eventContext;
+//                                                             recommended form); {{event.name}} {{event.id}} still work
 //   {{profile.first_name}}                                    Marbee customer profile (enrichment)
 //   {{x | default:"there"}}                                   default → makes the variable optional
 //   {{d | date:"DD MMM YYYY"}} {{t | time:"h:mm A"}} {{ts | datetime:"D MMM, HH:mm"}}
@@ -494,6 +507,22 @@ type RenderContext = {
   timezone?: string; // IANA, default Asia/Kolkata
   locale?: string; // number/currency formatting, default en-IN
 };
+
+/** The request as templates see it: {{event.email}}, {{event.eventName}}, {{event.payload.amount}}.
+ *  The push token is never included (it is a device credential, not content). `name`/`id` are older aliases. */
+type EventView = {
+  eventName: string; eventId?: string | null; source?: string | null; customerId?: string | null; timestamp?: string | null;
+  locale?: string | null; email?: string | null; mobile?: string | null; payload: Record<string, unknown>;
+};
+const EVENT_FIELDS = ['eventName', 'eventId', 'source', 'customerId', 'timestamp', 'locale', 'email', 'mobile'] as const;
+
+function eventContext(e: EventView): Record<string, unknown> {
+  const out: Record<string, unknown> = { payload: e.payload ?? {} };
+  for (const k of EVENT_FIELDS) { const v = e[k]; if (v !== undefined && v !== null && v !== '') out[k] = v; }
+  out.name = e.eventName; // {{event.name}} / {{event.id}} written before event.* mirrored the request
+  if (e.eventId) out.id = e.eventId;
+  return out;
+}
 
 type RenderIssue = {
   code: 'MISSING_VARIABLE' | 'INVALID_VARIABLE' | 'TEMPLATE_SYNTAX';
@@ -1320,6 +1349,8 @@ type ClaimCtx = {
     id: string; received_at: string; tenant_id: string; environment: string; event_name: string;
     external_event_id: string | null; customer_ref: string | null; event_ts: string | null; locale: string | null;
     payload: Record<string, unknown>; source_code: string | null; is_test: boolean; attempts: number;
+    /** Direct contacts from the request (sql/136). Absent on events stored before it. */
+    contact?: { email?: string | null; mobile?: string | null; token?: string | null } | null;
   };
   event_type: { id: string; status: string; payload_schema: SchemaField[] } | null;
   mappings: MappingRow[];
@@ -1354,13 +1385,19 @@ function buildResult(ctx: ClaimCtx): Record<string, unknown> {
     return { ...base, outcome: 'PAYLOAD_INVALID', detail: fieldErrors.map((f) => f.message).join('; '), validation: fieldErrors };
   }
 
-  const eventCtx = { name: e.event_name, id: e.external_event_id, timestamp: e.event_ts ?? e.received_at, source: e.source_code };
+  const contact = e.contact ?? {};
+  const eventCtx = eventContext({
+    eventName: e.event_name, eventId: e.external_event_id, source: e.source_code, customerId: e.customer_ref,
+    timestamp: e.event_ts ?? e.received_at, locale: e.locale, email: contact.email, mobile: contact.mobile, payload,
+  });
   // {{profile.first_name}} etc. — the Marbee profile, snake_case as in the spec (§5).
   const profile = ctx.customer ? { ...ctx.customer } : null;
   const plan = planDispatches(ctx.mappings ?? [], ctx.templates ?? {}, { payload, event: eventCtx, profile });
   if (!plan.ok) return { ...base, outcome: 'NO_MAPPING', detail: 'No active template is mapped to this event', stages: [] };
 
-  const recipient_label = maskRecipient({ customerRef: e.customer_ref, email: ctx.customer?.email, mobile: ctx.customer?.mobile });
+  const recipient_label = maskRecipient({
+    customerRef: e.customer_ref, email: contact.email ?? ctx.customer?.email, mobile: contact.mobile ?? ctx.customer?.mobile, token: contact.token,
+  });
   let sends = 0;
   const dispatches = plan.items.map((item) => {
     const t = item.template;

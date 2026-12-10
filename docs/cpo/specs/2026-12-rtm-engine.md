@@ -237,9 +237,9 @@ Grammar (Handlebars-like, safe subset, no code execution, no loops in Phase 1):
 
 | Syntax | Meaning |
 |---|---|
-| `{{customerName}}` / `{{booking.pnr}}` / `{{items.0.name}}` | Path into `payload`; nested; array index |
-| `{{profile.first_name}}` | Marbee customer profile (enrichment, opt-in per template) |
-| `{{event.name}}` `{{event.id}}` `{{event.timestamp}}` | Event metadata |
+| `{{event.payload.customerName}}` / `{{event.payload.booking.pnr}}` / `{{event.payload.items.0.name}}` | Path into `payload`; nested; array index. **Recommended form** (the console inserts it); the short `{{customerName}}` / `{{payload.x}}` still work |
+| `{{event.eventName}}` `{{event.eventId}}` `{{event.source}}` `{{event.customerId}}` `{{event.timestamp}}` `{{event.locale}}` `{{event.email}}` `{{event.mobile}}` | The request's own fields (sql/136). `{{event.name}}` / `{{event.id}}` are older aliases. The push `token` is **never** available to templates |
+| `{{profile.first_name}}` | Marbee customer profile, when a customer matched (enrichment) |
 | `{{customerName \| default:"there"}}` | Default for missing / empty |
 | `{{departureDate \| date:"DD MMM YYYY"}}` `{{departureTime \| time:"h:mm A"}}` `{{amount \| currency:"INR"}}` `\| upper` `\| lower` `\| title` `\| truncate:40` `\| number` | Formatting filters, chainable; timezone from template setting (default Asia/Kolkata) |
 | `{{#if seatNumber}}Seat {{seatNumber}}{{else}}Seat on check-in{{/if}}` | Conditional (truthy); `{{#if status == "CONFIRMED"}}` with `== != > < >= <= contains`; `not`; `and` / `or` (one kind per condition, ≤ 10 checks); `{{else if …}}` chains |
@@ -263,6 +263,11 @@ Per template **category**: `transactional` (default for RTM) or `marketing`.
 2. Hard opt-out: `exclusions` with source `regulatory` / `unsubscribe` for this channel → `SUPPRESSED` (both categories).
 3. Marketing only: `customers.consent_<channel>` or `global_consent` must be true; other `exclusions` apply.
 4. Reachable: Web Push needs an active, permission-granted device (checked by the outbox; "no device" → `NO_ENDPOINT`).
+   With a request `token` that device only; an unknown or other-workspace token → `NO_ENDPOINT`.
+   **No customer** (token / email / mobile only, sql/136): steps 2–3 apply only when a customer matched (including
+   the customer the token's device is linked to). A bare push token is the browser's own opt-in to that site, as for
+   Web Push broadcasts; email / SMS / WhatsApp marketing to a bare contact will need its own consent rule before those
+   channels go live (Phase 3).
 5. Per-recipient rate (template setting, e.g. max 5 / hour) → `RATE_LIMITED_RECIPIENT`.
 6. Quiet hours: marketing only, Phase 2.
 
@@ -349,18 +354,24 @@ definitions into the new model and makes `rtm-ingest` call `rtm_ingest_event`.
 | `POST /v1/events/batch` | events:write | Up to 100 events, per-item result (Phase 2) |
 | `POST /v1/callbacks/{provider}` | provider signature | Delivery receipts (Phase 3) |
 
-Request (brief §2, unchanged): `eventName`, `source`, `eventId`, `customerId`, `timestamp`, `payload`
-(+ optional `channelOverrides`, `locale`). Response adds `referenceId` (Marbee's id) and `receivedAt`:
+Request: `eventName`, `source`, `eventId`, `customerId`, `timestamp`, `locale`, **`email`, `mobile`, `token`** (sql/136,
+optional), `payload`. Unknown top-level fields are refused. Response adds `referenceId` (Marbee's id) and `receivedAt`:
 
 ```json
 { "success": true, "eventId": "EVT_10001234", "referenceId": "rtm_evt_01JF…", "status": "ACCEPTED",
   "message": "Event received successfully", "receivedAt": "2026-12-10T10:30:00.412Z" }
 ```
 
-**Recipient resolution:** `customerId` → (1) a Marbee customer UUID in this workspace, else (2)
-`customer_identities.external_id` (this source or any source in the workspace), else (3) `payload.email` /
-`payload.mobile` lookup. No customer found → per channel: Web Push needs a customer with a device, so
-`RECIPIENT_NOT_FOUND`. Marbee never creates customers from RTM events in Phase 1 (*recommendation* — avoids
+**Recipient resolution (per channel, sql/136):** real-time messages do **not** need a customer.
+- Web Push → the request `token` (that browser only, looked up in this workspace + environment), else the matched
+  customer's devices. Neither → `RECIPIENT_NOT_FOUND`.
+- Email → request `email`, else the customer's. SMS / WhatsApp / RCS → request `mobile`, else the customer's.
+  (Not live yet: `CHANNEL_NOT_CONFIGURED` after the recipient check.)
+- Customer match (for consent, exclusions, `profile.*`): `customerId` → (1) Marbee customer UUID, (2)
+  `customer_identities.external_id`, then request `email` / `mobile`, then `payload.email` / `payload.mobile`, then the
+  customer linked to the token's device.
+- Contacts are stored in `rtm_events.contact` and cleared with the payload after 30 days; screens show only the masked
+  recipient label. Per-recipient limits count by customer, or by device when there is none (`recipient_key`). Marbee never creates customers from RTM events in Phase 1 (*recommendation* — avoids
 an unauthenticated way to write profiles; Phase 2 option "upsert profile from event", per source).
 
 ### 6.3 Console RPCs (all `require_permission`, tenant from argument + membership check)

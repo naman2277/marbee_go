@@ -164,9 +164,12 @@ components:
         eventName: { type: string, pattern: '^[A-Z][A-Z0-9_]{2,63}$', description: Registered event name }
         source: { type: string, maxLength: 64, description: Optional; must equal the key's source code if sent }
         eventId: { type: string, minLength: 1, maxLength: 128, description: Your unique id for this occurrence (idempotency key) }
-        customerId: { type: string, maxLength: 128, description: Marbee customer id or your own customer id (matched to customer identities) }
+        customerId: { type: string, maxLength: 128, description: 'Optional. Marbee customer id or your own (matched to customer identities); enables consent, exclusions and profile.* fields.' }
         timestamp: { type: string, format: date-time, description: When the event happened in your system }
         locale: { type: string, maxLength: 16 }
+        email: { type: string, format: email, maxLength: 320, description: 'Optional. Email templates mapped to the event go here; no customer needed.' }
+        mobile: { type: string, maxLength: 24, description: 'Optional, with country code. WhatsApp / SMS / RCS templates go here; no customer needed.' }
+        token: { type: string, minLength: 20, maxLength: 4096, description: 'Optional. Push token the Marbee SDK registered in this workspace; Web Push goes to exactly this browser. Never available to templates.' }
         payload: { type: object, description: 'Event data; validated against the event schema. Max request size 64 KB.' }
     EventAck:
       type: object

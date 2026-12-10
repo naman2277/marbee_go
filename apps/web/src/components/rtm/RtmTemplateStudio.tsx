@@ -4,7 +4,7 @@
 // the chosen event's payload fields, so personalisation is pick-and-click. Only an approved version is ever sent.
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { ArrowLeft, Check, CheckCircle2, ChevronRight, Clock, Monitor, Power, Send, ShieldCheck, Smartphone, Trash2, XCircle } from 'lucide-react';
+import { ArrowLeft, Check, CheckCircle2, Clock, Monitor, Power, Send, ShieldCheck, Smartphone, Trash2, XCircle } from 'lucide-react';
 import { renderForChannel } from '@rtm-engine/mapping.ts';
 import { extractVariables } from '@rtm-engine/personalize.ts';
 import { CHANNEL_SPECS, withoutVisibility } from '@rtm-engine/channels.ts';
@@ -16,6 +16,7 @@ import { CHANNEL_ICON } from './RtmEvents';
 import { sampleFromSchema } from './RtmEventEditor';
 import { ChannelPreview, ContentEditor } from './RtmChannelEditors';
 import { flattenSample, input } from './RtmTemplateFields';
+import { asRequest, canonicalPath, exampleRequest, previewContext, requestFields } from '@/lib/rtm-request';
 import { Loading, Notice, errMsg, type ScreenProps } from './RtmUi';
 
 const APPROVAL_TONE: Record<TemplateVersion['approval_status'], string> = {
@@ -29,7 +30,7 @@ const MAX_SAMPLE = 16 * 1024;
 
 type Form = { name: string; description: string; channel: Channel; category: 'transactional' | 'marketing'; content: Record<string, unknown>;
   settings: { timezone: string; locale: string; recipient_limit?: { max: number; window_seconds: number } | null;
-    /** The sample payload the author designed against: its fields are the ones offered for personalisation. Preview only. */
+    /** The sample request (envelope + payload) the author designed against: its fields are the ones offered for personalisation. Preview only. */
     sample_payload?: Record<string, unknown>; sample_event?: string; wa_body?: string }; change_note: string };
 
 export function TemplateStudio({ api, qk, can, id, initialEvent, onClose, onChanged }: ScreenProps & { id: string | null; initialEvent?: string; onClose: () => void; onChanged: (id?: string) => void }) {
@@ -65,7 +66,9 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
   const [eventPick, setEventPick] = useState<string>(f.settings.sample_event ?? initialEvent ?? '');
   const eventName = eventPick || events[0]?.event_name || '';
   const et = events.find((e) => e.event_name === eventName);
-  const [sampleText, setSampleText] = useState<string>(() => (savedSample ? JSON.stringify(savedSample, null, 2) : ''));
+  // The sample is a whole request (eventName, email, mobile, token, payload …); older templates saved just a payload.
+  const [sampleText, setSampleText] = useState<string>(() => (savedSample ? JSON.stringify(
+    'payload' in savedSample ? savedSample : exampleRequest(f.settings.sample_event ?? initialEvent ?? '', savedSample), null, 2) : ''));
   const sample = useMemo(() => {
     if (!sampleText.trim()) return { ok: true as const, value: {} as Record<string, unknown>, empty: true };
     try { const v = JSON.parse(sampleText); return v && typeof v === 'object' && !Array.isArray(v) ? { ok: true as const, value: v as Record<string, unknown>, empty: false } : { ok: false as const }; }
@@ -74,7 +77,7 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
   const fillFromEvent = (name: string) => {
     const e = events.find((x) => x.event_name === name);
     setEventPick(name);
-    const text = JSON.stringify(sampleFromSchema(e?.payload_schema ?? []), null, 2);
+    const text = JSON.stringify(exampleRequest(name, sampleFromSchema(e?.payload_schema ?? [])), null, 2);
     setSampleText(text);
     setF((x) => ({ ...x, settings: { ...x.settings, sample_event: name, sample_payload: JSON.parse(text) } })); setDirty(true);
   };
@@ -95,12 +98,14 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
 
   const patch = (p: Partial<Form>) => { setF((x) => ({ ...x, ...p })); setDirty(true); };
   const setContent = (k: string, v: unknown) => { setF((x) => ({ ...x, content: { ...x.content, [k]: v } })); setDirty(true); };
-  const rendered = useMemo(() => renderForChannel(f.channel, { id: 'preview', version: 0, content: f.content, settings: f.settings },
-    { payload: sample.ok ? sample.value : {}, event: { name: eventName, id: 'EVT_PREVIEW', timestamp: new Date().toISOString() } }), [f.channel, f.content, f.settings, sample, eventName]);
+  const request = useMemo(() => asRequest(sample.ok ? sample.value : {}, eventName), [sample, eventName]);
+  const ctx = useMemo(() => previewContext(request, f.settings.timezone, request.locale ?? f.settings.locale), [request, f.settings.timezone, f.settings.locale]);
+  const rendered = useMemo(() => renderForChannel(f.channel, { id: 'preview', version: 0, content: f.content, settings: f.settings }, ctx),
+    [f.channel, f.content, f.settings, ctx]);
   const vars = useMemo(() => extractVariables(withoutVisibility(CHANNEL_SPECS[f.channel].shape(f.content))), [f.channel, f.content]);
-  const fields = useMemo(() => flattenSample(sample.ok ? sample.value : {}), [sample]);
+  const fields = useMemo(() => flattenSample(requestFields(request)), [request]);
   const known = new Set(fields.map((x) => x.path));
-  const unknownVars = vars.variables.filter((v) => !v.path.startsWith('event.') && !known.has(v.path.replace(/^payload\./, '')));
+  const unknownVars = vars.variables.filter((v) => !v.path.startsWith('profile.') && !known.has(canonicalPath(v.path)));
 
   const save = useMutation({
     mutationFn: () => api.saveTemplate({ id: detail?.id ?? null, name: f.name, description: f.description || null, channel: f.channel, category: f.category,
@@ -128,9 +133,10 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
   const typeLocked = Boolean(detail && (detail.approved_version_id || detail.versions.some((v) => v.approval_status === 'approved' || v.approval_status === 'superseded')));
   const ChannelIcon = CHANNEL_ICON[f.channel];
 
-  // Draft → Waiting for approval → Approved → Live
-  const steps = ['Draft', 'Waiting for approval', 'Approved', 'Live'];
+  // Draft → In review → Approved → Live
+  const steps = ['Draft', 'In review', 'Approved', 'Live'];
   const reached = detail?.status === 'active' && detail.approved_version_id ? 3 : detail?.approved_version_id ? 2 : isPending ? 1 : 0;
+  const rejected = latest?.approval_status === 'rejected';
 
   return (
     <>
@@ -144,14 +150,27 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
             <p className="px-1 text-[10px] font-medium text-slate-400">{CHANNEL_LABEL[f.channel]} · {f.category === 'marketing' ? 'Marketing' : 'Transactional'}{detail ? ` · v${latest?.version ?? 1}` : ' · new'}{dirty && detail ? ' · unsaved changes' : ''}</p>
           </div>
         </div>
-        <ol className="hidden items-center gap-1 xl:flex" aria-label="Approval progress">
-          {steps.map((s, i) => (
-            <li key={s} className="flex items-center gap-1">
-              <span className={cn('flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-bold', i <= reached ? 'bg-brand-600 text-white' : 'bg-slate-100 text-slate-400')}>
-                {i <= reached ? <Check className="h-3 w-3" /> : <span className="h-1.5 w-1.5 rounded-full bg-current" />}{s}</span>
-              {i < steps.length - 1 && <ChevronRight className="h-3 w-3 text-slate-300" />}
-            </li>
-          ))}
+        <ol className="hidden items-center lg:flex" aria-label="Approval progress">
+          {steps.map((s, i) => {
+            const done = i < reached || (i === 3 && reached === 3);
+            const current = i === reached && !done;
+            const bad = rejected && i === 1;
+            return (
+              <li key={s} className="flex items-center" aria-current={current ? 'step' : undefined}>
+                <span className="flex items-center gap-1.5">
+                  <span className={cn('flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold',
+                    bad ? 'bg-red-100 text-red-700 ring-1 ring-red-300'
+                      : done ? (i === 3 ? 'bg-emerald-500 text-white' : 'bg-brand-600 text-white')
+                        : current ? 'bg-white text-brand-700 ring-2 ring-brand-500' : 'bg-white text-slate-400 ring-1 ring-slate-300')}>
+                    {bad ? <XCircle className="h-3 w-3" /> : done ? <Check className="h-3 w-3" /> : i + 1}
+                  </span>
+                  <span className={cn('text-[11px]', bad ? 'font-semibold text-red-700' : current ? 'font-semibold text-slate-900' : done ? 'font-medium text-slate-600' : 'text-slate-400')}>
+                    {bad ? 'Rejected' : s}</span>
+                </span>
+                {i < steps.length - 1 && <span className={cn('mx-2.5 h-px w-8', i < reached ? 'bg-brand-400' : 'bg-slate-200')} />}
+              </li>
+            );
+          })}
         </ol>
         <div className="flex shrink-0 items-center gap-2">
           {detail && canWrite && <button type="button" onClick={() => setConfirmDelete(true)} aria-label="Delete template" className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600"><Trash2 className="h-4 w-4" /></button>}
@@ -166,7 +185,7 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
 
       <div className="flex min-h-0 flex-1">
         {/* ---------------------------------------- editor */}
-        <aside className="flex w-full max-w-[460px] shrink-0 flex-col border-r border-slate-200 bg-white">
+        <section className="flex min-w-0 flex-1 flex-col border-r border-slate-200 bg-white">
           <nav className="flex gap-1 border-b border-slate-200 px-3 pt-2" aria-label="Studio sections">
             {(['content', 'settings', 'versions'] as const).map((t) => (
               <button key={t} type="button" onClick={() => setTab(t)} aria-current={tab === t ? 'page' : undefined}
@@ -174,7 +193,8 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
                 {t}{t === 'versions' && detail ? ` (${detail.versions.length})` : ''}</button>
             ))}
           </nav>
-          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto bg-slate-50/60 p-4">
+          <div className="min-h-0 flex-1 overflow-y-auto bg-slate-50/60 p-4 lg:p-6">
+            <div className="mx-auto max-w-3xl space-y-4">
             {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
             {!live && <Notice tone="warn">{CHANNEL_LABEL[f.channel]} cannot send yet — only Web Push is live. You can design and approve it now.</Notice>}
             {isPending && (
@@ -209,24 +229,25 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
                     </div>
                   </StudioSection>
                 )}
-                <StudioSection title="Sample payload" description="The JSON your system sends for this event. Its fields are the ones you can personalise with and build conditions on. Use made-up values, not real customer data.">
+                <StudioSection title="Sample request" description="What your system sends for this event. Everything in it can be personalised and used in conditions: {{event.email}}, {{event.mobile}}, {{event.eventName}}, {{event.payload.yourField}}. Use made-up values, not real customer data.">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[11px] font-semibold text-slate-600">Fill from event</span>
                     <select className={cn(input, 'w-auto font-mono')} value={eventName} onChange={(e) => fillFromEvent(e.target.value)} aria-label="Fill sample from event">
                       {events.length === 0 && <option value="">No events yet</option>}
                       {events.map((e) => <option key={e.id} value={e.event_name}>{e.event_name}</option>)}
                     </select>
-                    <span className="text-[10px] text-slate-400">{fields.filter((x) => !Array.isArray(x.value)).length} fields</span>
+                    <span className="text-[10px] text-slate-400">{fields.filter((x) => !Array.isArray(x.value)).length} fields to use</span>
                   </div>
-                  <textarea className={cn(input, 'h-40 font-mono')} value={sampleText} onChange={(e) => onSample(e.target.value)} aria-label="Sample payload"
-                    placeholder={'{ "customerName": "Rahul", "bookingReference": "PNR123" }'} spellCheck={false} />
+                  <textarea className={cn(input, 'h-56 font-mono')} value={sampleText} onChange={(e) => onSample(e.target.value)} aria-label="Sample request"
+                    placeholder={'{ "eventName": "ORDER_PAID", "email": "a@example.com", "payload": { "amount": 1250 } }'} spellCheck={false} />
+                  <p className="text-[10px] text-slate-500">The <code>token</code> is used only to deliver push, never inside a message.</p>
                   {!sample.ok && <p className="text-xs text-red-600">Not valid JSON — the last valid sample is kept.</p>}
                   {sample.ok && sampleText.length > MAX_SAMPLE && <p className="text-xs text-amber-700">Larger than 16 KB: it is used for the preview but not saved. Trim it.</p>}
                 </StudioSection>
-                <ContentEditor channel={f.channel} content={f.content} onChange={setContent} fields={fields} sample={sample.ok ? sample.value : {}}
+                <ContentEditor channel={f.channel} content={f.content} onChange={setContent} fields={fields} ctx={ctx}
                   waBody={f.settings.wa_body ?? ''} onWaBody={(v) => patch({ settings: { ...f.settings, wa_body: v } })} />
                 {vars.errors.length > 0 && <Notice tone="error">Template syntax: {vars.errors.map((e) => `${e.field}: ${e.message}`).join(' · ')}</Notice>}
-                {unknownVars.length > 0 && <Notice tone="warn">Not in the sample payload: {unknownVars.map((v) => v.path).join(', ')} — events without them fail with “missing variable” unless you set “If missing, show”.</Notice>}
+                {unknownVars.length > 0 && <Notice tone="warn">Not in the sample request: {unknownVars.map((v) => v.path).join(', ')} — events without them fail with “missing variable” unless you set “If missing, show”.</Notice>}
               </fieldset>
             )}
 
@@ -257,7 +278,7 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
                     <SField label="Time zone for dates"><input className={input} value={f.settings.timezone} onChange={(e) => patch({ settings: { ...f.settings, timezone: e.target.value } })} /></SField>
                     <SField label="Number format"><input className={input} value={f.settings.locale} onChange={(e) => patch({ settings: { ...f.settings, locale: e.target.value } })} /></SField>
                   </div>
-                  <SField label="Max per customer per hour" hint="Blank = no limit">
+                  <SField label="Max per recipient per hour" hint="Blank = no limit">
                     <input className={input} inputMode="numeric" value={f.settings.recipient_limit?.max ?? ''}
                       onChange={(e) => { const n = parseInt(e.target.value, 10); patch({ settings: { ...f.settings, recipient_limit: n > 0 ? { max: n, window_seconds: 3600 } : null } }); }} />
                   </SField>
@@ -267,13 +288,14 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
             )}
 
             {tab === 'versions' && (detail ? <VersionList versions={detail.versions} liveId={detail.approved_version_id} /> : <p className="text-xs text-slate-500">Save the template to start its version history.</p>)}
+            </div>
           </div>
-        </aside>
+        </section>
 
         {/* ---------------------------------------- preview canvas */}
-        <main className="flex min-w-0 flex-1 flex-col">
+        <aside className="flex w-[380px] shrink-0 flex-col bg-slate-50 xl:w-[440px]" aria-label="Preview">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2">
-            <p className="text-xs font-semibold text-slate-600">Preview <span className="font-normal text-slate-400">— with the sample payload{et ? ` of ${et.event_name}` : ''}</span></p>
+            <p className="text-xs font-semibold text-slate-600">Preview <span className="font-normal text-slate-400">· sample request{et ? ` of ${et.event_name}` : ''}</span></p>
             {f.channel === 'web_push' && (
               <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5" role="group" aria-label="Device">
                 {([['desktop', Monitor, 'Desktop'], ['android', Smartphone, 'Android']] as const).map(([k, Icon, l]) => (
@@ -283,9 +305,9 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
               </div>
             )}
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto p-6">
-            <div className="mx-auto max-w-2xl space-y-4">
-              <div className="flex min-h-[280px] items-center justify-center rounded-2xl border border-slate-200 bg-gradient-to-br from-slate-100 to-slate-200/70 p-6">
+          <div className="min-h-0 flex-1 overflow-y-auto p-4">
+            <div className="space-y-3">
+              <div className="flex min-h-[280px] items-center justify-center rounded-2xl border border-slate-200 bg-gradient-to-br from-slate-100 to-slate-200/70 p-4">
                 {vars.errors.length > 0 ? <Notice tone="error">Fix the template syntax to see the preview.</Notice>
                   : rendered.ok ? <ChannelPreview channel={f.channel} rendered={rendered.rendered} surface={surface} waBody={f.settings.wa_body ?? ''} />
                   : (
@@ -295,10 +317,10 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
                     </div>
                   )}
               </div>
-              <p className="text-center text-[11px] text-slate-500">Rendered by the same engine the server uses. Edit the sample payload (left) to try other values — e.g. remove a field to see a condition switch.</p>
+              <p className="text-center text-[11px] text-slate-500">Rendered by the same engine the server uses. Change the sample request to try other values, e.g. remove a field to see a condition switch.</p>
             </div>
           </div>
-        </main>
+        </aside>
       </div>
       <ConfirmDialog open={confirmDelete} title={`Delete “${detail?.name ?? ''}”?`} confirmLabel="Delete template"
         message="All versions and its event mappings are deleted. Messages already sent stay in the Activity Log."

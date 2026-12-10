@@ -39,14 +39,14 @@ export function Kpi({ label, value, hint, tone = 'default', icon }: { label: str
 export function Section({ title, subtitle, action, children, className }: { title: string; subtitle?: string; action?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <section className={cn('rounded-xl border border-slate-200 bg-white shadow-sm', className)}>
-      <header className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 px-5 py-3">
+      <header className={cn('flex flex-wrap items-start justify-between gap-2 px-5 py-3', children != null && children !== false && 'border-b border-slate-100')}>
         <div>
           <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
           {subtitle && <p className="mt-0.5 text-xs text-slate-500">{subtitle}</p>}
         </div>
         {action}
       </header>
-      <div className="p-5">{children}</div>
+      {children != null && children !== false && <div className="p-5">{children}</div>}
     </section>
   );
 }

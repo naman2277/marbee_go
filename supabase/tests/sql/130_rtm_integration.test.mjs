@@ -166,6 +166,66 @@ s = await processEvents(flaky, { eventId: acc.event_uuid, limit: 1 });
 ev = (await one(as(UA, `SELECT rtm_event_get($1,$2) AS e`, [A, acc.event_uuid]))).e;
 ok(s.completed === 1 && ev.status === 'COMPLETED' && ev.history.some((h) => h.stage === 'RETRY_REQUESTED'), 'manual retry → processed, COMPLETED');
 
+// ---- direct contacts (sql/136): send to a push token / email / mobile without a customer -------------------------
+const ANON = 'd0000000-0000-0000-0000-0000000000a0';
+const ANON_TOKEN = 'fcm-anon-browser-token-0001:APA91b_x';
+await db.query(`INSERT INTO web_push_subscribers (id, tenant_id, environment, customer_id, fcm_token, subscription_status) VALUES
+  ($1, $2, 'production', NULL, $3, 'active')`, [ANON, A, ANON_TOKEN]);
+const tTok = await tpl('Token push', { title: 'Hi {{event.payload.customerName}}', body: '{{event.eventName}} for {{event.email | default:"you"}}', click_url: '', actions: [] },
+  'web_push', 'marketing', { recipient_limit: { max: 1, window_seconds: 3600 } });
+const M_TOK = await map(tTok, 40);
+const anonBrief = { ...brief, customerId: undefined, payload: { ...brief.payload, email: undefined } };
+delete anonBrief.customerId; delete anonBrief.payload.email;
+const msg = (e, m) => e.dispatches.find((d) => d.mapping_id === m);
+const outFor = async (d) => (await svc(`SELECT subscriber_id::text s FROM web_push_outbox WHERE delivery_id = $1`, [`rtm:${d.id}`])).rows.map((x) => x.s);
+
+r = await post({ ...anonBrief, eventId: 'EVT_TOK1', token: ANON_TOKEN, email: 'Walkin@Example.com' });
+ev = (await one(as(UA, `SELECT rtm_event_get($1,$2) AS e`, [A, r.event_uuid]))).e;
+let dt = msg(ev, M_TOK);
+ok(r.http === 202 && ev.customer_id === null && dt.status === 'QUEUED', 'token, no customer → Web Push QUEUED (no customer needed)');
+ok(j(await outFor(dt)) === j([ANON]), 'sent to exactly that browser');
+ok(dt.rendered.title === 'Hi Rahul' && dt.rendered.body === 'FLIGHT_BOOKING_CONFIRMED for walkin@example.com',
+  `event.* personalisation: event.payload.x, event.eventName, event.email (${dt.rendered.body})`);
+ok(dt.recipient_label === 'w•••n@example.com' || /^w.*@example\.com$/.test(dt.recipient_label), `recipient label masked (${dt.recipient_label})`);
+ok(!j(ev).includes(ANON_TOKEN) && !j(ev).includes('Walkin@'), 'event details never show the raw token or email');
+ok((await one(svc(`SELECT contact FROM rtm_events WHERE id = $1`, [r.event_uuid]))).contact.token === ANON_TOKEN, 'contact stored for the worker (cleared after 30 days)');
+ok((await one(db.query(`SELECT count(*)::int n FROM customers WHERE email = 'walkin@example.com'`))).n === 0, 'still no customer created');
+
+r = await post({ ...anonBrief, eventId: 'EVT_TOK2', token: ANON_TOKEN });
+ev = (await one(as(UA, `SELECT rtm_event_get($1,$2) AS e`, [A, r.event_uuid]))).e;
+ok(msg(ev, M_TOK).status === 'SUPPRESSED' && msg(ev, M_TOK).error_code === 'RATE_LIMITED_RECIPIENT', 'per-recipient limit counts the device when there is no customer');
+
+r = await post({ ...brief, eventId: 'EVT_TOK3', token: 'tok-c1-phone-xxxxxxxxxxxxxxxx' });
+await db.query(`UPDATE web_push_subscribers SET fcm_token = 'tok-c1-phone-xxxxxxxxxxxxxxxx' WHERE id = 'd0000000-0000-0000-0000-000000000002'`);
+r = await post({ ...brief, eventId: 'EVT_TOK4', token: 'tok-c1-phone-xxxxxxxxxxxxxxxx' });
+ev = (await one(as(UA, `SELECT rtm_event_get($1,$2) AS e`, [A, r.event_uuid]))).e;
+ok(ev.customer_id === C1 && j(await outFor(msg(ev, M_PUSH))) === j(['d0000000-0000-0000-0000-000000000002']),
+  'token + known customer → only that device, not all of the customer\'s devices');
+
+r = await post({ ...anonBrief, eventId: 'EVT_TOK5', token: 'fcm-not-registered-anywhere-000001' });
+ev = (await one(as(UA, `SELECT rtm_event_get($1,$2) AS e`, [A, r.event_uuid]))).e;
+ok(msg(ev, M_TOK).error_code === 'NO_ENDPOINT' && /not registered/.test(msg(ev, M_TOK).error_detail), 'unknown token → NO_ENDPOINT');
+await db.query(`UPDATE web_push_subscribers SET fcm_token = 'tok-b-other-tenant-xxxxxxxxxx' WHERE id = 'd0000000-0000-0000-0000-000000000007'`);
+r = await post({ ...anonBrief, eventId: 'EVT_TOK6', token: 'tok-b-other-tenant-xxxxxxxxxx' });
+ev = (await one(as(UA, `SELECT rtm_event_get($1,$2) AS e`, [A, r.event_uuid]))).e;
+ok(msg(ev, M_TOK).error_code === 'NO_ENDPOINT' && (await svc(`SELECT count(*)::int n FROM web_push_outbox WHERE subscriber_id = 'd0000000-0000-0000-0000-000000000007'`)).rows[0].n === 0,
+  'another workspace\'s token → NO_ENDPOINT, nothing sent (tenant isolation)');
+await db.query(`UPDATE web_push_subscribers SET fcm_token = 'tok-cx-unsubscribed-xxxxxxxxx' WHERE id = 'd0000000-0000-0000-0000-000000000006'`);
+r = await post({ ...anonBrief, eventId: 'EVT_TOK7', token: 'tok-cx-unsubscribed-xxxxxxxxx' });
+ev = (await one(as(UA, `SELECT rtm_event_get($1,$2) AS e`, [A, r.event_uuid]))).e;
+ok(ev.customer_id === CX && msg(ev, M_TOK).status === 'SUPPRESSED', 'token linked to an unsubscribed customer → that customer\'s exclusion applies');
+r = await post({ ...anonBrief, eventId: 'EVT_TOK8' });
+ev = (await one(as(UA, `SELECT rtm_event_get($1,$2) AS e`, [A, r.event_uuid]))).e;
+ok(msg(ev, M_TOK).error_code === 'RECIPIENT_NOT_FOUND' && /No push token/.test(msg(ev, M_TOK).error_detail), 'no token, no customer → RECIPIENT_NOT_FOUND');
+r = await post({ ...anonBrief, eventId: 'EVT_TOK9', email: 'rahul@example.com' });
+ev = (await one(as(UA, `SELECT rtm_event_get($1,$2) AS e`, [A, r.event_uuid]))).e;
+ok(ev.customer_id === C1, 'request email (top level) matches a customer');
+for (const [body, field] of [[{ email: 'nope' }, 'email'], [{ mobile: '12' }, 'mobile'], [{ token: 'short' }, 'token']]) {
+  r = await post({ ...anonBrief, eventId: 'EVT_BADC', ...body });
+  ok(r.http === 400 && r.error.fields.some((x) => x.field === field), `invalid ${field} → 400`);
+}
+await as(UA, `SELECT rtm_mapping_delete($1,$2)`, [A, M_TOK]);
+
 // cron worker drains whatever the fast path missed
 const vv = validateEnvelope({ ...brief, eventId: 'EVT_LATE' });
 await rpcClient.rpc('rtm_ingest_event', { p_key_hash: sha(KEY), p_envelope: vv.value, p_masked: {} });

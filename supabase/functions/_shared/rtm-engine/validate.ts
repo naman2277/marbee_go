@@ -5,6 +5,8 @@ export const MAX_BODY_BYTES = 64 * 1024;
 export const EVENT_NAME_RE = /^[A-Z][A-Z0-9_]{2,63}$/;
 export const SOURCE_CODE_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:\-]{0,127}$/;
+const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]{2,}$/;
+const PHONE_RE = /^\+?[0-9][0-9 \-()]{5,19}$/;
 const ISO_DT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:?\d{2})$/;
 
 export type SchemaFieldType =
@@ -30,10 +32,16 @@ export type EventEnvelope = {
   customerId: string | null;
   timestamp: string | null;
   locale: string | null;
+  /** Direct contacts (optional): Real-time messages need no customer record. */
+  email: string | null;
+  mobile: string | null;
+  /** Device push token (Web Push: the token the Marbee SDK registered in this workspace). Never personalisable. */
+  token: string | null;
   payload: Record<string, unknown>;
 };
 
-const ENVELOPE_KEYS = new Set(['eventName', 'source', 'eventId', 'customerId', 'timestamp', 'locale', 'payload']);
+const ENVELOPE_KEYS = new Set(['eventName', 'source', 'eventId', 'customerId', 'timestamp', 'locale', 'email', 'mobile', 'token', 'payload']);
+const TOKEN_RE = /^[A-Za-z0-9_.:\-]{20,4096}$/;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -81,6 +89,11 @@ export function validateEnvelope(body: unknown): { ok: true; value: EventEnvelop
   const timestamp = str('timestamp', ISO_DT, false, 'must be an ISO 8601 date-time with a time zone, e.g. 2026-12-10T10:30:00Z');
   if (timestamp && isNaN(Date.parse(timestamp))) errors.push({ field: 'timestamp', message: 'is not a real date-time' });
   const locale = str('locale', /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$/, false, 'must look like en or en-IN');
+  const emailRaw = str('email', EMAIL_RE, false, 'must be an email address');
+  const email = emailRaw ? emailRaw.toLowerCase() : null;
+  const mobile = str('mobile', PHONE_RE, false, 'must be a phone number, e.g. +919876543210');
+  if (mobile && mobile.replace(/\D/g, '').length < 6) errors.push({ field: 'mobile', message: 'must be a phone number, e.g. +919876543210' });
+  const token = str('token', TOKEN_RE, false, 'must be the push token from the Marbee SDK (20–4096 letters, digits or _ . : -)');
 
   let payload: Record<string, unknown> = {};
   if (body.payload === undefined || body.payload === null) { missing = true; errors.push({ field: 'payload', message: 'is required' }); }
@@ -88,11 +101,9 @@ export function validateEnvelope(body: unknown): { ok: true; value: EventEnvelop
   else { payload = body.payload; checkJsonShape(payload, 'payload', 0, errors); }
 
   if (errors.length) return { ok: false, code: missing ? 'MISSING_FIELD' : 'INVALID_FIELD', errors };
-  return { ok: true, value: { eventName: eventName!, source, eventId, customerId, timestamp, locale, payload } };
+  return { ok: true, value: { eventName: eventName!, source, eventId, customerId, timestamp, locale, email, mobile, token, payload } };
 }
 
-const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]{2,}$/;
-const PHONE_RE = /^\+?[0-9][0-9 \-()]{5,19}$/;
 
 export function getPath(root: unknown, path: string): unknown {
   let cur = root;

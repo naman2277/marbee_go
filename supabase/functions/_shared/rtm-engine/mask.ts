@@ -59,10 +59,11 @@ export function maskPayload(payload: Record<string, unknown>, schema: SchemaFiel
 }
 
 /** Short masked label for a recipient (activity log). */
-export function maskRecipient(r: { customerRef?: string | null; email?: string | null; mobile?: string | null }): string {
+export function maskRecipient(r: { customerRef?: string | null; email?: string | null; mobile?: string | null; token?: string | null }): string {
   if (r.customerRef) return r.customerRef.length > 6 ? `…${r.customerRef.slice(-4)}` : maskText(r.customerRef);
   if (r.email) return maskEmail(r.email);
   if (r.mobile) return maskPhone(r.mobile);
+  if (r.token) return `push token …${r.token.slice(-4)}`;
   return 'unknown';
 }
 

@@ -5,6 +5,7 @@
 import { MAX_ATTEMPTS } from './errors.ts';
 import { planDispatches, renderForChannel, type MappingRow, type TemplateRow } from './mapping.ts';
 import { maskPayload, maskRecipient } from './mask.ts';
+import { eventContext } from './personalize.ts';
 import { validatePayload, type SchemaField } from './validate.ts';
 
 export type RpcClient = {
@@ -16,6 +17,8 @@ type ClaimCtx = {
     id: string; received_at: string; tenant_id: string; environment: string; event_name: string;
     external_event_id: string | null; customer_ref: string | null; event_ts: string | null; locale: string | null;
     payload: Record<string, unknown>; source_code: string | null; is_test: boolean; attempts: number;
+    /** Direct contacts from the request (sql/136). Absent on events stored before it. */
+    contact?: { email?: string | null; mobile?: string | null; token?: string | null } | null;
   };
   event_type: { id: string; status: string; payload_schema: SchemaField[] } | null;
   mappings: MappingRow[];
@@ -50,13 +53,19 @@ export function buildResult(ctx: ClaimCtx): Record<string, unknown> {
     return { ...base, outcome: 'PAYLOAD_INVALID', detail: fieldErrors.map((f) => f.message).join('; '), validation: fieldErrors };
   }
 
-  const eventCtx = { name: e.event_name, id: e.external_event_id, timestamp: e.event_ts ?? e.received_at, source: e.source_code };
+  const contact = e.contact ?? {};
+  const eventCtx = eventContext({
+    eventName: e.event_name, eventId: e.external_event_id, source: e.source_code, customerId: e.customer_ref,
+    timestamp: e.event_ts ?? e.received_at, locale: e.locale, email: contact.email, mobile: contact.mobile, payload,
+  });
   // {{profile.first_name}} etc. — the Marbee profile, snake_case as in the spec (§5).
   const profile = ctx.customer ? { ...ctx.customer } : null;
   const plan = planDispatches(ctx.mappings ?? [], ctx.templates ?? {}, { payload, event: eventCtx, profile });
   if (!plan.ok) return { ...base, outcome: 'NO_MAPPING', detail: 'No active template is mapped to this event', stages: [] };
 
-  const recipient_label = maskRecipient({ customerRef: e.customer_ref, email: ctx.customer?.email, mobile: ctx.customer?.mobile });
+  const recipient_label = maskRecipient({
+    customerRef: e.customer_ref, email: contact.email ?? ctx.customer?.email, mobile: contact.mobile ?? ctx.customer?.mobile, token: contact.token,
+  });
   let sends = 0;
   const dispatches = plan.items.map((item) => {
     const t = item.template;

@@ -4,7 +4,8 @@
 // Grammar (safe Handlebars-like subset):
 //   {{customerName}}  {{booking.pnr}}  {{items.0.name}}        payload paths (nested, array index)
 //   {{payload.event}}                                         explicit payload root (when a key clashes)
-//   {{event.name}} {{event.id}} {{event.timestamp}} {{event.source}}   event metadata
+//   {{event.eventName}} {{event.email}} {{event.mobile}} {{event.payload.amount}}   the request (see eventContext;
+//                                                             recommended form); {{event.name}} {{event.id}} still work
 //   {{profile.first_name}}                                    Marbee customer profile (enrichment)
 //   {{x | default:"there"}}                                   default → makes the variable optional
 //   {{d | date:"DD MMM YYYY"}} {{t | time:"h:mm A"}} {{ts | datetime:"D MMM, HH:mm"}}
@@ -29,6 +30,22 @@ export type RenderContext = {
   timezone?: string; // IANA, default Asia/Kolkata
   locale?: string; // number/currency formatting, default en-IN
 };
+
+/** The request as templates see it: {{event.email}}, {{event.eventName}}, {{event.payload.amount}}.
+ *  The push token is never included (it is a device credential, not content). `name`/`id` are older aliases. */
+export type EventView = {
+  eventName: string; eventId?: string | null; source?: string | null; customerId?: string | null; timestamp?: string | null;
+  locale?: string | null; email?: string | null; mobile?: string | null; payload: Record<string, unknown>;
+};
+export const EVENT_FIELDS = ['eventName', 'eventId', 'source', 'customerId', 'timestamp', 'locale', 'email', 'mobile'] as const;
+
+export function eventContext(e: EventView): Record<string, unknown> {
+  const out: Record<string, unknown> = { payload: e.payload ?? {} };
+  for (const k of EVENT_FIELDS) { const v = e[k]; if (v !== undefined && v !== null && v !== '') out[k] = v; }
+  out.name = e.eventName; // {{event.name}} / {{event.id}} written before event.* mirrored the request
+  if (e.eventId) out.id = e.eventId;
+  return out;
+}
 
 export type RenderIssue = {
   code: 'MISSING_VARIABLE' | 'INVALID_VARIABLE' | 'TEMPLATE_SYNTAX';

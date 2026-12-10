@@ -8,6 +8,7 @@ import { WhatsAppPreview } from '@/components/content-templates/channel-studio/W
 import { RcsPreview } from '@/components/content-templates/channel-studio/RcsPreview';
 import { PhoneFrame } from '@/components/content-templates/channel-studio/device-frames';
 import { StudioSection } from '@/components/content-templates/channel-studio/studio-ui';
+import type { RenderContext } from '@rtm-engine/personalize.ts';
 import type { Channel } from '@/lib/rtm-console';
 import { cn } from '@/lib/utils';
 import { ShowIfEditor, VarField, input, type Cond, type SampleField } from './RtmTemplateFields';
@@ -15,7 +16,7 @@ import { ShowIfEditor, VarField, input, type Cond, type SampleField } from './Rt
 type Content = Record<string, unknown>;
 type EditorProps = {
   channel: Channel; content: Content; onChange: (k: string, v: unknown) => void;
-  fields: SampleField[]; sample: Record<string, unknown>;
+  fields: SampleField[]; ctx: RenderContext;
   /** WhatsApp: Meta-approved body text with {{1}}… placeholders, kept in settings for the preview only. */
   waBody: string; onWaBody: (v: string) => void;
 };
@@ -24,9 +25,9 @@ const str = (c: Content, k: string) => (typeof c[k] === 'string' ? (c[k] as stri
 const arr = <T,>(v: unknown) => (Array.isArray(v) ? v : []) as T[];
 const showIfOf = (c: Content) => ((c.show_if && typeof c.show_if === 'object' ? c.show_if : {}) as Record<string, Cond>);
 
-export function ContentEditor({ channel, content, onChange, fields, sample, waBody, onWaBody }: EditorProps) {
+export function ContentEditor({ channel, content, onChange, fields, ctx, waBody, onWaBody }: EditorProps) {
   const vf = (k: string, label: string, o: { area?: boolean; max?: number; hint?: string; mono?: boolean; placeholder?: string } = {}) =>
-    <VarField label={label} value={str(content, k)} onChange={(v) => onChange(k, v)} fields={fields} sample={sample} {...o} />;
+    <VarField label={label} value={str(content, k)} onChange={(v) => onChange(k, v)} fields={fields} ctx={ctx} {...o} />;
   // Fixed identifiers (not personalised): a plain input.
   const plain = (k: string, label: string, o: { placeholder?: string; max?: number } = {}) => (
     <label className="block space-y-1">
@@ -37,7 +38,7 @@ export function ContentEditor({ channel, content, onChange, fields, sample, waBo
   const blockIf = (k: string, what: string) => {
     const map = showIfOf(content);
     return (
-      <ShowIfEditor what={what} value={map[k]} fields={fields} sample={sample}
+      <ShowIfEditor what={what} value={map[k]} fields={fields} ctx={ctx}
         onChange={(c) => { const next = { ...map }; if (c) next[k] = c; else delete next[k]; onChange('show_if', Object.keys(next).length ? next : undefined); }} />
     );
   };
@@ -59,9 +60,9 @@ export function ContentEditor({ channel, content, onChange, fields, sample, waBo
             <div key={i} className="space-y-2 rounded-2xl border border-slate-200 bg-white p-3">
               <div className="flex items-center justify-between"><p className="text-[11px] font-bold text-slate-700">Button {i + 1}</p>
                 <button type="button" aria-label={`Remove button ${i + 1}`} className="rounded p-1 text-slate-400 hover:text-red-600" onClick={() => onChange('actions', actions.filter((_, j) => j !== i))}><Trash2 className="h-4 w-4" /></button></div>
-              <VarField label="Text" value={a.title ?? ''} onChange={(v) => setAction(i, { title: v })} fields={fields} sample={sample} max={40} />
-              <VarField label="Link" value={a.url ?? ''} onChange={(v) => setAction(i, { url: v })} fields={fields} sample={sample} mono placeholder="https://…" />
-              <ShowIfEditor what="this button" value={a.show_if} fields={fields} sample={sample} onChange={(c) => setAction(i, { show_if: c })} />
+              <VarField label="Text" value={a.title ?? ''} onChange={(v) => setAction(i, { title: v })} fields={fields} ctx={ctx} max={40} />
+              <VarField label="Link" value={a.url ?? ''} onChange={(v) => setAction(i, { url: v })} fields={fields} ctx={ctx} mono placeholder="https://…" />
+              <ShowIfEditor what="this button" value={a.show_if} fields={fields} ctx={ctx} onChange={(c) => setAction(i, { show_if: c })} />
             </div>
           ))}
           {actions.length < 2 && <AddBtn onClick={() => onChange('actions', [...actions, { title: '', url: '' }])}>Add button</AddBtn>}
@@ -122,7 +123,7 @@ export function ContentEditor({ channel, content, onChange, fields, sample, waBo
           {wv.map((v, i) => (
             <div key={i} className="flex items-start gap-2">
               <span className="w-10 pt-6 font-mono text-[11px] text-slate-500">{`{{${i + 1}}}`}</span>
-              <div className="min-w-0 flex-1"><VarField label={`Variable ${i + 1}`} value={v} onChange={(x) => onChange('variables', wv.map((y, j) => (j === i ? x : y)))} fields={fields} sample={sample} mono /></div>
+              <div className="min-w-0 flex-1"><VarField label={`Variable ${i + 1}`} value={v} onChange={(x) => onChange('variables', wv.map((y, j) => (j === i ? x : y)))} fields={fields} ctx={ctx} mono /></div>
               <button type="button" aria-label={`Remove variable ${i + 1}`} className="mt-6 rounded p-1 text-slate-400 hover:text-red-600" onClick={() => onChange('variables', wv.filter((_, j) => j !== i))}><Trash2 className="h-4 w-4" /></button>
             </div>
           ))}
@@ -133,7 +134,7 @@ export function ContentEditor({ channel, content, onChange, fields, sample, waBo
           {vf('header_media_url', 'Header image URL', { mono: true })}{blockIf('header_media_url', 'the header image')}
           {bv.map((v, i) => (
             <div key={i} className="flex items-start gap-2">
-              <div className="min-w-0 flex-1"><VarField label={`Button ${i + 1} URL suffix`} value={v} onChange={(x) => onChange('button_variables', bv.map((y, j) => (j === i ? x : y)))} fields={fields} sample={sample} mono /></div>
+              <div className="min-w-0 flex-1"><VarField label={`Button ${i + 1} URL suffix`} value={v} onChange={(x) => onChange('button_variables', bv.map((y, j) => (j === i ? x : y)))} fields={fields} ctx={ctx} mono /></div>
               <button type="button" aria-label={`Remove button ${i + 1}`} className="mt-6 rounded p-1 text-slate-400 hover:text-red-600" onClick={() => onChange('button_variables', bv.filter((_, j) => j !== i))}><Trash2 className="h-4 w-4" /></button>
             </div>
           ))}
@@ -172,9 +173,9 @@ export function ContentEditor({ channel, content, onChange, fields, sample, waBo
                 </select>
                 <button type="button" aria-label={`Remove chip ${i + 1}`} className="rounded p-1 text-slate-400 hover:text-red-600" onClick={() => onChange('suggestions', chips.filter((_, j) => j !== i))}><Trash2 className="h-4 w-4" /></button>
               </div>
-              <VarField label="Text" value={c.text ?? ''} onChange={(v) => setChip(i, { text: v })} fields={fields} sample={sample} max={25} />
-              {c.type === 'url' && <VarField label="Link" value={c.url ?? ''} onChange={(v) => setChip(i, { url: v })} fields={fields} sample={sample} mono placeholder="https://…" />}
-              <ShowIfEditor what="this chip" value={c.show_if} fields={fields} sample={sample} onChange={(x) => setChip(i, { show_if: x })} />
+              <VarField label="Text" value={c.text ?? ''} onChange={(v) => setChip(i, { text: v })} fields={fields} ctx={ctx} max={25} />
+              {c.type === 'url' && <VarField label="Link" value={c.url ?? ''} onChange={(v) => setChip(i, { url: v })} fields={fields} ctx={ctx} mono placeholder="https://…" />}
+              <ShowIfEditor what="this chip" value={c.show_if} fields={fields} ctx={ctx} onChange={(x) => setChip(i, { show_if: x })} />
             </div>
           ))}
           {chips.length < 4 && <AddBtn onClick={() => onChange('suggestions', [...chips, { type: 'reply', text: '' }])}>Add chip</AddBtn>}

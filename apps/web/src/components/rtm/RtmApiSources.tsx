@@ -1,10 +1,12 @@
 // RTM console → API & Sources: source systems, their API keys (shown ONCE, stored only as SHA-256), and the API docs.
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { KeyRound, Plus, ShieldAlert, ShieldCheck, ShieldOff } from 'lucide-react';
+import { Gauge, KeyRound, Pencil, Plus, Server, ShieldAlert, ShieldCheck, ShieldOff, Zap } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { ConfirmDialog } from '@/components/audiences/ConfirmDialog';
 import { ERROR_HELP, fmtTime, type Source } from '@/lib/rtm-console';
+import { REQUEST_FIELDS, exampleRequest } from '@/lib/rtm-request';
+import { cn } from '@/lib/utils';
 import { IpAllowlist, ruleProblems, type RuleDraft } from './RtmIpAllowlist';
 import { CopyButton, Drawer, Empty, Field, JsonView, Loading, Notice, Section, Toggle, errMsg, inputCls, type ScreenProps } from './RtmUi';
 
@@ -33,36 +35,10 @@ export function RtmApiSources({ api, qk, can }: ScreenProps) {
         {create.error && <div className="mb-3"><Notice tone="error">{errMsg(create.error)}</Notice></div>}
         {sources.isLoading ? <Loading /> : (sources.data ?? []).length === 0 ? <Empty title="No sources yet">Add one (e.g. INDIGO_WEBSITE), then create an API key for it.</Empty> : (
           <div className="space-y-3">
-            {(sources.data ?? []).map((s) => (
-              <div key={s.id} className="rounded-xl border border-slate-200 p-4">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <p className="font-mono text-sm font-semibold text-slate-900">{s.code} <span className={`ml-1 rounded-full px-2 py-0.5 font-sans text-[11px] ${s.status === 'active' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{s.status}</span></p>
-                    <IpBadge info={ipInfo.data?.find((x) => x.source_id === s.id)} />
-                    <p className="text-xs text-slate-500">{s.name} · up to {s.rate_per_second}/second · {s.daily_limit.toLocaleString('en-IN')}/day · {s.allowed_events?.length ? `only ${s.allowed_events.join(', ')}` : 'any registered event'}</p>
-                  </div>
-                  <div className="flex gap-2">
-                    {(can('journeys.write') || canKeys) && <Button size="sm" variant="secondary" onClick={() => setEdit(s)}>Edit</Button>}
-                    {canKeys && <Button size="sm" onClick={() => create.mutate(s)} disabled={create.isPending}><KeyRound className="mr-1 h-4 w-4" />New API key</Button>}
-                  </div>
-                </div>
-                {s.keys.length > 0 && (
-                  <table className="mt-3 w-full text-xs">
-                    <thead className="text-left text-slate-500"><tr><th className="pb-1 font-medium">Key</th><th className="pb-1 font-medium">Created</th><th className="pb-1 font-medium">Last used</th><th className="pb-1 font-medium">Status</th><th /></tr></thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {s.keys.map((k) => (
-                        <tr key={k.id}>
-                          <td className="py-1.5 font-mono text-slate-800">{k.key_prefix}… <span className="font-sans text-slate-500">{k.label}</span></td>
-                          <td className="py-1.5 text-slate-600">{fmtTime(k.created_at)}</td>
-                          <td className="py-1.5 text-slate-600">{k.last_used_at ? fmtTime(k.last_used_at) : 'never'}</td>
-                          <td className="py-1.5">{k.revoked_at ? <span className="text-red-700">revoked {fmtTime(k.revoked_at)}</span> : <span className="text-emerald-700">active</span>}</td>
-                          <td className="py-1.5 text-right">{canKeys && !k.revoked_at && <button type="button" className="text-red-600 hover:underline" onClick={() => setRevoke({ id: k.id, label: `${k.key_prefix}…` })}>Revoke</button>}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
+            {(sources.data ?? []).map((src) => (
+              <SourceCard key={src.id} source={src} ip={ipInfo.data?.find((x) => x.source_id === src.id)}
+                canEdit={can('journeys.write') || canKeys} canKeys={canKeys} creating={create.isPending}
+                onEdit={() => setEdit(src)} onNewKey={() => create.mutate(src)} onRevoke={(k) => setRevoke({ id: k.id, label: `${k.key_prefix}…` })} />
             ))}
           </div>
         )}
@@ -88,15 +64,67 @@ export function RtmApiSources({ api, qk, can }: ScreenProps) {
   );
 }
 
-function IpBadge({ info }: { info?: { restricted: boolean; rejected_24h: number } }) {
-  if (!info) return null;
+const Chip = ({ icon, tone = 'slate', children, title }: { icon: React.ReactNode; tone?: 'slate' | 'amber' | 'emerald' | 'red'; children: React.ReactNode; title?: string }) => (
+  <span title={title} className={cn('inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium', {
+    slate: 'border-slate-200 bg-white text-slate-600', amber: 'border-amber-200 bg-amber-50 text-amber-800',
+    emerald: 'border-emerald-200 bg-emerald-50 text-emerald-800', red: 'border-red-200 bg-red-50 text-red-700' }[tone])}>{icon}{children}</span>
+);
+
+type SourceKey = Source['keys'][number];
+
+/** One source system: who it is, its limits and network lock at a glance, then its keys. */
+function SourceCard({ source: s, ip, canEdit, canKeys, creating, onEdit, onNewKey, onRevoke }: {
+  source: Source; ip?: { restricted: boolean; rejected_24h: number }; canEdit: boolean; canKeys: boolean; creating: boolean;
+  onEdit: () => void; onNewKey: () => void; onRevoke: (k: SourceKey) => void;
+}) {
+  const active = s.status === 'active';
+  const liveKeys = s.keys.filter((k) => !k.revoked_at);
   return (
-    <p className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px]">
-      {info.restricted
-        ? <span className="inline-flex items-center gap-1 text-emerald-700"><ShieldCheck className="h-3.5 w-3.5" />IP restricted</span>
-        : <span className="inline-flex items-center gap-1 text-amber-700"><ShieldOff className="h-3.5 w-3.5" />Not restricted — any IP with a key</span>}
-      {info.rejected_24h > 0 && <span className="text-red-700">{info.rejected_24h.toLocaleString('en-IN')} call{info.rejected_24h === 1 ? '' : 's'} refused (24 h)</span>}
-    </p>
+    <div className={cn('overflow-hidden rounded-2xl border bg-white', active ? 'border-slate-200' : 'border-slate-200 opacity-75')}>
+      <div className="flex flex-wrap items-start gap-3 p-4">
+        <span className={cn('flex h-10 w-10 shrink-0 items-center justify-center rounded-xl', active ? 'bg-brand-50 text-brand-700' : 'bg-slate-100 text-slate-400')}><Server className="h-5 w-5" /></span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="truncate text-sm font-semibold text-slate-900">{s.name || s.code}</p>
+            <span className={cn('inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold', active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500')}>
+              <span className={cn('h-1.5 w-1.5 rounded-full', active ? 'bg-emerald-500' : 'bg-slate-400')} />{active ? 'Active' : 'Disabled'}</span>
+          </div>
+          <p className="font-mono text-[11px] text-slate-500">{s.code}</p>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            <Chip icon={<Gauge className="h-3 w-3" />} title="Rate limits">{s.rate_per_second}/sec · {s.daily_limit.toLocaleString('en-IN')}/day</Chip>
+            <Chip icon={<Zap className="h-3 w-3" />} title={s.allowed_events?.join(', ')}>{s.allowed_events?.length ? `${s.allowed_events.length} event${s.allowed_events.length === 1 ? '' : 's'} only` : 'Any registered event'}</Chip>
+            {ip && (ip.restricted
+              ? <Chip tone="emerald" icon={<ShieldCheck className="h-3 w-3" />}>IP restricted</Chip>
+              : <Chip tone="amber" icon={<ShieldOff className="h-3 w-3" />} title="Any IP with a valid key can call. Add your servers’ IPs in Edit.">Any IP</Chip>)}
+            {ip && ip.rejected_24h > 0 && <Chip tone="red" icon={<ShieldAlert className="h-3 w-3" />}>{ip.rejected_24h.toLocaleString('en-IN')} refused · 24 h</Chip>}
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {canEdit && <Button size="sm" variant="secondary" onClick={onEdit}><Pencil className="mr-1 h-3.5 w-3.5" />Edit</Button>}
+          {canKeys && <Button size="sm" onClick={onNewKey} disabled={creating}><KeyRound className="mr-1 h-3.5 w-3.5" />New key</Button>}
+        </div>
+      </div>
+      <div className="border-t border-slate-100 bg-slate-50/70 px-4 py-2.5">
+        <p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">API keys · {liveKeys.length} active</p>
+        {s.keys.length === 0 ? <p className="py-1 text-xs text-slate-500">No keys yet. Create one to start sending events.</p> : (
+          <ul className="divide-y divide-slate-200/70">
+            {s.keys.map((k) => (
+              <li key={k.id} className={cn('flex flex-wrap items-center gap-x-3 gap-y-0.5 py-1.5 text-xs', k.revoked_at && 'opacity-60')}>
+                <KeyRound className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <code className="font-mono text-slate-800">{k.key_prefix}…</code>
+                {k.label && <span className="text-slate-500">{k.label}</span>}
+                <span className="text-slate-400">created {fmtTime(k.created_at)} · {k.last_used_at ? `last used ${fmtTime(k.last_used_at)}` : 'never used'}</span>
+                <span className="ml-auto flex items-center gap-3">
+                  {k.revoked_at ? <span className="font-medium text-red-700">Revoked {fmtTime(k.revoked_at)}</span>
+                    : <span className="inline-flex items-center gap-1 font-medium text-emerald-700"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />Active</span>}
+                  {canKeys && !k.revoked_at && <button type="button" className="font-semibold text-red-600 hover:underline" onClick={() => onRevoke(k)}>Revoke</button>}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -161,18 +189,34 @@ function SourceEditor({ api, qk, source, events, canWrite, canKeys, onClose, onS
 }
 
 function ApiDocs({ baseUrl, source, eventName, payload }: { baseUrl: string; source: string; eventName: string; payload: Record<string, unknown> }) {
-  const body = { eventName, source, eventId: 'EVT_100001', customerId: 'CUST_98765', timestamp: '2026-12-10T10:30:00Z', payload };
+  const [open, setOpen] = useState(false);
+  const body = { ...exampleRequest(eventName, payload), source, eventId: 'EVT_100001' };
   const curl = `curl -X POST "${baseUrl}/v1/events/trigger" \\\n  -H "Content-Type: application/json" \\\n  -H "X-Api-Key: $MARBEE_RTM_KEY" \\\n  -d '${JSON.stringify(body).replaceAll("'", "'\\''")}'`; // shell-safe: ' → '\''
   const statusCurl = `curl "${baseUrl}/v1/events/EVT_100001" -H "X-Api-Key: $MARBEE_RTM_KEY"`;
   const codes = ['UNAUTHORIZED', 'IP_NOT_ALLOWED', 'SOURCE_MISMATCH', 'SOURCE_INACTIVE', 'EVENT_UNKNOWN', 'EVENT_INACTIVE', 'EVENT_NOT_ALLOWED_FOR_SOURCE', 'PAYLOAD_INVALID', 'RATE_LIMITED', 'DAILY_LIMIT_REACHED'];
   return (
-    <Section title="API reference" subtitle="Server-to-server only. Keys must never be used from a browser or mobile app.">
-      <div className="space-y-5 text-sm text-slate-700">
+    <Section title="API reference" subtitle="Server-to-server only. Keys must never be used from a browser or mobile app."
+      action={<Button size="sm" variant="secondary" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Show'} reference</Button>}>
+      {open && <div className="space-y-5 text-sm text-slate-700">
         <div>
           <p className="font-semibold text-slate-900">Send an event</p>
           <p className="mt-1"><code className="rounded bg-slate-100 px-1">POST {baseUrl}/v1/events/trigger</code> with header <code className="rounded bg-slate-100 px-1">X-Api-Key</code> (or <code>Authorization: Bearer</code>). Body up to 64 KB.</p>
           <div className="mt-2 flex justify-end"><CopyButton text={curl} label="Copy curl" /></div>
           <pre className="mt-1 overflow-auto rounded-lg bg-slate-950 p-3 font-mono text-[12px] text-slate-100">{curl}</pre>
+        </div>
+        <div>
+          <p className="font-semibold text-slate-900">Request fields</p>
+          <p className="mt-1 text-xs text-slate-500">Real-time messages do not need a customer: send <code>email</code>, <code>mobile</code> or <code>token</code> and each mapped channel goes there.</p>
+          <table className="mt-2 w-full text-xs"><tbody className="divide-y divide-slate-100">
+            {REQUEST_FIELDS.map((r) => (
+              <tr key={r.key}>
+                <td className="py-1.5 pr-3 align-top font-mono font-semibold text-slate-800">{r.key}</td>
+                <td className="py-1.5 pr-3 align-top"><span className={cn('rounded-full px-1.5 py-0.5 text-[10px] font-bold', r.need === 'required' ? 'bg-brand-50 text-brand-700' : r.need === 'recommended' ? 'bg-sky-50 text-sky-700' : 'bg-slate-100 text-slate-500')}>{r.need}</span></td>
+                <td className="py-1.5 pr-3 align-top text-slate-600">{r.text}</td>
+                <td className="py-1.5 align-top font-mono text-[11px] text-slate-500">{r.use ?? '—'}</td>
+              </tr>
+            ))}
+          </tbody></table>
         </div>
         <div className="grid gap-4 lg:grid-cols-2">
           <div><p className="font-semibold text-slate-900">202 Accepted</p><JsonView maxHeight={220} value={{ success: true, status: 'ACCEPTED', eventId: 'EVT_100001', referenceId: 'rtm_evt_8f3a2c1e9b7d4f60a1c2…', receivedAt: '2026-12-10T10:30:01.120Z', message: 'Event received successfully' }} /></div>
@@ -191,6 +235,7 @@ function ApiDocs({ baseUrl, source, eventName, payload }: { baseUrl: string; sou
             <li><b>Always send eventId</b> (your own unique id). Resending the same eventId within 7 days returns DUPLICATE, so retrying on timeouts is safe.</li>
             <li>Retry on <code>429</code> (after <code>Retry-After</code> seconds) and on <code>5xx</code>. Do not retry other <code>4xx</code> — fix the request.</li>
             <li>Unknown top-level fields are refused. Put your data inside <code>payload</code>.</li>
+            <li><code>token</code> is the push token the Marbee SDK registered for this workspace. An unknown token fails with <code>NO_ENDPOINT</code>; another workspace’s token never works.</li>
             <li>If the source has <b>allowed IPs</b>, calls from any other address get <code>403 IP_NOT_ALLOWED</code> — even with a valid key. Changes to the list apply within a minute.</li>
             <li><code>timestamp</code> is ISO 8601 with a time zone. Dates in the payload: <code>2026-12-15</code>; times: <code>08:30</code>.</li>
           </ul>
@@ -201,7 +246,7 @@ function ApiDocs({ baseUrl, source, eventName, payload }: { baseUrl: string; sou
             {codes.map((c) => <tr key={c}><td className="py-1 pr-3 font-mono text-slate-800">{c}</td><td className="py-1 text-slate-600">{ERROR_HELP[c]}</td></tr>)}
           </tbody></table>
         </div>
-      </div>
+      </div>}
     </Section>
   );
 }
