@@ -794,6 +794,52 @@ was mounted nowhere. It is now the **Decision policies** tab on Loyalty → Offe
 
 **Rollback.** Revert; Decision Engine goes back to being blocked.
 
+## D-051 · Storage buckets isolated per workspace (TD-40) (2026-12-10)
+
+**Problem.** The policies on four storage buckets only checked the bucket id (sql/04, sql/15, sql/16), so a
+signed-in user of any workspace could reach other workspaces' objects:
+- `assets` (private library): read, upload and delete every workspace's files, drafts included.
+- `form-uploads` (private): read, overwrite and delete everything (`FOR ALL`).
+- `cdn-public` (public): upload into and delete from every workspace's folder; anyone, even signed out, could
+  list every workspace's object names.
+- `landing-pages` (public): upload into any folder; anyone could list every object.
+
+**Decision.** sql/120 applies the rule already used for `data-artifacts` (sql/116, D-037) and `files`
+(sql/119, D-049): a signed-in user may read, upload, overwrite or delete only objects whose first folder is
+one of their workspaces. Each bucket gets four policies (read / insert / update / delete); the update policy is
+new for three buckets and is what lets an upsert replace the user's own object.
+
+**Public reads.** `cdn-public` and `landing-pages` stay public buckets, so published images, form banners,
+avatars and landing-page media keep loading from their public URL (Supabase serves public-bucket URLs without
+checking storage policies). The blanket "anyone may SELECT" policies are removed: they were not needed for
+public URLs and only allowed listing every workspace's files.
+
+**Upload paths checked.** Library uploads and publish copies (`lib/assets.ts`) and form banners
+(`lib/form-ai.ts`, `lib/form-design.ts`) already start with the tenant id. Two did not, and are fixed in the same
+change through `lib/storage-paths.ts`:
+- Workflow trigger-tester sample files: `workflow-samples/<job>/…` → `<tenant>/workflow-samples/<job>/…`.
+- Avatars: `avatars/<user>/…` → `<tenant>/avatars/<user>/…`. Avatars go in the workspace folder (not a
+  per-user exception) because admins upload pictures for other members, and one rule is simpler to reason about.
+
+**Existing objects.** Old sample files stop being readable from the browser (only the tester preview used
+them; re-upload to test). Old avatars keep displaying by public URL. The check query in sql/120 counts objects
+outside any workspace folder.
+
+**Verified.** 54-check PGlite test (`supabase/tests/sql/120_storage_isolation.test.mjs`): own-folder access works,
+cross-workspace and loose paths are refused for all four buckets, signed-out callers list nothing, 120 re-runs
+safely, `files` policies untouched; path unit tests; typecheck and lint.
+
+**Not verified.** sql/120 has not been run on dev; that public URLs still serve after the SELECT policies go
+(expected from how Supabase public buckets work) must be checked on dev by opening a published asset in a
+private window.
+
+**Follow-up (not in this change).** The `form-ai` edge function uploads AI banners to the private `assets`
+bucket and returns its public URL, which cannot load since sql/16 made the bucket private. Pre-existing, not
+caused or worsened by sql/120.
+
+**Rollback.** See the header of sql/120 (re-creates the old policies; re-opens the hole). The app change works
+with the old policies too.
+
 ## D-052 · S7: AI Generate and AI Classify run on the server; Translate and Personalize are presets (2026-12-10)
 
 (D-051 is taken by the storage-isolation branch, TD-40.)

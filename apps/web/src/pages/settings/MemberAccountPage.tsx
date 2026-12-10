@@ -257,7 +257,7 @@ export function MemberAccountPage() {
             seed={member.userId}
             value={avatarUrl}
             onChange={async (url) => setAvatarUrl(url)}
-            onUpload={(file) => uploadAvatarImage(member.userId, file)}
+            onUpload={(file) => uploadAvatarImage(tenantId, member.userId, file)}
           />
 
           <LastLoginCard lastLoginAt={member.lastLoginAt} memberSince={member.memberSince} />

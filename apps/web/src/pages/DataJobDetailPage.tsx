@@ -13,6 +13,7 @@ import {
 import type { Node, Edge } from 'reactflow';
 import { supabase } from '@/lib/supabase';
 import { fetchStepSamples } from '@/lib/step-samples';
+import { workflowSamplePath } from '@/lib/storage-paths';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   NODE_PALETTE, NODE_ICONS, NODE_CATEGORIES, NODE_CONFIG_FIELDS,
@@ -3108,6 +3109,7 @@ function TriggerFileUploader({ node, jobId, onTrigger, onUpdateConfig }: {
   onTrigger: (nodeId: string, fileInfo: { name: string; size: number; type: string }) => void;
   onUpdateConfig?: (key: string, value: unknown) => void;
 }) {
+  const { tenantId } = useAuth();
   const [dragOver, setDragOver] = useState(false);
   const [uploadState, setUploadState] = useState<'idle' | 'uploading' | 'paused' | 'completed' | 'error'>('idle');
   const [uploadError, setUploadError] = useState<string>('');
@@ -3141,7 +3143,14 @@ function TriggerFileUploader({ node, jobId, onTrigger, onUpdateConfig }: {
     setUploadState('uploading');
     setProgress(0);
 
-    const storagePath = `workflow-samples/${jobId}/${file.name}`;
+    // First folder must be the workspace id: the form-uploads storage policy (sql/120) only lets a
+    // signed-in user touch objects inside their own workspace's folder.
+    if (!tenantId) {
+      setUploadState('error');
+      setUploadError('No workspace selected');
+      return;
+    }
+    const storagePath = workflowSamplePath(tenantId, jobId, file.name);
     try {
       const { error } = await supabase.storage
         .from('form-uploads')

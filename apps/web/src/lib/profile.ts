@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { CDN_BUCKET } from './assets';
+import { avatarPath } from './storage-paths';
 
 export type UserProfile = {
   id: string;
@@ -47,10 +48,12 @@ export async function updateMyProfile(input: {
   };
 }
 
-export async function uploadAvatarImage(userId: string, file: File): Promise<string> {
+export async function uploadAvatarImage(tenantId: string | null, userId: string, file: File): Promise<string> {
+  if (!tenantId) throw new Error('Select a workspace before uploading a picture');
   const ext = file.name.split('.').pop()?.toLowerCase() || 'jpg';
   const safeExt = ['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(ext) ? ext : 'jpg';
-  const path = `avatars/${userId}/${Date.now()}.${safeExt}`;
+  // cdn-public policy (sql/120): the first folder must be one of the caller's workspaces.
+  const path = avatarPath(tenantId, userId, safeExt);
 
   const { error: uploadError } = await supabase.storage.from(CDN_BUCKET).upload(path, file, {
     upsert: true,
