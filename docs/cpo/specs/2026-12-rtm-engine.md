@@ -196,7 +196,7 @@ replacement for the key** — the API key is always required.
   `xff-rightmost-2`, **after** a dev check: set `RTM_IP_DEBUG=1`, send one request with a forged
   `X-Forwarded-For: 1.2.3.4`, read the single `rtm ip debug` log line, pick the header that shows the real egress IP
   and not 1.2.3.4, record the result here, then remove `RTM_IP_DEBUG`. **Until set, no IP is trusted: sources with an
-  allowlist fail closed (403); sources without one are unaffected.** A private, loopback, CGNAT or link-local result is never trusted either (it would be an internal proxy hop shared by every caller). *Result of the dev check: pending (founder).*
+  allowlist fail closed (403); sources without one are unaffected.** A private, loopback, CGNAT or link-local result is never trusted either (it would be an internal proxy hop shared by every caller). *Result of the dev check (2026-12-10, Supabase hosted, founder):* the forged `1.2.3.4` did not appear anywhere: the platform rewrote `X-Forwarded-For` to `<client>, <client>, <AWS proxy hop>`, so its right-most value is a shared proxy and `xff-rightmost` would be wrong. `cf-connecting-ip` held the real egress IP, and `x-real-ip` was empty. **Setting: `RTM_TRUSTED_IP_HEADER=cf-connecting-ip`.** Re-check if Supabase changes its edge.
 - **Logging & privacy:** each accepted event stores `rtm_events.client_ip` (personal data): full addresses are shown
   only to *Manage API keys* holders (to add them), masked (`203.0.113.x`, `2001:db8:85a3:x`) to everyone else, and
   cleared after 30 days (`rtm_ip_housekeeping`, daily cron). Rejections are **aggregated** in

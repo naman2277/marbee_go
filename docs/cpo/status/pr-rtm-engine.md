@@ -51,6 +51,6 @@ Medium. The change is new tables and functions only; existing Web Push code is u
 3. Set the `RTM_WORKER_SECRET` edge secret (64-character random string).
 4. Add Vault secrets `rtm_worker_url` (`https://<project>.supabase.co/functions/v1/rtm-events/worker`) and `rtm_worker_key` (the same secret).
 5. In the console, add a source and create an API key.
-6. IP check, once per platform: set the secret `RTM_IP_DEBUG=1`. Send one test call with the header `X-Forwarded-For: 1.2.3.4`. In the function logs, read the line `rtm ip debug` and pick the header that shows your real IP and not 1.2.3.4. Set `RTM_TRUSTED_IP_HEADER` to that header, then delete `RTM_IP_DEBUG`. Until this is set, only sources that have an allowlist are refused.
+6. IP check, once per platform: set the secret `RTM_IP_DEBUG=1`. Send one test call with the header `X-Forwarded-For: 1.2.3.4`. In the function logs, read the line `rtm ip debug` and pick the header that shows your real IP and not 1.2.3.4. Set `RTM_TRUSTED_IP_HEADER` to that header, then delete `RTM_IP_DEBUG`. Until this is set, only sources that have an allowlist are refused. Dev result (2026-12-10): `cf-connecting-ip`; use the same on prod and re-check once.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
