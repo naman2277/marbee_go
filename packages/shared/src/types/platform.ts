@@ -63,13 +63,7 @@ export const NAV_SECTIONS = [
     items: [
       { label: 'Campaigns', path: '/campaigns', icon: 'Megaphone' },
       { label: 'Web Push Campaigns', path: '/campaigns/web-push', icon: 'BellRing' },
-      { subheader: 'Real-Time Messaging' },
-      { label: 'Overview', path: '/real-time', icon: 'Zap' },
-      { label: 'Message Templates', path: '/real-time/templates', icon: 'LayoutTemplate' },
-      { label: 'Real-Time Events', path: '/real-time/events', icon: 'Activity' },
-      { label: 'Deliveries', path: '/real-time/deliveries', icon: 'Radio' },
-      { label: 'Triggers', path: '/real-time/triggers', icon: 'Target' },
-      { label: 'Settings', path: '/real-time/settings', icon: 'Settings' },
+      { label: 'Real-Time Messaging', path: '/real-time', icon: 'Zap' },
     ],
   },
   {

@@ -27,7 +27,8 @@
     "paths": {
       "@/*": ["./src/*"],
       "@marbee/shared": ["../../packages/shared/src"],
-      "@marbee/shared/*": ["../../packages/shared/src/*"]
+      "@marbee/shared/*": ["../../packages/shared/src/*"],
+      "@rtm-engine/*": ["../../supabase/functions/_shared/rtm-engine/*"]
     }
   },
   "include": ["src"]

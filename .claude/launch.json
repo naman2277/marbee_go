@@ -95,6 +95,21 @@
         "tools/push-test-site/serve.mjs"
       ],
       "port": 5500
+    },
+    {
+      "name": "web-rtm",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "dev",
+        "--prefix",
+        "apps/web",
+        "--",
+        "--port",
+        "5181",
+        "--strictPort"
+      ],
+      "port": 5181
     }
   ]
 }

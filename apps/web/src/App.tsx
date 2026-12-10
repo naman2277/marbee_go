@@ -90,6 +90,7 @@ import { DevCampaignDashboardPage } from '@/pages/dev/DevCampaignDashboardPage';
 import { DevDeliveryLifecyclePage } from '@/pages/dev/DevDeliveryLifecyclePage';
 import { DevRunControlsPage } from '@/pages/dev/DevRunControlsPage';
 import { DevWorkspaceUnavailablePage } from '@/pages/dev/DevWorkspaceUnavailablePage';
+import { DevRtmConsolePage } from '@/pages/dev/DevRtmConsolePage';
 import AutomationsPage from '@/pages/data/AutomationsPage';
 import AutomationEditorPage from '@/pages/data/AutomationEditorPage';
 
@@ -134,6 +135,9 @@ function AppRoutes() {
       )}
       {import.meta.env.DEV && (
         <Route path="/dev/run-controls" element={<DevRunControlsPage />} />
+      )}
+      {import.meta.env.DEV && (
+        <Route path="/dev/rtm-console" element={<DevRtmConsolePage />} />
       )}
       {import.meta.env.DEV && (
         <Route path="/dev/workspace-unavailable" element={<DevWorkspaceUnavailablePage />} />
@@ -200,12 +204,8 @@ function AppRoutes() {
       <Route path="/journeys" element={<ProtectedRoute><JourneysPage /></ProtectedRoute>} />
       <Route path="/journeys/:id" element={<ProtectedRoute><JourneyEditorPage /></ProtectedRoute>} />
       <Route path="/real-time" element={<ProtectedRoute><RealTimePage /></ProtectedRoute>} />
-      <Route path="/real-time/templates" element={<ProtectedRoute><RealTimePage /></ProtectedRoute>} />
-      <Route path="/real-time/events" element={<ProtectedRoute><RealTimePage /></ProtectedRoute>} />
-      <Route path="/real-time/deliveries" element={<ProtectedRoute><RealTimePage /></ProtectedRoute>} />
-      <Route path="/real-time/triggers" element={<ProtectedRoute><RealTimePage /></ProtectedRoute>} />
-      <Route path="/real-time/settings" element={<ProtectedRoute><RealTimePage /></ProtectedRoute>} />
-      <Route path="/triggers" element={<Navigate to="/real-time/triggers" replace />} />
+      <Route path="/real-time/:tab" element={<ProtectedRoute><RealTimePage /></ProtectedRoute>} />
+      <Route path="/triggers" element={<Navigate to="/real-time/mappings" replace />} />
       <Route path="/journey-analytics" element={<ProtectedRoute><PlaceholderPage title="Journey Analytics" /></ProtectedRoute>} />
       <Route path="/content/assets" element={<ProtectedRoute><AssetLibraryPage /></ProtectedRoute>} />
       <Route path="/content/files" element={<ProtectedRoute><FilesPage /></ProtectedRoute>} />

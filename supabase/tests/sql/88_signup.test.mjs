@@ -8,8 +8,8 @@ const stub = src.slice(src.indexOf('await db.exec(`') + 15, src.indexOf('`);', s
 const db = new PGlite();
 await db.exec(stub);
 const strip = (s) => s.replace(/CREATE\s+EXTENSION[^;]*;/gi, ';').replace(/^\s*ALTER\s+DEFAULT\s+PRIVILEGES[^;]*;/gim, ';');
-const files = readdirSync('supabase/sql').filter((f) => /^\d+_.*\.sql$/.test(f) && !/^0[03]_/.test(f)).sort();
-for (const f of files.filter((f) => f < '88_')) await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8')));
+const files = readdirSync('supabase/sql').filter((f) => /^\d+_.*\.sql$/.test(f) && !/^0[03]_/.test(f)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10) || a.localeCompare(b));
+for (const f of files.filter((f) => parseInt(f, 10) < 88)) await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8')));
 const demo = '00000000-0000-0000-0000-000000000001';
 const members = async (email) => Number((await db.query(
   `SELECT count(*) FROM tenant_users tu JOIN auth.users u ON u.id = tu.user_id WHERE u.email = $1 AND tu.tenant_id = $2`, [email, demo])).rows[0].count);
