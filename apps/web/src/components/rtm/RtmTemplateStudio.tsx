@@ -327,11 +327,11 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
             <div className="space-y-3">
               <div className="flex min-h-[280px] items-center justify-center rounded-2xl border border-slate-200 bg-gradient-to-br from-slate-100 to-slate-200/70 p-4">
                 {vars.errors.length > 0 ? <Notice tone="error">Fix the template syntax to see the preview.</Notice>
-                  : rendered.ok ? <ChannelPreview channel={f.channel} rendered={rendered.rendered} surface={surface} waBody={f.settings.wa_body ?? ''} />
+                  : rendered.ok ? <div className="flex w-full min-w-0 justify-center"><ChannelPreview channel={f.channel} rendered={rendered.rendered} surface={surface} waBody={f.settings.wa_body ?? ''} /></div>
                   : (
                     <div className="flex w-full flex-col items-center gap-4">
                       <Notice tone="warn"><b>{rendered.code}</b> — {rendered.detail}. With this payload the message would <b>not</b> be sent.</Notice>
-                      {rendered.partial && <div className="opacity-60"><ChannelPreview channel={f.channel} rendered={rendered.partial} surface={surface} waBody={f.settings.wa_body ?? ''} /></div>}
+                      {rendered.partial && <div className="flex w-full min-w-0 justify-center opacity-70"><ChannelPreview channel={f.channel} rendered={rendered.partial} surface={surface} waBody={f.settings.wa_body ?? ''} /></div>}
                     </div>
                   )}
               </div>
