@@ -48,7 +48,6 @@ export const MERGE_TARGET_LABELS: Readonly<Record<string, string>> = {
  */
 export const NOT_ON_SERVER_YET: readonly string[] = [
   'source_connector',
-  'ai_generate', 'ai_classify', 'ai_translate', 'ai_personalize',
   'action_email', 'action_sms', 'action_whatsapp',
 ];
 

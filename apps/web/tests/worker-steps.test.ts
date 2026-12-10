@@ -77,7 +77,7 @@ test('a workflow with an enabled step the server cannot run is refused; disabled
   const g = (disabled: boolean) => parseGraph({
     nodes: [
       { id: 'a', type: 'pipelineNode', data: { stepType: 'source', label: 'Read' } },
-      { id: 'b', type: 'pipelineNode', data: { stepType: 'ai_generate', label: 'Suppress', disabled } },
+      { id: 'b', type: 'pipelineNode', data: { stepType: 'source_connector', label: 'Suppress', disabled } },
       { id: 'c', type: 'pipelineNode', data: { stepType: 'action_db_write', label: 'Write' } },
     ],
     edges: [{ id: 'e1', source: 'a', target: 'b' }, { id: 'e2', source: 'b', target: 'c' }],

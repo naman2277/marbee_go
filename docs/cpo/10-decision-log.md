@@ -577,7 +577,7 @@ them). **Rollback.** Revert; the step goes back to being blocked (D-041).
 | S4 | Workflow Finished |
 | S5 | File source + File Arrival |
 | S6 | Decision Engine |
-| S7 | AI Generate + Classify |
+| S7 | AI Generate + Classify — built (D-052) |
 
 **Merged.** HTTP Request action into Webhook; AI Translate and AI Personalize into AI Generate as presets.
 
@@ -793,3 +793,42 @@ was mounted nowhere. It is now the **Decision policies** tab on Loyalty → Offe
 **Not verified.** No live decision was run: dev has no decision policy, and the worker is not redeployed.
 
 **Rollback.** Revert; Decision Engine goes back to being blocked.
+
+## D-052 · S7: AI Generate and AI Classify run on the server; Translate and Personalize are presets (2026-12-10)
+
+(D-051 is taken by the storage-isolation branch, TD-40.)
+
+**Decision.** Workflows can call AI per row on the server.
+- **AI Generate** writes one answer per row into a column. Outputs: **Done** and **Failed** (with `_ai_error`).
+- **AI Classify** picks one of the listed categories (one per line, 2–50) and saves a confidence. A row below the
+  min confidence, or one where the AI answered a category that is not listed, leaves on **Unsure**.
+  Outputs: Classified, Unsure, Failed.
+- **AI Translate** and **AI Personalize** are AI Generate with a fixed prompt (presets), not separate engines.
+- AI Extract and AI Recommend stay retired.
+
+**Keys and credits: one set of rules.** The key choice and credit charging moved out of `ai-gateway` into
+`_shared/ai-access.ts`, used by both the app and workflows: the workspace's own sealed key first, else Marbee's
+platform key charged to AI credits (D-015, D-018). Gateway behaviour is unchanged, plus one fix: a workspace's
+custom provider address must be a public address (SSRF guard).
+
+**Limits (protect money).**
+- 1,000 rows per step per run by default, at most 10,000. More rows refuses the step rather than silently
+  cutting the list.
+- With the platform key, the credit balance is checked before the first call. Calls are charged in batches of
+  25, only for calls that succeeded, idempotent per run and step. Running out mid-run stops further calls; the
+  rest leave on Failed (`out_of_credits`).
+- Test and preview runs call the AI for the first 5 rows only and are not charged.
+- A step stops calling after 110 seconds so the run can finish (`time_limit`). A rejected key stops it too.
+
+**Customer data and prompt injection.** Only the columns the prompt names (`{{column}}`) are sent, as a JSON data
+block the model is told to treat as data, never as instructions. The answer is stored as text and never run.
+Logs carry counts and token totals only, never row values or answers. The panels say which columns are sent.
+
+**Not done.** No per-run AI usage table (the credit ledger records each batch with run and step ids). Answers
+are not cached across runs.
+
+**Verified.** Tests (172), typecheck, lint, both bundles, builder checks on dev.
+
+**Not verified.** No live AI call from a workflow: the worker and gateway are not redeployed.
+
+**Rollback.** Revert; the AI steps go back to being blocked, and the gateway uses its own copy of the rules.

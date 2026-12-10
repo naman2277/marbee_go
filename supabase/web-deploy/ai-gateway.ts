@@ -5,7 +5,7 @@
 import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 import { createClient, SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 
-// ---- _shared/supabase.ts ---------------------------------------------------------------------
+// ---- _shared/supabase.ts -------------------------------------
 function getServiceClient(): SupabaseClient {
   return createClient(
     Deno.env.get('SUPABASE_URL') ?? '',
@@ -52,7 +52,7 @@ function errorResponse(message: string, status = 400) {
 // removed in Phase 0 (SEC-02 / SEC-04). Use _shared/auth.ts for signed-in users, or
 // _shared/ingest-auth.ts (API keys via verify_api_key, site keys via resolve_ingest_site).
 
-// ---- _shared/auth.ts ---------------------------------
+// ---- _shared/auth.ts -----------------------------------------
 // Shared caller authentication for edge functions (Phase 0, SEC-01).
 //
 // Rule (docs/cpo/09-security-baseline.md §2): a function derives tenant access
@@ -134,7 +134,7 @@ async function requirePermission(user: AuthedUser, tenantId: string, permission:
   if (data !== true) throw new AuthError(403, `You need the "${label ?? permission}" permission for this`);
 }
 
-// ---- _shared/ingest-auth.ts ------------------------------------------------------------------
+// ---- _shared/ingest-auth.ts ----------------------------------
 // Authentication for PUBLIC ingest endpoints (Phase 0, SEC-02).
 //
 // Two credential types — tenant/environment always come from the credential, never the request:
@@ -202,6 +202,7 @@ async function authenticateSiteKey(
     const status = r?.reason === 'invalid_key' ? 401 : 403;
     const message = r?.reason === 'origin_not_allowed'
       ? 'This website is not allowed to use this site key'
+      : r?.reason === 'tenant_suspended' ? 'This workspace is suspended'
       : r?.reason?.startsWith('site_') ? 'Site is not active' : 'Invalid site key';
     throw new AuthError(status, message);
   }
@@ -249,7 +250,7 @@ function tooLarge(req: Request, maxBytes: number): boolean {
   return Number.isFinite(len) && len > maxBytes;
 }
 
-// ---- _shared/llm.ts ----------------------------------
+// ---- _shared/llm.ts ------------------------------------------
 // Provider-agnostic LLM adapter shared by chatbot-runtime and ai-gateway.
 // Mirrors the endpoints used by apps/web/src/lib/ai-crm-context.ts, but runs
 // server-side only — the API key never leaves this Edge Function.
@@ -472,7 +473,7 @@ function resolveProviderApiKey(provider: string, dbFallbackKey?: string | null):
   return fromDb || null;
 }
 
-// ---- _shared/secret-box.ts -------------------------------------------------------------------
+// ---- _shared/secret-box.ts -----------------------------------
 // Server-side secret sealing (Phase 0 · SEC-05/SEC-07).
 //
 // Seals tenant secrets (AI provider keys, global-variable secrets) with AES-256-GCM
@@ -554,7 +555,237 @@ function last4(plaintext: string): string {
   return t.length <= 4 ? '' : t.slice(-4);
 }
 
-// ---- ai-gateway/index.ts ---------------------------------------------------------------------
+// ---- _shared/net-guard.ts ------------------------------------
+// Outbound request guard against SSRF (Phase 0 · SEC-08).
+//
+// Any edge function that fetches a URL supplied by a tenant (connector tests, outbound
+// webhooks, API lookups) must call assertPublicHttpUrl() first and fetch with
+// redirect: 'manual'. Otherwise a tenant could make Marbee's servers reach internal
+// services — e.g. the cloud metadata endpoint 169.254.169.254, localhost admin ports,
+// or other hosts inside the provider's network.
+
+class BlockedUrlError extends Error {}
+
+const BLOCKED_HOSTNAMES = new Set(['localhost', 'metadata', 'metadata.google.internal', 'instance-data']);
+const BLOCKED_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home.arpa', '.intranet', '.corp'];
+
+function ipv4ToInt(ip: string): number | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  let n = 0;
+  for (const p of parts) {
+    if (!/^\d{1,3}$/.test(p)) return null;
+    const v = Number(p);
+    if (v > 255) return null;
+    n = n * 256 + v;
+  }
+  return n >>> 0;
+}
+
+function inCidr(ip: number, base: string, bits: number): boolean {
+  const b = ipv4ToInt(base)!;
+  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+  return (ip & mask) === (b & mask);
+}
+
+const PRIVATE_V4: Array<[string, number]> = [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15],
+  ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
+];
+
+/** True for loopback, private, link-local (incl. cloud metadata), CGNAT, multicast, reserved. */
+function isPrivateAddress(addr: string): boolean {
+  const a = addr.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const v4 = ipv4ToInt(a);
+  if (v4 !== null) return PRIVATE_V4.some(([base, bits]) => inCidr(v4, base, bits));
+  if (!a.includes(':')) return false;
+  // IPv6
+  if (a === '::' || a === '::1') return true;
+  // IPv4-mapped (::ffff:a.b.c.d) — URL parsing normalises it to hex (::ffff:7f00:1).
+  const mapped = a.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if (mapped) return isPrivateAddress(mapped[1]);
+  const mappedHex = a.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (mappedHex) {
+    const hi = parseInt(mappedHex[1], 16), lo = parseInt(mappedHex[2], 16);
+    return isPrivateAddress(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+  }
+  // IPv4-compatible / NAT64 forms embedding an IPv4 address: treat as private to be safe.
+  if (/^::(ffff:0:)?[0-9a-f]{1,4}:[0-9a-f]{1,4}$/.test(a) || a.startsWith('64:ff9b:')) return true;
+  const first = parseInt(a.split(':')[0] || '0', 16);
+  if ((first & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
+  if ((first & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((first & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  return false;
+}
+
+function isIpLiteral(host: string): boolean {
+  return ipv4ToInt(host) !== null || host.includes(':');
+}
+
+/**
+ * Throws BlockedUrlError unless `raw` is an http(s) URL to a public host.
+ * Resolves the hostname (when the runtime allows) and rejects if ANY address is private,
+ * which also stops "public name → internal IP" tricks at check time.
+ */
+async function assertPublicHttpUrl(raw: string): Promise<URL> {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new BlockedUrlError('Invalid URL');
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new BlockedUrlError('Only http(s) URLs are allowed');
+  if (url.username || url.password) throw new BlockedUrlError('URLs with embedded credentials are not allowed');
+
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!host) throw new BlockedUrlError('URL has no host');
+  if (BLOCKED_HOSTNAMES.has(host) || BLOCKED_SUFFIXES.some((s) => host.endsWith(s))) {
+    throw new BlockedUrlError('Internal hostnames are not allowed');
+  }
+  if (isIpLiteral(host)) {
+    if (isPrivateAddress(host)) throw new BlockedUrlError('Private or internal IP addresses are not allowed');
+    return url;
+  }
+  if (!host.includes('.')) throw new BlockedUrlError('Single-label hostnames are not allowed');
+
+  // deno-lint-ignore no-explicit-any
+  const resolve = (globalThis as any).Deno?.resolveDns as undefined | ((h: string, t: string) => Promise<string[]>);
+  if (resolve) {
+    const addrs: string[] = [];
+    let notFound = 0;
+    let lookupUnavailable = 0;
+    for (const type of ['A', 'AAAA']) {
+      try {
+        addrs.push(...await resolve(host, type));
+      } catch (e) {
+        // "NotFound" = the name genuinely has no such records. Anything else (permission
+        // denied, resolver unsupported/timeout) means DNS checks aren't possible here.
+        if (e instanceof Error && /NotFound|NXDOMAIN|no data|not found/i.test(`${e.name} ${e.message}`)) notFound += 1;
+        else lookupUnavailable += 1;
+      }
+    }
+    if (addrs.length > 0) {
+      if (addrs.some(isPrivateAddress)) throw new BlockedUrlError('Hostname resolves to a private or internal address');
+    } else if (notFound === 2) {
+      throw new BlockedUrlError('Hostname does not resolve');
+    } else if (lookupUnavailable > 0) {
+      // Degrade safely: hostname + IP-literal checks above still apply; never block every
+      // legitimate connector just because this runtime can't do DNS lookups.
+      console.warn('net-guard: DNS lookup unavailable; relying on hostname/IP checks for', host);
+    }
+  }
+  return url;
+}
+
+// ---- _shared/ai-access.ts ------------------------------------
+// Which AI key a workspace uses, and charging AI credits: shared by ai-gateway and pipeline-run-worker (D-052).
+// Moved here from ai-gateway unchanged in behaviour (D-018), so the app and workflows follow one set of rules:
+//   1. the workspace's own sealed key (ai_engine_providers), else
+//   2. Marbee's platform key from function secrets, charged against AI credits (D-015; a workspace without a
+//      wallet is allowed while pre-billing).
+// A custom base URL on a workspace key must be a public https/http address (SSRF guard, D-052).
+
+
+const AI_PROVIDERS: readonly LlmProvider[] = ['openai', 'gemini', 'claude', 'grok', 'deepseek', 'groq', 'openrouter', 'jev', 'custom_llm'];
+const AI_DEFAULT_MODEL: Record<string, string> = {
+  openai: 'gpt-4o-mini', gemini: 'gemini-2.0-flash', claude: 'claude-3-5-haiku-latest', grok: 'grok-2-latest',
+  deepseek: 'deepseek-chat', groq: 'llama-3.1-8b-instant', openrouter: 'openai/gpt-4o-mini', jev: 'jev-latest', custom_llm: 'gpt-4o-mini',
+};
+
+class AiAccessError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+type AiAccess = {
+  apiKey: string;
+  provider: LlmProvider;
+  model: string;
+  baseUrl?: string;
+  source: 'tenant_key' | 'platform';
+};
+
+/** The workspace's key for `wantProvider` (or its default), else the platform key. Throws AiAccessError. */
+async function resolveAiAccess(
+  svc: SupabaseClient, tenantId: string, environment: string, wantProvider: LlmProvider | null, wantModel: string,
+): Promise<AiAccess> {
+  let q = svc.from('ai_engine_providers')
+    .select('id, provider, model_name, api_key_encrypted, base_url, is_default')
+    .eq('tenant_id', tenantId).eq('environment', environment).not('api_key_encrypted', 'is', null);
+  if (wantProvider) q = q.eq('provider', wantProvider);
+  const { data: rows } = await q.order('is_default', { ascending: false }).limit(20);
+  const row = (rows ?? []).find((r) => !wantModel || r.model_name === wantModel) ?? (rows ?? [])[0];
+  if (row?.api_key_encrypted) {
+    let key: string | null = null;
+    try {
+      key = await openSecret(row.api_key_encrypted as string);
+    } catch (e) {
+      console.error('ai-access: could not open tenant key', e instanceof Error ? e.message : e);
+      throw new AiAccessError(500, 'Stored AI key could not be decrypted — re-enter it in Settings → AI Engine');
+    }
+    if (key) {
+      // Re-seal legacy plaintext keys on first use.
+      if (!isSealed(row.api_key_encrypted as string)) {
+        await svc.from('ai_engine_providers').update({ api_key_encrypted: await sealSecret(key), api_key_last4: last4(key) }).eq('id', row.id);
+      }
+      const baseUrl = (row.base_url as string) || undefined;
+      if (baseUrl) {
+        try { await assertPublicHttpUrl(baseUrl); } catch {
+          throw new AiAccessError(400, 'The AI provider address in Settings → AI Engine is not a public address');
+        }
+      }
+      const provider = row.provider as LlmProvider;
+      return { apiKey: key, provider, model: wantModel || (row.model_name as string) || AI_DEFAULT_MODEL[provider] || 'gpt-4o-mini', baseUrl, source: 'tenant_key' };
+    }
+  }
+  const provider = wantProvider ?? 'openai';
+  const apiKey = resolveProviderApiKey(provider, null);
+  if (!apiKey) throw new AiAccessError(503, 'No AI key is configured for this workspace');
+  return { apiKey, provider, model: wantModel || AI_DEFAULT_MODEL[provider] || 'gpt-4o-mini', source: 'platform' };
+}
+
+/** Credits per AI call (rate card 'ai_generation'); 0 = not charged. */
+async function aiCreditsPerCall(svc: SupabaseClient): Promise<number> {
+  const { data } = await svc.from('credit_rate_card').select('credits_per_unit').eq('service', 'ai_generation').maybeSingle();
+  return Number((data as { credits_per_unit?: unknown } | null)?.credits_per_unit ?? 0) || 0;
+}
+
+/** Spendable credits, or null when the workspace has no wallet yet (pre-billing: allowed). */
+async function aiCreditBalance(svc: SupabaseClient, tenantId: string): Promise<number | null> {
+  const { data } = await svc.from('credit_wallets').select('allowance_balance, topup_balance').eq('tenant_id', tenantId).maybeSingle();
+  if (!data) return null;
+  const w = data as { allowance_balance?: unknown; topup_balance?: unknown };
+  return Math.max(0, Number(w.allowance_balance ?? 0)) + Number(w.topup_balance ?? 0);
+}
+
+/**
+ * Charge `calls` AI calls. Idempotent per key. Returns how it went; throws AiAccessError(402) when the
+ * workspace is out of credits. A ledger failure is logged and not charged (same as the gateway).
+ */
+async function debitAiCredits(
+  svc: SupabaseClient, tenantId: string, calls: number, idempotencyKey: string, metadata: Record<string, unknown>,
+): Promise<'debited' | 'no_wallet' | 'not_metered'> {
+  if (calls <= 0) return 'not_metered';
+  const per = await aiCreditsPerCall(svc);
+  if (per <= 0) return 'not_metered';
+  const { data, error } = await svc.rpc('credit_debit', {
+    p_tenant_id: tenantId, p_service: 'ai_generation', p_credits: per * calls, p_quantity: calls,
+    p_transactional: false, p_idempotency_key: idempotencyKey, p_metadata: metadata,
+  });
+  if (error) {
+    console.error('ai-access: credit_debit failed', error.message);
+    return 'not_metered';
+  }
+  const r = data as { ok?: boolean; reason?: string } | null;
+  if (r?.ok === false && r.reason === 'insufficient_credits') throw new AiAccessError(402, 'Not enough AI credits — top up in your Marbee plan');
+  return r?.ok ? 'debited' : 'no_wallet';
+}
+
+// ---- ai-gateway/index.ts -------------------------------------
 // ai-gateway — the ONLY way the Marbee app talks to an LLM (D-018, Phase 0 · SEC-06/SEC-07).
 //
 // The browser sends prompts; this function picks the key, calls the provider, meters
@@ -571,11 +802,9 @@ function last4(plaintext: string): string {
 //   clear_key { tenant_id, environment?, provider, model_name }               (settings.manage)
 
 
-const PROVIDERS: readonly LlmProvider[] = ['openai', 'gemini', 'claude', 'grok', 'deepseek', 'groq', 'openrouter', 'jev', 'custom_llm'];
-const DEFAULT_MODEL: Record<string, string> = {
-  openai: 'gpt-4o-mini', gemini: 'gemini-2.0-flash', claude: 'claude-3-5-haiku-latest', grok: 'grok-2-latest',
-  deepseek: 'deepseek-chat', groq: 'llama-3.1-8b-instant', openrouter: 'openai/gpt-4o-mini', jev: 'jev-latest', custom_llm: 'gpt-4o-mini',
-};
+// Key choice and credit metering live in _shared/ai-access.ts (D-052), shared with workflow AI steps.
+const PROVIDERS = AI_PROVIDERS;
+const DEFAULT_MODEL = AI_DEFAULT_MODEL;
 const ENVIRONMENTS = ['production', 'staging', 'development'];
 const MAX_PROMPT_CHARS = 24_000;
 
@@ -632,60 +861,29 @@ async function complete(user: AuthedUser, p: Json) {
     source = 'candidate';
   }
 
-  // 2. The tenant's own configured key.
+  // 2. The tenant's own configured key, else 3. Marbee's platform key (metered against AI credits).
   if (!apiKey) {
-    let q = svc.from('ai_engine_providers')
-      .select('id, provider, model_name, api_key_encrypted, base_url, is_default')
-      .eq('tenant_id', tenantId).eq('environment', environment).not('api_key_encrypted', 'is', null);
-    if (wantProvider) q = q.eq('provider', wantProvider);
-    const { data: rows } = await q.order('is_default', { ascending: false }).limit(20);
-    const row = (rows ?? []).find((r) => !model || r.model_name === model) ?? (rows ?? [])[0];
-    if (row?.api_key_encrypted) {
-      try {
-        apiKey = await openSecret(row.api_key_encrypted as string);
-      } catch (e) {
-        console.error('ai-gateway: could not open tenant key', e instanceof Error ? e.message : e);
-        throw new AuthError(500, 'Stored AI key could not be decrypted — re-enter it in Settings → AI Engine');
-      }
-      if (apiKey) {
-        source = 'tenant_key';
-        chosenProvider = row.provider as LlmProvider;
-        model = model || (row.model_name as string);
-        baseUrl = (row.base_url as string) || undefined;
-        // Re-seal legacy plaintext keys on first use.
-        if (!isSealed(row.api_key_encrypted as string)) {
-          await svc.from('ai_engine_providers').update({
-            api_key_encrypted: await sealSecret(apiKey), api_key_last4: last4(apiKey),
-          }).eq('id', row.id);
-        }
-      }
+    try {
+      const access = await resolveAiAccess(svc, tenantId, environment, wantProvider, model);
+      apiKey = access.apiKey;
+      source = access.source;
+      chosenProvider = access.provider;
+      model = access.model;
+      baseUrl = access.baseUrl;
+    } catch (e) {
+      if (e instanceof AiAccessError) throw new AuthError(e.status, e.message);
+      throw e;
     }
-  }
-
-  // 3. Marbee's platform key (function secrets), metered against AI credits.
-  if (!apiKey) {
-    apiKey = resolveProviderApiKey(chosenProvider, null);
-    source = 'platform';
-    if (!apiKey) throw new AuthError(503, 'No AI key is configured for this workspace');
   }
   model = model || DEFAULT_MODEL[chosenProvider] || 'gpt-4o-mini';
 
   let metered: 'debited' | 'no_wallet' | 'not_metered' = 'not_metered';
   if (source === 'platform') {
-    const { data: rate } = await svc.from('credit_rate_card').select('credits_per_unit').eq('service', 'ai_generation').maybeSingle();
-    const credits = Number(rate?.credits_per_unit ?? 0);
-    if (credits > 0) {
-      const { data: debit, error: debitErr } = await svc.rpc('credit_debit', {
-        p_tenant_id: tenantId, p_service: 'ai_generation', p_credits: credits, p_quantity: 1,
-        p_transactional: false, p_idempotency_key: `ai:${crypto.randomUUID()}`, p_metadata: { user_id: user.userId, model },
-      });
-      if (debitErr) {
-        console.error('ai-gateway: credit_debit failed', debitErr.message);
-      } else if ((debit as Json)?.ok === false && (debit as Json)?.reason === 'insufficient_credits') {
-        throw new AuthError(402, 'Not enough AI credits — top up in your Marbee plan');
-      } else {
-        metered = (debit as Json)?.ok ? 'debited' : 'no_wallet'; // no wallet yet = pre-billing (dev / not onboarded)
-      }
+    try {
+      metered = await debitAiCredits(svc, tenantId, 1, `ai:${crypto.randomUUID()}`, { user_id: user.userId, model });
+    } catch (e) {
+      if (e instanceof AiAccessError) throw new AuthError(e.status, e.message);
+      throw e;
     }
   }
 

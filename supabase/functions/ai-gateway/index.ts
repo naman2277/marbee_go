@@ -17,14 +17,13 @@ import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 import { getServiceClient, corsHeaders, jsonResponse, errorResponse } from '../_shared/supabase.ts';
 import { AuthError, authenticateUser, requireTenantMember, resolveTenant, type AuthedUser } from '../_shared/auth.ts';
 import { rateLimited } from '../_shared/ingest-auth.ts';
-import { callLlm, resolveProviderApiKey, type LlmProvider } from '../_shared/llm.ts';
-import { isSealed, last4, openSecret, sealSecret } from '../_shared/secret-box.ts';
+import { callLlm, type LlmProvider } from '../_shared/llm.ts';
+import { isSealed, last4, sealSecret } from '../_shared/secret-box.ts';
+import { AI_DEFAULT_MODEL, AI_PROVIDERS, AiAccessError, debitAiCredits, resolveAiAccess } from '../_shared/ai-access.ts';
 
-const PROVIDERS: readonly LlmProvider[] = ['openai', 'gemini', 'claude', 'grok', 'deepseek', 'groq', 'openrouter', 'jev', 'custom_llm'];
-const DEFAULT_MODEL: Record<string, string> = {
-  openai: 'gpt-4o-mini', gemini: 'gemini-2.0-flash', claude: 'claude-3-5-haiku-latest', grok: 'grok-2-latest',
-  deepseek: 'deepseek-chat', groq: 'llama-3.1-8b-instant', openrouter: 'openai/gpt-4o-mini', jev: 'jev-latest', custom_llm: 'gpt-4o-mini',
-};
+// Key choice and credit metering live in _shared/ai-access.ts (D-052), shared with workflow AI steps.
+const PROVIDERS = AI_PROVIDERS;
+const DEFAULT_MODEL = AI_DEFAULT_MODEL;
 const ENVIRONMENTS = ['production', 'staging', 'development'];
 const MAX_PROMPT_CHARS = 24_000;
 
@@ -81,60 +80,29 @@ async function complete(user: AuthedUser, p: Json) {
     source = 'candidate';
   }
 
-  // 2. The tenant's own configured key.
+  // 2. The tenant's own configured key, else 3. Marbee's platform key (metered against AI credits).
   if (!apiKey) {
-    let q = svc.from('ai_engine_providers')
-      .select('id, provider, model_name, api_key_encrypted, base_url, is_default')
-      .eq('tenant_id', tenantId).eq('environment', environment).not('api_key_encrypted', 'is', null);
-    if (wantProvider) q = q.eq('provider', wantProvider);
-    const { data: rows } = await q.order('is_default', { ascending: false }).limit(20);
-    const row = (rows ?? []).find((r) => !model || r.model_name === model) ?? (rows ?? [])[0];
-    if (row?.api_key_encrypted) {
-      try {
-        apiKey = await openSecret(row.api_key_encrypted as string);
-      } catch (e) {
-        console.error('ai-gateway: could not open tenant key', e instanceof Error ? e.message : e);
-        throw new AuthError(500, 'Stored AI key could not be decrypted — re-enter it in Settings → AI Engine');
-      }
-      if (apiKey) {
-        source = 'tenant_key';
-        chosenProvider = row.provider as LlmProvider;
-        model = model || (row.model_name as string);
-        baseUrl = (row.base_url as string) || undefined;
-        // Re-seal legacy plaintext keys on first use.
-        if (!isSealed(row.api_key_encrypted as string)) {
-          await svc.from('ai_engine_providers').update({
-            api_key_encrypted: await sealSecret(apiKey), api_key_last4: last4(apiKey),
-          }).eq('id', row.id);
-        }
-      }
+    try {
+      const access = await resolveAiAccess(svc, tenantId, environment, wantProvider, model);
+      apiKey = access.apiKey;
+      source = access.source;
+      chosenProvider = access.provider;
+      model = access.model;
+      baseUrl = access.baseUrl;
+    } catch (e) {
+      if (e instanceof AiAccessError) throw new AuthError(e.status, e.message);
+      throw e;
     }
-  }
-
-  // 3. Marbee's platform key (function secrets), metered against AI credits.
-  if (!apiKey) {
-    apiKey = resolveProviderApiKey(chosenProvider, null);
-    source = 'platform';
-    if (!apiKey) throw new AuthError(503, 'No AI key is configured for this workspace');
   }
   model = model || DEFAULT_MODEL[chosenProvider] || 'gpt-4o-mini';
 
   let metered: 'debited' | 'no_wallet' | 'not_metered' = 'not_metered';
   if (source === 'platform') {
-    const { data: rate } = await svc.from('credit_rate_card').select('credits_per_unit').eq('service', 'ai_generation').maybeSingle();
-    const credits = Number(rate?.credits_per_unit ?? 0);
-    if (credits > 0) {
-      const { data: debit, error: debitErr } = await svc.rpc('credit_debit', {
-        p_tenant_id: tenantId, p_service: 'ai_generation', p_credits: credits, p_quantity: 1,
-        p_transactional: false, p_idempotency_key: `ai:${crypto.randomUUID()}`, p_metadata: { user_id: user.userId, model },
-      });
-      if (debitErr) {
-        console.error('ai-gateway: credit_debit failed', debitErr.message);
-      } else if ((debit as Json)?.ok === false && (debit as Json)?.reason === 'insufficient_credits') {
-        throw new AuthError(402, 'Not enough AI credits — top up in your Marbee plan');
-      } else {
-        metered = (debit as Json)?.ok ? 'debited' : 'no_wallet'; // no wallet yet = pre-billing (dev / not onboarded)
-      }
+    try {
+      metered = await debitAiCredits(svc, tenantId, 1, `ai:${crypto.randomUUID()}`, { user_id: user.userId, model });
+    } catch (e) {
+      if (e instanceof AiAccessError) throw new AuthError(e.status, e.message);
+      throw e;
     }
   }
 
