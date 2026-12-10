@@ -197,4 +197,46 @@ const pure = buildResult({
 });
 ok(pure.dispatches[0].rendered.title === 'Hi Asha (E)', `{{profile.first_name}} and {{event.name}} resolve (${pure.dispatches[0].rendered?.title})`);
 
+// ---- IP allowlist end to end (sql/135): the edge function's steps — trusted IP → cached gate → body → IP-aware ingest
+{
+  const { trustedClientIp } = await import('../../functions/_shared/rtm-engine/ip.ts');
+  const { createIpGate } = await import('../../functions/_shared/rtm-engine/ip-gate.ts');
+  const gate = createIpGate({ background: () => {}, log: () => {} });
+  const H = (o) => ({ get: (n) => o[n.toLowerCase()] ?? null });
+  const STRATEGY = 'xff-rightmost'; // what the platform check decides; the left of X-Forwarded-For is caller-controlled
+  const queued = async () => (await one(svc(`SELECT count(*)::int n FROM rtm_events WHERE tenant_id = '${A}'`))).n;
+  const call = async (headers, body) => {
+    const ip = trustedClientIp(H(headers), STRATEGY);
+    const g = await gate.check(rpcClient, sha(KEY), ip);
+    if (!g.ok) return { http: g.status, error: { code: g.code } };
+    const v = validateEnvelope(body);
+    const { data, error } = await rpcClient.rpc('rtm_ingest_event_ip', { p_key_hash: sha(KEY), p_envelope: v.value, p_masked: maskPayload(v.value.payload), p_client_ip: ip });
+    if (error) throw new Error(error.message);
+    if (data.process) await processEvents(rpcClient, { eventId: data.event_uuid, limit: 1 });
+    return data;
+  };
+  await as(UA, `SELECT rtm_source_ip_rules_save($1,$2,'["203.0.113.0/24"]'::jsonb,false)`, [A, SRC]);
+
+  let n0 = await queued();
+  r = await call({ 'x-forwarded-for': '203.0.113.50, 192.0.2.9' }, { ...brief, eventId: 'EVT_IP_SPOOF' });
+  ok(r.http === 403 && r.error.code === 'IP_NOT_ALLOWED', 'spoofed X-Forwarded-For (allowed IP on the left) is ignored → 403');
+  ok(await queued() === n0, 'denied call: nothing stored or queued');
+
+  r = await call({ 'x-forwarded-for': '192.0.2.9, 203.0.113.50' }, { ...brief, eventId: 'EVT_IP_OK' });
+  ok(r.http === 202, 'call from an allowed IP passes');
+  const e = (await svc(`SELECT status, host(client_ip) ip FROM rtm_events WHERE external_event_id = 'EVT_IP_OK'`)).rows[0];
+  ok(e.status === 'COMPLETED' && e.ip === '203.0.113.50', `allowed call processed end to end; proxy-set IP recorded (${e.status}, ${e.ip})`);
+
+  r = await call({}, { ...brief, eventId: 'EVT_IP_NONE' });
+  ok(r.http === 403, 'no trusted IP at all → 403 (fail closed)');
+
+  // The database re-checks without the cache: a stale gate entry cannot let a removed IP through.
+  await as(UA, `SELECT rtm_source_ip_rules_save($1,$2,'["198.51.100.0/24"]'::jsonb,true)`, [A, SRC]);
+  n0 = await queued();
+  r = await call({ 'x-forwarded-for': '203.0.113.50' }, { ...brief, eventId: 'EVT_IP_STALE' });
+  ok(r.http === 403 && r.error.code === 'IP_NOT_ALLOWED', 'IP removed while the gate cache is warm → refused by the database check');
+  ok(await queued() === n0, 'stale-cache call: nothing stored');
+  await as(UA, `SELECT rtm_source_ip_rules_save($1,$2,'[]'::jsonb,false)`, [A, SRC]);
+}
+
 done();

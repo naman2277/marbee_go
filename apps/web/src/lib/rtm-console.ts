@@ -60,6 +60,16 @@ export type Source = {
   rate_per_second: number; daily_limit: number; created_at: string; keys: SourceKey[];
 };
 
+/** Per-source IP allowlist (sql/135). ip values are full only for "Manage API keys"; masked otherwise. */
+export type IpRule = { cidr: string; label: string | null; created_at?: string };
+export type SourceNetwork = {
+  can_manage: boolean;
+  rules: IpRule[];
+  recent_ips: { ip: string; events: number; last_seen: string; allowed: boolean }[];
+  rejected: { ip: string; reason: 'not_allowed' | 'no_trusted_ip'; count: number; last_at: string }[];
+};
+export type IpRejectionRow = { source_id: string; code: string; name: string; restricted: boolean; rejected_24h: number; last_rejected_at: string | null };
+
 export type EventStatus = 'RECEIVED' | 'PROCESSING' | 'COMPLETED' | 'PARTIAL' | 'FAILED' | 'NO_MAPPING' | 'REJECTED' | 'DEAD_LETTER';
 export type DispatchStatus = 'SKIPPED' | 'FAILED' | 'SUPPRESSED' | 'QUEUED' | 'SENT' | 'DELIVERED' | 'DEAD_LETTER';
 
@@ -153,6 +163,10 @@ export type RtmApi = {
   saveSource(s: { id?: string | null; code: string; name: string; description?: string | null; status: 'active' | 'inactive'; allowed_events: string[] | null }): Promise<string>;
   createKey(sourceId: string, label: string, expiresAt?: string | null): Promise<{ id: string; key: string; key_prefix: string }>;
   revokeKey(keyId: string): Promise<void>;
+  sourceNetwork(sourceId: string): Promise<SourceNetwork>;
+  /** Replaces the list. Throws "CONFIRM_REQUIRED: …" when a range is very wide or recent IPs would be blocked, unless confirm. */
+  saveIpRules(sourceId: string, rules: { cidr: string; label?: string | null }[], confirm: boolean): Promise<{ rules: IpRule[]; restricted: boolean }>;
+  ipRejections(): Promise<IpRejectionRow[]>;
   events(filters: EventFilters, before?: { at: string; id: string } | null, limit?: number): Promise<EventRow[]>;
   event(id: string): Promise<EventDetail>;
   failureSummary(since: string): Promise<FailureSummary>;
@@ -209,6 +223,9 @@ export function liveRtmApi(tenantId: string, environment: RtmEnv): RtmApi {
     }),
     createKey: (sourceId, label, expiresAt) => rpc('rtm_key_create', { ...t, p_source_id: sourceId, p_label: label, p_expires_at: expiresAt ?? null }),
     revokeKey: (keyId) => rpc('rtm_key_revoke', { ...t, p_key_id: keyId }),
+    sourceNetwork: (sourceId) => rpc('rtm_source_network', { ...t, p_source_id: sourceId }),
+    saveIpRules: (sourceId, rules, confirm) => rpc('rtm_source_ip_rules_save', { ...t, p_source_id: sourceId, p_rules: rules, p_confirm: confirm }),
+    ipRejections: () => rpc('rtm_ip_rejection_summary', te),
     events: (filters, before, limit = 50) => rpc('rtm_event_list', {
       ...te, p_filters: filters, p_before_at: before?.at ?? null, p_before_id: before?.id ?? null, p_limit: limit,
     }),
@@ -271,6 +288,7 @@ export const ERROR_HELP: Record<string, string> = {
   EVENT_NOT_ALLOWED_FOR_SOURCE: 'This system isn’t allowed to send this event (see its allowed events in Settings).',
   PAYLOAD_INVALID: 'The event’s data didn’t match what was expected — open it to see which field.',
   RATE_LIMITED: 'Too many events per second from this source. Retry after a second.',
+  IP_NOT_ALLOWED: 'The request came from an IP address that is not in this source’s allowed list (Settings → the source → Allowed IPs).',
   DAILY_LIMIT_REACHED: 'The daily event limit was reached. It resets at midnight UTC.',
   NO_MAPPING: 'No message is set up for this event, so nothing was sent. Add one under Events.',
   CONDITION_NOT_MET: 'The message’s condition didn’t match this event, so it was skipped.',

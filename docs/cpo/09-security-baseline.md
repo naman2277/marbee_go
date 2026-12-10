@@ -74,6 +74,7 @@ request, breach notification). PDPL (UAE/Saudi) before MENA, GDPR before EMEA โ€
 8. Audit log for: role changes, key creation/revocation, channel credential changes, journey publish, data deletion.
 9. Deletion/retention: honour customer delete requests across profiles, events and send logs (DPDP Act readiness).
 10. `npm audit` / Dependabot weekly; pin edge-function import versions (today `supabase-js@2` is unpinned).
+11. Client IP for any security decision (allowlists, rate limits): only from the proxy-set header verified for that platform (e.g. RTM `RTM_TRUSTED_IP_HEADER`), **never** the caller-controlled left of `X-Forwarded-For`; if no trusted IP is available, fail closed. IP allowlists are an extra layer on top of credentials, never instead of them; changes are admin-only and audited; IPs are personal data (masked in lists, retention-limited). Reference implementation: RTM per-source allowlist, `specs/2026-12-rtm-engine.md` ยง5.3.1.
 
 ## 3. High-risk change protocol
 

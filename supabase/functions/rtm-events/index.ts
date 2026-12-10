@@ -8,6 +8,12 @@
 // Tenant + environment come ONLY from the verified key (or, for console tests, from a membership the database
 // checks as the caller). The raw key never reaches the database: we send its SHA-256.
 // After a 202 the event is processed in the background (EdgeRuntime.waitUntil); the cron worker is the safety net.
+//
+// IP allowlist (sql/135): after the key is recognised and BEFORE the body is read, the caller's IP must be in the
+// source's ranges (if it has any). The IP comes only from the header named by RTM_TRUSTED_IP_HEADER (verified per
+// platform — see docs/cpo/specs/2026-12-rtm-engine.md §5.3.1); never from the caller-controlled left of X-Forwarded-For.
+// Unset → no trusted IP → sources WITH an allowlist fail closed; sources without one are unaffected.
+// RTM_IP_DEBUG=1 logs the candidate headers once per isolate (for that verification only — IPs are personal data).
 import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { getServiceClient } from '../_shared/supabase.ts';
@@ -15,6 +21,8 @@ import { constantTimeEqual } from '../_shared/webhook-sig.ts';
 import { MAX_BODY_BYTES, validateEnvelope } from '../_shared/rtm-engine/validate.ts';
 import { maskPayload } from '../_shared/rtm-engine/mask.ts';
 import { processEvents } from '../_shared/rtm-engine/process.ts';
+import { asStrategy, trustedClientIp } from '../_shared/rtm-engine/ip.ts';
+import { createIpGate } from '../_shared/rtm-engine/ip-gate.ts';
 
 const KEY_RE = /^mrb_(live|test)_[A-Za-z0-9_-]{20,80}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -73,17 +81,44 @@ async function readJson(req: Request): Promise<{ ok: true; body: unknown } | { o
 // deno-lint-ignore no-explicit-any
 const runInBackground = (p: Promise<unknown>) => { try { (globalThis as any).EdgeRuntime?.waitUntil?.(p); } catch { /* sync fallback below */ } };
 
+const ipGate = createIpGate({ background: runInBackground });
+const IP_STRATEGY = asStrategy(Deno.env.get('RTM_TRUSTED_IP_HEADER'));
+let ipDebugLogged = false;
+
+function clientIp(req: Request): string | null {
+  if (!ipDebugLogged && Deno.env.get('RTM_IP_DEBUG') === '1') {
+    ipDebugLogged = true;
+    const h = (n: string) => req.headers.get(n);
+    console.log('rtm ip debug', JSON.stringify({ strategy: IP_STRATEGY, 'x-forwarded-for': h('x-forwarded-for'), 'x-real-ip': h('x-real-ip'),
+      'cf-connecting-ip': h('cf-connecting-ip'), 'true-client-ip': h('true-client-ip'), forwarded: h('forwarded') }));
+  }
+  return trustedClientIp(req.headers, IP_STRATEGY);
+}
+
+/** Key known + caller IP allowed for its source? Runs before the body is touched. */
+async function gateRequest(req: Request, keyHash: string): Promise<{ ok: true; ip: string | null } | { ok: false; res: Response }> {
+  const ip = clientIp(req);
+  const d = await ipGate.check(getServiceClient(), keyHash, ip);
+  if (d.ok) return { ok: true, ip };
+  if (d.status === 401) return { ok: false, res: fail(401, 'UNAUTHORIZED', 'Missing, invalid, expired or revoked API key') };
+  // Generic on purpose: never echo the allowlist or the IP we saw.
+  return { ok: false, res: fail(403, 'IP_NOT_ALLOWED', 'Requests from this network are not allowed for this source', { retryable: false }) };
+}
+
 async function trigger(req: Request) {
   const key = presentedKey(req);
   if (!key || !KEY_RE.test(key)) return fail(401, 'UNAUTHORIZED', 'Missing, invalid, expired or revoked API key');
+  const keyHash = await sha256Hex(key);
+  const g = await gateRequest(req, keyHash);
+  if (!g.ok) return g.res;
   const parsed = await readJson(req);
   if (!parsed.ok) return parsed.res;
   const env = validateEnvelope(parsed.body);
   if (!env.ok) return fail(400, env.code, env.code === 'MISSING_FIELD' ? 'A required field is missing' : 'A field is invalid', { fields: env.errors });
 
   const db = getServiceClient();
-  const { data, error } = await db.rpc('rtm_ingest_event', {
-    p_key_hash: await sha256Hex(key), p_envelope: env.value, p_masked: maskPayload(env.value.payload),
+  const { data, error } = await db.rpc('rtm_ingest_event_ip', {
+    p_key_hash: keyHash, p_envelope: env.value, p_masked: maskPayload(env.value.payload), p_client_ip: g.ip,
   });
   if (error || !data) {
     console.error('rtm_ingest_event failed', error?.message);
@@ -99,7 +134,10 @@ async function trigger(req: Request) {
 async function status(req: Request, ref: string) {
   const key = presentedKey(req);
   if (!key || !KEY_RE.test(key)) return fail(401, 'UNAUTHORIZED', 'Missing, invalid, expired or revoked API key');
-  const { data, error } = await getServiceClient().rpc('rtm_api_event_status', { p_key_hash: await sha256Hex(key), p_ref: ref.slice(0, 200) });
+  const keyHash = await sha256Hex(key);
+  const g = await gateRequest(req, keyHash);
+  if (!g.ok) return g.res;
+  const { data, error } = await getServiceClient().rpc('rtm_api_event_status', { p_key_hash: keyHash, p_ref: ref.slice(0, 200) });
   if (error || !data) return fail(500, 'INTERNAL_ERROR', 'Could not read the event status', { retryable: true });
   return fromSql(data as Record<string, unknown>);
 }

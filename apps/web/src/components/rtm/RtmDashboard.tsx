@@ -3,15 +3,36 @@
 // transaction as each state change), so it always equals the Activity list.
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, CheckCircle2, ChevronRight, Circle, Inbox, Send, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronRight, Circle, Inbox, Send, ShieldX, X } from 'lucide-react';
 import { Button } from '@/components/ui';
-import { fmtNum, pct, type Overview } from '@/lib/rtm-console';
+import { fmtNum, fmtTime, pct, type Overview } from '@/lib/rtm-console';
 import { Empty, Kpi, Loading, Notice, Section, errMsg, fieldCls, type ScreenProps } from './RtmUi';
 import { Sparkline, bucketOf, fillTrend, useEventTrends } from './RtmTrend';
 
 const RANGES = { '24h': 24, '7d': 24 * 7, '30d': 24 * 30 } as const;
 type Range = keyof typeof RANGES;
 type Go = (tab: 'activity' | 'events' | 'templates' | 'settings', opts?: { problems?: boolean; event_name?: string; test?: boolean }) => void;
+
+/** Calls refused because the caller IP is not in the source's allowed list (last 24 h). Hidden when there are none. */
+function IpRejections({ api, qk, onGo }: Pick<ScreenProps, 'api' | 'qk'> & { onGo: Go }) {
+  const q = useQuery({ queryKey: [...qk, 'ip-rejections'], queryFn: () => api.ipRejections(), refetchInterval: 60_000 });
+  const rows = (q.data ?? []).filter((r) => r.rejected_24h > 0);
+  if (rows.length === 0) return null;
+  return (
+    <div className="rounded-xl border border-red-200 bg-red-50/60 p-4">
+      <p className="flex items-center gap-1.5 text-sm font-semibold text-red-900"><ShieldX className="h-4 w-4" />Calls refused by IP allowlist (last 24 hours)</p>
+      <ul className="mt-2 space-y-1 text-xs text-red-900">
+        {rows.map((r) => (
+          <li key={r.source_id} className="flex flex-wrap items-center gap-2">
+            <span className="font-mono font-semibold">{r.code}</span>
+            <span>{fmtNum(r.rejected_24h)} refused{r.last_rejected_at ? ` · last ${fmtTime(r.last_rejected_at)}` : ''}</span>
+          </li>
+        ))}
+      </ul>
+      <button type="button" onClick={() => onGo('settings')} className="mt-2 text-xs font-semibold text-red-800 hover:underline">Review allowed IPs in Settings →</button>
+    </div>
+  );
+}
 
 export function RtmDashboard({ api, qk, can, onGo }: ScreenProps & { onGo: Go }) {
   const [range, setRange] = useState<Range>('24h');
@@ -75,6 +96,8 @@ export function RtmDashboard({ api, qk, can, onGo }: ScreenProps & { onGo: Go })
             hint={k.problems ? 'Click to see what went wrong' : 'Nothing to fix'} />
         </button>
       </div>
+
+      <IpRejections api={api} qk={qk} onGo={onGo} />
 
       <Section title={focus ? `${focus} over time` : 'Events over time'} subtitle={`${range === '24h' ? 'Per hour' : focus || range === '30d' ? 'Per day' : 'Per 6 hours'}. Hover a bar to see the numbers.`}>
         <HourlyBars series={chartSeries} />

@@ -9,6 +9,8 @@ External systems POST events to a new `rtm-events` API. Marbee:
 3. Personalises the message, checks consent and unsubscribes, and sends Web Push through the existing (frozen) outbox.
 4. Records every step.
 
+**Per-source IP allowlist** (sql/135): each source can list the IP addresses or ranges allowed to call with its keys, on top of the key. Other IPs get `403 IP_NOT_ALLOWED`. It is checked before the body is read (45 s cache) and again in SQL at ingest. Only admins can change it, every change is audited, and wide ranges or lockouts need a confirm.
+
 The `/real-time` page is replaced by a 5-tab console: Overview, Activity (with "Needs attention"), Events, Templates and Settings. Templates use maker–checker approval, with an opt-in self-approval setting.
 
 ## Validated on dev (2026-12-10)
@@ -18,9 +20,9 @@ The `/real-time` page is replaced by a 5-tab console: Overview, Activity (with "
 - Not yet exercised live: an external call to the trigger API with a source key (covered by the integration test), and retries or dead-letter under real provider errors.
 
 ## Tests
-- SQL (PGlite): 162/162
-- Integration: 39/39
-- Engine unit tests: 120/120
+- SQL (PGlite): 237/237 (includes IP allowlist: RLS/tenant isolation, permissions, validation, audit, fail-closed, aggregation)
+- Integration: 46/46 (includes a spoofed X-Forwarded-For being ignored; an allowed IP passing end to end; a denied call getting 403 with nothing stored)
+- Engine unit tests: 120/120; IP helper + gate: 91/91
 - `sql:dryrun` passes; build passes.
 
 ## Security
@@ -31,6 +33,7 @@ The `/real-time` page is replaced by a 5-tab console: Overview, Activity (with "
 - Maker–checker approval on templates. A template's type (marketing/transactional) is locked once a version is approved, which closes a consent bypass.
 - Customers are never created from events.
 - Payloads are masked unless the member has `customers.read`.
+- IP allowlist: the client IP comes only from the proxy header chosen after the dev check (`RTM_TRUSTED_IP_HEADER`), never from the caller-controlled left of `X-Forwarded-For`. Private or loopback results are never trusted. With no trusted IP, restricted sources fail closed. IPs are personal data: they are masked for non-admins and cleared after 30 days.
 
 ## Risk
 Medium. The change is new tables and functions only; existing Web Push code is unchanged. The old `rtm-ingest` function and the sql/51 tables are untouched, but their old screens are replaced.
@@ -38,13 +41,14 @@ Medium. The change is new tables and functions only; existing Web Push code is u
 ## Rollback
 1. Revert the merge to bring back the old `/real-time` screens.
 2. Undeploy `rtm-events` (or remove `RTM_WORKER_SECRET` so the worker refuses all calls).
-3. The SQL is additive. The RTM tables can stay, or be dropped following the rollback notes at the top of scripts 130–134.
+3. The SQL is additive. The RTM tables can stay, or be dropped following the rollback notes at the top of scripts 135 → 130.
 
 ## Steps after merge (staging/production, when those exist)
-1. Run SQL 130 → 134, in order.
+1. Run SQL 130 → 135, in order.
 2. Deploy `rtm-events` by pasting `supabase/web-deploy/rtm-events.ts`, with **JWT verification OFF**.
 3. Set the `RTM_WORKER_SECRET` edge secret (64-character random string).
 4. Add Vault secrets `rtm_worker_url` (`https://<project>.supabase.co/functions/v1/rtm-events/worker`) and `rtm_worker_key` (the same secret).
 5. In the console, add a source and create an API key.
+6. IP check, once per platform: set the secret `RTM_IP_DEBUG=1`. Send one test call with the header `X-Forwarded-For: 1.2.3.4`. In the function logs, read the line `rtm ip debug` and pick the header that shows your real IP and not 1.2.3.4. Set `RTM_TRUSTED_IP_HEADER` to that header, then delete `RTM_IP_DEBUG`. Until this is set, only sources that have an allowlist are refused.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -18,7 +18,7 @@ export const CB = 'cbcbcbcb-0000-0000-0000-0000000000cb'; // B, 1 device
 
 export const sha = (s) => createHash('sha256').update(s, 'utf8').digest('hex');
 
-export async function buildDb({ through = 134, twice = true } = {}) {
+export async function buildDb({ through = 139, twice = true } = {}) {
   const src = readFileSync('supabase/tests/sql/dryrun_chain.mjs', 'utf8');
   const stub = src.slice(src.indexOf('await db.exec(`') + 15, src.indexOf('`);', src.indexOf('await db.exec(`')));
   const db = new PGlite();

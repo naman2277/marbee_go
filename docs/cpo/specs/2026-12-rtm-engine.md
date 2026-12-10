@@ -156,7 +156,7 @@ interface ChannelAdapter {
 ### 5.3 Authentication and source systems
 
 - `rtm_sources`: a connected system (e.g. `INDIGO_WEBSITE`), per tenant + environment, status, allowed events
-  (optional), rate limit per second and per day, optional IP allow-list (Phase 2).
+  (optional), rate limit per second and per day, optional IP allowlist (built — see 5.3.1).
 - `rtm_source_keys`: `mrb_live_` / `mrb_test_` + 40 random chars (≥ 238 bits). Stored as **SHA-256 hash + 12-char
   prefix**, never plaintext. Shown once at creation. Rotation = create new, revoke old (both valid during overlap).
   *Why SHA-256, not bcrypt:* for long random keys a fast hash is industry practice (GitHub, Stripe); bcrypt only
@@ -166,6 +166,53 @@ interface ChannelAdapter {
 - Console "Test event" button calls the same function with the member's JWT; the function checks membership +
   `journeys.publish` and marks the event `is_test = true`.
 - OAuth 2.0 client credentials: Phase 4 (`rtm_sources` gets a client id; the token maps to the same source).
+
+### 5.3.1 Source IP allowlist (D-045 addendum, sql/135 — built 2026-12-10)
+
+Requested by the founder: "allow only selected IP calls … inside creating source". **Defence in depth, never a
+replacement for the key** — the API key is always required.
+
+- **Where:** Settings → Connect your systems → a source → *Allowed IPs / ranges*. Empty list = **not restricted**
+  (the source card and editor show an amber "Not restricted" warning). With entries, every other IP is refused.
+- **Storage:** `rtm_source_ip_rules (tenant_id, source_id, cidr CIDR, label)`; Postgres `cidr`/`inet` types, IPv4 +
+  IPv6. RLS: members read their workspace's rules; no write grant — only `rtm_source_ip_rules_save`, which needs
+  **Manage API keys** (workspace admins), replaces the list atomically and writes an audit row with `before`/`after`.
+- **Validation (server):** malformed entries refused; plain IP → /32 or /128; host bits cleared (`10.1.2.3/24` →
+  `10.1.2.0/24`); duplicates dropped; `0.0.0.0/0` and `::/0` refused; IPv4-mapped IPv6 ranges must be entered as IPv4;
+  ≤ 50 entries; label ≤ 80 chars. **Needs explicit confirmation** (`p_confirm`) when a range is wider than /16 (IPv4)
+  or /32 (IPv6), or when the new list would block an IP the source sent events from in the last 24 h (lockout guard).
+- **Order of checks in `rtm-events`:** key format → key known (`rtm_source_gate`, cached) → **caller IP allowed** →
+  read + parse body → validate → `rtm_ingest_event_ip`, which **re-checks the IP uncached in SQL** (`inet <<= cidr`)
+  before accepting. Unknown keys get 401 before any IP logic, so nobody can probe allowlists without a key.
+  The `GET /v1/events/{id}` status route has the same gate.
+- **Rejection:** `403 IP_NOT_ALLOWED`, generic message; never echoes the list or the IP seen.
+- **Caching:** the function caches each key's source + ranges for **45 s** (unknown keys never cached). The UI says
+  "changes apply within a minute". Removing an IP is effective at once (the SQL check has no cache).
+- **Matching:** `_shared/rtm-engine/ip.ts` (BigInt CIDR math, RFC 5952 formatting; IPv4-mapped `::ffff:a.b.c.d` is
+  treated as IPv4) in the function and console; `inet <<= cidr` in SQL with the same mapped-address rule.
+- **The real client IP — verify, don't assume.** The function sits behind Supabase's proxy. The left-most
+  `X-Forwarded-For` value is **written by the caller** and is never used. The trusted source is chosen per platform
+  with the function secret `RTM_TRUSTED_IP_HEADER` = `x-real-ip` | `cf-connecting-ip` | `xff-rightmost` |
+  `xff-rightmost-2`, **after** a dev check: set `RTM_IP_DEBUG=1`, send one request with a forged
+  `X-Forwarded-For: 1.2.3.4`, read the single `rtm ip debug` log line, pick the header that shows the real egress IP
+  and not 1.2.3.4, record the result here, then remove `RTM_IP_DEBUG`. **Until set, no IP is trusted: sources with an
+  allowlist fail closed (403); sources without one are unaffected.** A private, loopback, CGNAT or link-local result is never trusted either (it would be an internal proxy hop shared by every caller). *Result of the dev check: pending (founder).*
+- **Logging & privacy:** each accepted event stores `rtm_events.client_ip` (personal data): full addresses are shown
+  only to *Manage API keys* holders (to add them), masked (`203.0.113.x`, `2001:db8:85a3:x`) to everyone else, and
+  cleared after 30 days (`rtm_ip_housekeeping`, daily cron). Rejections are **aggregated** in
+  `rtm_ip_rejections (source, hour, ip, reason, count)` — at most 20 distinct IPs per source-hour, the rest counted as
+  `*` — and the function batches its writes (≤ 1 per source per 5 s) and logs at most one line per source per minute,
+  so a flood cannot fill the database or the logs. Kept 90 days.
+- **Console:** source editor shows the IPs the source called from in the last 24 h with **Add this IP**, the lockout
+  warning, and refused calls; source cards show *IP restricted* / *Not restricted* and refused calls (24 h); the
+  Overview shows a "Calls refused by IP allowlist" card when there are any.
+- **Deferred — HMAC request signing** (P2): for callers without fixed egress IPs (serverless), sign
+  `timestamp + "." + body` with a per-source secret (`X-Marbee-Signature: t=…,v1=…`), 5-minute replay window,
+  constant-time compare, secret shown once like keys. Not built; recommend when the first serverless customer asks.
+- **Tests:** `supabase/tests/functions/rtm-ip.test.mjs` (CIDR v4/v6/mapped, malformed input, empty list, spoofed XFF,
+  gate cache + aggregation), `130_rtm_engine.test.mjs` §13 (RLS/tenant isolation, permissions, validation, audit,
+  fail-closed, stale-cache, aggregation cap, masking), `130_rtm_integration.test.mjs` (spoofed XFF ignored, allowed
+  passes end to end, denied → 403 and nothing stored).
 
 ### 5.4 Queue, retries, idempotency, DLQ
 
@@ -233,6 +280,7 @@ Per template **category**: `transactional` (default for RTM) or `marketing`.
 | `PAYLOAD_TOO_LARGE` | 413 ingest | no | > 64 KB |
 | `MISSING_FIELD` / `INVALID_FIELD` | 422 ingest | no | Envelope field missing or wrong type (lists fields) |
 | `UNAUTHORIZED` | 401 | no | Missing/invalid/revoked key |
+| `IP_NOT_ALLOWED` | 403 | no | Caller IP not in the source's allowlist (or no trusted IP while a list exists) — §5.3.1 |
 | `SOURCE_MISMATCH` / `SOURCE_INACTIVE` / `EVENT_NOT_ALLOWED_FOR_SOURCE` | 403 | no | |
 | `EVENT_UNKNOWN` | 422 ingest | no | Not in registry (logged as REJECTED) |
 | `EVENT_INACTIVE` | 422 ingest | no | |
@@ -400,7 +448,7 @@ Phase 1. UI: the old `/real-time` screens stay in git history; revert the PR.
 | 1f | Review + dev validation with founder | `/code-review` + `/security-review` clean; founder runs SQL + deploys; **curl an event → push arrives on the founder's Chrome → journey visible on dashboard**; 50 events/s load test |
 | 1g | PR | Risk + rollback + copy-paste SQL/deploy steps; API docs; D-045 → Approved; 02/05/07/09/11 updated |
 
-### Phase 2 — hardening (≈ 4–5 days): batch endpoint, old `rtm-ingest` → adapter then retire, migrate sql/51 definitions, quiet hours, "first match only" mapping mode, source IP allow-list, per-source limits in console, profile upsert option, delivery timeout job.
+### Phase 2 — hardening (≈ 4–5 days): batch endpoint, old `rtm-ingest` → adapter then retire, migrate sql/51 definitions, quiet hours, "first match only" mapping mode, HMAC request signing (§5.3.1), per-source limits in console, profile upsert option, delivery timeout job.
 
 ### Phase 3 — channels as providers land: Email (SES, after the SES send worker — `marbee-mail-ses-platform`), SMS and WhatsApp (after provider + credential vault TD-28 + D-entry each), `rtm-callbacks` webhooks with signature checks.
 

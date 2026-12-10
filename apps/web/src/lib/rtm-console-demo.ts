@@ -4,9 +4,10 @@
 import { buildResult } from '@rtm-engine/process.ts';
 import { validateEnvelope, validatePayload } from '@rtm-engine/validate.ts';
 import { maskPayload } from '@rtm-engine/mask.ts';
+import { cidrWidth, isIpAllowed, normalizeCidr } from '@rtm-engine/ip.ts';
 import type {
   AuditRow, Channel, ChannelStatus, EventDetail, EventRow, EventStatus, EventTrend, EventType, IngestResponse, Mapping, Overview, PayloadCondition, RtmApi,
-  Source, TemplateDetail, TemplateSummary, TemplateVersion,
+  Source, SourceNetwork, TemplateDetail, TemplateSummary, TemplateVersion,
 } from './rtm-console';
 
 const T = 'demo-tenant';
@@ -24,6 +25,7 @@ const db = {
   templates: [] as DemoTemplate[],
   mappings: [] as Mapping[],
   sources: [] as Source[],
+  network: {} as Record<string, SourceNetwork>,
   events: [] as EventDetail[],
   audit: [] as AuditRow[],
   seeded: false,
@@ -153,6 +155,11 @@ function seed() {
     rate_per_second: 50, daily_limit: 1_000_000, created_at: now(),
     keys: [{ id: uid(), label: 'Server', key_prefix: 'mrb_live_Ab12Cd', created_at: now(), last_used_at: now(), expires_at: null, revoked_at: null }],
   });
+  db.network[db.sources[0].id] = { can_manage: true, rules: [], rejected: [], recent_ips: [
+    { ip: '203.0.113.10', events: 412, last_seen: now(), allowed: true },
+    { ip: '203.0.113.11', events: 388, last_seen: new Date(Date.now() - 6 * 60_000).toISOString(), allowed: true },
+    { ip: '2001:db8:85a3::8a2e:370:7334', events: 9, last_seen: new Date(Date.now() - 3 * 3600_000).toISOString(), allowed: true },
+  ] };
   for (const s of SEED) {
     const etId = uid();
     db.eventTypes.push({
@@ -518,6 +525,39 @@ export function demoRtmApi(): RtmApi {
       audit('create', 'source_key', id, { prefix: key.slice(0, 15) });
       return delay({ id, key, key_prefix: key.slice(0, 15) });
     },
+    sourceNetwork(sourceId) {
+      const n = db.network[sourceId] ?? (db.network[sourceId] = { can_manage: true, rules: [], recent_ips: [], rejected: [] });
+      const cidrs = n.rules.map((r) => r.cidr);
+      n.recent_ips = n.recent_ips.map((x) => ({ ...x, allowed: isIpAllowed(x.ip, cidrs) }));
+      return delay(n);
+    },
+    saveIpRules(sourceId, rules, confirm) {
+      if (rules.length > 50) return fail('At most 50 IP addresses or ranges per source');
+      const out: { cidr: string; label: string | null }[] = [];
+      const wide: string[] = [];
+      for (const r of rules) {
+        const c = normalizeCidr(r.cidr);
+        const w = cidrWidth(r.cidr);
+        if (!c || w === 'invalid') return fail(`Not a valid IP address or range: ${String(r.cidr).slice(0, 50)}`);
+        if (w === 'everything') return fail(`${r.cidr} would allow every IP address — leave the list empty instead, or enter your own ranges`);
+        if (w === 'wide') wide.push(c);
+        if (!out.some((x) => x.cidr === c)) out.push({ cidr: c, label: r.label?.trim() || null });
+      }
+      const n = db.network[sourceId] ?? (db.network[sourceId] = { can_manage: true, rules: [], recent_ips: [], rejected: [] });
+      const blocked = out.length ? n.recent_ips.filter((x) => !isIpAllowed(x.ip, out.map((o) => o.cidr))) : [];
+      if (!confirm && (wide.length || blocked.length)) {
+        const parts = [wide.length ? `Very wide range: ${wide.join(', ')}.` : '', blocked.length ? `${blocked.length} IP address(es) that sent events in the last 24 hours would be blocked.` : ''];
+        return fail(`CONFIRM_REQUIRED: ${parts.filter(Boolean).join(' ')}`);
+      }
+      audit('update', 'source_ip_allowlist', sourceId, { before: n.rules.map((r) => r.cidr), after: out.map((r) => r.cidr), confirmed: confirm });
+      n.rules = out.map((r) => ({ ...r, created_at: now() }));
+      return delay({ rules: n.rules, restricted: n.rules.length > 0 });
+    },
+    ipRejections: () => delay(db.sources.map((s) => {
+      const rej = db.network[s.id]?.rejected ?? [];
+      return { source_id: s.id, code: s.code, name: s.name, restricted: Boolean(db.network[s.id]?.rules.length),
+        rejected_24h: rej.reduce((a, r) => a + r.count, 0), last_rejected_at: rej[0]?.last_at ?? null };
+    })),
     revokeKey(keyId) {
       for (const s of db.sources) for (const k of s.keys) if (k.id === keyId) k.revoked_at = now();
       audit('revoke', 'source_key', keyId);

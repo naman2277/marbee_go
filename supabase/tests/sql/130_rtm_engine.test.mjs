@@ -437,4 +437,139 @@ ok(r.h.idempotency_swept >= 1, 'housekeeping sweeps expired idempotency keys');
 r = await one(svc(`SELECT rtm_worker_tick() AS t`));
 ok(r.t.kicked === false, 'worker tick without Vault secrets does not error (kick skipped)');
 
+// ------------------------------------------------------------------ 13. per-source IP allowlist (sql/135)
+{
+  const saveIps = (uid, tenant, src, rules, confirm = false) =>
+    as(uid, `SELECT rtm_source_ip_rules_save($1,$2,$3::jsonb,$4) AS r`, [tenant, src, j(rules), confirm]).then((x) => x.rows[0].r);
+  const ingestIp = (key, e, ip) => svc(`SELECT rtm_ingest_event_ip($1, $2::jsonb, $3::jsonb, $4) AS r`, [sha(key), j(e), j({ masked: true }), ip]).then((x) => x.rows[0].r);
+  const evCount = async () => (await one(svc(`SELECT count(*)::int n FROM rtm_events WHERE tenant_id = '${A}'`))).n;
+
+  // grants + isolation
+  for (const fn of ['rtm_ingest_event_ip(text,jsonb,jsonb,text)', 'rtm_source_gate(text)', 'rtm_ip_rejections_record(uuid,jsonb)', 'rtm_ip_housekeeping()']) {
+    r = await svc(`SELECT has_function_privilege('anon', 'public.${fn}', 'EXECUTE') a, has_function_privilege('authenticated', 'public.${fn}', 'EXECUTE') m`);
+    ok(!r.rows[0].a && !r.rows[0].m, `${fn.split('(')[0]}: service role only`);
+  }
+  ok(await throwsWith(as(UA, `SELECT * FROM rtm_ip_rejections LIMIT 1`), /permission denied/), 'members cannot read rtm_ip_rejections (full IPs) directly');
+  ok(await throwsWith(as(UA, `INSERT INTO rtm_source_ip_rules (tenant_id, source_id, cidr) VALUES ('${A}','${SRC}','1.2.3.0/24')`), /permission denied/), 'members cannot write rules directly');
+
+  // permissions: only "Manage API keys", only own workspace
+  ok(await throwsWith(saveIps(UE, A, SRC, ['203.0.113.0/24']), /Permission denied/), 'editor (no api_keys.manage) cannot change the allowlist');
+  ok(await throwsWith(saveIps(UV, A, SRC, ['203.0.113.0/24']), /Permission denied/), 'viewer cannot change the allowlist');
+  ok(await throwsWith(saveIps(UB, A, SRC, ['203.0.113.0/24']), /Access denied/), 'B admin cannot change A\'s allowlist');
+  ok(await throwsWith(saveIps(UA, A, SRCB, ['203.0.113.0/24']), /Source not found/), 'A admin cannot change B\'s source through A');
+
+  // validation
+  ok(await throwsWith(saveIps(UA, A, SRC, ['300.1.1.1']), /Not a valid IP/), 'malformed IPv4 refused');
+  ok(await throwsWith(saveIps(UA, A, SRC, ['10.0.0.0/33']), /Not a valid IP/), 'prefix longer than /32 refused');
+  ok(await throwsWith(saveIps(UA, A, SRC, ['example.com']), /Not a valid IP/), 'host names refused');
+  ok(await throwsWith(saveIps(UA, A, SRC, ['0.0.0.0/0']), /every IP address/), '0.0.0.0/0 refused');
+  ok(await throwsWith(saveIps(UA, A, SRC, ['::/0']), /every IP address/), '::/0 refused');
+  ok(await throwsWith(saveIps(UA, A, SRC, ['::ffff:10.0.0.0/104']), /as an IPv4/), 'IPv4-mapped IPv6 range must be entered as IPv4');
+  ok(await throwsWith(saveIps(UA, A, SRC, Array.from({ length: 51 }, (_, i) => `10.0.${i}.0/24`)), /At most 50/), 'at most 50 entries');
+  ok(await throwsWith(saveIps(UA, A, SRC, [{ cidr: '10.0.0.1', label: 'x'.repeat(81) }]), /80 characters/), 'label length capped');
+  ok(await throwsWith(saveIps(UA, A, SRC, ['10.0.0.0/8']), /CONFIRM_REQUIRED: Very wide range: 10\.0\.0\.0\/8/), 'IPv4 wider than /16 needs confirmation');
+  ok(await throwsWith(saveIps(UA, A, SRC, ['2001:db8::/16']), /CONFIRM_REQUIRED/), 'IPv6 wider than /32 needs confirmation');
+  r = await saveIps(UA, A, SRC, ['203.0.113.7/24', { cidr: '198.51.100.20', label: 'backup' }, '2001:DB8:1::/48', '203.0.113.0/24']);
+  ok(j(r.rules.map((x) => x.cidr)) === j(['198.51.100.20/32', '203.0.113.0/24', '2001:db8:1::/48']) && r.restricted,
+    'saved normalised: host bits cleared, single IP → /32, IPv6 lower-cased, duplicates dropped');
+  ok(r.rules.find((x) => x.cidr === '198.51.100.20/32').label === 'backup', 'labels kept');
+
+  // audit with before/after
+  r = await one(svc(`SELECT detail FROM rtm_audit_log WHERE tenant_id = '${A}' AND entity = 'source_ip_allowlist' ORDER BY id DESC LIMIT 1`));
+  ok(r && j(r.detail.before) === '[]' && r.detail.after.length === 3 && r.detail.source === 'INDIGO_WEBSITE', 'audit row with before/after');
+
+  // RLS: members read their own workspace's rules only
+  r = await as(UV, `SELECT count(*)::int n FROM rtm_source_ip_rules`);
+  ok(r.rows[0].n === 3, 'A viewer reads A\'s rules (RLS)');
+  r = await as(UB, `SELECT count(*)::int n FROM rtm_source_ip_rules`);
+  ok(r.rows[0].n === 0, 'B admin sees none of A\'s rules (RLS)');
+
+  // the edge function's cached lookup
+  r = await one(svc(`SELECT rtm_source_gate($1) AS g`, [sha(K1.key)]));
+  ok(r.g.source_id === SRC && r.g.cidrs.length === 3, 'gate returns the key\'s source and its ranges');
+  r = await one(svc(`SELECT rtm_source_gate($1) AS g`, [sha('mrb_live_nonsense')]));
+  ok(r.g === null, 'gate returns nothing for an unknown key');
+
+  // authoritative check at ingest
+  r = await ingestIp('mrb_live_nonsense', env({ eventId: 'IP_0' }), '203.0.113.9');
+  ok(r.http === 401, 'unknown key → 401 before any IP check (no allowlist probing)');
+  let before = await evCount();
+  r = await ingestIp(K1.key, env({ eventId: 'IP_DENY' }), '192.0.2.1');
+  ok(r.http === 403 && r.error.code === 'IP_NOT_ALLOWED' && !j(r).includes('203.0.113') && !j(r).includes('192.0.2.1'), 'IP outside the list → 403 IP_NOT_ALLOWED, list and IP not echoed');
+  ok(await evCount() === before, 'denied call stores no event (nothing queued)');
+  r = await ingestIp(K1.key, env({ eventId: 'IP_NULL' }), null);
+  ok(r.http === 403 && r.error.code === 'IP_NOT_ALLOWED', 'no trusted IP + allowlist → fail closed');
+  r = await ingestIp(K1.key, env({ eventId: 'IP_JUNK' }), '203.0.113.9, 1.1.1.1');
+  ok(r.http === 403, 'garbage IP text → fail closed');
+  r = await ingestIp(K1.key, env({ eventId: 'IP_OK' }), '203.0.113.9');
+  ok(r.http === 202, 'IP inside a range → accepted');
+  r = await one(svc(`SELECT host(client_ip) ip FROM rtm_events WHERE external_event_id = 'IP_OK'`));
+  ok(r.ip === '203.0.113.9', 'caller IP stored on the event');
+  r = await ingestIp(K1.key, env({ eventId: 'IP_MAPPED' }), '::ffff:203.0.113.10');
+  ok(r.http === 202, 'IPv4-mapped IPv6 caller matches the IPv4 range');
+  r = await one(svc(`SELECT host(client_ip) ip FROM rtm_events WHERE external_event_id = 'IP_MAPPED'`));
+  ok(r.ip === '203.0.113.10', 'mapped address stored as IPv4');
+  r = await ingestIp(K1.key, env({ eventId: 'IP_V6' }), '2001:db8:1:ffff::1');
+  ok(r.http === 202, 'IPv6 caller inside an IPv6 range → accepted');
+  r = await ingestIp(K1.key, env({ eventId: 'IP_V6_OUT' }), '2001:db8:2::1');
+  ok(r.http === 403, 'IPv6 caller outside → 403');
+  r = await ingestIp(K1.key, env({ eventId: 'IP_HOST' }), '198.51.100.20');
+  ok(r.http === 202, 'single-address rule matches exactly');
+  r = await ingestIp(K1.key, env({ eventId: 'IP_HOST2' }), '198.51.100.21');
+  ok(r.http === 403, 'single-address rule does not match its neighbour');
+  r = await ingestIp(K2.key, env({ eventName: 'OLD_EVENT', source: 'PARTNER_APP', eventId: 'IP_OPEN' }), '192.0.2.55');
+  ok(r.http !== 403 || r.error.code !== 'IP_NOT_ALLOWED', 'source without a list is not restricted');
+  r = await ingestIp(K1.key, env({ eventId: 'IP_OK' }), '203.0.113.9');
+  ok(r.status === 'DUPLICATE', 'idempotency still applies through the IP-aware ingest');
+
+  // a member's own console test events never carry a caller IP
+  r = await one(as(UA, `SELECT rtm_console_accept('${A}','production',$1::jsonb,'{}'::jsonb) AS r`, [j(env({ eventId: 'IP_CONSOLE' }))]));
+  r = await one(svc(`SELECT client_ip FROM rtm_events WHERE external_event_id = 'IP_CONSOLE'`));
+  ok(r.client_ip === null, 'console test events have no client IP');
+
+  // rejection log: aggregated, capped at 20 distinct IPs per source-hour
+  for (let i = 0; i < 25; i += 1) await ingestIp(K1.key, env({ eventId: `IP_FLOOD_${i}` }), `192.0.2.${100 + i}`);
+  await svc(`SELECT rtm_ip_rejections_record($1, $2::jsonb)`, [SRC, j([{ ip: '192.0.2.1', reason: 'not_allowed', count: 40 }, { ip: 'junk', reason: 'not_allowed', count: 2 }, { ip: '1.1.1.1', reason: 'evil', count: 9 }])]);
+  r = await one(svc(`SELECT count(*)::int rows, sum(count)::int total, count(*) FILTER (WHERE ip = '*')::int other FROM rtm_ip_rejections WHERE source_id = '${SRC}'`));
+  ok(r.rows <= 22 && r.other === 1, `rejections aggregated: ${r.rows} rows for 28 distinct callers (≤ 20 IPs + "other" + "unknown")`);
+  ok(r.total === 1 + 1 + 1 + 1 + 1 + 25 + 40 + 2, `every rejection counted (${r.total}); unknown reasons ignored`);
+  r = await one(as(UV, `SELECT rtm_ip_rejection_summary('${A}','production') AS s`));
+  ok(r.s.find((x) => x.source_id === SRC).rejected_24h === 72 && r.s.find((x) => x.source_id === SRC).restricted && r.s.find((x) => x.source_id === SRC2).rejected_24h === 0,
+    'dashboard summary: rejected count per source');
+  ok(await throwsWith(as(UB, `SELECT rtm_ip_rejection_summary('${A}','production')`), /Access denied/), 'B cannot read A\'s rejection summary');
+
+  // console view: full IPs only for "Manage API keys"
+  r = await one(as(UA, `SELECT rtm_source_network('${A}','${SRC}') AS n`));
+  ok(r.n.can_manage && r.n.recent_ips.some((x) => x.ip === '203.0.113.9' && x.allowed), 'admin sees full recent IPs with allowed flag');
+  ok(r.n.rejected.some((x) => x.ip === '192.0.2.1'), 'admin sees full rejected IPs');
+  r = await one(as(UV, `SELECT rtm_source_network('${A}','${SRC}') AS n`));
+  ok(!r.n.can_manage && r.n.recent_ips.some((x) => x.ip === '203.0.113.x') && !j(r.n).includes('203.0.113.9') && !j(r.n).includes('192.0.2.1'), 'viewer sees masked IPs only');
+  r = await one(as(UV, `SELECT rtm_source_network('${A}','${SRC}') AS n`));
+  ok(r.n.recent_ips.some((x) => /^2001:db8:1:x$/.test(x.ip)), 'IPv6 masked to its first three groups');
+  ok(await throwsWith(as(UB, `SELECT rtm_source_network('${A}','${SRC}')`), /Access denied/), 'B cannot read A\'s source network');
+
+  // lockout guard: dropping a range a source used in the last 24 h needs confirmation
+  ok(await throwsWith(saveIps(UA, A, SRC, ['198.51.100.20']), /CONFIRM_REQUIRED: .*would be blocked/), 'saving a list that blocks recently used IPs needs confirmation');
+  r = await saveIps(UA, A, SRC, ['198.51.100.20'], true);
+  ok(r.rules.length === 1, 'confirmed save goes through');
+  r = await one(svc(`SELECT detail FROM rtm_audit_log WHERE entity = 'source_ip_allowlist' ORDER BY id DESC LIMIT 1`));
+  ok(r.detail.before.length === 3 && r.detail.after.length === 1 && r.detail.confirmed === true, 'audit records the confirmed change');
+  r = await ingestIp(K1.key, env({ eventId: 'IP_AFTER' }), '203.0.113.9');
+  ok(r.http === 403, 'removed range stops at once in the database check (no cache there)');
+  r = await saveIps(UA, A, SRC, []);
+  ok(!r.restricted, 'empty list = not restricted');
+  r = await ingestIp(K1.key, env({ eventId: 'IP_ANY' }), null);
+  ok(r.http === 202, 'unrestricted source accepts calls even without a trusted IP');
+
+  // retention
+  r = await one(svc(`SELECT rtm_ip_housekeeping() AS h`));
+  ok(r.h.ips_cleared === 0, 'IP housekeeping keeps IPs younger than 30 days');
+  await svc(`UPDATE rtm_events SET received_at = now() - interval '31 days' WHERE external_event_id = 'IP_OK'`);
+  r = await one(svc(`SELECT rtm_ip_housekeeping() AS h`));
+  const left = await one(svc(`SELECT client_ip FROM rtm_events WHERE external_event_id = 'IP_OK'`));
+  ok(r.h.ips_cleared === 1 && left.client_ip === null, 'IPs older than 30 days are cleared');
+  r = await one(svc(`SELECT count(*)::int n FROM rtm_source_ip_rules WHERE environment IS NULL`));
+  ok(r.n === 0, 'rules carry the source environment');
+}
+
 done();
