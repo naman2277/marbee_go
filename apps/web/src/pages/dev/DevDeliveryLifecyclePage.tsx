@@ -192,6 +192,8 @@ function DevPushStep() {
 export function DevDeliveryLifecyclePage() {
   const params = new URLSearchParams(window.location.search);
   const screen = params.get('screen') ?? 'overview';
+  const [tab, setTab] = useState<DeliveryTab>(screen === 'audience' || screen === 'exclusions' || screen === 'engagement' ? screen : 'content');
+  const [dialog, setDialog] = useState(screen === 'confirm');
   if (screen === 'push-step') {
     return (
       <div className="min-h-screen bg-slate-50 p-6">
@@ -201,8 +203,6 @@ export function DevDeliveryLifecyclePage() {
     );
   }
   const phase: 'before' | 'after' = params.get('phase') === 'after' ? 'after' : 'before';
-  const [tab, setTab] = useState<DeliveryTab>(screen === 'audience' || screen === 'exclusions' || screen === 'engagement' ? screen : 'content');
-  const [dialog, setDialog] = useState(screen === 'confirm');
 
   const main = delivery(1, 'Diwali offer', phase === 'after' ? 'sent' : 'ready');
   const list: CampaignDeliveryRow[] = [
