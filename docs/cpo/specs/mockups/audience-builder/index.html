@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Audience builder mockup</title>
+<meta name="claude:search" content="A clickable product mockup of a marketing platform's Audience section. Five screens: an audience list with Build and Build with AI actions, a visual rule-tree builder with a live count, an AI prompt that writes the rules, a grid of AI-recommended audiences, and a review-and-create sheet. Looks like a shipped SaaS app with an indigo brand colour.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: shipped SaaS product, calm and exact — a marketer's working tool.
+   IDEA: the audience as a written sentence: rules read like English, the count is the headline.
+   PICTURE: the app itself — list, rule tree, live size panel, recommendation cards, review sheet.
+   COLOUR and TYPE: Marbee design system — brand indigo #4f46e5, slate neutrals, Inter, 12/14/16/20/24/30.
+   LAYOUT: app shell (slim nav) + page; studio = library · tree · live panel; stacks under 900px. */
+:root{color-scheme:light dark;
+--bg:light-dark(#f8fafc,#0b1020);--surf:light-dark(#fff,#121a2e);--line:light-dark(#e2e8f0,#26304a);
+--ink:light-dark(#0f172a,#e8ecf6);--mute:light-dark(#475569,#a3adc6);--faint:light-dark(#94a3b8,#6b7593);
+--brand:#4f46e5;--brandh:#4338ca;--tint:light-dark(#eef2ff,#1d2250);--tintink:light-dark(#3730a3,#c7cbff);
+--ok:light-dark(#059669,#34d399);--warn:light-dark(#b45309,#fbbf24);--okbg:light-dark(#ecfdf5,#0f2a22);--warnbg:light-dark(#fffbeb,#2a2210)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+button{font:inherit;cursor:pointer}
+:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+.shell{display:grid;grid-template-columns:200px minmax(0,1fr);min-height:100vh}
+nav.side{background:var(--surf);border-right:1px solid var(--line);padding:16px 12px}
+.logo{font-weight:700;font-size:16px;padding:4px 8px 16px;display:flex;gap:8px;align-items:center}
+.logo i{width:22px;height:22px;border-radius:6px;background:var(--brand);display:inline-block}
+.side a{display:block;padding:8px 10px;border-radius:8px;color:var(--mute);text-decoration:none}
+.side a.on{background:var(--tint);color:var(--tintink);font-weight:600}
+.side .sub{padding-left:22px;font-size:13px}
+main{padding:20px 24px 48px;max-width:1280px}
+.mock{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:18px;padding:8px;border:1px dashed var(--line);border-radius:12px;align-items:center}
+.mock span{font-size:12px;color:var(--faint);margin-right:4px}
+.mock a{font-size:13px;padding:6px 10px;border-radius:8px;color:var(--mute);text-decoration:none;min-height:32px;display:inline-flex;align-items:center}
+.mock a.on{background:var(--ink);color:var(--bg)}
+h1{font-size:24px;line-height:1.2;margin:0;font-weight:700}
+h2{font-size:16px;margin:0 0 8px;font-weight:600}
+.sub-h{color:var(--mute);margin:2px 0 0}
+.ph{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.btn{border:1px solid var(--line);background:var(--surf);color:var(--ink);padding:9px 14px;border-radius:8px;font-weight:600;min-height:40px;display:inline-flex;gap:6px;align-items:center}
+.btn.p{background:var(--brand);border-color:var(--brand);color:#fff}.btn.p:hover{background:var(--brandh)}
+.btn.s{min-height:32px;padding:5px 10px;font-size:13px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:14px;overflow-x:auto}
+.tabs b{font-weight:500;padding:10px 12px;color:var(--mute);border-bottom:2px solid transparent;white-space:nowrap}
+.tabs b.on{color:var(--ink);border-color:var(--ink);font-weight:600}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--brand);margin-left:4px;vertical-align:middle}
+.card{background:var(--surf);border:1px solid var(--line);border-radius:12px}
+.filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.in{border:1px solid var(--line);background:var(--surf);color:var(--ink);border-radius:8px;padding:8px 10px;font-size:14px;min-height:38px}
+.in.grow{flex:1 1 240px}
+table{width:100%;border-collapse:collapse}
+th{font-size:12px;color:var(--faint);font-weight:500;text-align:left;padding:10px 14px;border-bottom:1px solid var(--line)}
+td{padding:12px 14px;border-bottom:1px solid var(--line);vertical-align:middle}
+tr:last-child td{border-bottom:0}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.nm{font-weight:600}.nm small{display:block;font-weight:400;color:var(--mute);font-size:12px}
+.pill{font-size:12px;padding:2px 8px;border-radius:999px;background:var(--tint);color:var(--tintink);white-space:nowrap;font-weight:500}
+.pill.g{background:var(--okbg);color:var(--ok)}.pill.w{background:var(--warnbg);color:var(--warn)}
+.up{color:var(--ok);font-size:12px}.dn{color:var(--warn);font-size:12px}
+.reach{display:grid;gap:3px;min-width:120px}
+.reach div{display:grid;grid-template-columns:22px 1fr;gap:6px;align-items:center;font-size:11px;color:var(--faint)}
+.bar{height:5px;border-radius:3px;background:var(--line);overflow:hidden}.bar i{display:block;height:100%;background:var(--brand)}
+/* studio */
+.studio{display:grid;grid-template-columns:220px minmax(0,1fr) 300px;gap:14px}
+.lib{padding:12px}.lib h3{font-size:12px;color:var(--faint);font-weight:500;margin:14px 0 6px}
+.lib button{display:block;width:100%;text-align:left;border:0;background:none;color:var(--ink);padding:7px 8px;border-radius:6px;font-size:13px}
+.lib button:hover{background:var(--tint)}
+.grp{border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--surf)}
+.grp .gh{display:flex;gap:8px;align-items:center;margin-bottom:10px;font-size:13px;color:var(--mute)}
+.op{font-size:12px;font-weight:700;padding:2px 8px;border-radius:6px;background:var(--ink);color:var(--bg)}
+.op.or{background:var(--warn);color:#fff}
+.cond{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--line);border-radius:8px;margin-bottom:8px;background:var(--bg)}
+.cond p{margin:0;flex:1;line-height:1.7}
+.tok{display:inline-block;background:var(--surf);border:1px solid var(--line);border-radius:6px;padding:0 6px;font-weight:500}
+.tok.k{color:var(--tintink);background:var(--tint);border-color:transparent}
+.delta{font-size:12px;color:var(--faint);white-space:nowrap;font-variant-numeric:tabular-nums}
+.nest{margin:4px 0 8px 18px;border-left:2px solid var(--line);padding-left:12px}
+.live{padding:16px;display:grid;gap:14px;align-content:start}
+.big{font-size:30px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
+.lbl{font-size:12px;color:var(--faint)}
+.explain{font-size:13px;color:var(--mute);background:var(--bg);border-radius:8px;padding:10px}
+.mem{display:flex;justify-content:space-between;font-size:13px;padding:4px 0;border-bottom:1px solid var(--line)}
+.ai{border:1px solid var(--brand);background:var(--tint);border-radius:12px;padding:14px;margin-bottom:12px}
+.ai dl{margin:8px 0 0;display:grid;grid-template-columns:110px 1fr;gap:4px 10px;font-size:13px}
+.ai dt{color:var(--tintink);font-weight:600}.ai dd{margin:0}
+.prompt{width:100%;min-height:96px;resize:vertical;border:1px solid var(--line);border-radius:12px;padding:14px;font:16px/1.5 Inter,sans-serif;background:var(--surf);color:var(--ink)}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
+.chip{border:1px solid var(--line);background:var(--surf);color:var(--mute);border-radius:999px;padding:5px 11px;font-size:13px}
+/* recommended */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px}
+.rec{padding:16px;display:grid;gap:10px;align-content:start}
+.rec h3{font-size:16px;margin:0}
+.rec .why{color:var(--mute);margin:0;font-size:13px}
+.kv{display:flex;gap:18px;flex-wrap:wrap}.kv b{display:block;font-size:20px;font-variant-numeric:tabular-nums}
+.note{font-size:12px;color:var(--faint)}
+/* review */
+.rv{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px}
+ol.rules{margin:0;padding-left:20px;display:grid;gap:8px}
+.guard{background:var(--okbg);color:var(--ok);border-radius:8px;padding:10px 12px;font-size:13px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg b{padding:7px 12px;font-weight:500;color:var(--mute)}.seg b.on{background:var(--ink);color:var(--bg)}
+.scr{display:none}.scr.on{display:block}
+@media(max-width:1100px){.studio{grid-template-columns:minmax(0,1fr) 280px}.lib{display:none}}
+@media(max-width:900px){.shell{grid-template-columns:minmax(0,1fr)}nav.side{display:none}.studio,.rv{grid-template-columns:minmax(0,1fr)}main{padding:16px}}
+@media(max-width:640px){.hide-s{display:none}.big{font-size:26px}}
+@media(prefers-reduced-motion:no-preference){.scr.on{animation:f .18s ease-out}@keyframes f{from{opacity:0;transform:translateY(4px)}}}
+</style>
+</head>
+<body>
+<div class="shell">
+<nav class="side" aria-label="App">
+  <div class="logo"><i></i>Marbee</div>
+  <a href="#home">Home</a>
+  <a href="#home" class="on">Customers</a>
+  <a href="#home" class="sub">Profiles</a>
+  <a href="#home" class="sub" style="color:var(--tintink);font-weight:600">Audiences</a>
+  <a href="#home">Journeys</a><a href="#home">Campaigns</a><a href="#home">Content</a><a href="#home">Data</a><a href="#home">Analytics</a><a href="#home">Settings</a>
+</nav>
+<main>
+  <div class="mock" role="tablist" aria-label="Mockup screens"><span>Mockup screens</span>
+    <a href="#home" data-s="home">1 · Home</a><a href="#build" data-s="build">2 · Build audience</a><a href="#ai" data-s="ai">3 · Build with AI</a><a href="#recommended" data-s="recommended">4 · Recommended</a><a href="#review" data-s="review">5 · Review &amp; create</a>
+  </div>
+
+  <!-- 1 HOME -->
+  <section class="scr" id="s-home">
+    <div class="ph"><div><h1>Audiences</h1><p class="sub-h">Who you can reach, and how many.</p></div>
+      <div class="row"><a class="btn" href="#ai">✦ Build with AI</a><a class="btn p" href="#build">+ Build audience</a></div></div>
+    <div class="tabs"><b class="on">All audiences (9)</b><a href="#recommended" style="text-decoration:none"><b>Recommended (14)<span class="dot"></span></b></a><b>Archived</b></div>
+    <div class="filters"><input class="in grow" placeholder="Search audiences" aria-label="Search audiences"><select class="in" aria-label="Type"><option>All types</option><option>Dynamic</option><option>Static</option></select><select class="in hide-s" aria-label="Folder"><option>All folders</option></select><select class="in" aria-label="Sort"><option>Recently updated</option><option>Largest</option></select></div>
+    <div class="card scroll"><table>
+      <thead><tr><th>Audience</th><th class="num">Size</th><th class="hide-s">Reachable</th><th>Type</th><th class="hide-s">Refreshed</th><th class="num hide-s">Used in</th></tr></thead>
+      <tbody id="list"></tbody></table></div>
+    <p class="note">Sample data. Sizes are exact server counts; "≈" marks an estimate on very large workspaces.</p>
+  </section>
+
+  <!-- 2 BUILD -->
+  <section class="scr" id="s-build">
+    <div class="ph"><div><h1>Skincare repeaters, lapsing</h1><p class="sub-h">Draft · Dynamic · refreshes daily</p></div>
+      <div class="row"><button class="btn s" aria-label="Undo">↶</button><button class="btn s" aria-label="Redo">↷</button><button class="btn">Save draft</button><a class="btn p" href="#review">Review &amp; create</a></div></div>
+    <div class="studio">
+      <aside class="card lib" aria-label="Add condition">
+        <input class="in" style="width:100%" placeholder="Search fields, events…  /" aria-label="Search conditions">
+        <h3>Profile</h3><button>City</button><button>Gender</button><button>Date of birth</button><button>Signed up</button>
+        <h3>Behaviour</h3><button>Order placed</button><button>Added to cart</button><button>Viewed product</button>
+        <h3>Purchases</h3><button>RFM segment</button><button>Lifetime revenue</button><button>Days since last order</button>
+        <h3>Engagement</h3><button>Opened / clicked email</button><button>Clicked web push</button>
+        <h3>Reachability</h3><button>Reachable on…</button>
+        <h3>Other audiences</h3><button>Is / isn't in audience</button>
+      </aside>
+      <div>
+        <div class="grp">
+          <div class="gh"><span class="op">ALL</span> of these are true <span style="margin-left:auto" class="delta">people left after each rule</span></div>
+          <div class="cond"><p><span class="tok">City</span> is one of <span class="tok k">Mumbai</span> <span class="tok k">Pune</span></p><span class="delta">41,280</span></div>
+          <div class="cond"><p><b>Did</b> <span class="tok">Order placed</span> <b>at least 2 times</b> <span class="tok k">in the last 90 days</span> where <span class="tok">category</span> is <span class="tok k">Skincare</span></p><span class="delta">−36,950 → 4,330</span></div>
+          <div class="cond"><p><b>Did not</b> <span class="tok">Order placed</span> <span class="tok k">in the last 30 days</span></p><span class="delta">−1,890 → 2,440</span></div>
+          <div class="gh" style="margin-top:6px"><span class="op or">ANY</span> of these</div>
+          <div class="nest">
+            <div class="cond"><p><span class="tok">Reachable on</span> <span class="tok k">WhatsApp</span></p></div>
+            <div class="cond"><p><span class="tok">Reachable on</span> <span class="tok k">Email</span></p></div>
+          </div>
+          <div class="cond"><p><b>Not in audience</b> <span class="tok k">Messaged this week</span></p><span class="delta">−260 → 1,962</span></div>
+          <div class="row"><button class="btn s">+ Condition</button><button class="btn s">+ Group</button></div>
+        </div>
+        <details style="margin-top:12px"><summary class="note" style="cursor:pointer">Advanced: show SQL (compiled on the server, read-only) · schedule · holdout</summary>
+          <pre class="card" style="padding:12px;font-size:12px;margin-top:8px">SELECT c.id FROM customers c
+WHERE c.tenant_id = $1 AND c.environment = $2
+  AND c.deleted_at IS NULL AND c.status &lt;&gt; 'merged'
+  AND c.city IN ('Mumbai','Pune')
+  AND (SELECT count(*) FROM events e WHERE … ) &gt;= 2
+  …</pre></details>
+      </div>
+      <aside class="card live" aria-label="Live size">
+        <div><div class="lbl">Audience size</div><div class="big">1,962</div><div class="note">Exact · counted 2 s ago · of 41,280 profiles</div></div>
+        <div><div class="lbl" style="margin-bottom:6px">Reachable by channel</div><div class="reach" id="reach1"></div></div>
+        <div class="explain"><b>In plain English:</b> Customers in Mumbai or Pune who bought skincare at least twice in the last 90 days, but nothing in the last 30, whom you can reach on WhatsApp or email, excluding anyone messaged this week.</div>
+        <div><div class="lbl" style="margin-bottom:4px">Sample members</div><div id="mem"></div><div class="note">Click a member to see why they match.</div></div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- 3 AI -->
+  <section class="scr" id="s-ai">
+    <div class="ph"><div><h1>Build with AI</h1><p class="sub-h">Describe who you want. Marbee writes the rules; you check them.</p></div></div>
+    <div class="card" style="padding:16px;margin-bottom:14px">
+      <label for="pr" class="lbl">Describe your audience</label>
+      <textarea id="pr" class="prompt">Women in Mumbai who bought skincare twice in the last 90 days but nothing in the last 30, reachable on WhatsApp</textarea>
+      <div class="chips" aria-label="Examples"><button class="chip">Big spenders who haven't ordered in 60 days</button><button class="chip">Added to cart yesterday, didn't buy</button><button class="chip">First-time buyers this month</button><button class="chip">Birthdays next week</button></div>
+      <div class="row" style="justify-content:space-between"><span class="note">Uses 1 AI credit · 482 left · only field names and counts are sent, never customer data</span><button class="btn p">✦ Write the rules</button></div>
+    </div>
+    <div class="ai">
+      <div class="row" style="justify-content:space-between"><b>Here's what I understood</b><span class="pill g">High confidence</span></div>
+      <dl>
+        <dt>Understood</dt><dd>Female customers in Mumbai with 2+ skincare orders in 90 days and no order in 30 days, reachable on WhatsApp.</dd>
+        <dt>Assumptions</dt><dd>"Skincare" = <span class="tok">category</span> is <span class="tok k">Skincare</span> on <span class="tok">Order placed</span>.</dd>
+        <dt>Couldn't match</dt><dd>"Women": did you mean <button class="chip">gender = Female</button> <button class="chip">title = Ms</button></dd>
+      </dl>
+    </div>
+    <div class="row" style="justify-content:space-between;margin-bottom:6px"><span class="lbl">The rules open in the builder: edit anything, or refine in words.</span><span class="big" style="font-size:20px">1,104 <span class="note">people</span></span></div>
+    <div class="row"><input class="in grow" placeholder="Refine… e.g. exclude people messaged this week" aria-label="Refine"><a class="btn" href="#build">Open in builder</a><a class="btn p" href="#review">Review &amp; create</a></div>
+  </section>
+
+  <!-- 4 RECOMMENDED -->
+  <section class="scr" id="s-recommended">
+    <div class="ph"><div><h1>Audiences</h1><p class="sub-h">Who you can reach, and how many.</p></div>
+      <div class="row"><a class="btn" href="#ai">✦ Build with AI</a><a class="btn p" href="#build">+ Build audience</a></div></div>
+    <div class="tabs"><a href="#home" style="text-decoration:none"><b>All audiences (9)</b></a><b class="on">Recommended (14)</b><b>Archived</b></div>
+    <div class="row" style="justify-content:space-between;margin-bottom:12px"><span class="note">Picked for a beauty &amp; skincare brand from your schema, 41,280 profiles and 90 days of orders · updated Mon 8 Dec</span><button class="btn s">↻ Refresh (1 credit)</button></div>
+    <div class="grid" id="recs"></div>
+    <div class="card" style="padding:14px;margin-top:14px;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span style="flex:1 1 280px"><b>Unlock 6 more.</b> Send <span class="tok">Product viewed</span> events from your store to get browse-abandon and category-interest audiences.</span><button class="btn s">Connect store</button></div>
+  </section>
+
+  <!-- 5 REVIEW -->
+  <section class="scr" id="s-review">
+    <div class="ph"><div><h1>Review &amp; create</h1><p class="sub-h">From recommendation · High-value at risk</p></div>
+      <div class="row"><a class="btn" href="#build">Edit conditions</a><button class="btn p" id="create">Create audience</button></div></div>
+    <div class="rv">
+      <div class="card" style="padding:16px;display:grid;gap:14px">
+        <div><label class="lbl" for="nm">Name</label><input id="nm" class="in" style="width:100%" value="High-value at risk"></div>
+        <div><h2>Conditions</h2>
+          <ol class="rules">
+            <li>Lifetime revenue is in the <b>top 20%</b> of your customers (above ₹6,800)</li>
+            <li>Placed <b>at least 3 orders</b> all time</li>
+            <li>Has <b>not</b> placed an order in the <b>last 60 days</b></li>
+            <li>Placed an order in the <b>last 180 days</b> (not yet lost)</li>
+          </ol></div>
+        <div><h2>Why it matters</h2><p style="margin:0;color:var(--mute)">These 1,240 customers brought in ₹18.6L. Their usual gap between orders is 34 days and they're now past 60. A win-back now costs less than winning a new customer.</p></div>
+        <div class="guard">Always applied: unsubscribed people, your exclusion list, and deleted or merged profiles are left out.</div>
+        <div class="row"><span class="lbl">Keep it</span><span class="seg"><b class="on">Dynamic · daily</b><b>Static snapshot</b></span></div>
+      </div>
+      <aside class="card live">
+        <div><div class="lbl">Audience size</div><div class="big">1,240</div><div class="note">Exact · ₹18.6L lifetime revenue</div></div>
+        <div><div class="lbl" style="margin-bottom:6px">Reachable by channel</div><div class="reach" id="reach2"></div></div>
+        <div><div class="lbl">Suggested next step</div><p style="margin:4px 0 0">WhatsApp win-back with a 10% offer, then email 3 days later.</p></div>
+        <div id="done" class="guard" hidden>Created. Use it now: <a href="#home">Campaign</a> · <a href="#home">Journey</a> · <a href="#home">RTM</a></div>
+      </aside>
+    </div>
+  </section>
+</main>
+</div>
+<script>
+{
+const L=[
+ ['High-value at risk','Top 20% revenue, no order in 60 days',1240,+38,[62,71,24,40],'Dynamic','2 h ago',3],
+ ['Cart abandoners · 24 h','Added to cart, no order within 24 h',386,-52,[70,78,30,55],'Dynamic','12 min ago',1],
+ ['First-time buyers','Exactly 1 order, in the last 30 days',2105,+120,[74,80,33,41],'Dynamic','2 h ago',2],
+ ['VIP · Champions','RFM segment is Champions',912,+4,[81,85,40,52],'Dynamic','Daily',4],
+ ['Diwali sale buyers','Snapshot of 2 Nov',5530,0,[68,73,29,47],'Static','2 Nov',1],
+ ['WhatsApp opted-in','Reachable on WhatsApp',18740,+260,[55,100,21,38],'Dynamic','1 h ago',6]];
+const ch=['Email','WA','SMS','Push'];
+const reach=v=>v.map((p,i)=>`<div><span>${ch[i]}</span><span class="bar"><i style="width:${p}%"></i></span></div>`).join('');
+document.getElementById('list').innerHTML=L.map(r=>`<tr><td class="nm">${r[0]}<small>${r[1]}</small></td><td class="num"><b>${r[2].toLocaleString('en-IN')}</b><br><span class="${r[3]<0?'dn':'up'}">${r[3]?((r[3]>0?'▲ ':'▼ ')+Math.abs(r[3])):'—'}</span></td><td class="hide-s"><div class="reach">${reach(r[4])}</div></td><td><span class="pill ${r[5]==='Static'?'w':''}">${r[5]}</span></td><td class="hide-s" style="color:var(--mute)">${r[6]}</td><td class="num hide-s">${r[7]}</td></tr>`).join('');
+document.getElementById('reach1').innerHTML=reach([71,100,28,44]).replace(/<span>(\w+)<\/span>/g,'<span>$1</span>');
+document.getElementById('reach2').innerHTML=reach([62,71,24,40]);
+document.getElementById('mem').innerHTML=[['Ananya R.','Last order 41 d ago'],['Meera S.','Last order 33 d ago'],['Kavya P.','Last order 57 d ago'],['Ritika J.','Last order 36 d ago']].map(m=>`<div class="mem"><span>${m[0]}</span><span class="note">${m[1]}</span></div>`).join('');
+const R=[
+ ['Win back','High-value at risk','Your best customers have gone quiet past their usual 34-day gap.',1240,'₹18.6L at stake','WhatsApp'],
+ ['Convert','Cart abandoners · 24 h','Added to cart yesterday and didn\'t buy. Highest intent you have.',386,'₹4.1L in carts','Web push'],
+ ['Grow','First-time buyers → 2nd order','Most of your repeat buyers order again within 21 days. Nudge these now.',2105,'₹9.8L potential','Email'],
+ ['Retain','VIP · Champions','Bought recently, often and the most. Reward them before a sale.',912,'₹22.4L lifetime','WhatsApp'],
+ ['Win back','One-and-done','Bought once over 90 days ago and never came back.',6830,'₹11.2L lifetime','Email'],
+ ['Reach','Birthdays this month','Birthday offers convert well for beauty brands.',1418,'—','SMS']];
+document.getElementById('recs').innerHTML=R.map(r=>`<article class="card rec"><span class="pill" style="justify-self:start">${r[0]}</span><h3>${r[1]}</h3><p class="why">${r[2]}</p><div class="kv"><span><b>${r[3].toLocaleString('en-IN')}</b><span class="note">people</span></span><span><b style="font-size:16px">${r[4]}</b><span class="note">value</span></span></div><div class="row"><span class="note">Suggested:</span><span class="pill g">${r[5]}</span></div><div class="row"><a class="btn p s" href="#review">Review</a><button class="btn s">Dismiss</button></div></article>`).join('');
+const S=['home','build','ai','recommended','review'];
+const show=()=>{const h=location.hash.slice(1);const s=S.includes(h)?h:'home';S.forEach(x=>document.getElementById('s-'+x).classList.toggle('on',x===s));document.querySelectorAll('.mock a').forEach(a=>{a.classList.toggle('on',a.dataset.s===s);a.setAttribute('aria-selected',a.dataset.s===s)});scrollTo(0,0)};
+addEventListener('hashchange',show);show();
+document.getElementById('create').addEventListener('click',()=>{document.getElementById('done').hidden=false});
+}
+</script>
+</body>
+</html>
