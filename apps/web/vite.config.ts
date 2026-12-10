@@ -494,6 +494,8 @@ export default defineConfig(({ mode }) => {
       alias: {
         '@': path.resolve(process.cwd(), './src'),
         '@marbee/shared': path.resolve(process.cwd(), '../../packages/shared/src'),
+        // RTM engine (D-045): the console previews templates with the SAME pure TS the server runs.
+        '@rtm-engine': path.resolve(process.cwd(), '../../supabase/functions/_shared/rtm-engine'),
       },
     },
     server: {

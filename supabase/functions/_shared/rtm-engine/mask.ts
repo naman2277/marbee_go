@@ -1,5 +1,5 @@
 // PII masking for RTM logs (D-045, spec §6.1). Pure TypeScript.
-import { getPath, type SchemaField } from './validate.ts';
+import type { SchemaField } from './validate.ts';
 
 const MASK_EMAIL_RE = /^([^\s@]+)@([^\s@]+)$/;
 

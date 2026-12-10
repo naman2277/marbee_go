@@ -286,6 +286,7 @@ ok(f.ctx.customer === null && f.res.dispatches[0].status === 'FAILED' && f.res.d
   'unknown customer → RECIPIENT_NOT_FOUND, event FAILED (never creates a profile)');
 f = await fresh('EVT_X', CX, [disp(M1, t1)]);
 ok(f.res.dispatches[0].status === 'SUPPRESSED' && f.res.dispatches[0].code === 'SUPPRESSED', 'unsubscribed customer → SUPPRESSED');
+ok(f.res.status === 'COMPLETED', 'all messages suppressed → event COMPLETED (a correct decision, not a failure; not retryable)');
 f = await fresh('EVT_NODEV', C2, [disp(M1, t1)]);
 ok(f.res.dispatches[0].status === 'FAILED' && f.res.dispatches[0].code === 'NO_ENDPOINT', 'no push device → NO_ENDPOINT');
 const MM = await map(UA, EV, tMkt.template_id, 30);

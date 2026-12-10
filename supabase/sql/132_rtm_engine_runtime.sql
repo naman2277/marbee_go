@@ -412,14 +412,16 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE n_ok INT; n_bad INT; n_all INT; v_status TEXT; v_first RECORD;
 BEGIN
+  -- SUPPRESSED (unsubscribed / no consent / frequency limit) is a correct decision, not a failure: like SKIPPED
+  -- it never makes the event FAILED or PARTIAL (a retry could not change it). Only FAILED / DEAD_LETTER do.
   SELECT count(*) FILTER (WHERE status IN ('QUEUED', 'SENT', 'DELIVERED')),
-         count(*) FILTER (WHERE status IN ('FAILED', 'SUPPRESSED', 'DEAD_LETTER')), count(*)
+         count(*) FILTER (WHERE status IN ('FAILED', 'DEAD_LETTER')), count(*)
   INTO n_ok, n_bad, n_all
   FROM public.rtm_dispatches WHERE event_id = p_event_id AND created_at = p_received_at;
   v_status := CASE WHEN n_ok > 0 AND n_bad = 0 THEN 'COMPLETED' WHEN n_ok > 0 THEN 'PARTIAL'
                    WHEN n_bad > 0 THEN 'FAILED' ELSE 'COMPLETED' END;
   SELECT error_code, error_detail INTO v_first FROM public.rtm_dispatches
-  WHERE event_id = p_event_id AND created_at = p_received_at AND status IN ('FAILED', 'SUPPRESSED', 'DEAD_LETTER')
+  WHERE event_id = p_event_id AND created_at = p_received_at AND status IN ('FAILED', 'DEAD_LETTER')
   ORDER BY updated_at LIMIT 1;
   UPDATE public.rtm_events SET status = v_status, dispatch_count = n_all, lease_until = NULL, next_attempt_at = NULL,
     completed_at = NOW(),
