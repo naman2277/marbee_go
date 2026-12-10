@@ -762,7 +762,7 @@ private files have no public link.
 
 **Rollback.** See the header of sql/119. Reverting the app restores the simulated uploader.
 
-## D-050 · Storage buckets isolated per workspace (TD-40) (2026-12-10)
+## D-051 · Storage buckets isolated per workspace (TD-40) (2026-12-10)
 
 **Problem.** The policies on four storage buckets only checked the bucket id (sql/04, sql/15, sql/16), so a
 signed-in user of any workspace could reach other workspaces' objects:
