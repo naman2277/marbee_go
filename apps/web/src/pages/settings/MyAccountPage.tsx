@@ -9,7 +9,7 @@ import { uploadAvatarImage, updateMyProfile } from '@/lib/profile';
 import { getDisplayName } from '@/lib/user-avatar';
 
 export function MyAccountPage() {
-  const { user, profile, displayName, refreshProfile } = useAuth();
+  const { user, profile, displayName, refreshProfile, tenantId } = useAuth();
   const queryClient = useQueryClient();
   const [name, setName] = useState('');
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
@@ -60,7 +60,7 @@ export function MyAccountPage() {
             setAvatarUrl(url);
             setMessage(null);
           }}
-          onUpload={user?.id ? (file) => uploadAvatarImage(user.id, file) : undefined}
+          onUpload={user?.id ? (file) => uploadAvatarImage(tenantId, user.id, file) : undefined}
         />
 
         <LastLoginCard lastLoginAt={profile?.lastLoginAt ?? null} />
