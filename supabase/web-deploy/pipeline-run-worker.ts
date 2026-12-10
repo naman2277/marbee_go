@@ -2643,6 +2643,1168 @@ async function runAiStep(
   };
 }
 
+// ---- ../../apps/web/src/lib/schema-expressions.ts -------------------------------------
+type ExprNode =
+  | { kind: 'field'; field: string }
+  | { kind: 'literal'; value: string }
+  | { kind: 'func'; name: string; args: ExprNode[] };
+
+type FunctionCategory = 'string' | 'date' | 'number' | 'other';
+
+type FunctionDef = {
+  name: string;
+  label: string;
+  category: FunctionCategory;
+  description: string;
+  returnType: FieldType;
+  /** -1 = variadic minimum, 0 = no args */
+  argCount: number | 'variadic';
+  argLabels?: string[];
+};
+
+/** Curated from Adobe Campaign filter functions — https://experienceleague.adobe.com/en/docs/campaign-standard/using/managing-processes-and-data/filtering-data/list-of-functions */
+const FUNCTION_CATALOG: FunctionDef[] = [
+  // String
+  { name: 'Lower', label: 'Lower', category: 'string', description: 'Lowercase string', returnType: 'string', argCount: 1, argLabels: ['String'] },
+  { name: 'Upper', label: 'Upper', category: 'string', description: 'Uppercase string', returnType: 'string', argCount: 1, argLabels: ['String'] },
+  { name: 'Smart', label: 'Smart', category: 'string', description: 'Title case each word', returnType: 'string', argCount: 1, argLabels: ['String'] },
+  { name: 'Length', label: 'Length', category: 'string', description: 'String length', returnType: 'number', argCount: 1, argLabels: ['String'] },
+  { name: 'Left', label: 'Left', category: 'string', description: 'First N characters', returnType: 'string', argCount: 2, argLabels: ['String', 'Count'] },
+  { name: 'Right', label: 'Right', category: 'string', description: 'Last N characters', returnType: 'string', argCount: 2, argLabels: ['String', 'Count'] },
+  { name: 'Substring', label: 'Substring', category: 'string', description: 'Extract substring', returnType: 'string', argCount: 3, argLabels: ['String', 'Offset', 'Length'] },
+  { name: 'Ltrim', label: 'Ltrim', category: 'string', description: 'Trim leading spaces', returnType: 'string', argCount: 1, argLabels: ['String'] },
+  { name: 'Rtrim', label: 'Rtrim', category: 'string', description: 'Trim trailing spaces', returnType: 'string', argCount: 1, argLabels: ['String'] },
+  { name: 'Trim', label: 'Trim', category: 'string', description: 'Trim both sides', returnType: 'string', argCount: 1, argLabels: ['String'] },
+  { name: 'Charindex', label: 'Charindex', category: 'string', description: 'Position of substring', returnType: 'number', argCount: 2, argLabels: ['Haystack', 'Needle'] },
+  { name: 'ToString', label: 'ToString', category: 'string', description: 'Convert to string', returnType: 'string', argCount: 1, argLabels: ['Value'] },
+  // Date
+  { name: 'GetDate', label: 'GetDate', category: 'date', description: 'Current date/time', returnType: 'timestamp', argCount: 0 },
+  { name: 'Year', label: 'Year', category: 'date', description: 'Year from date', returnType: 'number', argCount: 1, argLabels: ['Date'] },
+  { name: 'Month', label: 'Month', category: 'date', description: 'Month (1–12)', returnType: 'number', argCount: 1, argLabels: ['Date'] },
+  { name: 'Day', label: 'Day', category: 'date', description: 'Day of month', returnType: 'number', argCount: 1, argLabels: ['Date'] },
+  { name: 'DayOfYear', label: 'DayOfYear', category: 'date', description: 'Day in year', returnType: 'number', argCount: 1, argLabels: ['Date'] },
+  { name: 'Hour', label: 'Hour', category: 'date', description: 'Hour (0–23)', returnType: 'number', argCount: 1, argLabels: ['Date'] },
+  { name: 'Minute', label: 'Minute', category: 'date', description: 'Minutes', returnType: 'number', argCount: 1, argLabels: ['Date'] },
+  { name: 'Second', label: 'Second', category: 'date', description: 'Seconds', returnType: 'number', argCount: 1, argLabels: ['Date'] },
+  { name: 'WeekDay', label: 'WeekDay', category: 'date', description: 'Day of week', returnType: 'number', argCount: 1, argLabels: ['Date'] },
+  { name: 'DateOnly', label: 'DateOnly', category: 'date', description: 'Date at midnight', returnType: 'timestamp', argCount: 1, argLabels: ['Date'] },
+  { name: 'ToDate', label: 'ToDate', category: 'date', description: 'Strip time portion', returnType: 'date', argCount: 1, argLabels: ['Date'] },
+  { name: 'AddDays', label: 'AddDays', category: 'date', description: 'Add days', returnType: 'timestamp', argCount: 2, argLabels: ['Date', 'Days'] },
+  { name: 'SubDays', label: 'SubDays', category: 'date', description: 'Subtract days', returnType: 'timestamp', argCount: 2, argLabels: ['Date', 'Days'] },
+  { name: 'AddMonths', label: 'AddMonths', category: 'date', description: 'Add months', returnType: 'timestamp', argCount: 2, argLabels: ['Date', 'Months'] },
+  { name: 'AddHours', label: 'AddHours', category: 'date', description: 'Add hours', returnType: 'timestamp', argCount: 2, argLabels: ['Date', 'Hours'] },
+  { name: 'DaysDiff', label: 'DaysDiff', category: 'date', description: 'Days between dates', returnType: 'number', argCount: 2, argLabels: ['End', 'Start'] },
+  { name: 'DaysOld', label: 'DaysOld', category: 'date', description: 'Age in days', returnType: 'number', argCount: 1, argLabels: ['Date'] },
+  { name: 'DaysAgo', label: 'DaysAgo', category: 'date', description: 'Today minus N days', returnType: 'timestamp', argCount: 1, argLabels: ['Days'] },
+  { name: 'MonthsOld', label: 'MonthsOld', category: 'date', description: 'Age in months', returnType: 'number', argCount: 1, argLabels: ['Date'] },
+  { name: 'YearsOld', label: 'YearsOld', category: 'date', description: 'Age in years', returnType: 'number', argCount: 1, argLabels: ['Date'] },
+  // Number
+  { name: 'Abs', label: 'Abs', category: 'number', description: 'Absolute value', returnType: 'number', argCount: 1, argLabels: ['Number'] },
+  { name: 'Round', label: 'Round', category: 'number', description: 'Round to decimals', returnType: 'number', argCount: 2, argLabels: ['Number', 'Decimals'] },
+  { name: 'Floor', label: 'Floor', category: 'number', description: 'Round down', returnType: 'number', argCount: 1, argLabels: ['Number'] },
+  { name: 'Ceil', label: 'Ceil', category: 'number', description: 'Round up', returnType: 'number', argCount: 1, argLabels: ['Number'] },
+  { name: 'ToInteger', label: 'ToInteger', category: 'number', description: 'Convert to integer', returnType: 'number', argCount: 1, argLabels: ['Number'] },
+  { name: 'ToDouble', label: 'ToDouble', category: 'number', description: 'Convert to float', returnType: 'number', argCount: 1, argLabels: ['Number'] },
+  // Other
+  { name: 'Coalesce', label: 'Coalesce', category: 'other', description: 'First non-empty value', returnType: 'string', argCount: 2, argLabels: ['Value 1', 'Value 2'] },
+  { name: 'Iif', label: 'Iif', category: 'other', description: 'If condition then A else B', returnType: 'string', argCount: 3, argLabels: ['Condition', 'Then', 'Else'] },
+  { name: 'IsEmptyString', label: 'IsEmptyString', category: 'other', description: 'True if empty', returnType: 'boolean', argCount: 1, argLabels: ['String'] },
+];
+
+const FUNCTION_MAP = new Map(FUNCTION_CATALOG.map((f) => [f.name, f]));
+
+function fieldExpr(field: string): ExprNode {
+  return { kind: 'field', field };
+}
+
+function literalExpr(value: string): ExprNode {
+  return { kind: 'literal', value };
+}
+
+function funcExpr(name: string, args: ExprNode[]): ExprNode {
+  return { kind: 'func', name, args };
+}
+
+function defaultFieldExpr(fields: SchemaFilterField[]): ExprNode {
+  return fieldExpr(fields[0]?.key ?? '');
+}
+
+function toDate(value: unknown): Date | null {
+  if (value == null || value === '') return null;
+  const d = value instanceof Date ? value : new Date(String(value));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function toNumber(value: unknown): number | null {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  return Number.isNaN(n) ? null : n;
+}
+
+function toStr(value: unknown): string {
+  if (value == null) return '';
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+}
+
+function isTruthy(value: unknown): boolean {
+  if (value == null || value === '') return false;
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  return true;
+}
+
+function fieldKeyFromExpr(node: ExprNode): string {
+  if (node.kind === 'field') return node.field;
+  if (node.kind === 'func') {
+    const first = node.args[0];
+    if (first?.kind === 'field') return first.field;
+  }
+  return '';
+}
+
+function exprUsesFunction(node: ExprNode): boolean {
+  return node.kind === 'func';
+}
+
+function evaluateExpr(
+  node: ExprNode,
+  row: Record<string, unknown>,
+  fields: SchemaFilterField[],
+): unknown {
+  switch (node.kind) {
+    case 'field': {
+      const f = fields.find((x) => x.key === node.field);
+      return f ? f.getValue(row) : row[node.field];
+    }
+    case 'literal':
+      return node.value;
+    case 'func':
+      return evaluateFunction(node.name, node.args, row, fields);
+    default:
+      return null;
+  }
+}
+
+function evaluateFunction(
+  name: string,
+  args: ExprNode[],
+  row: Record<string, unknown>,
+  fields: SchemaFilterField[],
+): unknown {
+  const evalArg = (i: number) => evaluateExpr(args[i] ?? literalExpr(''), row, fields);
+
+  switch (name) {
+    case 'Lower':
+      return toStr(evalArg(0)).toLowerCase();
+    case 'Upper':
+      return toStr(evalArg(0)).toUpperCase();
+    case 'Smart':
+      return toStr(evalArg(0)).replace(/\b\w/g, (c) => c.toUpperCase());
+    case 'Length':
+      return toStr(evalArg(0)).length;
+    case 'Left': {
+      const s = toStr(evalArg(0));
+      const n = toNumber(evalArg(1)) ?? 0;
+      return s.slice(0, n);
+    }
+    case 'Right': {
+      const s = toStr(evalArg(0));
+      const n = toNumber(evalArg(1)) ?? 0;
+      return s.slice(-n);
+    }
+    case 'Substring': {
+      const s = toStr(evalArg(0));
+      const offset = toNumber(evalArg(1)) ?? 0;
+      const len = toNumber(evalArg(2)) ?? s.length;
+      return s.substring(offset, offset + len);
+    }
+    case 'Ltrim':
+      return toStr(evalArg(0)).replace(/^\s+/, '');
+    case 'Rtrim':
+      return toStr(evalArg(0)).replace(/\s+$/, '');
+    case 'Trim':
+      return toStr(evalArg(0)).trim();
+    case 'Charindex': {
+      const hay = toStr(evalArg(0)).toLowerCase();
+      const needle = toStr(evalArg(1)).toLowerCase();
+      const idx = hay.indexOf(needle);
+      return idx >= 0 ? idx + 1 : 0;
+    }
+    case 'ToString':
+      return toStr(evalArg(0));
+    case 'GetDate':
+      return new Date().toISOString();
+    case 'Year':
+      return toDate(evalArg(0))?.getFullYear() ?? null;
+    case 'Month':
+      return toDate(evalArg(0)) ? toDate(evalArg(0))!.getMonth() + 1 : null;
+    case 'Day':
+      return toDate(evalArg(0))?.getDate() ?? null;
+    case 'DayOfYear': {
+      const d = toDate(evalArg(0));
+      if (!d) return null;
+      const start = new Date(d.getFullYear(), 0, 0);
+      return Math.floor((d.getTime() - start.getTime()) / 86400000);
+    }
+    case 'Hour':
+      return toDate(evalArg(0))?.getHours() ?? null;
+    case 'Minute':
+      return toDate(evalArg(0))?.getMinutes() ?? null;
+    case 'Second':
+      return toDate(evalArg(0))?.getSeconds() ?? null;
+    case 'WeekDay':
+      return toDate(evalArg(0))?.getDay() ?? null;
+    case 'DateOnly': {
+      const d = toDate(evalArg(0));
+      return d ? new Date(d.getFullYear(), d.getMonth(), d.getDate()).toISOString() : null;
+    }
+    case 'ToDate':
+      return evaluateFunction('DateOnly', args, row, fields);
+    case 'AddDays': {
+      const d = toDate(evalArg(0));
+      const n = toNumber(evalArg(1)) ?? 0;
+      return d ? new Date(d.getTime() + n * 86400000).toISOString() : null;
+    }
+    case 'SubDays': {
+      const d = toDate(evalArg(0));
+      const n = toNumber(evalArg(1)) ?? 0;
+      return d ? new Date(d.getTime() - n * 86400000).toISOString() : null;
+    }
+    case 'AddMonths': {
+      const d = toDate(evalArg(0));
+      const n = toNumber(evalArg(1)) ?? 0;
+      if (!d) return null;
+      const copy = new Date(d);
+      copy.setMonth(copy.getMonth() + n);
+      return copy.toISOString();
+    }
+    case 'AddHours': {
+      const d = toDate(evalArg(0));
+      const n = toNumber(evalArg(1)) ?? 0;
+      return d ? new Date(d.getTime() + n * 3600000).toISOString() : null;
+    }
+    case 'DaysDiff': {
+      const end = toDate(evalArg(0));
+      const start = toDate(evalArg(1));
+      if (!end || !start) return null;
+      return Math.floor((end.getTime() - start.getTime()) / 86400000);
+    }
+    case 'DaysOld': {
+      const d = toDate(evalArg(0));
+      if (!d) return null;
+      return Math.floor((Date.now() - d.getTime()) / 86400000);
+    }
+    case 'DaysAgo': {
+      const n = toNumber(evalArg(0)) ?? 0;
+      return new Date(Date.now() - n * 86400000).toISOString();
+    }
+    case 'MonthsOld': {
+      const d = toDate(evalArg(0));
+      if (!d) return null;
+      const now = new Date();
+      return (now.getFullYear() - d.getFullYear()) * 12 + (now.getMonth() - d.getMonth());
+    }
+    case 'YearsOld': {
+      const d = toDate(evalArg(0));
+      if (!d) return null;
+      return new Date().getFullYear() - d.getFullYear();
+    }
+    case 'Abs': {
+      const n = toNumber(evalArg(0));
+      return n == null ? null : Math.abs(n);
+    }
+    case 'Round': {
+      const n = toNumber(evalArg(0));
+      const dec = toNumber(evalArg(1)) ?? 0;
+      if (n == null) return null;
+      const f = 10 ** dec;
+      return Math.round(n * f) / f;
+    }
+    case 'Floor': {
+      const n = toNumber(evalArg(0));
+      return n == null ? null : Math.floor(n);
+    }
+    case 'Ceil': {
+      const n = toNumber(evalArg(0));
+      return n == null ? null : Math.ceil(n);
+    }
+    case 'ToInteger':
+      return toNumber(evalArg(0)) != null ? Math.trunc(toNumber(evalArg(0))!) : null;
+    case 'ToDouble':
+      return toNumber(evalArg(0));
+    case 'Coalesce': {
+      const a = evalArg(0);
+      return isTruthy(a) ? a : evalArg(1);
+    }
+    case 'Iif': {
+      const cond = evalArg(0);
+      return isTruthy(cond) ? evalArg(1) : evalArg(2);
+    }
+    case 'IsEmptyString':
+      return toStr(evalArg(0)).length === 0;
+    default:
+      return null;
+  }
+}
+
+function inferExprType(node: ExprNode, fields: SchemaFilterField[]): FieldType {
+  if (node.kind === 'field') {
+    return fields.find((f) => f.key === node.field)?.type ?? 'string';
+  }
+  if (node.kind === 'literal') {
+    const v = node.value.trim();
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v)) return 'timestamp';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return 'date';
+    if (/^-?\d+(\.\d+)?$/.test(v)) return 'number';
+    if (!Number.isNaN(Date.parse(v)) && v.includes('-')) return 'timestamp';
+    if (node.value === 'true' || node.value === 'false') return 'boolean';
+    return 'string';
+  }
+  return FUNCTION_MAP.get(node.name)?.returnType ?? 'string';
+}
+
+function formatExpr(node: ExprNode, fields: SchemaFilterField[]): string {
+  switch (node.kind) {
+    case 'field':
+      return fields.find((f) => f.key === node.field)?.label ?? node.field;
+    case 'literal':
+      return node.value.includes(' ') ? `"${node.value}"` : node.value || '""';
+    case 'func':
+      return `${node.name}(${node.args.map((a) => formatExpr(a, fields)).join(', ')})`;
+    default:
+      return '';
+  }
+}
+
+/** Parse expression text: Year(created_at), Lower(fcm_token), 2026, "hello" */
+function parseExpression(text: string, fields: SchemaFilterField[]): ExprNode | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+
+  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+    return literalExpr(trimmed.slice(1, -1));
+  }
+
+  if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+    return literalExpr(trimmed);
+  }
+
+  const fnMatch = /^([A-Za-z][A-Za-z0-9]*)\((.*)\)$/.exec(trimmed);
+  if (fnMatch) {
+    const name = fnMatch[1];
+    const def = FUNCTION_MAP.get(name);
+    if (!def) return null;
+    const args = splitArgs(fnMatch[2])
+      .map((a) => parseExpression(a, fields))
+      .filter((a): a is ExprNode => a != null);
+    return funcExpr(name, args);
+  }
+
+  const field = fields.find((f) => f.key === trimmed || f.label === trimmed);
+  if (field) return fieldExpr(field.key);
+
+  if (/^[a-z_][a-z0-9_]*$/i.test(trimmed)) {
+    return fieldExpr(trimmed);
+  }
+
+  return literalExpr(trimmed);
+}
+
+function splitArgs(input: string): string[] {
+  const args: string[] = [];
+  let current = '';
+  let depth = 0;
+  let quote: string | null = null;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (quote) {
+      current += ch;
+      if (ch === quote && input[i - 1] !== '\\') quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '(') {
+      depth++;
+      current += ch;
+      continue;
+    }
+    if (ch === ')') {
+      depth--;
+      current += ch;
+      continue;
+    }
+    if (ch === ',' && depth === 0) {
+      args.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) args.push(current.trim());
+  return args;
+}
+
+function wrapWithFunction(expr: ExprNode, fnName: string): ExprNode {
+  const def = FUNCTION_MAP.get(fnName);
+  if (!def) return expr;
+  const argCount = def.argCount === 'variadic' ? 1 : def.argCount;
+  if (argCount === 0) return funcExpr(fnName, []);
+  const args: ExprNode[] = [expr];
+  while (args.length < argCount) args.push(literalExpr(''));
+  return funcExpr(fnName, args);
+}
+
+function createDefaultArgs(
+  fnName: string,
+  fields: SchemaFilterField[],
+  baseField?: string,
+): ExprNode[] {
+  const def = FUNCTION_MAP.get(fnName);
+  if (!def || def.argCount === 0) return [];
+  const count = def.argCount === 'variadic' ? 1 : def.argCount;
+  const firstArg = baseField ? fieldExpr(baseField) : defaultFieldExpr(fields);
+  return Array.from({ length: count }, (_, i) =>
+    i === 0 ? firstArg : literalExpr(''),
+  );
+}
+
+/** Technical expression using field keys (for previews / code display) */
+function formatExprCode(node: ExprNode): string {
+  switch (node.kind) {
+    case 'field':
+      return node.field;
+    case 'literal':
+      return node.value.includes(' ') ? `"${node.value}"` : node.value || '""';
+    case 'func':
+      return `${node.name}(${node.args.map((a) => formatExprCode(a)).join(', ')})`;
+    default:
+      return '';
+  }
+}
+
+// ---- ../../apps/web/src/lib/schema-filters.ts -----------------------------------------
+type FieldType = 'string' | 'number' | 'timestamp' | 'date' | 'enum' | 'json' | 'boolean' | 'uuid';
+
+type FilterOperator =
+  | 'contains'
+  | 'not_contains'
+  | 'equals'
+  | 'not_equals'
+  | 'starts_with'
+  | 'ends_with'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'is_empty'
+  | 'is_not_empty';
+
+type FilterLogic = 'and' | 'or' | 'not' | 'except';
+
+type FilterCondition = {
+  type: 'condition';
+  id: string;
+  /** How this rule connects to the previous one (first rule ignores this) */
+  join?: FilterLogic;
+  left: ExprNode;
+  operator: FilterOperator;
+  right: ExprNode;
+};
+
+type FilterGroup = {
+  type: 'group';
+  id: string;
+  logic: FilterLogic;
+  /** How this group connects to the previous sibling at the parent level */
+  join?: FilterLogic;
+  children: FilterNode[];
+};
+
+type FilterNode = FilterGroup | FilterCondition;
+
+type FilterRoot = FilterGroup;
+
+type SchemaFilterField = {
+  key: string;
+  label: string;
+  type: FieldType;
+  getValue: (row: Record<string, unknown>) => unknown;
+  /** Group label for field pickers (e.g. raw fields vs transformed columns) */
+  group?: string;
+};
+
+const STRING_OPS: FilterOperator[] = [
+  'contains', 'not_contains', 'equals', 'not_equals', 'starts_with', 'ends_with', 'is_empty', 'is_not_empty',
+];
+
+const COMPARABLE_OPS: FilterOperator[] = [
+  'equals', 'not_equals', 'gt', 'gte', 'lt', 'lte', 'is_empty', 'is_not_empty',
+];
+
+const ENUM_OPS: FilterOperator[] = ['equals', 'not_equals', 'is_empty', 'is_not_empty'];
+
+function operatorsForType(type: FieldType): FilterOperator[] {
+  switch (type) {
+    case 'timestamp':
+    case 'date':
+    case 'number':
+      return COMPARABLE_OPS;
+    case 'enum':
+    case 'boolean':
+      return ENUM_OPS;
+    case 'json':
+      return ['contains', 'not_contains', 'is_empty', 'is_not_empty'];
+    default:
+      return STRING_OPS;
+  }
+}
+
+function operatorLabel(op: FilterOperator, type: FieldType): string {
+  const date = type === 'timestamp' || type === 'date';
+  const map: Record<FilterOperator, string> = {
+    contains: 'contains',
+    not_contains: 'does not contain',
+    equals: 'equals',
+    not_equals: 'does not equal',
+    starts_with: 'starts with',
+    ends_with: 'ends with',
+    gt: date ? 'is after' : 'greater than',
+    gte: date ? 'is on or after' : 'greater than or equal',
+    lt: date ? 'is before' : 'less than',
+    lte: date ? 'is on or before' : 'less than or equal',
+    is_empty: 'is empty',
+    is_not_empty: 'is not empty',
+  };
+  return map[op];
+}
+
+function humanizeFieldName(name: string): string {
+  const overrides: Record<string, string> = {
+    fcm_token: 'FCM Token',
+    ecid: 'ECID',
+    customer_id: 'Customer ID',
+    created_at: 'Created Date',
+    updated_at: 'Updated Date',
+    last_seen: 'Last Seen',
+    token_invalidated_at: 'Token Invalidated At',
+    event_type: 'Event Type',
+    anonymous_id: 'Anonymous ID',
+    permission_status: 'Permission Status',
+    subscription_status: 'Subscription Status',
+    customer_name: 'Customer Name',
+    customer_email: 'Customer Email',
+  };
+  if (overrides[name]) return overrides[name];
+
+  return name
+    .replace(/_/g, ' ')
+    .replace(/\bid\b/gi, 'ID')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function inferFieldType(name: string, fieldType?: string): FieldType {
+  if (fieldType) {
+    if (['timestamp', 'datetime'].includes(fieldType)) return 'timestamp';
+    if (fieldType === 'date') return 'date';
+    if (['uuid', 'id'].includes(fieldType)) return 'uuid';
+    if (['int', 'integer', 'float', 'number', 'decimal'].includes(fieldType)) return 'number';
+    if (fieldType === 'enum') return 'enum';
+    if (fieldType === 'json') return 'json';
+    if (fieldType === 'boolean') return 'boolean';
+    if (['email', 'phone', 'string', 'text'].includes(fieldType)) return 'string';
+  }
+
+  if (name.endsWith('_at') || name === 'timestamp' || name === 'last_seen') return 'timestamp';
+  if (name === 'dob') return 'date';
+  if (name.endsWith('_id') || name === 'id') return 'uuid';
+  if (name.includes('status') || name === 'gender' || name === 'channel') return 'enum';
+  if (['consent', 'location', 'properties', 'metadata', 'config'].includes(name)) return 'json';
+  return 'string';
+}
+
+function buildFilterFields(
+  columnKeys: string[],
+  schemaFields: { name: string; field_type: string }[] | undefined,
+  relationFields: SchemaFilterField[] = [],
+): SchemaFilterField[] {
+  const typeByName = new Map(schemaFields?.map((f) => [f.name, f.field_type]) ?? []);
+
+  const base = columnKeys.map((key) => ({
+    key,
+    label: humanizeFieldName(key),
+    type: inferFieldType(key, typeByName.get(key)),
+    getValue: (row: Record<string, unknown>) => row[key],
+  }));
+
+  const seen = new Set(base.map((f) => f.key));
+  for (const rel of relationFields) {
+    if (!seen.has(rel.key)) base.push(rel);
+  }
+
+  return base.sort((a, b) => a.label.localeCompare(b.label));
+}
+
+function createFilterRoot(): FilterRoot {
+  return { type: 'group', id: crypto.randomUUID(), logic: 'and', children: [] };
+}
+
+function createFilterGroup(logic: FilterLogic = 'and', join: FilterLogic = 'and'): FilterGroup {
+  return { type: 'group', id: crypto.randomUUID(), logic, join, children: [] };
+}
+
+function createFilterCondition(fields: SchemaFilterField[], join: FilterLogic = 'and'): FilterCondition {
+  const field = fields[0]?.key ?? '';
+  return {
+    type: 'condition',
+    id: crypto.randomUUID(),
+    join,
+    left: { kind: 'field', field },
+    operator: 'contains',
+    right: { kind: 'literal', value: '' },
+  };
+}
+
+function isEmpty(value: unknown): boolean {
+  return value == null || value === '' || (Array.isArray(value) && value.length === 0);
+}
+
+/** Align literal right-hand value with a string transform on the left (e.g. Lower → lowercase). */
+function normalizeRightForLeftTransform(leftExpr: ExprNode, rightValue: string): string {
+  if (leftExpr.kind !== 'func') return rightValue;
+
+  switch (leftExpr.name) {
+    case 'Lower':
+      return rightValue.toLowerCase();
+    case 'Upper':
+      return rightValue.toUpperCase();
+    case 'Trim':
+    case 'Ltrim':
+    case 'Rtrim':
+      return rightValue.trim();
+    case 'Smart':
+      return rightValue.replace(/\b\w/g, (c) => c.toUpperCase());
+    default:
+      return rightValue;
+  }
+}
+
+function compareStringValues(
+  leftRaw: unknown,
+  rightRaw: unknown,
+  operator: FilterOperator,
+  leftExpr: ExprNode,
+  rightExpr: ExprNode,
+): boolean {
+  let leftStr = filterToStr(leftRaw);
+  let rightStr = filterToStr(rightRaw);
+
+  const leftHasFn = exprUsesFunction(leftExpr);
+
+  if (leftHasFn && !exprUsesFunction(rightExpr) && rightExpr.kind === 'literal') {
+    rightStr = normalizeRightForLeftTransform(leftExpr, rightStr);
+  } else if (!leftHasFn && !exprUsesFunction(rightExpr)) {
+    leftStr = leftStr.toLowerCase();
+    rightStr = rightStr.toLowerCase();
+  }
+
+  switch (operator) {
+    case 'contains':
+      return leftStr.includes(rightStr);
+    case 'not_contains':
+      return !leftStr.includes(rightStr);
+    case 'starts_with':
+      return leftStr.startsWith(rightStr);
+    case 'ends_with':
+      return leftStr.endsWith(rightStr);
+    default:
+      return true;
+  }
+}
+
+function previewFilterExpression(
+  expr: ExprNode,
+  row: Record<string, unknown>,
+  fields: SchemaFilterField[],
+): string {
+  const value = evaluateExpr(expr, row, fields);
+  if (value == null || value === '') return '—';
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+}
+
+function toComparable(value: unknown, type: FieldType): number | string | null {
+  if (isEmpty(value)) return null;
+  if (type === 'timestamp' || type === 'date') {
+    const d = new Date(String(value));
+    return Number.isNaN(d.getTime()) ? null : d.getTime();
+  }
+  if (type === 'number' || type === 'boolean') {
+    const n = Number(value);
+    return Number.isNaN(n) ? null : n;
+  }
+  return String(value).toLowerCase();
+}
+
+function filterToStr(value: unknown): string {
+  if (value == null) return '';
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+}
+
+function isStringOperator(operator: FilterOperator): boolean {
+  return ['contains', 'not_contains', 'starts_with', 'ends_with'].includes(operator);
+}
+
+function resolveCompareType(
+  operator: FilterOperator,
+  leftType: FieldType,
+  rightType: FieldType,
+): FieldType {
+  if (isStringOperator(operator)) return 'string';
+  if (leftType === 'timestamp' || leftType === 'date') return leftType;
+  if (leftType === 'number') return 'number';
+  if (rightType === 'timestamp' || rightType === 'date') return rightType;
+  return leftType;
+}
+
+function evaluateCondition(
+  condition: FilterCondition,
+  row: Record<string, unknown>,
+  fields: SchemaFilterField[],
+): boolean {
+  const leftRaw = evaluateExpr(condition.left, row, fields);
+  const leftType = inferExprType(condition.left, fields);
+  const { operator } = condition;
+
+  if (operator === 'is_empty') return isEmpty(leftRaw);
+  if (operator === 'is_not_empty') return !isEmpty(leftRaw);
+
+  const rightRaw = evaluateExpr(condition.right, row, fields);
+  const rightType = inferExprType(condition.right, fields);
+  const cmpType = resolveCompareType(operator, leftType, rightType);
+
+  if (isStringOperator(operator)) {
+    return compareStringValues(leftRaw, rightRaw, operator, condition.left, condition.right);
+  }
+
+  const left = toComparable(leftRaw, cmpType);
+  const right = toComparable(rightRaw, cmpType);
+
+  if (left == null) return false;
+
+  const leftStr = String(left);
+  const rightStr = right == null ? '' : String(right);
+
+  switch (operator) {
+    case 'contains':
+      if (cmpType === 'json') return filterToStr(leftRaw).toLowerCase().includes(filterToStr(rightRaw).toLowerCase());
+      return leftStr.includes(rightStr);
+    case 'not_contains':
+      if (cmpType === 'json') return !filterToStr(leftRaw).toLowerCase().includes(filterToStr(rightRaw).toLowerCase());
+      return !leftStr.includes(rightStr);
+    case 'equals':
+      return leftStr === rightStr;
+    case 'not_equals':
+      return leftStr !== rightStr;
+    case 'starts_with':
+      return leftStr.startsWith(rightStr);
+    case 'ends_with':
+      return leftStr.endsWith(rightStr);
+    case 'gt':
+      return right != null && left > right;
+    case 'gte':
+      return right != null && left >= right;
+    case 'lt':
+      return right != null && left < right;
+    case 'lte':
+      return right != null && left <= right;
+    default:
+      return true;
+  }
+}
+
+function conditionIsActive(condition: FilterCondition): boolean {
+  if (['is_empty', 'is_not_empty'].includes(condition.operator)) return true;
+  if (condition.right.kind === 'literal') return condition.right.value.trim().length > 0;
+  if (condition.right.kind === 'field') return Boolean(condition.right.field);
+  return true;
+}
+
+function nodeIsActive(node: FilterNode): boolean {
+  if (node.type === 'condition') return conditionIsActive(node);
+  return node.children.some(nodeIsActive);
+}
+
+function countActiveFilterRules(root: FilterRoot): number {
+  let count = 0;
+  const walk = (nodes: FilterNode[]) => {
+    for (const node of nodes) {
+      if (node.type === 'condition' && conditionIsActive(node)) count += 1;
+      else if (node.type === 'group') walk(node.children);
+    }
+  };
+  walk(root.children);
+  return count;
+}
+
+function evaluateNode(node: FilterNode, row: Record<string, unknown>, fields: SchemaFilterField[]): boolean {
+  if (node.type === 'condition') return evaluateCondition(node, row, fields);
+  return evaluateGroupInternal(node, row, fields);
+}
+
+function evaluateGroupInternal(group: FilterGroup, row: Record<string, unknown>, fields: SchemaFilterField[]): boolean {
+  const active = group.children.filter(nodeIsActive);
+  if (!active.length) return true;
+  const isNegated = group.logic === 'not' || group.logic === 'except';
+  const groupLogic = isNegated ? 'and' : group.logic;
+
+  const results = active.map((child) => evaluateNode(child, row, fields));
+  const raw = groupLogic === 'and' ? results.every(Boolean) : results.some(Boolean);
+  return isNegated ? !raw : raw;
+}
+
+function evaluateSiblingList(
+  children: FilterNode[],
+  row: Record<string, unknown>,
+  fields: SchemaFilterField[],
+): boolean {
+  const active = children.filter(nodeIsActive);
+  if (!active.length) return true;
+
+  const getFirstVal = (node: FilterNode) => {
+    const isNeg = node.join === 'not' || node.join === 'except';
+    const val = evaluateNode(node, row, fields);
+    return isNeg ? !val : val;
+  };
+
+  let result = getFirstVal(active[0]);
+  for (let i = 1; i < active.length; i++) {
+    const child = active[i];
+    const join = child.join ?? 'and';
+    const val = evaluateNode(child, row, fields);
+
+    if (join === 'or') {
+      result = result || val;
+    } else if (join === 'not' || join === 'except') {
+      result = result && !val;
+    } else {
+      result = result && val;
+    }
+  }
+  return result;
+}
+
+function applyFilterRoot(
+  rows: Record<string, unknown>[],
+  root: FilterRoot,
+  fields: SchemaFilterField[],
+): Record<string, unknown>[] {
+  if (!root.children.length) return rows;
+  return rows.filter((row) => evaluateSiblingList(root.children, row, fields));
+}
+
+function formatFilterRoot(root: FilterRoot, fields: SchemaFilterField[]): string {
+  if (!root.children.length) return '';
+  return formatSiblingList(root.children, fields);
+}
+
+function formatSiblingList(children: FilterNode[], fields: SchemaFilterField[]): string {
+  return children
+    .map((child, i) => {
+      const body =
+        child.type === 'condition'
+          ? formatConditionBody(child, fields)
+          : `( ${formatGroupInternal(child, fields)} )`;
+      return i === 0 ? body : `${(child.join ?? 'and').toUpperCase()} ${body}`;
+    })
+    .join(' ');
+}
+
+function formatGroupInternal(group: FilterGroup, fields: SchemaFilterField[]): string {
+  return group.children
+    .map((child) =>
+      child.type === 'condition'
+        ? formatConditionBody(child, fields)
+        : `( ${formatGroupInternal(child, fields)} )`,
+    )
+    .join(` ${group.logic.toUpperCase()} `);
+}
+
+function formatConditionBody(condition: FilterCondition, fields: SchemaFilterField[]): string {
+  const leftType = inferExprType(condition.left, fields);
+  const op = operatorLabel(condition.operator, leftType);
+  const left = formatExpr(condition.left, fields);
+  if (condition.operator === 'is_empty' || condition.operator === 'is_not_empty') {
+    return `${left} ${op}`;
+  }
+  return `${left} ${op} ${formatExpr(condition.right, fields)}`;
+}
+
+/** Immutable tree update helpers */
+function updateFilterNode(
+  root: FilterRoot,
+  nodeId: string,
+  updater: (node: FilterNode) => FilterNode,
+): FilterRoot {
+  return updateNodeInTree(root, nodeId, updater) as FilterRoot;
+}
+
+function updateNodeInTree(node: FilterNode, nodeId: string, updater: (node: FilterNode) => FilterNode): FilterNode {
+  if (node.id === nodeId) return updater(node);
+
+  if (node.type === 'group') {
+    return {
+      ...node,
+      children: node.children.map((child) => updateNodeInTree(child, nodeId, updater)),
+    };
+  }
+
+  return node;
+}
+
+function removeFilterNode(root: FilterRoot, nodeId: string): FilterRoot {
+  return pruneNode(root, nodeId) as FilterRoot;
+}
+
+function pruneNode(node: FilterNode, nodeId: string): FilterNode | null {
+  if (node.id === nodeId) return null;
+
+  if (node.type === 'group') {
+    const children = node.children
+      .map((child) => pruneNode(child, nodeId))
+      .filter((c): c is FilterNode => c != null);
+    return { ...node, children };
+  }
+
+  return node;
+}
+
+function addChildToGroup(root: FilterRoot, groupId: string, child: FilterNode): FilterRoot {
+  return updateFilterNode(root, groupId, (node) => {
+    if (node.type !== 'group') return node;
+    return { ...node, children: [...node.children, child] };
+  });
+}
+
+function findGroup(root: FilterRoot, groupId: string): FilterGroup | null {
+  if (root.id === groupId) return root;
+  for (const child of root.children) {
+    if (child.type === 'group') {
+      const found = findGroup(child as FilterRoot, groupId);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+/** @deprecated use FilterRoot — kept for type migration */
+type FilterRule = FilterCondition;
+
+function applyFilterRules(
+  rows: Record<string, unknown>[],
+  root: FilterRoot,
+  fields: SchemaFilterField[],
+): Record<string, unknown>[] {
+  return applyFilterRoot(rows, root, fields);
+}
+
+// ---- pipeline-run-worker/read-audience.ts ------------------------------------------------------------
+// Read Audience source (source_audience): D-053, phase A.
+//
+// Starts a workflow with the members of a Marbee audience (Customer → Audience):
+//   • Static audiences: the latest saved member list (cohort_snapshots), the same list the audience screen shows.
+//   • Rule-based audiences: their rules are evaluated here, over every record (not the browser's 5,000-row sample),
+//     with the app's own rule evaluator (apps/web/src/lib/schema-filters.ts), so a run picks who the screen picks.
+// Refused, never half-run (phase B, a server audience engine, will cover them):
+//   • behaviour rules (events, counts, retention…) and rules the plain-filter form cannot express;
+//   • rules on calculated fields the browser adds (events in the last 7 days, reachability, linked deliveries…);
+//   • quick search, which also searches those calculated fields.
+// Every read is scoped to the run's workspace and environment.
+
+
+type Row = Record<string, unknown>;
+type Ctx = {
+  supabase: SupabaseClient;
+  tenantId: string;
+  environment: string;
+  rowCap: number;
+  log: (level: 'debug' | 'info' | 'warn' | 'error', message: string, nodeId?: string) => Promise<void>;
+};
+
+const RA_PAGE = 1000;
+const RA_SCAN_CAP = 250_000;
+const RA_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const raTxt = (v: unknown) => (v === null || v === undefined ? '' : String(v).trim());
+
+type AudienceRow = {
+  id: string; name: string; schema_slug: string; cohort_type?: string | null; status?: string | null;
+  filter_json?: unknown; ir_json?: unknown; quick_search?: string | null;
+};
+
+/** Every condition in a cohort IR tree: { kind } of each non-group node (account roll-ups included). */
+function irConditionKinds(ir: unknown): string[] {
+  const out: string[] = [];
+  const walk = (n: unknown) => {
+    if (!n || typeof n !== 'object') return;
+    const node = n as { kind?: string; children?: unknown[]; inner?: unknown };
+    if (node.kind === 'group') { (node.children ?? []).forEach(walk); return; }
+    out.push(String(node.kind ?? 'unknown'));
+    if (node.inner) walk(node.inner);
+  };
+  walk((ir as { root?: unknown } | null)?.root);
+  return out;
+}
+
+/** A filter tree as the app stores it, or null when it is not one. */
+function filterRootOf(v: unknown): FilterRoot | null {
+  const r = (typeof v === 'string' ? (() => { try { return JSON.parse(v); } catch { return null; } })() : v) as FilterRoot | null;
+  return r && typeof r === 'object' && r.type === 'group' && Array.isArray(r.children) ? r : null;
+}
+
+/** Columns a filter tree reads (fields inside functions included). */
+function filterFieldsUsed(root: FilterRoot): string[] {
+  const out = new Set<string>();
+  const expr = (e: ExprNode | undefined) => {
+    if (!e) return;
+    if (e.kind === 'field' && e.field) out.add(e.field);
+    if (e.kind === 'func') e.args.forEach(expr);
+  };
+  const walk = (n: FilterNode) => {
+    if (n.type === 'group') n.children.forEach(walk);
+    else { expr(n.left); expr(n.right); }
+  };
+  root.children.forEach(walk);
+  return [...out];
+}
+
+/**
+ * How the audience can be read on the server, or why it cannot. `plainColumns` = the table's real columns
+ * (a sample row's keys plus the schema's fields); anything else a rule names is a calculated field.
+ */
+function audiencePlan(a: AudienceRow, plainColumns: Set<string>):
+  { kind: 'static' } | { kind: 'rules'; root: FilterRoot } | { kind: 'refused'; reason: string } {
+  if ((a.cohort_type ?? 'dynamic') === 'static') return { kind: 'static' };
+  if (raTxt(a.quick_search)) {
+    return { kind: 'refused', reason: 'it uses quick search, which cannot run in a workflow yet. Turn the search into a rule, or make the audience static' };
+  }
+  const kinds = irConditionKinds(a.ir_json);
+  const behaviour = kinds.filter((k) => k !== 'property');
+  if (behaviour.length) {
+    return { kind: 'refused', reason: `it has behaviour rules (${[...new Set(behaviour)].join(', ')}), which cannot run in a workflow yet. Make it static (snapshot) to use it` };
+  }
+  const root = filterRootOf(a.filter_json) ?? { type: 'group', id: 'root', logic: 'and', children: [] } as FilterRoot;
+  const active = countActiveFilterRules(root);
+  if (a.ir_json && kinds.length !== active) {
+    return { kind: 'refused', reason: `${kinds.length - active > 0 ? kinds.length - active : 'some'} of its rules use a form a workflow cannot run yet (for example "between" or "is one of", or an incomplete rule). Make it static (snapshot) to use it` };
+  }
+  const calculated = filterFieldsUsed(root).filter((f) => !plainColumns.has(f));
+  if (calculated.length) {
+    return { kind: 'refused', reason: `its rules use calculated fields (${calculated.join(', ')}), which cannot run in a workflow yet. Make it static (snapshot) to use it` };
+  }
+  return { kind: 'rules', root };
+}
+
+/** Keep only the chosen columns (all when none are chosen). */
+function raPick(rows: Row[], fields: unknown): Row[] {
+  const keys = Array.isArray(fields) ? fields.map(raTxt).filter(Boolean) : raTxt(fields).split(',').map((s) => s.trim()).filter(Boolean);
+  if (!keys.length) return rows;
+  return rows.map((r) => Object.fromEntries(keys.map((k) => [k, r[k] ?? null])));
+}
+
+async function runReadAudience(
+  ctx: Ctx, node: { id: string; config: Row }, resolveTable: (ref: string) => Promise<string>,
+) {
+  const c = node.config ?? {};
+  const ref = raTxt(c.audience_id);
+  if (!ref) throw new Error('Read Audience: pick an audience');
+  const wanted = Math.min(Math.max(1, Math.trunc(Number(c.limit)) || ctx.rowCap), ctx.rowCap);
+
+  // 1. The audience, in this workspace only (by id, else by exact name).
+  const base = () => ctx.supabase.from('audiences')
+    .select('id, name, schema_slug, cohort_type, status, filter_json, ir_json, quick_search')
+    .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment);
+  const { data: found, error } = await (RA_UUID.test(ref) ? base().eq('id', ref) : base().eq('name', ref)).limit(2);
+  if (error) throw new Error(`Read Audience: could not load the audience (${error.message})`);
+  const list = (found ?? []) as AudienceRow[];
+  if (!list.length) throw new Error(`Read Audience: audience "${ref}" was not found in this workspace (${ctx.environment})`);
+  if (list.length > 1) throw new Error(`Read Audience: more than one audience is called "${ref}"; pick it from the list instead`);
+  const aud = list[0];
+  if (aud.status && !['active', 'ready', 'published'].includes(String(aud.status))) {
+    await ctx.log('warn', `Audience "${aud.name}" has status "${aud.status}"; reading it anyway`, node.id);
+  }
+  const table = await resolveTable(aud.schema_slug || 'customers');
+
+  const finish = async (rows: Row[], truncated: boolean, scanned: number, how: string) => {
+    const out = raPick(rows, c.selected_fields);
+    await ctx.log('info', `Read Audience "${aud.name}" (${how}): ${out.length.toLocaleString()} member(s)${truncated ? ` · stopped at the max of ${wanted.toLocaleString()}` : ''}${scanned ? ` · ${scanned.toLocaleString()} record(s) checked` : ''}`, node.id);
+    const endPath = !out.length && raTxt(c.on_empty) === 'end';
+    if (!out.length) await ctx.log('warn', endPath ? `Audience "${aud.name}" has no members: the workflow ends here on this path.` : `Audience "${aud.name}" has no members, so the steps after this one get nobody.`, node.id);
+    return { out: { rows: out, truncated }, recordsIn: scanned || out.length, recordsOut: out.length, recordsFailed: 0, checkpoint: { audience_id: aud.id, ...(endPath ? { end_path: true } : {}) } };
+  };
+
+  // 2. Columns the table really has: one row's keys + the schema's declared fields.
+  const { data: sample } = await ctx.supabase.from(table).select('*').eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment).limit(1);
+  const { data: def } = await ctx.supabase.from('schema_definitions').select('id')
+    .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment).eq('table_name', table).limit(1);
+  const defId = (def?.[0] as { id?: string } | undefined)?.id;
+  const schemaFields = defId
+    ? (((await ctx.supabase.from('schema_fields').select('name, field_type').eq('schema_id', defId)).data ?? []) as { name: string; field_type: string }[])
+    : [];
+  const plain = new Set<string>([...Object.keys((sample?.[0] as Row | undefined) ?? {}), ...schemaFields.map((f) => f.name)]);
+
+  const plan = audiencePlan(aud, plain);
+  if (plan.kind === 'refused') throw new Error(`Read Audience: "${aud.name}" cannot be read in a workflow: ${plan.reason}.`);
+
+  // 3a. Static: the latest saved member list, looked up in this workspace's table.
+  if (plan.kind === 'static') {
+    const { data: snap, error: sErr } = await ctx.supabase.from('cohort_snapshots').select('member_ids')
+      .eq('cohort_id', aud.id).eq('tenant_id', ctx.tenantId).order('captured_at', { ascending: false }).limit(1);
+    if (sErr) throw new Error(`Read Audience: could not load the member list (${sErr.message})`);
+    const ids = ((snap?.[0] as { member_ids?: string[] } | undefined)?.member_ids ?? []).filter((x) => RA_UUID.test(String(x)));
+    const take = ids.slice(0, wanted);
+    const rows: Row[] = [];
+    for (let i = 0; i < take.length; i += 200) {
+      const { data, error: rErr } = await ctx.supabase.from(table).select('*')
+        .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment).in('id', take.slice(i, i + 200));
+      if (rErr) throw new Error(`Read Audience: could not load members (${rErr.message})`);
+      rows.push(...((data ?? []) as Row[]));
+    }
+    const order = new Map(take.map((id, i) => [id, i]));
+    rows.sort((a, b) => (order.get(String(a.id)) ?? 0) - (order.get(String(b.id)) ?? 0));
+    if (rows.length < take.length) await ctx.log('warn', `${take.length - rows.length} saved member(s) no longer exist and were skipped`, node.id);
+    return finish(rows, ids.length > wanted, 0, 'static list');
+  }
+
+  // 3b. Rules: page through every record, keep the matches.
+  const fields = buildFilterFields([...plain], schemaFields);
+  const kept: Row[] = [];
+  let scanned = 0;
+  let exhausted = false;
+  for (let from = 0; kept.length < wanted && scanned < RA_SCAN_CAP; from += RA_PAGE) {
+    const { data, error: pErr } = await ctx.supabase.from(table).select('*')
+      .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment)
+      .order('id', { ascending: true }).range(from, from + RA_PAGE - 1);
+    if (pErr) throw new Error(`Read Audience: reading ${table} failed (${pErr.message})`);
+    const page = (data ?? []) as Row[];
+    scanned += page.length;
+    for (const r of applyFilterRoot(page, plan.root, fields)) {
+      kept.push(r);
+      if (kept.length >= wanted) break;
+    }
+    if (page.length < RA_PAGE) { exhausted = true; break; }
+  }
+  if (!exhausted && kept.length < wanted && scanned >= RA_SCAN_CAP) {
+    await ctx.log('warn', `Stopped after checking ${RA_SCAN_CAP.toLocaleString()} records; later records were not checked.`, node.id);
+  }
+  return finish(kept, !exhausted && kept.length >= wanted, scanned, 'rules');
+}
+
 // ---- pipeline-run-worker/read-schema.ts --------------------------------------------------------------
 // Read Schema ("Query") step — the pure parts, import-free so Node tests can load them.
 //
@@ -4062,6 +5224,9 @@ const EXECUTORS: Record<string, Executor> = {
     }
     return { out: { rows, truncated }, recordsIn: scanned, recordsOut: rows.length, recordsFailed: 0, checkpoint: endPath ? { end_path: true } : undefined };
   },
+
+  // Read Audience (D-053): static member lists and rule-based audiences on plain fields.
+  source_audience: (ctx, node) => runReadAudience(ctx, node, (ref) => resolveTable(ctx, ref)),
 
   // These steps have no server engine yet. Fail clearly instead of passing on nobody.
   source_query: async () => {

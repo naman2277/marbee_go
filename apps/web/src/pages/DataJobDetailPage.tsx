@@ -3364,6 +3364,59 @@ function TriggerFileUploader({ node, jobId, onTrigger, onUpdateConfig }: {
   );
 }
 
+/** Audience dropdown for Read Audience (D-053): says which audiences a workflow can read today. */
+function AudiencePickerField({ value, tenantId, environment, onChange }: {
+  value: string; tenantId?: string; environment: string; onChange: (v: string) => void;
+}) {
+  const { data: audiences, isLoading } = useQuery({
+    queryKey: ['audiences-for-workflow', tenantId, environment],
+    enabled: Boolean(tenantId),
+    queryFn: async () => {
+      const { data, error } = await supabase.from('audiences')
+        .select('id, name, cohort_type, ir_json, quick_search, member_count')
+        .eq('tenant_id', tenantId!).eq('environment', environment)
+        .order('name', { ascending: true });
+      if (error) throw error;
+      return (data ?? []) as Array<{ id: string; name: string; cohort_type: string | null; ir_json: unknown; quick_search: string | null; member_count: number | null }>;
+    },
+    staleTime: 30_000,
+  });
+  const note = (a: { cohort_type: string | null; ir_json: unknown; quick_search: string | null }) => {
+    if ((a.cohort_type ?? 'dynamic') === 'static') return 'static list';
+    const kinds: string[] = [];
+    const walk = (n: unknown) => {
+      const x = n as { kind?: string; children?: unknown[]; inner?: unknown } | null;
+      if (!x || typeof x !== 'object') return;
+      if (x.kind === 'group') { (x.children ?? []).forEach(walk); return; }
+      kinds.push(String(x.kind));
+      if (x.inner) walk(x.inner);
+    };
+    walk((a.ir_json as { root?: unknown } | null)?.root);
+    if (kinds.some((k) => k !== 'property')) return 'behaviour rules: not readable yet';
+    if ((a.quick_search ?? '').trim()) return 'quick search: not readable yet';
+    return 'rules';
+  };
+  const selected = audiences?.find((a) => a.id === value);
+  return (
+    <div className="space-y-1">
+      <select
+        aria-label="Audience"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="w-full rounded-md border border-gray-200 px-2 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500/40">
+        <option value="">{isLoading ? 'Loading audiences…' : 'Select an audience…'}</option>
+        {value && !selected && !isLoading && <option value={value}>{value} (not found)</option>}
+        {(audiences ?? []).map((a) => (
+          <option key={a.id} value={a.id}>{a.name} · {note(a)}{a.member_count ? ` · ~${a.member_count.toLocaleString()}` : ''}</option>
+        ))}
+      </select>
+      {selected && note(selected).includes('not readable') && (
+        <p className="text-[10px] text-amber-600">This audience can’t be read in a workflow yet. Make it static (snapshot) in Customer → Audience to use it here.</p>
+      )}
+    </div>
+  );
+}
+
 function TriggerFormPicker({ node, tenantId, environment, onChange }: {
   node: CanvasNode; tenantId: string; environment: string; jobId: string;
   onChange: (n: CanvasNode) => void;
@@ -3752,6 +3805,18 @@ function PipelineInspectorParams({
               </Field>
             );
           }
+          case 'audience_picker':
+            return (
+              <Field key={f.key} label={f.label}>
+                <AudiencePickerField
+                  value={String(node.config[f.key] ?? '')}
+                  tenantId={tenantId}
+                  environment={environment ?? 'production'}
+                  onChange={(v) => updateConfig(f.key, v)}
+                />
+                {f.hint && <p className="text-[9px] text-gray-400 mt-0.5">{f.hint}</p>}
+              </Field>
+            );
           default:
             return null;
         }

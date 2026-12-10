@@ -65,7 +65,7 @@ test('every live step runs on the server or is listed as not on the server yet (
   const start = src.indexOf('export const NODE_PALETTE');
   const types = [...src.slice(start, src.indexOf('];', start)).matchAll(/n\('([a-z_]+)'/g)].map((m) => m[1]);
   const live = types.filter((t) => stepAllowedIn(t, 'campaign') || stepAllowedIn(t, 'journey'));
-  assert.equal(live.length, 43); // 44 minus HTTP Request action, hidden in D-045
+  assert.equal(live.length, 44); // 45 minus HTTP Request action (hidden, D-045); Read Audience added (D-053)
   const missing = live.filter((t) => !getExecutor(t) && !NOT_ON_SERVER_YET.includes(t));
   assert.deepEqual(missing, [], `live steps with no server code and not blocked: ${missing.join(', ')}`);
   const both = NOT_ON_SERVER_YET.filter((t) => getExecutor(t));

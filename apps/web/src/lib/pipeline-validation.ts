@@ -148,6 +148,7 @@ const CONFIG_CHECKS: Record<string, (cfg: Record<string, unknown>, inputs: numbe
 /** Config keys that must be present (non-empty) for a node type to be runnable. */
 const REQUIRED: Record<string, { key: string; label: string }[]> = {
   source: [{ key: 'schema', label: 'source schema' }],
+  source_audience: [{ key: 'audience_id', label: 'audience' }],
   target: [{ key: 'schema', label: 'target schema' }],
   validate_schema: [{ key: 'schema', label: 'schema' }],
   transform_map: [{ key: 'target_schema', label: 'target schema' }, { key: 'mapping_text', label: 'field mappings' }],

@@ -19,6 +19,7 @@ import { workflowTriggerRow } from './workflow-chain.ts';
 import { fileTriggerRow, runFileSource } from './file-step.ts';
 import { runDecisionStep } from './offer-decide.ts';
 import { runAiStep } from './ai-step.ts';
+import { runReadAudience } from './read-audience.ts';
 import {
   filterStepPaths, hasConditions, matchesFilter, pickFields, routeFilterRow, safeColumn, safeSchemaKey, schemaReadable, type FilterGroup,
 } from './read-schema.ts';
@@ -653,6 +654,9 @@ const EXECUTORS: Record<string, Executor> = {
     }
     return { out: { rows, truncated }, recordsIn: scanned, recordsOut: rows.length, recordsFailed: 0, checkpoint: endPath ? { end_path: true } : undefined };
   },
+
+  // Read Audience (D-053): static member lists and rule-based audiences on plain fields.
+  source_audience: (ctx, node) => runReadAudience(ctx, node, (ref) => resolveTable(ctx, ref)),
 
   // These steps have no server engine yet. Fail clearly instead of passing on nobody.
   source_query: async () => {

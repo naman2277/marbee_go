@@ -878,3 +878,42 @@ are not cached across runs.
 **Not verified.** No live AI call from a workflow: the worker and gateway are not redeployed.
 
 **Rollback.** Revert; the AI steps go back to being blocked, and the gateway uses its own copy of the rules.
+
+## D-053 · Read Audience source step, phase A (2026-12-11)
+
+**Idea (CEO).** A step under Sources that starts a workflow with the members of a Marbee audience.
+**Verdict: APPROVE WITH CONDITIONS.** No part of Marbee works out an audience's members on the server. The
+audience screen evaluates rules in the browser over a 5,000-row sample, adding calculated fields as it loads.
+Behaviour rules only run in the browser cohort engine. So the step is built in two phases.
+
+**Phase A (built).** `source_audience`, "Read Audience":
+- **Static audiences:** the latest saved member list (`cohort_snapshots`), in order. Ids not in this workspace's
+  table are skipped.
+- **Rule-based audiences:** their rules are evaluated in the worker over every record (up to 250,000 checked),
+  not a sample, with the app's own evaluator. The worker imports `apps/web/src/lib/schema-filters.ts` and
+  `schema-expressions.ts` directly (their imports became relative `.ts` paths), so there is no second copy to
+  keep in sync.
+- **Refused, never half-run:** behaviour rules; rules the plain-filter form drops (for example "between", or an
+  incomplete rule; detected when the cohort rule count and the plain rule count differ); rules on calculated
+  fields the browser adds (events in the last 7 days, reachability, linked deliveries…); quick search. The
+  message says to make the audience static (snapshot) to use it.
+- Settings: audience (a dropdown that marks which audiences are readable), columns to keep, max members, and
+  "end the workflow on this path" when empty. Campaign reports count it as a source.
+- Every read is scoped to the run's workspace and environment.
+
+**Phase B (next, needs feature planning).** One server audience engine: calculated fields, behaviour rules, and
+scheduled refresh into `cohort_members`. Read Audience, Web Push campaign audiences (TD-31) and journeys would
+all use it.
+
+**Verified.**
+- 181 tests (9 new), typecheck, lint, bundle.
+- On dev, the step ran against all 12 real audiences. Eight read the same members as their saved counts. Two
+  differ only because the saved counts are old: "created today" Web Push subscribers is now 0, and there are no
+  staging customers. Three are refused with the right reason (retention behaviour, reachability, delivery
+  counts).
+- The builder check refuses a step with no audience.
+
+**Not verified.** The audience dropdown was not seen on screen: Chrome is not signed in on this branch's dev
+server port. The worker with this step is not deployed.
+
+**Rollback.** Revert; there's no SQL.

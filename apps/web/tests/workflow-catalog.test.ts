@@ -18,25 +18,25 @@ test('the web copy of the catalog is identical to the worker copy', () => {
   assert.equal(web.replace(/\r\n/g, '\n'), worker.replace(/\r\n/g, '\n'));
 });
 
-test('43 live steps: 7 triggers split by kind, every other live step in both', () => {
+test('44 live steps: 7 triggers split by kind, every other live step in both', () => {
   const src = readFileSync(here('../src/lib/data-job-nodes.ts'), 'utf8');
   const start = src.indexOf('export const NODE_PALETTE');
   const end = src.indexOf('];', start);
   const types = [...src.slice(start, end).matchAll(/n\('([a-z_]+)'/g)].map((m) => m[1]);
-  assert.equal(types.length, 79, `parsed ${types.length} palette types`);
+  assert.equal(types.length, 80, `parsed ${types.length} palette types`);
   // Every retired type is a real palette type (catches typos in the catalog).
   for (const t of [...REMOVED_STEPS, ...Object.keys(MERGED_STEPS)]) assert.ok(types.includes(t), `unknown retired type ${t}`);
   for (const t of Object.values(MERGED_STEPS)) assert.ok(stepAllowedIn(t, 'campaign') && stepAllowedIn(t, 'journey'), `merge target ${t} must be live`);
   const live = types.filter((t) => stepAllowedIn(t, 'campaign') || stepAllowedIn(t, 'journey'));
-  assert.equal(live.length, 43); // HTTP Request action hidden (D-045)
+  assert.equal(live.length, 44); // HTTP Request action hidden (D-045); Read Audience added (D-053)
   const campaign = types.filter((t) => stepAllowedIn(t, 'campaign'));
   const journey = types.filter((t) => stepAllowedIn(t, 'journey'));
   assert.ok(campaign.includes('trigger_schedule') && campaign.includes('trigger_manual'));
   assert.ok(!campaign.includes('trigger_webhook') && !campaign.includes('trigger_form') && !campaign.includes('trigger_chat'));
   assert.ok(journey.includes('trigger_webhook') && journey.includes('trigger_form') && journey.includes('trigger_chat'));
   assert.ok(!journey.includes('trigger_schedule') && !journey.includes('trigger_manual'));
-  assert.equal(campaign.length, 40);
-  assert.equal(journey.length, 41);
+  assert.equal(campaign.length, 41);
+  assert.equal(journey.length, 42);
 });
 
 test('kind: saved value wins, then campaign ownership, then journey triggers, else campaign', () => {

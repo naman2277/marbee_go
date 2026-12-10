@@ -274,6 +274,7 @@ export const NODE_PALETTE: NodePaletteItem[] = [
 
   // ─── SOURCES (8) ───────────────────────────────────────────────────
   n('source',             'Read Schema',      'Sources', 'Query records from a Marbee schema with filters and conditions',  'database',  ['customer','table','query','audience'], { popular: true }),
+  n('source_audience',    'Read Audience',    'Sources', 'Start with the members of a Marbee audience',     'add_audience',   ['audience','segment','cohort','list']),
   n('source_connector',   'Read Connector',   'Sources', 'Ingest from CRM, webhook, or SFTP connector',     'plug',           ['crm','integration'], { popular: true }),
   n('source_api',         'HTTP Request',     'Sources', 'Pull data from a REST API endpoint',               'globe',          ['rest','api'], { popular: true }),
   n('source_file',        'Read File',        'Sources', 'Parse CSV, JSON, Excel, or Parquet from storage',  'file',           ['csv','json','upload']),
@@ -417,6 +418,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'source': return { schema: '', selected_fields: [], filter_group: { id: 'root', logic: 'and', conditions: [] }, sort_field: '', sort_order: 'desc', limit: 10000, offset: 0, processing_mode: 'batch', batch_size: 1000, page_size: 1000, streaming: false, deduplicate: false, deduplicate_field: '', incremental: false, incremental_field: 'updated_at', on_empty: 'continue', on_error: 'stop' };
     case 'source_connector': return { connector_id: '', object: '', since_last_run: true, fields: '', filter: '' };
     case 'source_api': return { url: '', method: 'GET', headers: '{}', pagination: 'none', auth_credential: '', timeout: 30, retry_count: 3 };
+    case 'source_audience': return { audience_id: '', selected_fields: '', limit: 10000, on_empty: 'continue' };
     case 'source_file': return { file_source: 'trigger', path: '', format: '', has_header: true, delimiter: ',', encoding: 'utf-8', skip_rows: 0 };
     case 'source_query': return { query: 'SELECT * FROM customers LIMIT 1000', read_only: true, timeout: 60, max_rows: 100000 };
     case 'source_db_query': return { connector_id: '', query: '', parameterized: true, timeout: 60 };
@@ -535,6 +537,7 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'validate_schema': return str('schema') || 'Pick schema';
     case 'source_connector': case 'target_connector': return str('connector_id') ? 'Connector linked' : 'Pick connector';
     case 'source_api': return str('url') ? new URL(String(config.url)).hostname : 'Set API URL';
+    case 'source_audience': return str('audience_id') ? 'Audience members' : 'Pick audience';
     case 'source_file': return str('file_source') === 'path' ? (str('path').split('/').pop() || 'Set path') : 'File that started the run';
     case 'source_query': return str('query') ? 'SQL ready' : 'Write query';
     case 'source_db_query': return str('connector_id') ? 'DB query ready' : 'Pick database';
@@ -657,7 +660,8 @@ export type ConfigField =
   | { kind: 'date'; key: string; label: string; placeholder?: string; hint?: string }
   | { kind: 'multi_select'; key: string; label: string; options: { value: string; label: string }[]; hint?: string }
   | { kind: 'column_picker'; key: string; label: string; placeholder?: string; hint?: string }
-  | { kind: 'folder_picker'; key: string; label: string; placeholder?: string; hint?: string };
+  | { kind: 'folder_picker'; key: string; label: string; placeholder?: string; hint?: string }
+  | { kind: 'audience_picker'; key: string; label: string; hint?: string };
 
 export type VisibleWhen = { key: string; value: string };
 /** Show a field only when another field has a value. `equals` may be a sentinel such as
@@ -899,6 +903,15 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
     { kind: 'select', key: 'pagination', label: 'Pagination', options: PAGINATION_OPTS },
     { kind: 'number', key: 'timeout', label: 'Timeout (seconds)', min: 1, max: 300 },
     { kind: 'number', key: 'retry_count', label: 'Retry count', min: 0, max: 10 },
+  ],
+  source_audience: [
+    { kind: 'audience_picker', key: 'audience_id', label: 'Audience', hint: 'Static lists use their saved members. Rule-based audiences are worked out at run time over every record. Audiences with behaviour rules, calculated fields or quick search can\u2019t be read yet.' },
+    { kind: 'text', key: 'selected_fields', label: 'Keep only these columns (optional)', placeholder: 'id, email, first_name' },
+    { kind: 'number', key: 'limit', label: 'Max members', min: 1 },
+    { kind: 'select', key: 'on_empty', label: 'When the audience is empty', options: [
+      { value: 'continue', label: 'Continue with nobody' },
+      { value: 'end', label: 'End the workflow on this path' },
+    ]},
   ],
   source_file: [
     { kind: 'select', key: 'file_source', label: 'Which file', options: [
@@ -1557,6 +1570,7 @@ type ValidationRule = { key: string; label: string };
 
 const REQUIRED_FIELDS: Record<string, ValidationRule[]> = {
   source: [{ key: 'schema', label: 'Schema' }],
+  source_audience: [{ key: 'audience_id', label: 'Audience' }],
   source_connector: [{ key: 'connector_id', label: 'Connector' }],
   source_api: [{ key: 'url', label: 'API URL' }],
   source_query: [{ key: 'query', label: 'SQL query' }],

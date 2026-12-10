@@ -194,7 +194,7 @@ export const DELIVERY_NODE_TYPES: Record<string, { channel: string; label: strin
 
 /** Nodes whose (in − out) counts as suppressed audience. */
 const SUPPRESSION_NODE_TYPES = new Set(['decision_suppression', 'decision_freq_cap', 'transform_dedupe', 'decision_eligibility']);
-const SOURCE_NODE_TYPES = new Set(['source', 'source_query', 'source_connector', 'source_file', 'source_db_query']);
+const SOURCE_NODE_TYPES = new Set(['source', 'source_audience', 'source_query', 'source_connector', 'source_file', 'source_db_query']);
 
 export type PipelineRow = {
   id: string;
