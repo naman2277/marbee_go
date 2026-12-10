@@ -138,8 +138,8 @@ export function EventDetails({ api, qk, can, id, onClose }: ScreenProps & { id: 
 
 function DetailBody({ e, retryMsg }: { e: EventDetail; retryMsg: string | null }) {
   const [tab, setTab] = useState<'payload' | 'masked'>(e.can_see_pii && e.payload ? 'payload' : 'masked');
-  const stages = [...e.history, ...e.dispatches.flatMap((d) => d.history.map((h) => ({ ...h, detail: `${d.template_name}${h.detail ? ` — ${h.detail}` : ''}` })))]
-    .sort((a, b) => a.at.localeCompare(b.at));
+  // Event-level steps only: each message's own steps are shown in its card, so nothing appears twice.
+  const stages = [...e.history].sort((a, b) => a.at.localeCompare(b.at));
   return (
     <div className="space-y-5">
       {retryMsg && <Notice tone="success">{retryMsg}</Notice>}
@@ -184,6 +184,7 @@ function DetailBody({ e, retryMsg }: { e: EventDetail; retryMsg: string | null }
               </div>
               <p className="mt-1 text-xs text-slate-500">To {d.recipient_label ?? 'unknown'}{d.queued_at ? ` · handed to channel ${fmtTime(d.queued_at)}` : ''}{d.delivered_at ? ` · delivered ${fmtTime(d.delivered_at)}` : ''}</p>
               {d.error_code && <p className="mt-1 text-xs text-red-700"><ErrorCode code={d.error_code} /> {d.error_detail ?? ERROR_HELP[d.error_code] ?? ''}</p>}
+              {d.history.length > 0 && <p className="mt-1 text-[11px] text-slate-500">{d.history.map((h) => `${STAGE_LABEL[h.stage] ?? h.stage} ${fmtTime(h.at)}`).join(' → ')}</p>}
               {d.provider_response && <p className="mt-1 text-xs text-slate-600">Devices: {String(d.provider_response.devices_delivered ?? 0)} delivered / {String(d.provider_response.devices ?? 0)}{d.provider_response.last_error ? ` · last error ${String(d.provider_response.last_error)}` : ''}</p>}
               {d.rendered ? (d.channel === 'web_push' ? (
                 <div className="mt-2"><WebPushPreview siteName="your website" content={{ title: String(d.rendered.title ?? ''), body: String(d.rendered.body ?? ''),
