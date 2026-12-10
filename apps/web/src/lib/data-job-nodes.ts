@@ -307,7 +307,7 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('decision_eligibility',  'Eligibility',     'Decisioning', 'Check offer/campaign eligibility rules',             'eligibility',    ['rules','qualify'], { outputs: [{ id: 'eligible', label: 'Eligible' }, { id: 'ineligible', label: 'Ineligible' }] }),
   n('decision_freq_cap',     'Frequency Cap',   'Decisioning', 'Suppress contacts who exceeded frequency limits',    'frequency_cap',  ['throttle','limit'], { outputs: [{ id: 'pass', label: 'Pass' }, { id: 'capped', label: 'Capped' }] }),
   n('decision_suppression',  'Suppression',     'Decisioning', 'Remove people on the exclusion list or without consent', 'suppression',    ['exclude','blocklist'], { outputs: [{ id: 'pass', label: 'Pass' }, { id: 'suppressed', label: 'Suppressed' }] }),
-  n('decision_engine',       'Decisioning',     'Decisioning', 'Run multi-criteria decision matrix for next action',  'decisioning',    ['nba','matrix']),
+  n('decision_engine',       'Decisioning',     'Decisioning', 'Pick the best offer per person with an Offers decision policy',  'decisioning',    ['nba','matrix','offer','best offer'], { outputs: [{ id: 'offer', label: 'Offer' }, { id: 'no_offer', label: 'No offer' }, { id: 'holdout', label: 'Holdout' }] }),
   n('decision_score',        'Score',           'Decisioning', 'Calculate engagement or propensity score',             'score',          ['lead','propensity']),
 
   // ─── AI & PERSONALIZATION (6) ─────────────────────────────────────
@@ -448,7 +448,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'decision_eligibility': return { rules: '' };
     case 'decision_freq_cap': return { channel: 'all', max_per_day: 3, max_per_week: 10, max_per_month: 30 };
     case 'decision_suppression': return { channel: 'all', require_consent: true };
-    case 'decision_engine': return { strategy: 'highest_score', criteria: '', fallback: 'skip' };
+    case 'decision_engine': return { policy_slug: '', channel: '', customer_field: 'customer_id', cart_value_field: '', propensity_field: '', output_prefix: 'offer_' };
     case 'decision_score': return { model: 'engagement', field_weights: '', output_field: 'score' };
     // AI
     case 'ai_generate': return { model: 'claude-sonnet-4', provider: 'anthropic', prompt: '', system_prompt: '', temperature: 0.7, max_tokens: 1024, top_p: 1.0, output_field: 'generated_text', response_format: 'text', json_schema: '', fallback_model: '', fallback_provider: '', track_cost: true, safety_level: 'standard', timeout: 60 };
@@ -570,7 +570,7 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'decision_eligibility': return 'Eligibility check';
     case 'decision_freq_cap': return str('max_per_day') ? `${str('max_per_day')}/day` : 'Set caps';
     case 'decision_suppression': return `${str('channel') && str('channel') !== 'all' ? str('channel') : 'All channels'}${config.require_consent === true ? ' · consent required' : ''}`;
-    case 'decision_engine': return str('strategy') || 'Set strategy';
+    case 'decision_engine': return str('policy_slug') ? `Policy ${str('policy_slug')}` : 'Pick policy';
     case 'decision_score': return str('model') ? `${str('model')} model` : 'Set model';
     // AI
     case 'ai_generate': { const m = str('model'); const p = str('provider'); const rf = str('response_format'); return m ? `${p ? p + '/' : ''}${m}${rf && rf !== 'text' ? ` → ${rf.toUpperCase()}` : ''}` : 'Set model'; }
@@ -1125,17 +1125,22 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
     { kind: 'toggle', key: 'require_consent', label: 'Only people who gave marketing consent', hint: 'Suppresses people whose profile has no marketing consent, and rows with no customer profile.' },
   ],
   decision_engine: [
-    { kind: 'select', key: 'strategy', label: 'Strategy', options: [
-      { value: 'highest_score', label: 'Highest score wins' },
-      { value: 'weighted_random', label: 'Weighted random' },
-      { value: 'round_robin', label: 'Round robin' },
-      { value: 'priority', label: 'Priority order' },
+    { kind: 'text', key: 'policy_slug', label: 'Decision policy', placeholder: 'weekend-best-offer', hint: 'Slug of an active policy in Offers → Decision policies. Its strategy, offers, boosts, holdout and fallback are used, plus each offer’s own eligibility rules and audience.' },
+    { kind: 'select', key: 'channel', label: 'Channel', options: [
+      { value: '', label: 'From the policy' },
+      { value: 'any', label: 'Any' },
+      { value: 'email', label: 'Email' },
+      { value: 'sms', label: 'SMS' },
+      { value: 'whatsapp', label: 'WhatsApp' },
+      { value: 'push', label: 'Push' },
+      { value: 'web', label: 'Web' },
+      { value: 'app', label: 'App' },
+      { value: 'journey', label: 'Journey' },
     ]},
-    { kind: 'textarea', key: 'criteria', label: 'Decision criteria', rows: 4, mono: true, placeholder: 'action: email, score: engagement * 0.7 + recency * 0.3' },
-    { kind: 'select', key: 'fallback', label: 'Fallback', options: [
-      { value: 'skip', label: 'Skip (no action)' },
-      { value: 'default', label: 'Use default action' },
-    ]},
+    { kind: 'text', key: 'customer_field', label: 'Customer ID column', placeholder: 'customer_id', hint: 'Each row is looked up in this workspace’s customers.' },
+    { kind: 'text', key: 'cart_value_field', label: 'Cart value column (optional)', placeholder: 'cart_total', hint: 'Used for offers with a minimum purchase. Empty = 0.' },
+    { kind: 'text', key: 'propensity_field', label: 'Propensity column (optional)', placeholder: 'propensity', hint: 'Used by the Balanced and Personalized strategies. Empty = 1.' },
+    { kind: 'text', key: 'output_prefix', label: 'Prefix for added columns', placeholder: 'offer_', hint: 'Adds offer_id, offer_name, offer_value, offer_score …' },
   ],
   decision_score: [
     { kind: 'select', key: 'model', label: 'Scoring model', options: [

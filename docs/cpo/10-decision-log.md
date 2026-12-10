@@ -761,3 +761,35 @@ private files have no public link.
 - File Arrival end-to-end needs sql/119 and the worker redeploy.
 
 **Rollback.** See the header of sql/119. Reverting the app restores the simulated uploader.
+
+## D-050 · S6: Decision Engine step picks the best offer on the server (2026-12-10)
+
+**Decision.** The Decision Engine step picks the best offer per person using an Offers decision policy
+(`offer_decision_policies`).
+- It uses the same candidate filters and the same score per strategy as `decide_best_offer` (sql/47): highest
+  value, margin aware, balanced, explore/exploit, personalized. It also applies the policy's offer links and
+  boosts, holdout and fallback offer.
+- It adds each offer's own targeting, which `decide_best_offer` skips: eligibility rules and the audience limit.
+  Audience membership is read from `cohort_members`.
+- Each person is looked up in this workspace's customers. Every query is scoped to the run's workspace, so an id
+  from another workspace gets no offer.
+- Outputs: **Offer** (adds `offer_id`, `offer_name`, `offer_value`, `offer_score` and others), **No offer**
+  (with a reason) and **Holdout**.
+- Real runs record each decision in `offer_decision_log`, which frequency caps read. Tests and previews record nothing.
+
+**No SQL.** This supersedes the batch function planned in D-044. The ranking runs in the worker, so it can apply
+offers' eligibility rules (stored as JSON and evaluated in TypeScript) and can be unit-tested.
+
+**Cost of that choice.** The score formulas now exist twice, here and in sql/47. Tests pin each formula, and
+any change to one must change the other.
+
+**Policy editor now reachable.** The editor for database offer policies (`OfferDecisioningPanel`) existed but
+was mounted nowhere. It is now the **Decision policies** tab on Loyalty → Offers. Decision Studio
+(`/loyalty/decision-engine`) keeps its policies in the browser and is not used by workflows. Having two
+"decision" screens is a known source of confusion; merging them is for later.
+
+**Verified.** Tests (163), typecheck, lint, bundle, the builder check and the new tab on dev.
+
+**Not verified.** No live decision was run: dev has no decision policy, and the worker is not redeployed.
+
+**Rollback.** Revert; Decision Engine goes back to being blocked.

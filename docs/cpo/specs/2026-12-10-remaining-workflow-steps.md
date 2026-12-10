@@ -1,6 +1,6 @@
 # Plan — the 13 workflow steps that still block the run (D-044)
 
-Date: 2026-12-10 · Owner: AI CTO · Status: S1 built (D-045); S2 built on the existing global variables, no new table (D-046); S3 built (D-047); S4 built with no SQL: the match is found in the workspace's started workflows, like webhook-trigger (D-048); S5 built (D-049, sql/119); S6–S7 planned · Channel steps (Email, SMS, WhatsApp) are on hold
+Date: 2026-12-10 · Owner: AI CTO · Status: S1 built (D-045); S2 built on the existing global variables, no new table (D-046); S3 built (D-047); S4 built with no SQL: the match is found in the workspace's started workflows, like webhook-trigger (D-048); S5 built (D-049, sql/119); S6 built in the worker with no SQL (D-050); S7 planned · Channel steps (Email, SMS, WhatsApp) are on hold
 and not in this plan.
 
 ## PROBLEM
@@ -89,7 +89,7 @@ S1 first because it fixes a live security hole. S2 before anyone puts real API k
 - S4 `data_jobs.trigger_job_id uuid null` (set on save from the trigger step) + index. **Superseded by D-048:** no column; the worker scans the workspace's started workflows when a run finishes. Add the column only if that scan gets slow.
 - S5 trigger function on `file_entries` → enqueue `data_job_runs` (`trigger_source='file'`, payload: path, name,
   size); `data_jobs.trigger_folder text null`.
-- S6 `decide_best_offer_batch(tenant, env, policy_slug, customer_ids uuid[], context jsonb)` →
+- S6 **Superseded by D-050:** no SQL; the worker ranks offers (same formulas) and also applies offer eligibility rules and audiences. Planned was: `decide_best_offer_batch(tenant, env, policy_slug, customer_ids uuid[], context jsonb)` →
   `{customer_id, offer}` rows; EXECUTE granted to `service_role` only; same ranking as `decide_best_offer`.
 
 ## COST IMPACT

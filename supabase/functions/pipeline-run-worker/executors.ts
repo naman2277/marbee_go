@@ -17,6 +17,7 @@ import { fillVars, loadStepVars, signatureHeaders, type StepVars } from './step-
 import { runAudienceStep } from './audience-step.ts';
 import { workflowTriggerRow } from './workflow-chain.ts';
 import { fileTriggerRow, runFileSource } from './file-step.ts';
+import { runDecisionStep } from './offer-decide.ts';
 import {
   filterStepPaths, hasConditions, matchesFilter, pickFields, routeFilterRow, safeColumn, safeSchemaKey, schemaReadable, type FilterGroup,
 } from './read-schema.ts';
@@ -469,6 +470,8 @@ const EXECUTORS: Record<string, Executor> = {
     const r = await runFileSource(ctx, node);
     return { out: { rows: r.rows, truncated: r.truncated }, recordsIn: r.rows.length, recordsOut: r.rows.length, recordsFailed: 0 };
   },
+  // Decision Engine (D-050): best offer per person from an Offers decision policy.
+  decision_engine: (ctx, node, input) => runDecisionStep(ctx, node, input),
   // Workflow Finished (D-048): one row with the finished run's facts; started by hand it passes through.
   trigger_workflow: async (ctx, _n, input) => {
     const row = workflowTriggerRow(ctx.triggerPayload);

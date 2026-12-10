@@ -74,6 +74,10 @@ const CONFIG_CHECKS: Record<string, (cfg: Record<string, unknown>, inputs: numbe
   set_exclusion: (_c, n) => { if (n < 2) throw new Error('Exclusion needs at least 2 incoming links: the first is kept, the others are removed from it'); },
   action_webhook: webhookCheck,
   action_http: webhookCheck,
+  // Same rules as the worker's offer-decide.ts (D-050).
+  decision_engine: (c) => {
+    if (!String(c.policy_slug ?? c.policy ?? '').trim()) throw new Error('Decision Engine: pick the offer decision policy (Offers → Decision policies)');
+  },
   // Same rules as the worker's file-step.ts (D-049).
   trigger_file: (c) => {
     if (!String(c.watch_folder ?? '').trim()) throw new Error('File Arrival: pick the folder to watch');

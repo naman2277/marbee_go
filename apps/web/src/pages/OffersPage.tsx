@@ -27,8 +27,10 @@ import {
   Trash2,
   Upload,
   X,
+  Scale,
 } from 'lucide-react';
 import { Button, Card } from '@/components/ui';
+import { OfferDecisioningPanel } from '@/components/loyalty/OfferDecisioningPanel';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   fetchOffers,
@@ -70,7 +72,7 @@ import {
 } from '@/lib/audit';
 import { formatNumber } from '@/lib/utils';
 
-type PageTab = 'offers' | 'bulk_import' | 'logs';
+type PageTab = 'offers' | 'bulk_import' | 'policies' | 'logs';
 type ViewMode = 'grid' | 'list';
 type SortKey = 'updated' | 'name' | 'value' | 'priority' | 'redemptions';
 
@@ -552,6 +554,10 @@ export function OffersPage() {
             className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition ${pageTab === 'bulk_import' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`}>
             <FileSpreadsheet className="h-4 w-4" /> Bulk Import
           </button>
+          <button type="button" onClick={() => setPageTab('policies')} title="Best-offer policies used by the Decision Engine workflow step"
+            className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition ${pageTab === 'policies' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`}>
+            <Scale className="h-4 w-4" /> Decision policies
+          </button>
           <button type="button" onClick={() => setPageTab('logs')}
             className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition ${pageTab === 'logs' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`}>
             <History className="h-4 w-4" /> Activity Log
@@ -812,6 +818,8 @@ export function OffersPage() {
       {/* ═══════════════════════════════════════════════════════════════
            TAB: BULK IMPORT
          ═══════════════════════════════════════════════════════════════ */}
+      {pageTab === 'policies' && <OfferDecisioningPanel />}
+
       {pageTab === 'logs' && (
         <OfferActivityLog tenantId={tenantId} environment={environment} />
       )}
