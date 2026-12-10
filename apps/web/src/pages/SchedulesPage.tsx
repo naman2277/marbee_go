@@ -35,7 +35,7 @@ export function SchedulesPage() {
         width: 200,
         render: (r) => (
           <span className="text-slate-600">
-            {cronDescribe(r.schedule_cron)}
+            {cronDescribe(r.schedule_cron, r.schedule_tz || 'UTC')}
             <span className="ml-1.5 font-mono text-[10px] text-slate-400">{r.schedule_cron}</span>
           </span>
         ),
@@ -73,7 +73,7 @@ export function SchedulesPage() {
         render: (r) => (
           <button
             type="button"
-            onClick={() => toggle.mutate({ id: r.id, enabled: !r.schedule_enabled, cron: r.schedule_cron })}
+            onClick={() => toggle.mutate({ id: r.id, enabled: !r.schedule_enabled, cron: r.schedule_cron, tz: r.schedule_tz })}
             className={cn(
               'relative inline-flex h-5 w-9 items-center rounded-full transition-colors',
               r.schedule_enabled ? 'bg-brand-600' : 'bg-slate-300',

@@ -1,0 +1,491 @@
+// Run: node --test apps/web/tests/worker-steps.test.ts
+// D-041: every live workflow step either runs on the server or blocks the run. Tests each step the
+// server runs (with a fake database where it needs one) and the shared row-steps module.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import {
+  batchRows, excludeStreams, formatRows, formatValue, intersectStreams, parseEligibilityRules, scoreRows,
+  selectFields, splitEligible, suppressRows, unionStreams,
+} from '../../../supabase/functions/pipeline-run-worker/row-steps.ts';
+import { getExecutor, type Dataset, type ExecContext } from '../../../supabase/functions/pipeline-run-worker/executors.ts';
+import { NOT_ON_SERVER_YET, stepAllowedIn } from '../../../supabase/functions/pipeline-run-worker/step-catalog.ts';
+import { buildPlan, parseGraph, type GNode } from '../../../supabase/functions/pipeline-run-worker/graph.ts';
+
+const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
+const ds = (rows: Record<string, unknown>[], streams?: Record<string, unknown>[][]): Dataset => ({ rows, truncated: false, streams });
+const node = (type: string, config: Record<string, unknown> = {}): GNode => ({ id: `n_${type}`, type, label: type, config, disabled: false } as GNode);
+
+/** Chainable stand-in for the Supabase client: `.in()` filters rows, other filters are recorded only. */
+function fakeDb(tables: Record<string, Record<string, unknown>[]>) {
+  const calls: Array<{ table: string; op: string; args: unknown[] }> = [];
+  const client = {
+    from(table: string) {
+      let rows = [...(tables[table] ?? [])];
+      const q: Record<string, unknown> = {};
+      for (const op of ['select', 'eq', 'gte', 'gt', 'neq', 'not', 'or', 'limit', 'order', 'range', 'update', 'insert', 'upsert']) {
+        q[op] = (...args: unknown[]) => { calls.push({ table, op, args }); return q; };
+      }
+      q.in = (col: string, vals: unknown[]) => {
+        calls.push({ table, op: 'in', args: [col, vals] });
+        rows = rows.filter((r) => vals.includes(r[col]));
+        return q;
+      };
+      q.maybeSingle = async () => ({ data: rows[0] ?? null, error: null });
+      q.then = (ok: (v: unknown) => unknown) => Promise.resolve({ data: rows, error: null }).then(ok);
+      return q;
+    },
+  };
+  return { client, calls };
+}
+
+function ctxWith(db: ReturnType<typeof fakeDb>): ExecContext {
+  return {
+    supabase: db.client as unknown as ExecContext['supabase'],
+    tenantId: 't1', environment: 'production', runId: 'r1', runStartedAt: new Date().toISOString(), rowCap: 1000,
+    graph: { nodes: [], edges: [] } as unknown as ExecContext['graph'],
+    log: async () => {},
+  };
+}
+const noDb = () => ctxWith(fakeDb({}));
+
+/* ---------------- shared copy ---------------- */
+
+test('the web copy of row-steps is identical to the worker copy', () => {
+  const worker = readFileSync(here('../../../supabase/functions/pipeline-run-worker/row-steps.ts'), 'utf8');
+  const web = readFileSync(here('../src/lib/row-steps.ts'), 'utf8');
+  assert.equal(web.replace(/\r\n/g, '\n'), worker.replace(/\r\n/g, '\n'));
+});
+
+/* ---------------- palette coverage ---------------- */
+
+test('every live step runs on the server or is listed as not on the server yet (never both)', () => {
+  const src = readFileSync(here('../src/lib/data-job-nodes.ts'), 'utf8');
+  const start = src.indexOf('export const NODE_PALETTE');
+  const types = [...src.slice(start, src.indexOf('];', start)).matchAll(/n\('([a-z_]+)'/g)].map((m) => m[1]);
+  const live = types.filter((t) => stepAllowedIn(t, 'campaign') || stepAllowedIn(t, 'journey'));
+  assert.equal(live.length, 44); // 45 minus HTTP Request action (hidden, D-045); Read Audience added (D-053)
+  const missing = live.filter((t) => !getExecutor(t) && !NOT_ON_SERVER_YET.includes(t));
+  assert.deepEqual(missing, [], `live steps with no server code and not blocked: ${missing.join(', ')}`);
+  const both = NOT_ON_SERVER_YET.filter((t) => getExecutor(t));
+  assert.deepEqual(both, [], 'a step with server code is still blocked');
+  for (const t of NOT_ON_SERVER_YET) assert.ok(live.includes(t), `${t} is not a live step`);
+});
+
+test('a workflow with an enabled step the server cannot run is refused; disabled is fine', () => {
+  const g = (disabled: boolean) => parseGraph({
+    nodes: [
+      { id: 'a', type: 'pipelineNode', data: { stepType: 'source', label: 'Read' } },
+      { id: 'b', type: 'pipelineNode', data: { stepType: 'source_connector', label: 'Suppress', disabled } },
+      { id: 'c', type: 'pipelineNode', data: { stepType: 'action_db_write', label: 'Write' } },
+    ],
+    edges: [{ id: 'e1', source: 'a', target: 'b' }, { id: 'e2', source: 'b', target: 'c' }],
+  });
+  assert.ok(buildPlan(g(false)).errors.some((e) => e.includes(`"Suppress" can't run on the server yet`)));
+  assert.ok(!buildPlan(g(true)).errors.some((e) => e.includes("can't run on the server")));
+});
+
+/* ---------------- Select Fields ---------------- */
+
+test('Select Fields keeps or removes the listed columns', () => {
+  const rows = [{ id: 1, email: 'a@x.com', phone: '1' }];
+  assert.deepEqual(selectFields(rows, { fields: 'id\nemail' }), [{ id: 1, email: 'a@x.com' }]);
+  assert.deepEqual(selectFields(rows, { fields: 'phone', exclude: true }), [{ id: 1, email: 'a@x.com' }]);
+  assert.deepEqual(selectFields(rows, { fields: 'id, nope' }), [{ id: 1 }]);
+  assert.equal(selectFields(rows, { fields: '' }), rows);
+});
+
+/* ---------------- Format ---------------- */
+
+test('Format: every operation', () => {
+  assert.equal(formatValue('  Hello ', 'trim'), 'Hello');
+  assert.equal(formatValue('ABC', 'lowercase'), 'abc');
+  assert.equal(formatValue('abc', 'uppercase'), 'ABC');
+  assert.equal(formatValue("mary o'neil-SMITH", 'titlecase'), "Mary O'Neil-Smith");
+  assert.equal(formatValue('Café Déjà Vu!', 'slug'), 'cafe-deja-vu');
+  assert.equal(formatValue('2026-03-05T10:20:30Z', 'date_format', 'DD/MM/YYYY HH:mm'), '05/03/2026 10:20');
+  assert.equal(formatValue('2026-03-05T10:20:30Z', 'date_format'), '2026-03-05');
+  assert.equal(formatValue('not a date', 'date_format'), 'not a date');
+  assert.equal(formatValue('1234567.891', 'number_format', '#,##0.00'), '1,234,567.89');
+  assert.equal(formatValue('-1234.5', 'number_format', '#,##0'), '-1,235');
+  assert.equal(formatValue('3.14159', 'number_format', '0.0'), '3.1');
+  assert.equal(formatValue('+91 98765-43210', 'phone_format'), '+919876543210');
+  assert.equal(formatValue('(987) 654-3210', 'phone_format'), '9876543210');
+  assert.equal(formatValue(null, 'uppercase'), null);
+});
+
+test('Format changes only the chosen column and refuses a missing column', () => {
+  assert.deepEqual(formatRows([{ email: 'A@X.COM', n: 'B' }, { n: 'c' }], { field: 'email', operation: 'lowercase' }), [{ email: 'a@x.com', n: 'B' }, { n: 'c' }]);
+  assert.throws(() => formatRows([], { field: '', operation: 'trim' }), /pick the column/);
+  assert.throws(() => formatRows([], { field: 'a', operation: 'explode' }), /unknown operation/);
+});
+
+/* ---------------- Union / Intersection / Exclusion ---------------- */
+
+const A = [{ customer_id: 'c1', src: 'a' }, { customer_id: 'c2', src: 'a' }, { customer_id: 'c3', src: 'a' }];
+const B = [{ customer_id: 'C2', src: 'b' }, { customer_id: 'c4', src: 'b' }];
+const C = [{ customer_id: 'c2', src: 'c' }, { customer_id: 'c3', src: 'c' }];
+
+test('Union appends, and removes duplicates by key when asked', () => {
+  assert.equal(unionStreams([A, B], { key_fields: '' }).rows.length, 5);
+  const r = unionStreams([A, B], { key_fields: 'customer_id', remove_duplicates: true });
+  assert.deepEqual(r.rows.map((x) => x.customer_id), ['c1', 'c2', 'c3', 'c4']);
+  assert.equal(r.duplicates, 1);
+  assert.equal(unionStreams([A, B], { key_fields: 'customer_id', remove_duplicates: false }).rows.length, 5);
+});
+
+test('Intersection keeps first-input rows found in every other input', () => {
+  assert.deepEqual(intersectStreams([A, B, C], { key_fields: 'customer_id' }).map((r) => r.customer_id), ['c2']);
+  assert.deepEqual(intersectStreams([A, C], {}).map((r) => r.customer_id), ['c2', 'c3']); // key defaults to customer_id
+  assert.throws(() => intersectStreams([A], {}), /at least 2/);
+  assert.throws(() => intersectStreams([[{ x: 1 }], [{ x: 1 }]], {}), /Pick the key fields/);
+});
+
+test('Exclusion removes first-input rows found in the others', () => {
+  const r = excludeStreams([A, B], { key_fields: 'customer_id' });
+  assert.deepEqual(r.kept.map((x) => x.customer_id), ['c1', 'c3']);
+  assert.deepEqual(r.excluded.map((x) => x.customer_id), ['c2']);
+  assert.throws(() => excludeStreams([A], {}), /at least 2/);
+});
+
+test('set executors use the separate input streams the worker passes', async () => {
+  const input = ds([...A, ...B], [A, B]);
+  const ex = await getExecutor('set_exclusion')!(noDb(), node('set_exclusion', { key_fields: 'customer_id' }), input);
+  assert.deepEqual(ex.out.rows.map((r) => r.customer_id), ['c1', 'c3']);
+  assert.equal(ex.branches?.excluded.rows.length, 1);
+  assert.equal(ex.recordsIn, 3);
+  const inter = await getExecutor('set_intersection')!(noDb(), node('set_intersection', { key_fields: 'customer_id' }), input);
+  assert.deepEqual(inter.out.rows.map((r) => r.customer_id), ['c2']);
+  const uni = await getExecutor('set_union')!(noDb(), node('set_union', { key_fields: 'customer_id', remove_duplicates: true }), input);
+  assert.equal(uni.out.rows.length, 4);
+  await assert.rejects(getExecutor('set_exclusion')!(noDb(), node('set_exclusion'), ds(A, [A])), /at least 2/);
+});
+
+/* ---------------- Eligibility ---------------- */
+
+test('Eligibility rules: parse, match, and split with a reason', () => {
+  assert.deepEqual(parseEligibilityRules('loyalty_tier in [Gold, Platinum]\nage >= 18\n# comment\nemail is_not_empty'), [
+    { field: 'loyalty_tier', operator: 'in', value: 'Gold, Platinum' },
+    { field: 'age', operator: 'gte', value: '18' },
+    { field: 'email', operator: 'not_empty', value: '' },
+  ]);
+  assert.throws(() => parseEligibilityRules('age is old'), /can't read rule/);
+  const rows = [
+    { id: 1, loyalty_tier: 'gold', age: 30, email: 'a@x' },
+    { id: 2, loyalty_tier: 'Silver', age: 40, email: 'b@x' },
+    { id: 3, loyalty_tier: 'Platinum', age: 16, email: 'c@x' },
+    { id: 4, loyalty_tier: 'Gold', age: 22, email: '' },
+  ];
+  const r = splitEligible(rows, { rules: 'loyalty_tier IN [Gold, Platinum]\nage >= 18\nemail is_not_empty' });
+  assert.deepEqual(r.eligible.map((x) => x.id), [1]);
+  assert.deepEqual(r.ineligible.map((x) => x._ineligible_reason), ['loyalty_tier in Gold, Platinum', 'age gte 18', 'email not_empty']);
+  assert.equal(splitEligible(rows, { rules: '' }).eligible.length, 4);
+});
+
+test('Eligibility executor routes Eligible / Ineligible outputs', async () => {
+  const res = await getExecutor('decision_eligibility')!(noDb(), node('decision_eligibility', { rules: 'age > 20' }), ds([{ age: 30 }, { age: 10 }]));
+  assert.equal(res.branches?.eligible.rows.length, 1);
+  assert.equal(res.branches?.ineligible.rows.length, 1);
+  assert.equal(res.recordsOut, 1);
+});
+
+/* ---------------- Score / Batch ---------------- */
+
+test('Score: weights and models, no randomness', () => {
+  const rows = [{ email_opens: 80, site_visits: 50, purchases: 200 }];
+  assert.equal(scoreRows(rows, { field_weights: 'email_opens: 0.3\nsite_visits: 0.4\npurchases: 0.3', output_field: 's' })[0].s, 74);
+  assert.equal(scoreRows([{ engagement_score: 70 }], { model: 'churn' })[0].score, 30);
+  assert.equal(scoreRows([{}], { model: 'engagement' })[0].score, 0);
+  assert.throws(() => scoreRows(rows, { field_weights: 'opens 0.3' }), /can't read weight/);
+});
+
+test('Batch numbers rows from 1', () => {
+  const r = batchRows([{}, {}, {}, {}, {}], { batch_size: 2 });
+  assert.deepEqual(r.rows.map((x) => x._batch_number), [1, 1, 2, 2, 3]);
+  assert.equal(r.batches, 3);
+  assert.equal(batchRows([{}], { batch_size: 0 }).size, 1000);
+});
+
+/* ---------------- Lookup (database) ---------------- */
+
+test('Lookup brings one column back from a reference schema, with a default', async () => {
+  const db = fakeDb({
+    schema_definitions: [{ table_name: 'cs_countries', status: 'published', slug: 'countries', name: 'Countries' }],
+    cs_countries: [{ code: 'IN', country_name: 'India' }, { code: 'US', country_name: 'United States' }],
+  });
+  const res = await getExecutor('transform_lookup')!(ctxWith(db), node('transform_lookup', {
+    lookup_table: 'countries', local_key: 'cc', lookup_key: 'code', return_field: 'country_name', default_value: 'Unknown',
+  }), ds([{ cc: 'IN' }, { cc: 'FR' }, { cc: '' }]));
+  assert.deepEqual(res.out.rows.map((r) => r.country_name), ['India', 'Unknown', 'Unknown']);
+  assert.deepEqual(res.checkpoint, { found: 1, missing: 2 });
+  assert.ok(db.calls.some((c) => c.table === 'cs_countries' && c.op === 'eq' && c.args[0] === 'tenant_id' && c.args[1] === 't1'));
+  await assert.rejects(getExecutor('transform_lookup')!(ctxWith(db), node('transform_lookup', { lookup_table: 'countries', local_key: 'cc', return_field: 'x;drop' }), ds([])), /Return field/);
+});
+
+/* ---------------- Frequency Cap (database) ---------------- */
+
+test('Frequency cap counts real sends per person in 1 / 7 / 30 days', async () => {
+  const id1 = '11111111-1111-4111-8111-111111111111';
+  const id2 = '22222222-2222-4222-8222-222222222222';
+  const id3 = '33333333-3333-4333-8333-333333333333';
+  const ago = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+  const db = fakeDb({
+    customer_delivery_log: [
+      { customer_id: id1, timestamp: ago(1), status: 'sent', channel: 'web_push' }, { customer_id: id1, timestamp: ago(2), status: 'delivered', channel: 'web_push' }, // 2 today
+      { customer_id: id2, timestamp: ago(48), status: 'sent', channel: 'web_push' }, { customer_id: id2, timestamp: ago(72), status: 'sent', channel: 'web_push' }, { customer_id: id2, timestamp: ago(96), status: 'sent', channel: 'web_push' }, // 3 this week
+      { customer_id: id3, timestamp: ago(1), status: 'pending', channel: 'web_push' }, { customer_id: id3, timestamp: ago(1), status: 'failed', channel: 'web_push' }, // not sends
+      { customer_id: id3, timestamp: ago(1), status: 'sent', channel: 'email' }, { customer_id: id3, timestamp: ago(2), status: 'sent', channel: 'email' }, // other channel
+    ],
+  });
+  const res = await getExecutor('decision_freq_cap')!(ctxWith(db), node('decision_freq_cap', { channel: 'push', max_per_day: 2, max_per_week: 3, max_per_month: 0 }),
+    ds([{ customer_id: id1 }, { customer_id: id2 }, { customer_id: id3 }, { customer_id: '' }]));
+  assert.deepEqual(res.branches?.pass.rows.map((r) => r.customer_id), [id3, '']);
+  assert.deepEqual(res.branches?.capped.rows.map((r) => r._capped_reason), ['2 sent today (limit 2)', '3 sent in 7 days (limit 3)']);
+  // Only real sends count, push maps to the web_push channel, and the query is scoped to the tenant.
+  assert.ok(db.calls.some((c) => c.op === 'in' && c.args[0] === 'status' && !(c.args[1] as string[]).includes('pending')));
+  assert.ok(db.calls.some((c) => c.op === 'in' && c.args[0] === 'channel' && (c.args[1] as string[]).includes('web_push')));
+  assert.ok(db.calls.some((c) => c.op === 'eq' && c.args[0] === 'tenant_id' && c.args[1] === 't1'));
+});
+
+test('Frequency cap with no limits set passes everyone without reading history', async () => {
+  const db = fakeDb({});
+  const res = await getExecutor('decision_freq_cap')!(ctxWith(db), node('decision_freq_cap', { max_per_day: 0 }), ds([{ id: 'x' }]));
+  assert.equal(res.out.rows.length, 1);
+  assert.equal(db.calls.length, 0);
+});
+
+/* ---------------- simple executors ---------------- */
+
+test('Select, Format, Score, Batch and End executors run on the server', async () => {
+  const c = noDb();
+  assert.deepEqual((await getExecutor('transform_select')!(c, node('transform_select', { fields: 'a' }), ds([{ a: 1, b: 2 }]))).out.rows, [{ a: 1 }]);
+  assert.deepEqual((await getExecutor('transform_format')!(c, node('transform_format', { field: 'a', operation: 'uppercase' }), ds([{ a: 'x' }]))).out.rows, [{ a: 'X' }]);
+  assert.equal((await getExecutor('decision_score')!(c, node('decision_score', { field_weights: 'a: 1' }), ds([{ a: 42 }]))).out.rows[0].score, 42);
+  assert.equal((await getExecutor('flow_batch')!(c, node('flow_batch', { batch_size: 1 }), ds([{}, {}]))).out.rows[1]._batch_number, 2);
+  const end = await getExecutor('flow_end')!(c, node('flow_end'), ds([{ a: 1 }], [[{ a: 1 }]]));
+  assert.equal(end.out.streams, undefined, 'passthrough must not carry streams into stored outputs');
+});
+
+/* ---------------- Suppression (database) ---------------- */
+
+test('Suppression rule: exclusion list first, then consent', () => {
+  const facts = { excluded: new Map([['c1', 'Asked to stop']]), consented: new Set(['c1', 'c2']) };
+  const rows = [{ customer_id: 'C1' }, { customer_id: 'c2' }, { customer_id: 'c3' }, { email: 'x@y' }];
+  const off = suppressRows(rows, { require_consent: false }, facts);
+  assert.deepEqual(off.suppressed.map((r) => r._suppression_reason), ['On exclusion list: Asked to stop']);
+  assert.equal(off.pass.length, 3);
+  const on = suppressRows(rows, { require_consent: true }, facts);
+  assert.deepEqual(on.pass.map((r) => r.customer_id), ['c2']);
+  assert.deepEqual(on.byReason, { 'On exclusion list': 1, 'No marketing consent': 1, 'No customer profile to check consent': 1 });
+});
+
+test('Suppression executor reads active, matching-channel exclusions and consent for the tenant', async () => {
+  const id = (n: number) => `${n}${n}${n}${n}${n}${n}${n}${n}-0000-4000-8000-000000000000`;
+  const today = new Date().toISOString().slice(0, 10);
+  const db = fakeDb({
+    exclusions: [
+      { customer_id: id(1), channel: null, reason: 'Complaint', start_date: '2026-01-01', end_date: null },
+      { customer_id: id(2), channel: 'sms', reason: 'SMS only', start_date: '2026-01-01', end_date: null },
+      { customer_id: id(3), channel: 'email', reason: 'Ended', start_date: '2026-01-01', end_date: '2026-01-31' },
+      { customer_id: id(4), channel: 'email', reason: 'Not yet', start_date: '2999-01-01', end_date: null },
+      { customer_id: id(5), channel: 'email', reason: 'Bounced', start_date: today, end_date: null },
+    ],
+    customers: [{ id: id(1) }, { id: id(2) }, { id: id(3) }, { id: id(4) }],
+  });
+  const rows = [1, 2, 3, 4, 5, 6].map((n) => ({ customer_id: id(n) }));
+  const res = await getExecutor('decision_suppression')!(ctxWith(db), node('decision_suppression', { channel: 'email', require_consent: true }), ds(rows));
+  assert.deepEqual(res.branches?.pass.rows.map((r) => r.customer_id), [id(2), id(3), id(4)]);
+  assert.deepEqual(res.branches?.suppressed.rows.map((r) => r._suppression_reason), ['On exclusion list: Complaint', 'On exclusion list: Bounced', 'No marketing consent']);
+  assert.ok(db.calls.some((c) => c.table === 'exclusions' && c.op === 'eq' && c.args[0] === 'tenant_id' && c.args[1] === 't1'));
+  assert.ok(db.calls.some((c) => c.table === 'customers' && c.op === 'eq' && c.args[0] === 'global_consent' && c.args[1] === true));
+  // Consent off: customers table is not read.
+  const db2 = fakeDb({ exclusions: [] });
+  await getExecutor('decision_suppression')!(ctxWith(db2), node('decision_suppression', { channel: 'all' }), ds(rows));
+  assert.ok(!db2.calls.some((c) => c.table === 'customers'));
+});
+
+/* ---------------- D-043: Aggregate, Deduplicate, Split, Merge, HTTP Request, Join, Wait ---------------- */
+
+import {
+  aggregateRows, dedupeRows, mergeStreams, parseMetrics, refusedUrlReason, splitRows,
+} from '../../../supabase/functions/pipeline-run-worker/row-steps.ts';
+import { WaitError } from '../../../supabase/functions/pipeline-run-worker/executors.ts';
+
+test('Aggregate: groups, every function, defaults and errors', () => {
+  const rows = [
+    { city: 'Pune', v: 10, e: 'a' }, { city: 'Pune', v: '20', e: 'a' }, { city: 'Delhi', v: 'x', e: 'b' }, { city: 'Delhi', v: null, e: '' },
+  ];
+  const out = aggregateRows(rows, { group_by: 'city', metrics_text: 'count * n\nsum v total\navg v mean\nmin v lo\nmax v hi\ncount_distinct e people\ncount e with_e' });
+  assert.deepEqual(out, [
+    { city: 'Pune', n: 2, total: 30, mean: 15, lo: 10, hi: 20, people: 1, with_e: 2 },
+    { city: 'Delhi', n: 2, total: 0, mean: null, lo: null, hi: null, people: 1, with_e: 1 },
+  ]);
+  assert.deepEqual(aggregateRows(rows, {}), [{ total: 4 }]); // no group-by, no metrics: one totals row
+  assert.deepEqual(aggregateRows([], {}), [{ total: 0 }]);
+  assert.deepEqual(parseMetrics({ metrics: [{ fn: 'sum', field: 'v', alias: 's' }] }), [{ fn: 'sum', field: 'v', alias: 's' }]); // older saved list still read
+  assert.throws(() => aggregateRows(rows, { metrics_text: 'median v' }), /unknown function/);
+  assert.throws(() => aggregateRows(rows, { metrics_text: 'sum' }), /needs a column/);
+});
+
+test('Deduplicate: keys (case-insensitive), keep last, extra copies, whole-row', () => {
+  const rows = [{ id: 1, e: 'A@x' }, { id: 2, e: 'a@x ' }, { id: 3, e: 'b@x' }, { id: 4, e: 'a@x' }];
+  assert.deepEqual(dedupeRows(rows, { keys: 'e' }).kept.map((r) => r.id), [1, 3]);
+  assert.deepEqual(dedupeRows(rows, { keys: 'e', keep: 'last' }).kept.map((r) => r.id), [3, 4]);
+  const one = dedupeRows(rows, { keys: 'e', max_duplicates: '1' });
+  assert.deepEqual(one.kept.map((r) => [r.id, r._duplicate_number]), [[1, undefined], [2, 1], [3, undefined]]);
+  assert.deepEqual(one.removed.map((r) => r.id), [4]);
+  assert.equal(dedupeRows(rows, { keys: 'e', max_duplicates: -1 }).removed.length, 0);
+  assert.equal(dedupeRows([{ a: 1, b: 2 }, { b: 2, a: 1 }], {}).kept.length, 1); // whole row, column order ignored
+});
+
+test('Deduplicate executor sends removed rows to Duplicates only when asked', async () => {
+  const rows = [{ e: 'a' }, { e: 'a' }];
+  const on = await getExecutor('transform_dedupe')!(noDb(), node('transform_dedupe', { keys: 'e', output_duplicates: true }), ds(rows));
+  assert.equal(on.branches?.duplicates.rows.length, 1);
+  assert.equal(on.recordsFailed, 0);
+  const off = await getExecutor('transform_dedupe')!(noDb(), node('transform_dedupe', { keys: 'e' }), ds(rows));
+  assert.equal(off.branches, undefined);
+});
+
+test('Split Stream: every operator, and errors', () => {
+  const rows = [{ c: 'IN' }, { c: 'us' }, { c: 'United Kingdom' }, { c: '' }];
+  const ids = (cfg: Record<string, unknown>) => splitRows(rows, { field: 'c', ...cfg }).match.map((r) => r.c);
+  assert.deepEqual(ids({ operator: 'equals', value: 'in' }), ['IN']);
+  assert.deepEqual(ids({ operator: 'in', value: 'IN, US' }), ['IN', 'us']);
+  assert.deepEqual(ids({ operator: 'contains', value: 'king' }), ['United Kingdom']);
+  assert.deepEqual(ids({ operator: 'regex', value: '^[A-Z]{2}$' }), ['IN']);
+  assert.equal(splitRows(rows, { field: 'c', operator: 'equals', value: 'in' }).other.length, 3);
+  assert.throws(() => splitRows(rows, { field: '' }), /pick the column/);
+  assert.throws(() => splitRows(rows, { field: 'c', operator: 'regex', value: '(' }), /not a valid pattern/);
+});
+
+test('Merge Streams: append, interleave, union, dedupe keys', async () => {
+  const a = [{ e: 'x', s: 'a' }, { e: 'y', s: 'a' }, { e: 'z', s: 'a' }];
+  const b = [{ e: 'Y', s: 'b' }, { e: 'w', s: 'b' }];
+  assert.equal(mergeStreams([a, b], {}).rows.length, 5);
+  assert.deepEqual(mergeStreams([a, b], { mode: 'interleave' }).rows.map((r) => r.e), ['x', 'Y', 'y', 'w', 'z']);
+  assert.deepEqual(mergeStreams([a, b], { dedupe_keys: 'e' }).rows.map((r) => r.e), ['x', 'y', 'z', 'w']);
+  assert.equal(mergeStreams([[{ a: 1 }], [{ a: 1 }]], { mode: 'union' }).rows.length, 1);
+  assert.equal(mergeStreams([[{ e: '' }], [{ e: '' }]], { dedupe_keys: 'e' }).rows.length, 2); // empty key is never a duplicate
+  assert.throws(() => mergeStreams([a], { mode: 'zip' }), /unknown mode/);
+  const res = await getExecutor('merge_streams')!(noDb(), node('merge_streams', { dedupe_keys: 'e' }), ds([...a, ...b], [a, b]));
+  assert.equal(res.out.rows.length, 4);
+  assert.deepEqual(res.checkpoint, { removed: 1 });
+});
+
+test('HTTP Request refuses internal addresses', () => {
+  for (const u of ['http://localhost/x', 'http://127.0.0.1', 'http://10.1.2.3', 'http://172.20.0.1', 'http://192.168.1.1', 'http://169.254.169.254/latest',
+    'http://100.64.0.1', 'http://[::1]/', 'http://[fd00::1]/', 'http://metadata.internal', 'http://intranet', 'ftp://example.com', 'https://u:p@example.com', 'nope']) {
+    assert.notEqual(refusedUrlReason(u), '', u);
+  }
+  for (const u of ['https://api.example.com/v1?x=1', 'http://8.8.8.8/', 'https://172.15.0.1']) assert.equal(refusedUrlReason(u), '', u);
+});
+
+test('HTTP Request executor: JSON shapes, pagination, retries, errors', async () => {
+  const realFetch = globalThis.fetch;
+  const seen: string[] = [];
+  let failFirst = true;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    seen.push(`${init.method} ${url}`);
+    assert.equal(init.redirect, 'manual');
+    if (url.includes('flaky') && failFirst) { failFirst = false; return new Response('busy', { status: 503 }); }
+    if (url.includes('redirect')) return new Response('', { status: 302, headers: { location: 'http://10.0.0.1' } });
+    if (url.includes('html')) return new Response('<html>', { status: 200 });
+    if (url.includes('missing')) return new Response('no', { status: 404 });
+    const page = Number(new URL(url).searchParams.get('page') ?? 1);
+    return new Response(JSON.stringify(page <= 2 ? { data: [{ id: page }] } : { data: [] }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const run = (cfg: Record<string, unknown>) => getExecutor('source_api')!(noDb(), node('source_api', { method: 'GET', ...cfg }), ds([]));
+    const paged = await run({ url: 'https://api.example.com/flaky', pagination: 'page', retry_count: 2 });
+    assert.deepEqual(paged.out.rows, [{ id: 1 }, { id: 2 }]);
+    assert.equal(seen.filter((s) => s.includes('flaky')).length, 4); // 503 retried, then pages 1, 2, 3
+    await assert.rejects(run({ url: 'https://api.example.com/redirect' }), /redirects/);
+    await assert.rejects(run({ url: 'https://api.example.com/html' }), /did not return JSON/);
+    await assert.rejects(run({ url: 'https://api.example.com/missing' }), /HTTP 404/);
+    await assert.rejects(run({ url: 'http://169.254.169.254/latest/meta-data' }), /public address/);
+    await assert.rejects(run({ url: 'https://api.example.com/x', headers: '{bad' }), /Headers must be JSON/);
+    await assert.rejects(run({ url: 'https://api.example.com/x', method: 'DELETE' }), /not allowed/);
+    await assert.rejects(run({ url: '' }), /set the API URL/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('Join adds the matching schema rows; inner drops rows with no match', async () => {
+  const db = fakeDb({
+    schema_definitions: [{ table_name: 'cs_orders', status: 'published', slug: 'orders', name: 'Orders' }],
+    cs_orders: [{ customer_id: 'c1', total: 5 }, { customer_id: 'c1', total: 7 }, { customer_id: 'c9', total: 1 }],
+  });
+  const rows = [{ id: 'c1', name: 'A' }, { id: 'c2', name: 'B' }];
+  const left = await getExecutor('transform_join')!(ctxWith(db), node('transform_join', { right_schema: 'orders', left_key: 'id', right_key: 'customer_id', join_type: 'left' }), ds(rows));
+  assert.deepEqual(left.out.rows.map((r) => [r.name, r.total]), [['A', 5], ['A', 7], ['B', undefined]]);
+  const inner = await getExecutor('transform_join')!(ctxWith(db), node('transform_join', { right_schema: 'orders', left_key: 'id', right_key: 'customer_id', join_type: 'inner' }), ds(rows));
+  assert.equal(inner.out.rows.length, 2);
+  await assert.rejects(getExecutor('transform_join')!(ctxWith(db), node('transform_join', { right_schema: '' }), ds(rows)), /No schema selected/);
+});
+
+test('Wait: zero passes through, long waits park the run, a date in the past continues', async () => {
+  const c = noDb();
+  const zero = await getExecutor('flow_wait')!(c, node('flow_wait', { wait_type: 'duration', minutes: 0 }), ds([{ a: 1 }]));
+  assert.equal(zero.out.rows.length, 1);
+  const past = await getExecutor('flow_wait')!(c, node('flow_wait', { wait_type: 'datetime', until_datetime: '2020-01-01T00:00:00Z' }), ds([{ a: 1 }]));
+  assert.equal(past.out.rows.length, 1);
+  const db = fakeDb({});
+  await assert.rejects(getExecutor('flow_wait')!(ctxWith(db), node('flow_wait', { wait_type: 'duration', days: 1 }), ds([{ a: 1 }])), (e: unknown) => e instanceof WaitError);
+  assert.ok(db.calls.some((x) => x.table === 'data_job_runs' && x.op === 'eq'));
+});
+
+/* ---------------- Read Schema settings (D-043) ---------------- */
+
+const custSchema = [{ table_name: 'customers', status: 'published', slug: 'customers', name: 'Customers' }];
+
+test('Read Schema: Incremental reads only records after the last successful full run', async () => {
+  const db = fakeDb({
+    schema_definitions: custSchema,
+    data_job_runs: [{ started_at: '2026-12-08T00:00:00Z' }],
+    customers: [{ id: 'c1', tenant_id: 't1', updated_at: '2026-12-09T00:00:00Z' }],
+  });
+  const ctx = { ...ctxWith(db), run: { jobId: 'j1', runMode: 'full', sendAuthorization: null } };
+  const res = await getExecutor('source')!(ctx, node('source', { schema: 'customers', incremental: true, incremental_field: 'updated_at' }), ds([]));
+  assert.equal(res.out.rows.length, 1);
+  const runQ = db.calls.filter((c) => c.table === 'data_job_runs');
+  assert.ok(runQ.some((c) => c.op === 'eq' && c.args[0] === 'status' && c.args[1] === 'succeeded'));
+  assert.ok(runQ.some((c) => c.op === 'neq' && c.args[0] === 'id' && c.args[1] === 'r1'), 'not this run');
+  assert.ok(db.calls.some((c) => c.table === 'customers' && c.op === 'gt' && c.args[0] === 'updated_at' && c.args[1] === '2026-12-08T00:00:00Z'));
+  await assert.rejects(
+    getExecutor('source')!(ctx, node('source', { schema: 'customers', incremental: true, incremental_field: 'bad field;' }), ds([])),
+    /not a valid column/,
+  );
+});
+
+test('Read Schema: Incremental on the first run reads everything', async () => {
+  const db = fakeDb({ schema_definitions: custSchema, data_job_runs: [], customers: [{ id: 'c1' }] });
+  const ctx = { ...ctxWith(db), run: { jobId: 'j1', runMode: 'full', sendAuthorization: null } };
+  await getExecutor('source')!(ctx, node('source', { schema: 'customers', incremental: true, incremental_field: 'updated_at' }), ds([]));
+  assert.equal(db.calls.some((c) => c.table === 'customers' && c.op === 'gt'), false);
+});
+
+test('Read Schema: When no records found — End marks the path ended, Continue does not', async () => {
+  const end = await getExecutor('source')!(ctxWith(fakeDb({ schema_definitions: custSchema, customers: [] })), node('source', { schema: 'customers', on_empty: 'end' }), ds([]));
+  assert.deepEqual(end.checkpoint, { end_path: true });
+  const go = await getExecutor('source')!(ctxWith(fakeDb({ schema_definitions: custSchema, customers: [] })), node('source', { schema: 'customers', on_empty: 'continue' }), ds([]));
+  assert.equal(go.checkpoint, undefined);
+  const some = await getExecutor('source')!(ctxWith(fakeDb({ schema_definitions: custSchema, customers: [{ id: 'c1' }] })), node('source', { schema: 'customers', on_empty: 'end' }), ds([]));
+  assert.equal(some.checkpoint, undefined);
+});
+
+test('Read Schema: On query error — Continue with no records, or fail the step', async () => {
+  const failing = fakeDb({ schema_definitions: custSchema });
+  const from = failing.client.from;
+  failing.client.from = (t: string) => {
+    const q = from(t) as Record<string, unknown>;
+    if (t === 'schema_definitions') return q;
+    q.then = (ok: (v: unknown) => unknown) => Promise.resolve({ data: null, error: { message: 'permission denied' } }).then(ok);
+    return q;
+  };
+  const res = await getExecutor('source')!(ctxWith(failing), node('source', { schema: 'customers', on_error: 'continue_empty' }), ds([]));
+  assert.deepEqual(res.out.rows, []);
+  await assert.rejects(getExecutor('source')!(ctxWith(failing), node('source', { schema: 'customers' }), ds([])), /permission denied/);
+});

@@ -93,6 +93,28 @@ serve(async (req) => {
     const journeyId: string | null = original.journey_id;
 
     if (duplicate) {
+      // D-036: a repeat open/click is kept in engagement_hits (counts and rates keep reading the first one in
+      // engagement_log). The function drops double-fires (2 s) and caps repeats per message; sql/115 missing → skipped.
+      const { error: repeatError } = await supabase.rpc('record_engagement_repeat', {
+        p_tenant_id: tenantId,
+        p_environment: environment,
+        p_channel: channel,
+        p_message_id: messageId,
+        p_event: event,
+        p_customer_id: customerId,
+        p_journey_id: journeyId,
+        p_metadata: {
+          delivery_id: meta.delivery_id ?? null,
+          subscriber_id: meta.subscriber_id ?? null,
+          click_url: meta.click_url ?? null,
+          title: meta.title ?? null,
+          engagement_source: 'push_open',
+          ...(clickedAction ? { clicked_action: clickedAction } : {}),
+        },
+      });
+      if (repeatError && !/record_engagement_repeat|PGRST202|42883/i.test(`${repeatError.code ?? ''} ${repeatError.message}`)) {
+        console.error('push-engage repeat failed', repeatError.message);
+      }
       return jsonResponse({
         success: true,
         duplicate: true,

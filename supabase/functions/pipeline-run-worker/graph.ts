@@ -2,12 +2,17 @@
 // Ports the shape produced by apps/web `serializeWorkflowGraph` and the legacy
 // `{ steps: [...] }` seed format.
 
+import { notOnServerErrors, retiredStepErrors } from './step-catalog.ts';
+
 export type GNode = {
   id: string;
   type: string;
   label: string;
   config: Record<string, unknown>;
+  /** Disabled: the step does not run, and neither does anything that only it leads to (the branch ends here). */
   disabled: boolean;
+  /** "Pause before running": the run pauses when it reaches this step; Resume runs it. */
+  pauseBefore?: boolean;
 };
 
 export type GEdge = {
@@ -40,6 +45,7 @@ export function parseGraph(raw: unknown): Graph {
         label: String(data.label ?? n.id),
         config: (data.config ?? {}) as Record<string, unknown>,
         disabled: Boolean(data.disabled),
+        pauseBefore: Boolean(data.pauseBefore),
       };
     });
     const edges: GEdge[] = ((g.edges as Array<Record<string, unknown>>) ?? []).map((e) => ({
@@ -58,6 +64,7 @@ export function parseGraph(raw: unknown): Graph {
       label: String(s.label ?? s.id),
       config: (s.config ?? {}) as Record<string, unknown>,
       disabled: Boolean(s.disabled),
+      pauseBefore: Boolean(s.pauseBefore),
     }));
     const edges: GEdge[] = nodes.slice(1).map((s, i) => ({
       source: nodes[i].id,
@@ -109,8 +116,38 @@ export function buildPlan(g: Graph): Plan {
   if (order.length < g.nodes.length) errors.push('Workflow graph has a cycle');
   if (g.nodes.length && !g.nodes.some((n) => n.type.startsWith('source') || n.type.startsWith('trigger')))
     errors.push('Add at least one trigger or source node');
-  if (g.nodes.length && !g.nodes.some((n) => n.type.startsWith('target')))
-    errors.push('Add at least one destination node');
+  if (g.nodes.length && !g.nodes.some((n) => n.type.startsWith('target') || n.type.startsWith('action_')))
+    errors.push('Add at least one destination or Send step');
+  // D-032: removed and merged steps have no engine code any more; refuse them instead of skipping them.
+  errors.push(...retiredStepErrors(g.nodes));
+  // D-041: steps with no server code yet are refused too, never silently passed through.
+  errors.push(...notOnServerErrors(g.nodes));
 
   return { order, bySource, byTarget, errors };
+}
+
+/**
+ * Steps the run will not reach: disabled steps, plus every step whose inputs all come from steps
+ * that are not reached (so a disabled step ends its branch, and a linear workflow finishes there).
+ * A step with no inputs (a source) is reached unless it is disabled itself.
+ * `ended` (D-043): steps that ran but ended their path (Read Schema found nothing, set to End workflow);
+ * what only they lead to is cut too, with the reason `ended:<label>`.
+ */
+export function unreachedNodes(graph: Graph, order: string[], ended: ReadonlyMap<string, string> = new Map()): Map<string, string> {
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const incoming = new Map<string, string[]>();
+  for (const e of graph.edges) push(incoming, e.target, e.source);
+  const out = new Map<string, string>(); // node id -> the disabled step that cut it off
+  for (const id of order) {
+    const n = byId.get(id);
+    if (!n) continue;
+    if (n.disabled) { out.set(id, n.label); continue; }
+    const parents = (incoming.get(id) ?? []).filter((p) => byId.has(p));
+    const cut = (p: string) => out.has(p) || ended.has(p);
+    if (parents.length && parents.every(cut)) {
+      const first = parents[0];
+      out.set(id, out.get(first) ?? `ended:${ended.get(first)}`);
+    }
+  }
+  return out;
 }

@@ -1,30 +1,23 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  ArrowLeft,
   Archive,
   ArchiveRestore,
+  XCircle,
   Copy,
   History,
-  LayoutDashboard,
-  ListOrdered,
-  Megaphone,
   MoreHorizontal,
   Pause,
-  Pencil,
   Play,
-  Rocket,
-  Save,
   Trash2,
-  Workflow,
 } from 'lucide-react';
 import { Button } from '@/components/ui';
-import { Breadcrumbs, CampaignStatusBadge } from '@/components/campaigns/CampaignUi';
 import { DuplicateCampaignModal } from '@/components/campaigns/DuplicateCampaignModal';
 import {
   AttachWorkflowModal,
-  AudienceTab,
   CreateWorkflowModal,
   LogsTab,
   pipelineHref,
@@ -32,33 +25,43 @@ import {
 } from '@/components/campaigns/CampaignTabs';
 import { SettingsTab, type SettingsForm } from '@/components/campaigns/CampaignSettingsForm';
 import {
-  CampaignDashboardView,
-  GeneralView,
+  ActivitiesAndJobs,
+  CampaignDetailsAside,
+  CampaignHeader,
+  OverviewView,
   ReportsView,
-  ScheduleView,
-  StatusBanner,
+  type CampaignTab,
   type DashboardView,
 } from '@/components/campaigns/CampaignDashboardView';
 import { useAuth } from '@/contexts/AuthContext';
+import { DeliveriesLifecyclePanel, SendNowDialog, type ContentApproval } from '@/components/campaigns/DeliveryLifecycle';
+import { snapshotsEqual } from '@/lib/campaign-approval-snapshot';
+import { fetchCampaignDeliveries, sendCampaignDelivery } from '@/lib/campaign-deliveries-api';
+import { ACTIVE_STAGES, deliveryStage, emptyCounts, overlayDeliveries, reconcileWebPushEngagement, type CampaignDeliveryRow } from '@/lib/campaign-delivery-lifecycle';
+import { PERMISSIONS } from '@/lib/permissions';
+import { deleteWorkflow } from '@/lib/pipeline-runs';
 import { fetchResourceAuditLogs } from '@/lib/audit';
 import {
   activateCampaign,
   addCampaignDocument,
   attachPipelines,
   cancelCampaign,
+  countDeliveryAudience,
   CampaignLinkMissingError,
-  campaignCode,
+  deliveryApproval,
   createCampaignPipeline,
+  launchChecklist,
+  type CheckFix,
   deriveCampaignStatus,
   detachPipeline,
   duplicateCampaign,
   EMPTY_EXECUTION,
   emptyEngagement,
   fetchAllPipelines,
+  fetchCampaignApprovals,
   fetchCampaignPipelines,
   fetchEngagement,
   fetchExecution,
-  formatDate,
   legacyDeliveries,
   openCampaignDocument,
   removeCampaignDocument,
@@ -66,18 +69,21 @@ import {
   setCampaignPaused,
   setDeliveryApproval,
   setPipelineScheduleEnabled,
+  startCampaignSend,
   stopDelivery,
   summarizeEngagement,
   updateCampaign,
+  withServerApprovals,
   type ApprovalState,
   type CampaignDelivery,
   type CampaignDocument,
   type CampaignStatus,
+  type CampaignWorkflow,
 } from '@/lib/campaigns';
 import { parseCampaignGraph } from '@/lib/campaign-graph';
 import { deleteJourney, fetchJourneyDetail, resolveJourneyVersion, type JourneyRow } from '@/lib/journeys';
 
-type TabId = 'dashboard' | 'edit' | 'targeting' | 'logs';
+type TabId = CampaignTab;
 
 const SETTINGS_FORM_ID = 'campaign-settings-form';
 
@@ -105,17 +111,19 @@ export function CampaignDashboardPage() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { tenantId, environment, displayName, user } = useAuth();
+  const { tenantId, environment, displayName, user, hasPermission } = useAuth();
+  const canSend = hasPermission(PERMISSIONS.JOURNEYS_PUBLISH);
   const approver = displayName || user?.email || 'User';
 
   const resolved = resolveTab(params.get('tab'));
   const tab = resolved.tab;
   const viewParam = params.get('view') as DashboardView | null;
-  const view: DashboardView = viewParam && ['general', 'schedule', 'reports'].includes(viewParam) ? viewParam : resolved.view ?? 'general';
+  // Older ?view=general|schedule links land on the overview.
+  const view: DashboardView = viewParam === 'reports' ? 'reports' : resolved.view ?? 'overview';
   const go = (t: TabId, v?: DashboardView) => {
     const next: Record<string, string> = {};
     if (t !== 'dashboard') next.tab = t;
-    if (t === 'dashboard' && v && v !== 'general') next.view = v;
+    if (t === 'dashboard' && v === 'reports') next.view = v;
     setParams(next, { replace: true });
   };
 
@@ -131,11 +139,28 @@ export function CampaignDashboardPage() {
   const [busyPipeline, setBusyPipeline] = useState<string | null>(null);
   const [busyDelivery, setBusyDelivery] = useState<string | null>(null);
   const [settingsMsg, setSettingsMsg] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
-  const [dirty, setDirty] = useState(false);
+  const [, setDirty] = useState(false);
+  const [, setFocusKey] = useState<string | null>(null);
   const [formNonce, setFormNonce] = useState(0);
+  const [sendDialog, setSendDialog] = useState<null | 'now' | 'schedule'>(null);
+  const [sendAt, setSendAt] = useState('');
+  const [notice, setNotice] = useState('');
+  // Arrived from the workflow builder's Run (?run=<id>): say what happens next, then drop the marker.
+  const startedRunId = params.get('run');
+  useEffect(() => {
+    if (!startedRunId) return;
+    setNotice('Workflow run started. Its delivery appears under Deliveries below as it is prepared; nothing is sent until you press Send now.');
+    setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete('run');
+      next.delete('view');
+      return next;
+    }, { replace: true });
+  }, [startedRunId, setParams]);
+  const [sendTarget, setSendTarget] = useState<CampaignDeliveryRow | null>(null);
 
   // ─── Data ────────────────────────────────────────────────────────────
-  const { data: journey, isLoading, error } = useQuery({
+  const { data: journeyRow, isLoading, error } = useQuery({
     queryKey: ['journey', id, tenantId, environment],
     queryFn: () => fetchJourneyDetail(id!, tenantId, environment),
     enabled: Boolean(id && tenantId),
@@ -148,6 +173,18 @@ export function CampaignDashboardPage() {
     retry: false,
   });
   const linkMissing = pipelinesQuery.error instanceof CampaignLinkMissingError;
+
+  // Approvals the server enforces (sql/101). Until 101 runs, the old settings JSON is shown.
+  const approvalsQuery = useQuery({
+    queryKey: ['campaign-approvals', id],
+    queryFn: () => fetchCampaignApprovals(id!),
+    enabled: Boolean(id),
+  });
+  const journey = useMemo(
+    // Wait for the workflows: without them every approval would look changed (stale) for a moment.
+    () => (journeyRow && pipelinesQuery.data ? withServerApprovals(journeyRow, approvalsQuery.data, pipelinesQuery.data) : journeyRow),
+    [journeyRow, approvalsQuery.data, pipelinesQuery.data],
+  );
 
   const execQuery = useQuery({
     queryKey: ['campaign-execution', id, pipelinesQuery.data?.map((p) => `${p.id}:${p.updated_at}`)],
@@ -164,10 +201,10 @@ export function CampaignDashboardPage() {
     refetchInterval: 60_000,
   });
 
-  const { data: audit } = useQuery({
+  const { data: audit, isLoading: auditLoading } = useQuery({
     queryKey: ['campaign-audit', id, tenantId, environment],
     queryFn: () => fetchResourceAuditLogs(tenantId, environment, 'journey', id!, 1, 100),
-    enabled: Boolean(id && tenantId && tab === 'logs'),
+    enabled: Boolean(id && tenantId && (tab === 'logs' || tab === 'edit')),
   });
 
   const allPipelines = useQuery({
@@ -176,14 +213,63 @@ export function CampaignDashboardPage() {
     enabled: attaching,
   });
 
-  const engagement = useMemo(() => summarizeEngagement(engagementRows)[id ?? ''] ?? emptyEngagement(), [engagementRows, id]);
+  // Prepared deliveries (D-030, SQL 105). Polls fast while one is being prepared or sent.
+  const deliveriesQuery = useQuery({
+    queryKey: ['campaign-deliveries', id],
+    queryFn: () => fetchCampaignDeliveries(id!),
+    enabled: Boolean(id),
+    refetchInterval: (q) => (q.state.data?.deliveries.some((d) => ACTIVE_STAGES.has(deliveryStage(d.status))) ? 4000 : 20_000),
+  });
+  const prepared = deliveriesQuery.data;
+
+  // Web Push engagement events are per browser; campaign deliveries count recipients. Delivered must match Sent's unit.
+  const engagement = useMemo(() => {
+    const raw = summarizeEngagement(engagementRows)[id ?? ''] ?? emptyEngagement();
+    if (!prepared?.deliveries.length) return raw;
+    const all = prepared.deliveries.map((d) => prepared.counts.get(d.id) ?? emptyCounts());
+    return reconcileWebPushEngagement(raw, { sent: all.reduce((t, x) => t + x.sent, 0), failed: all.reduce((t, x) => t + x.failed, 0) });
+  }, [engagementRows, id, prepared]);
   // Deliveries fill in automatically: pipeline Send activities + send steps on the older campaign canvas.
+  // Prepared deliveries replace the step's run numbers (preparing is not sending; sent/failed come from the people's rows).
   const exec = useMemo(() => {
+    let base = pipelineExec;
+    if (prepared?.deliveries.length) {
+      const workflows = base.workflows.map((w) => ({ ...w, deliveries: overlayDeliveries(w.deliveries, prepared.deliveries, prepared.counts) }));
+      const deliveries = workflows.flatMap((w) => w.deliveries);
+      // Deliveries whose Send step was since removed or replaced still reached people: keep them in the totals.
+      const stepKeys = new Set(deliveries.map((d) => d.key));
+      const orphans = prepared.deliveries.filter((d) => !d.delivery_key || !stepKeys.has(d.delivery_key)).map((d) => prepared.counts.get(d.id) ?? emptyCounts());
+      base = {
+        ...base,
+        workflows,
+        deliveries,
+        totals: {
+          ...base.totals,
+          targeted: deliveries.reduce((s, d) => s + d.targeted, 0) + orphans.reduce((s, x) => s + x.targetable, 0),
+          sent: deliveries.reduce((s, d) => s + d.sent, 0) + orphans.reduce((s, x) => s + x.sent, 0),
+          failed: deliveries.reduce((s, d) => s + d.failed, 0) + orphans.reduce((s, x) => s + x.failed, 0),
+        },
+      };
+    }
     const legacy = journey ? legacyDeliveries(journey, engagement) : [];
-    return legacy.length ? { ...pipelineExec, deliveries: [...pipelineExec.deliveries, ...legacy] } : pipelineExec;
-  }, [pipelineExec, journey, engagement]);
-  const status: CampaignStatus = journey ? deriveCampaignStatus(journey, exec.workflows) : 'draft';
-  const channels = useMemo(() => [...new Set([...exec.deliveries.map((d) => d.channel), ...Object.keys(engagement.byChannel)])], [exec, engagement]);
+    return legacy.length ? { ...base, deliveries: [...base.deliveries, ...legacy] } : base;
+  }, [pipelineExec, prepared, journey, engagement]);
+  const status: CampaignStatus = journey ? deriveCampaignStatus(journey, exec.workflows, { deliveries: exec.deliveries }) : 'draft';
+  const checklist = useMemo(() => (journey ? launchChecklist(journey, exec.workflows, { deliveries: exec.deliveries }) : null), [journey, exec]);
+  const onFix = (f: CheckFix) => {
+    if (f.kind === 'tab') go(f.tab);
+    else if (f.kind === 'builder') navigate(pipelineHref(f.jobId, id!));
+    else if (f.kind === 'href') navigate(f.href);
+    else if (f.kind === 'count') {
+      const d = exec.deliveries.find((x) => x.key === f.key);
+      if (d) count.mutate(d);
+    }
+    else {
+      go('dashboard');
+      setFocusKey(f.key);
+      setTimeout(() => document.getElementById(`delivery-${f.key}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50);
+    }
+  };
   const hasLegacyCanvas = useMemo(() => parseCampaignGraph(resolveJourneyVersion(journey)?.canvas_json).nodes.length > 0, [journey]);
 
   const refresh = () => {
@@ -191,18 +277,41 @@ export function CampaignDashboardPage() {
     queryClient.invalidateQueries({ queryKey: ['journeys'] });
     queryClient.invalidateQueries({ queryKey: ['campaign-pipelines', id] });
     queryClient.invalidateQueries({ queryKey: ['campaign-execution', id] });
+    queryClient.invalidateQueries({ queryKey: ['campaign-deliveries', id] });
     queryClient.invalidateQueries({ queryKey: ['campaign-engagement', id] });
     queryClient.invalidateQueries({ queryKey: ['campaign-audit', id] });
+    queryClient.invalidateQueries({ queryKey: ['campaign-approvals', id] });
     queryClient.invalidateQueries({ queryKey: ['campaign-linked-pipelines'] });
   };
   const fail = (e: Error) => setActionError(e.message);
+
+  /** Content approval of a prepared delivery: the server's approval of its Send step, checked against what the run prepared. */
+  const contentApprovalOf = (d: CampaignDeliveryRow): ContentApproval => {
+    const row = (approvalsQuery.data ?? []).find((a) => a.delivery_key === d.delivery_key && a.kind === 'content');
+    if (!row) {
+      // Before sql/101 approvals live in the campaign settings only.
+      const legacy = journey && d.delivery_key ? deliveryApproval(journey, d.delivery_key).content : undefined;
+      return legacy && (legacy.status === 'approved' || legacy.status === 'rejected') ? { status: legacy.status, by: legacy.by, at: legacy.at } : { status: 'pending' };
+    }
+    const who = { by: row.decided_by_name ?? undefined, at: row.decided_at };
+    if (row.status === 'rejected') return { status: 'rejected', ...who };
+    return snapshotsEqual(row.snapshot, d.content_snapshot) ? { status: 'approved', ...who } : { status: 'changed', ...who };
+  };
+  const approveDelivery = (d: CampaignDeliveryRow, st: 'approved' | 'rejected') => {
+    const step = exec.deliveries.find((x) => x.key === d.delivery_key);
+    if (!step) {
+      fail(new Error('This Send step is no longer in its workflow, so it cannot be approved. Run the workflow again.'));
+      return;
+    }
+    approval.mutate({ d: step, kind: 'content', st });
+  };
 
   // ─── Mutations ───────────────────────────────────────────────────────
   const lifecycle = useMutation({
     mutationFn: async (action: 'activate' | 'pause' | 'resume' | 'archive' | 'restore' | 'cancel') => {
       if (!journey) return;
       if (action === 'activate') return activateCampaign(journey, tenantId, environment);
-      if (action === 'cancel') return cancelCampaign(journey, tenantId, environment);
+      if (action === 'cancel') return cancelCampaign(journey, tenantId, environment, approver);
       if (action === 'pause' || action === 'resume') return setCampaignPaused(journey, action === 'pause', tenantId, environment);
       return setCampaignArchived(journey, action === 'archive', tenantId, environment);
     },
@@ -216,11 +325,38 @@ export function CampaignDashboardPage() {
   const approval = useMutation({
     mutationFn: async ({ d, kind, st }: { d: CampaignDelivery; kind: 'content' | 'targeting' | 'both'; st: ApprovalState['status'] }) => {
       setBusyDelivery(d.key);
-      await setDeliveryApproval({ journey: journey!, delivery: d, kind, status: st, by: approver, tenantId, environment });
+      const workflowJson = pipelinesQuery.data?.find((p) => p.id === d.jobId)?.workflow_json;
+      await setDeliveryApproval({ journey: journey!, delivery: d, workflowJson, kind, status: st, by: approver, tenantId, environment });
     },
     onSettled: () => setBusyDelivery(null),
     onSuccess: refresh,
     onError: fail,
+  });
+
+  const count = useMutation({
+    mutationFn: async (d: CampaignDelivery) => {
+      setBusyDelivery(d.key);
+      await countDeliveryAudience({ delivery: d, tenantId, environment });
+    },
+    onSettled: () => setBusyDelivery(null),
+    onSuccess: () => {
+      setNotice('Counting the audience: a test run that sends nothing. The number appears in a few seconds.');
+      refresh();
+      setTimeout(refresh, 4000);
+    },
+    onError: fail,
+  });
+
+  const sendJobIds = useMemo(() => exec.workflows.filter((w) => w.deliveries.length).map((w) => w.pipeline.id), [exec]);
+  const send = useMutation({
+    mutationFn: (at: string | null) => startCampaignSend({ journey: journey!, jobIds: sendJobIds, sendAt: at, tenantId, environment }),
+    onSuccess: (r) => {
+      setSendDialog(null);
+      setSendAt('');
+      setNotice(r.scheduled ? 'Scheduled. The workflows run at the time you picked and prepare the deliveries; nothing is sent before your Send now.' : 'Running on the server. Each delivery appears below as it is prepared; review it and press Send now.');
+      refresh();
+    },
+    onError: (e: Error) => setModalError(e.message),
   });
 
   const stop = useMutation({
@@ -234,6 +370,16 @@ export function CampaignDashboardPage() {
     },
     onSuccess: refresh,
     onError: fail,
+  });
+
+  const sendNow = useMutation({
+    mutationFn: (d: CampaignDeliveryRow) => sendCampaignDelivery(d.id),
+    onSuccess: (r) => {
+      setSendTarget(null);
+      setNotice(`Sending to ${r.targetable.toLocaleString()} ${r.targetable === 1 ? 'person' : 'people'}. Each person's status updates as the push goes out.`);
+      refresh();
+    },
+    onError: (e: Error) => setModalError(e.message),
   });
 
   const documents = useMutation({
@@ -274,6 +420,16 @@ export function CampaignDashboardPage() {
     },
     onSettled: () => setBusyPipeline(null),
     onSuccess: refresh,
+    onError: fail,
+  });
+
+  const removeWorkflow = useMutation({
+    mutationFn: async (w: CampaignWorkflow) => {
+      setBusyPipeline(w.pipeline.id);
+      await deleteWorkflow({ jobId: w.pipeline.id, name: w.pipeline.name, tenantId, environment });
+    },
+    onSettled: () => setBusyPipeline(null),
+    onSuccess: (_d, w) => { setNotice(`Deleted workflow "${w.pipeline.name}".`); refresh(); },
     onError: fail,
   });
 
@@ -365,116 +521,67 @@ export function CampaignDashboardPage() {
     );
   }
 
-  const tabs: { id: TabId; label: string; icon: typeof LayoutDashboard }[] = [
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'edit', label: 'Edit', icon: Pencil },
-    { id: 'targeting', label: 'Targeting & workflows', icon: Workflow },
-    { id: 'logs', label: 'Logs', icon: ListOrdered },
-  ];
-  const crumbTab = tab === 'dashboard' ? null : tabs.find((t) => t.id === tab)!.label;
+  const moreMenu = (
+    <div className="relative">
+      <Button variant="secondary" onClick={() => setMoreOpen((v) => !v)} className="h-[38px] px-2.5 text-xs" aria-label="More actions">
+        <MoreHorizontal className="h-4 w-4" />
+      </Button>
+      {moreOpen && (
+        <>
+          <div className="fixed inset-0 z-30" onClick={() => setMoreOpen(false)} />
+          <div className="absolute right-0 top-11 z-40 w-52 rounded-xl border border-slate-200 bg-white p-1 text-xs font-medium shadow-xl">
+            {['sending', 'live', 'scheduled', 'failed'].includes(status) && (
+              <MenuButton icon={<Pause className="h-3.5 w-3.5 text-amber-500" />} label="Pause campaign" onClick={() => { setMoreOpen(false); lifecycle.mutate('pause'); }} />
+            )}
+            {status === 'paused' && (
+              <MenuButton icon={<Play className="h-3.5 w-3.5 text-emerald-600" />} label="Resume campaign" onClick={() => { setMoreOpen(false); lifecycle.mutate('resume'); }} />
+            )}
+            <MenuButton icon={<Copy className="h-3.5 w-3.5 text-slate-500" />} label="Duplicate" onClick={() => { setMoreOpen(false); setModalError(''); setDuplicating(true); }} />
+            {hasLegacyCanvas && (
+              <Link to={`/campaigns/${journey.id}/legacy`} className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-slate-700 hover:bg-slate-50" onClick={() => setMoreOpen(false)}>
+                <History className="h-3.5 w-3.5 text-slate-500" /> Open legacy canvas
+              </Link>
+            )}
+            <MenuButton
+              icon={status === 'archived' ? <ArchiveRestore className="h-3.5 w-3.5 text-slate-500" /> : <Archive className="h-3.5 w-3.5 text-slate-500" />}
+              label={status === 'archived' ? 'Restore' : 'Archive'}
+              onClick={() => { setMoreOpen(false); lifecycle.mutate(status === 'archived' ? 'restore' : 'archive'); }}
+            />
+            <div className="my-1 border-t border-slate-100" />
+            {journey.status === 'published' && ['scheduled', 'live', 'paused'].includes(status) && (
+              <MenuButton danger icon={<XCircle className="h-3.5 w-3.5" />} label="Cancel campaign" onClick={() => { setMoreOpen(false); setConfirmCancel(true); }} />
+            )}
+            <MenuButton danger icon={<Trash2 className="h-3.5 w-3.5" />} label="Delete campaign" onClick={() => { setMoreOpen(false); setConfirmDelete(true); }} />
+          </div>
+        </>
+      )}
+    </div>
+  );
 
   return (
     <div className="space-y-6">
-      {/* ── Page header ── */}
-      <header className="space-y-4">
-        <Breadcrumbs
-          items={[
-            { label: 'Campaigns', to: '/campaigns' },
-            { label: journey.name, to: crumbTab ? `/campaigns/${journey.id}` : undefined },
-            ...(crumbTab ? [{ label: crumbTab }] : []),
-          ]}
-        />
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div className="flex min-w-0 items-start gap-3.5">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-sm shadow-indigo-500/20">
-              <Megaphone className="h-5 w-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="truncate text-xl font-semibold tracking-tight text-slate-900">{journey.name}</h1>
-                <CampaignStatusBadge status={status} size="sm" />
-              </div>
-              <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
-                <span className="font-mono text-slate-400">{campaignCode(journey)}</span>
-                {journey.settings?.campaign_owner && (<><span className="text-slate-300">•</span><span>{journey.settings.campaign_owner}</span></>)}
-                {(journey.starts_at || journey.ends_at) && (<><span className="text-slate-300">•</span><span>{formatDate(journey.starts_at)} → {formatDate(journey.ends_at)}</span></>)}
-              </p>
-            </div>
+      <CampaignHeader
+        journey={journey}
+        status={status}
+        exec={exec}
+        engagement={engagement}
+        tab={tab}
+        onTab={(t) => go(t)}
+        reportOpen={tab === 'dashboard' && view === 'reports'}
+        onReport={() => go('dashboard', view === 'reports' ? 'overview' : 'reports')}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            {moreMenu}
           </div>
+        }
+      />
 
-          <div className="flex shrink-0 items-center gap-2">
-            {settingsMsg && <span className={`text-xs font-medium ${settingsMsg.tone === 'ok' ? 'text-emerald-600' : 'text-red-600'}`}>{settingsMsg.text}</span>}
-            {dirty && (
-              <Button variant="ghost" onClick={() => { setFormNonce((n) => n + 1); setDirty(false); }} className="text-xs">
-                Discard
-              </Button>
-            )}
-            <Button
-              type={dirty ? 'submit' : 'button'}
-              form={dirty ? SETTINGS_FORM_ID : undefined}
-              onClick={() => { if (!dirty) go('edit'); }}
-              disabled={saveSettings.isPending}
-              className="text-xs shadow-sm"
-              title={dirty ? 'Save changes' : 'Nothing to save — opens Edit'}
-            >
-              <Save className="mr-1.5 h-3.5 w-3.5" />
-              {saveSettings.isPending ? 'Saving…' : dirty ? 'Save changes' : 'Save'}
-            </Button>
-            <div className="relative">
-              <Button variant="secondary" onClick={() => setMoreOpen((v) => !v)} className="px-2.5 text-xs" aria-label="More actions">
-                <MoreHorizontal className="h-4 w-4" />
-              </Button>
-              {moreOpen && (
-                <>
-                  <div className="fixed inset-0 z-30" onClick={() => setMoreOpen(false)} />
-                  <div className="absolute right-0 top-11 z-40 w-52 rounded-xl border border-slate-200 bg-white p-1 text-xs font-medium shadow-xl">
-                    {['running', 'scheduled', 'failed'].includes(status) && (
-                      <MenuButton icon={<Pause className="h-3.5 w-3.5 text-amber-500" />} label="Pause campaign" onClick={() => { setMoreOpen(false); lifecycle.mutate('pause'); }} />
-                    )}
-                    <MenuButton icon={<Copy className="h-3.5 w-3.5 text-slate-500" />} label="Duplicate" onClick={() => { setMoreOpen(false); setModalError(''); setDuplicating(true); }} />
-                    {hasLegacyCanvas && (
-                      <Link to={`/campaigns/${journey.id}/legacy`} className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-slate-700 hover:bg-slate-50" onClick={() => setMoreOpen(false)}>
-                        <History className="h-3.5 w-3.5 text-slate-500" /> Open legacy canvas
-                      </Link>
-                    )}
-                    <MenuButton
-                      icon={status === 'archived' ? <ArchiveRestore className="h-3.5 w-3.5 text-slate-500" /> : <Archive className="h-3.5 w-3.5 text-slate-500" />}
-                      label={status === 'archived' ? 'Restore' : 'Archive'}
-                      onClick={() => { setMoreOpen(false); lifecycle.mutate(status === 'archived' ? 'restore' : 'archive'); }}
-                    />
-                    <div className="my-1 border-t border-slate-100" />
-                    <MenuButton danger icon={<Trash2 className="h-3.5 w-3.5" />} label="Delete campaign" onClick={() => { setMoreOpen(false); setConfirmDelete(true); }} />
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
+      {notice && (
+        <div role="status" className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800">
+          {notice}
+          <button onClick={() => setNotice('')} aria-label="Dismiss">✕</button>
         </div>
-
-        {/* Underline tabs — overflow-y hidden so a sideways scroll never shows vertical arrows */}
-        <nav className="flex gap-6 overflow-x-auto overflow-y-hidden border-b border-slate-200 [scrollbar-width:none]">
-          {tabs.map((t) => {
-            const active = tab === t.id;
-            return (
-              <button
-                key={t.id}
-                onClick={() => go(t.id)}
-                className={`relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap pb-2.5 pt-1 text-sm font-medium transition-colors ${
-                  active ? 'text-slate-900' : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                <t.icon className={`h-4 w-4 ${active ? 'text-indigo-600' : 'text-slate-400'}`} />
-                {t.label}
-                {t.id === 'targeting' && exec.workflows.length > 0 && (
-                  <span className="rounded-full bg-slate-100 px-1.5 text-[10px] font-semibold text-slate-500">{exec.workflows.length}</span>
-                )}
-                {active && <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-indigo-600" />}
-              </button>
-            );
-          })}
-        </nav>
-      </header>
-
+      )}
       {actionError && (
         <div className="flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-semibold text-red-700">
           {actionError}
@@ -488,38 +595,56 @@ export function CampaignDashboardPage() {
         </div>
       )}
 
-      {/* ── Dashboard ── */}
-      {tab === 'dashboard' && (
-        <CampaignDashboardView
-          view={view}
-          onViewChange={(v) => go('dashboard', v)}
-          banner={<Banner journey={journey} status={status} busy={lifecycle.isPending} onActivate={() => lifecycle.mutate('activate')} onResume={() => lifecycle.mutate('resume')} onRestore={() => lifecycle.mutate('restore')} onCancel={() => setConfirmCancel(true)} onWorkflows={() => go('targeting')} onEdit={() => go('edit')} />}
-        >
-          {view === 'general' && (
-            <GeneralView
-              journey={journey}
-              status={status}
-              exec={exec}
-              channels={channels}
-              busyKey={busyDelivery}
-              docBusy={documents.isPending}
-              approver={approver}
-              refreshing={execQuery.isFetching}
-              onRefresh={refresh}
-              onEdit={() => go('edit')}
-              onUploadDocument={(file) => documents.mutate({ kind: 'add', file })}
-              onRemoveDocument={(doc) => documents.mutate({ kind: 'remove', doc })}
-              onOpenDocument={(doc) => openCampaignDocument(doc).catch(fail)}
-              onApproval={(d, kind, st) => approval.mutate({ d, kind, st })}
-              onStop={(d) => setConfirmStop(d)}
-            />
-          )}
-          {view === 'schedule' && <ScheduleView journey={journey} exec={exec} />}
-          {view === 'reports' && <ReportsView journey={journey} exec={exec} engagement={engagement} engagementRows={engagementRows} />}
-        </CampaignDashboardView>
+      {/* ── Overview / Report ── */}
+      {tab === 'dashboard' && view === 'overview' && (
+        <OverviewView
+          status={status}
+          exec={exec}
+          engagement={engagement}
+          banner={null}
+          checklist={checklist ?? { items: [], ready: false }}
+          onFix={onFix}
+          onFocusKey={setFocusKey}
+          deliveriesPanel={
+            prepared?.installed ? (
+              <DeliveriesLifecyclePanel
+                deliveries={prepared.deliveries}
+                counts={prepared.counts}
+                workflowName={(d) => exec.workflows.find((w) => w.pipeline.id === d.job_id)?.pipeline.name ?? 'Workflow'}
+                hrefFor={(d) => `/campaigns/${journey.id}/deliveries/${d.id}`}
+                busyId={sendNow.isPending ? sendNow.variables?.id ?? null : null}
+                canSend={canSend}
+                onSend={(d) => { setModalError(''); setSendTarget(d); }}
+                onRefresh={refresh}
+                refreshing={deliveriesQuery.isFetching}
+                approvalOf={contentApprovalOf}
+                onApprove={approveDelivery}
+                approvingKey={busyDelivery}
+              />
+            ) : null
+          }
+        />
+      )}
+      {sendTarget && (
+        <SendNowDialog
+          delivery={sendTarget}
+          counts={prepared?.counts.get(sendTarget.id) ?? emptyCounts()}
+          busy={sendNow.isPending}
+          error={modalError}
+          onClose={() => setSendTarget(null)}
+          onConfirm={() => sendNow.mutate(sendTarget)}
+        />
+      )}
+      {tab === 'dashboard' && view === 'reports' && (
+        <div className="space-y-4">
+          <button onClick={() => go('dashboard')} className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-slate-800">
+            <ArrowLeft className="h-3.5 w-3.5" /> Back to overview
+          </button>
+          <ReportsView journey={journey} status={status} onOverview={() => go('dashboard')} exec={exec} engagement={engagement} engagementRows={engagementRows} />
+        </div>
       )}
 
-      {/* ── Edit ── */}
+      {/* ── Campaign Details ── */}
       <div hidden={tab !== 'edit'}>
         <SettingsTab
           key={`${journey.updated_at}:${formNonce}`}
@@ -529,8 +654,25 @@ export function CampaignDashboardPage() {
           formId={SETTINGS_FORM_ID}
           onDirtyChange={setDirty}
           onSave={(f) => saveSettings.mutate(f)}
+          onDiscard={() => { setFormNonce((n) => n + 1); setDirty(false); }}
+          saving={saveSettings.isPending}
+          saveMessage={settingsMsg}
           onArchive={(archived) => lifecycle.mutate(archived ? 'archive' : 'restore')}
           onDelete={() => setConfirmDelete(true)}
+          workflows={exec.workflows}
+          deliveries={exec.deliveries}
+          aside={
+            <CampaignDetailsAside
+              journey={journey}
+              audit={audit?.logs ?? []}
+              auditLoading={auditLoading}
+              docBusy={documents.isPending}
+              onViewActivity={() => go('logs')}
+              onUploadDocument={(file) => documents.mutate({ kind: 'add', file })}
+              onRemoveDocument={(doc) => documents.mutate({ kind: 'remove', doc })}
+              onOpenDocument={(doc) => openCampaignDocument(doc).catch(fail)}
+            />
+          }
         />
       </div>
 
@@ -550,18 +692,23 @@ export function CampaignDashboardPage() {
                 pipelineAction.mutate({ kind: 'detach', pipelineId: w.pipeline.id });
               }
             }}
+            onDelete={(w) => {
+              if (window.confirm(`Delete "${w.pipeline.name}"? Its steps, runs and logs are removed and this cannot be undone. Deliveries it already sent stay in the campaign's history.`)) {
+                removeWorkflow.mutate(w);
+              }
+            }}
+            deliveryStatusesOf={(runId) => (prepared?.deliveries ?? []).filter((d) => d.run_id === runId).map((d) => d.status)}
           />
-          {exec.workflows.length > 0 && (
-            <div>
-              <h3 className="mb-3 text-sm font-semibold text-slate-900">Targeting</h3>
-              <AudienceTab campaignId={journey.id} exec={exec} linkMissing={linkMissing} />
-            </div>
-          )}
         </div>
       )}
 
       {/* ── Logs ── */}
-      {tab === 'logs' && <LogsTab exec={exec} audit={audit?.logs ?? []} />}
+      {tab === 'logs' && (
+        <div className="space-y-5">
+          <ActivitiesAndJobs journeyId={journey.id} exec={exec} />
+          <LogsTab exec={exec} audit={audit?.logs ?? []} />
+        </div>
+      )}
 
       {/* ── Modals ── */}
       {creatingWorkflow && (
@@ -587,10 +734,23 @@ export function CampaignDashboardPage() {
       {duplicating && (
         <DuplicateCampaignModal source={journey} busy={duplicate.isPending} error={modalError} onClose={() => setDuplicating(false)} onConfirm={(opts) => duplicate.mutate(opts)} />
       )}
+      {sendDialog && (
+        <SendDialog
+          mode={sendDialog}
+          audience={exec.deliveries.reduce((s, d) => s + Number(d.audience ?? 0), 0)}
+          deliveries={exec.deliveries.filter((d) => d.source !== 'legacy').length}
+          sendAt={sendAt}
+          onSendAt={setSendAt}
+          busy={send.isPending}
+          error={modalError}
+          onClose={() => setSendDialog(null)}
+          onConfirm={() => send.mutate(sendDialog === 'schedule' ? new Date(sendAt).toISOString() : null)}
+        />
+      )}
       {confirmCancel && (
         <Confirm
           title="Cancel the campaign?"
-          body={`"${journey.name}" ends now: running executions are canceled and every workflow schedule is switched off. History is kept; you can re-open it later by changing the end date in Edit.`}
+          body={`"${journey.name}" stops now: running executions are canceled and every workflow schedule is switched off. Messages already sent are not recalled. History is kept; duplicate the campaign to run it again.`}
           confirmLabel={lifecycle.isPending ? 'Canceling…' : 'Cancel the campaign'}
           busy={lifecycle.isPending}
           onClose={() => setConfirmCancel(false)}
@@ -621,74 +781,68 @@ export function CampaignDashboardPage() {
   );
 }
 
-function Banner({
-  journey,
-  status,
+/** One sentence of truth + the one next action. Primary = Launch (only when every check passes) or Resume/Restore. */
+/** Confirm a campaign run (Run now / Schedule run). A run only prepares deliveries; Send now on each one sends (D-030). */
+export function SendDialog({
+  mode,
+  audience,
+  deliveries,
+  sendAt,
+  onSendAt,
   busy,
-  onActivate,
-  onResume,
-  onRestore,
-  onCancel,
-  onWorkflows,
-  onEdit,
+  error,
+  onClose,
+  onConfirm,
 }: {
-  journey: JourneyRow;
-  status: CampaignStatus;
+  mode: 'now' | 'schedule';
+  audience: number;
+  deliveries: number;
+  sendAt: string;
+  onSendAt: (v: string) => void;
   busy: boolean;
-  onActivate: () => void;
-  onResume: () => void;
-  onRestore: () => void;
-  onCancel: () => void;
-  onWorkflows: () => void;
-  onEdit: () => void;
+  error: string;
+  onClose: () => void;
+  onConfirm: () => void;
 }) {
-  const cancelBtn = (
-    <Button variant="secondary" onClick={onCancel} disabled={busy} className="text-xs">
-      Cancel the campaign
-    </Button>
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const toLocal = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const min = toLocal(new Date(Date.now() + 5 * 60_000));
+  const max = toLocal(new Date(Date.now() + 90 * 864e5));
+  const at = sendAt ? new Date(sendAt) : null;
+  const validAt = Boolean(at && !Number.isNaN(at.getTime()) && at.getTime() > Date.now() + 60_000 && at.getTime() < Date.now() + 90 * 864e5);
+  const canConfirm = !busy && (mode === 'now' || validAt);
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true" aria-labelledby="send-dialog-title">
+      <div className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+        <h3 id="send-dialog-title" className="text-base font-bold text-slate-900">{mode === 'now' ? 'Run the campaign workflows now?' : 'Schedule the campaign run'}</h3>
+        <p className="text-sm text-slate-600">
+          {deliveries} Send step{deliveries === 1 ? '' : 's'}, about <strong>{audience.toLocaleString()}</strong> {audience === 1 ? 'person' : 'people'} (last count).
+          The run prepares each delivery and applies the exclusions. <strong>Nothing is sent yet:</strong> you review each delivery on the Overview and press Send now.
+        </p>
+        {mode === 'schedule' && (
+          <label className="block space-y-1 text-xs font-semibold text-slate-700">
+            Run at (your local time)
+            <input
+              type="datetime-local"
+              value={sendAt}
+              min={min}
+              max={max}
+              onChange={(e) => onSendAt(e.target.value)}
+              className="block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+            />
+            {sendAt && !validAt && <span className="font-normal text-red-600">Pick a time from 5 minutes to 90 days from now.</span>}
+          </label>
+        )}
+        {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">{error}</p>}
+        <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+          <Button variant="ghost" onClick={onClose} disabled={busy} className="text-xs">Back</Button>
+          <Button onClick={onConfirm} disabled={!canConfirm} className="text-xs font-semibold">
+            {busy ? (mode === 'now' ? 'Starting…' : 'Scheduling…') : mode === 'now' ? 'Run now' : 'Schedule run'}
+          </Button>
+        </div>
+      </div>
+    </div>
   );
-  switch (status) {
-    case 'draft':
-      return (
-        <StatusBanner text="Draft — activate it when workflows and deliveries are ready.">
-          <Button onClick={onActivate} disabled={busy} className="text-xs"><Rocket className="mr-1.5 h-3.5 w-3.5" />Activate</Button>
-        </StatusBanner>
-      );
-    case 'scheduled':
-      return <StatusBanner tone="sky" text={`Scheduled to start on ${formatDate(journey.starts_at)}.`}>{cancelBtn}</StatusBanner>;
-    case 'running':
-      return (
-        <StatusBanner tone="emerald" text={`Live since ${formatDate(journey.starts_at ?? journey.updated_at ?? journey.created_at)}${journey.ends_at ? ` · ends ${formatDate(journey.ends_at)}` : ''}.`}>
-          {cancelBtn}
-        </StatusBanner>
-      );
-    case 'paused':
-      return (
-        <StatusBanner tone="amber" text="Paused — workflow schedules are switched off.">
-          <Button onClick={onResume} disabled={busy} className="text-xs"><Play className="mr-1.5 h-3.5 w-3.5" />Resume</Button>
-          {cancelBtn}
-        </StatusBanner>
-      );
-    case 'failed':
-      return (
-        <StatusBanner tone="red" text="A workflow execution failed.">
-          <Button variant="secondary" onClick={onWorkflows} className="text-xs">View workflows</Button>
-          {cancelBtn}
-        </StatusBanner>
-      );
-    case 'completed':
-      return (
-        <StatusBanner text={`Ended on ${formatDate(journey.ends_at)}. Move the end date forward to reopen it.`}>
-          <Button variant="secondary" onClick={onEdit} className="text-xs">Extend end date</Button>
-        </StatusBanner>
-      );
-    case 'archived':
-      return (
-        <StatusBanner text="Archived — hidden from active views.">
-          <Button variant="secondary" onClick={onRestore} disabled={busy} className="text-xs"><ArchiveRestore className="mr-1.5 h-3.5 w-3.5" />Restore</Button>
-        </StatusBanner>
-      );
-  }
 }
 
 function MenuButton({ icon, label, onClick, danger }: { icon: React.ReactNode; label: string; onClick: () => void; danger?: boolean }) {

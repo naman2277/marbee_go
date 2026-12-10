@@ -250,6 +250,676 @@ supersede it with a new entry.
 - **Add-on (founder request, 2026-11-27):** moved out of Web Analytics to **Campaigns → Web Push Campaigns** (`/campaigns/web-push`), plus a per-campaign **Report** (`/campaigns/web-push/:id`): delivery funnel, clicks per CTA (body vs. each button), browser/OS/device split, activity timeline, time to click, failure reasons, recent clicks with customer. SQL 98 (read-only, member-checked). The service worker now sends which button was clicked; push-engage stores it as `clicked_action` (shape-checked id only, never a URL). CTO verdict: APPROVE (small, ₹0, no new send path).
 - **Add-on 2 (founder request, 2026-11-27):** campaign **folders** (`web_push_campaign_folders` + `web_push_broadcasts.folder_path`; create/rename/delete/move RPCs, delete never deletes campaigns) and **per-website targeting**: new `web_push_subscribers.site_id` = the `web_analytics_sites.site_id` the browser subscribed on, set by push-subscribe only from the verified site key; campaign filter `sites`. Existing subscribers get it on their next visit (SDK re-registers on load); single-website workspaces are back-filled. All in re-runnable SQL 97.
 
+### D-029 · Campaign launch flow: status from server state only
+- **Date:** 2026-12-02 · **Status:** Phase A approved (CTO, bug fixes, ₹0, no backend); Phase B approved by the founder 2026-12-02 (built on `claude/campaign-send-phase-b`, needs SQL 101 + worker deploy) · **Validation:** Phase A checked on dev (`uqffhyaftlwetqigfenp`) with the founder's campaign "nn", 2026-12-02
+- **Problem:** the campaign dashboard showed "Running / Live since…" for a campaign that had sent nothing (published was treated as running). It would also have shown fake sent counts: `pipeline-run-worker` has no executor for `action_email/sms/whatsapp/push`, so it marks the step `skipped` but passes its whole input on as `records_out`, which the dashboard counted as sent.
+- **Selected (Phase A):** statuses Draft · In review · Approved · Can't send · Scheduled · Sending · Live · Paused · Completed · Cancelled · Failed · Archived, derived only from server state (`lib/campaign-launch.ts`, 19 unit tests). A send counts only when the step `succeeded` in a real run; preview/dry-run runs count the audience only. Per-channel server readiness: none today (email = SES not built; push/SMS/WhatsApp = no server step). Launch checklist with blocking checks, two-step approval per delivery, honest Reports empty states, Save only on Edit, cancellation recorded as Cancelled. Spec: `specs/2026-12-02-campaign-launch-flow.md`.
+- **Phase B (approved by the founder 2026-12-02):** Web Push really sends from a campaign. `pipeline-run-worker` runs `action_push` through `enqueue_web_push_internal` (same outbox, exclusions, daily cap, idempotency `campaign:<run>:<node>:<chunk>` as broadcasts). The gate, all server-side (SQL 101):
+  - approvals live in `campaign_approvals` (read-only to members; written only by `set_campaign_approval`, which needs `journeys.publish`). Each approval stores a snapshot of what was approved (content = the Send step; targeting = every step upstream of it); the worker recomputes it from the graph it executes and refuses to send if anything changed. The old `settings.campaign.approvals` JSON is no longer trusted;
+  - only runs started by `start_campaign_send` (Send now / Schedule, needs `journeys.publish`, one at a time per workflow) carry `data_job_runs.send_authorization`; a trigger stops the browser from setting it or re-queueing a send. Test runs, dry runs and **workflow schedules never send** (members can edit a workflow's cron; recurring campaign sends need their own approved frequency — later);
+  - "Count audience" = a dry run up to the Send step; dry runs now skip every `action_*` and `target_webhook` step.
+  Email / SMS / WhatsApp still have no server sender. Spec: `specs/2026-12-02-campaign-launch-flow.md` §Phase B.
+- **Supersedes:** the campaign status model in the 2026-09-29 Campaigns-over-Pipelines work (published ⇒ running).
+
+### D-030 · Delivery lifecycle: prepare and suppress first, send only on Send now
+- **Date:** 2026-12-03 · **Status:** approved by the founder 2026-12-03 ("build it completely proper functional"). Built on `claude/delivery-lifecycle-prototype`; needs SQL 105 and a `pipeline-run-worker` deploy.
+- **Problem:** with D-029 Phase B, a campaign run sends as soon as it reaches the Send step, after content and targeting were approved up front. The founder wants to see the real recipients and who was suppressed and why, then confirm the send there.
+- **Selected:**
+  - A run that reaches a Web Push Send step creates a delivery in `deliveries`, one per run and step, and prepares it:
+    1. one `customer_delivery_log` row per person, marked *Pending confirmation*;
+    2. suppression, in this order: exclusion list, then deleted or merged customers, then people with no active Web Push subscription;
+    3. the delivery becomes *Ready to send*.
+  - Nothing leaves until **Send now** (`send_campaign_delivery`). It needs all of: `journeys.publish`, a live campaign, a Ready delivery, and a content approval snapshot equal to the delivery's content.
+  - Sending reuses the push outbox. A trigger turns each outbox result into Sent, or Failed with a reason, on the person's row.
+  - Each delivery has a full page with three tabs: Content · Targetable audience (configurable customer columns) · Exclusions (grouped by reason).
+  - Spec: `specs/2026-12-03-delivery-lifecycle.md`.
+- **Supersedes (part of D-029 Phase B):**
+  - Targeting approval is retired. The prepared audience plus Send now replace it.
+  - Send now / Schedule on the campaign become **Run now / Schedule run** and no longer need approvals, because a run only prepares.
+  - Content approval stays.
+  - Workflow schedules may now run campaign workflows. They prepare deliveries; they never send.
+- **Cost:** ₹0. **Rollback:** revert, redeploy the worker, and restore `start_campaign_send` from SQL 101.
+
+### D-031 · Workflow run controls: autosave, Start / Pause / Stop on the server, per-step run modes
+- **Date:** 2026-12-04 · **Status:** requested by the founder 2026-12-04 ("Revamp and change the start pause and stop button properly"). Built on `claude/workflow-run-controls`, stacked on D-030. Needs SQL 106 and a `pipeline-run-worker` deploy.
+- **Problem:**
+  - The workflow toolbar mixed several things: a Test/Live toggle, a Publish button and Save.
+  - Its Pause and Stop only changed state in the browser. A real server run could not be paused, and Stop did not stop it.
+- **Selected:**
+  - **Toolbar:** autosave plus Save, and Start · Pause · Stop. The Test/Live toggle and Publish are gone.
+    - Autosave runs 1.5 s after the last change, and only when the graph actually changed.
+    - Start saves, publishes a new version only if the workflow changed since the last one, and queues a server run. You stay in the builder.
+  - **Pause and Stop are cooperative**, checked between steps. The step that is running always finishes first, because stopping a step halfway could leave a half-done write or send.
+    - On Pause, the worker saves what the run has produced so far to `data-artifacts/<tenant>/<run>/pause-state.json`. The path is derived on the server and never read from the row.
+    - Resume continues from that step.
+    - Stop cancels a queued, running or paused run.
+  - **Step modes**, on right-click or in the step's settings:
+    - *Enabled*.
+    - *Enabled, pause before running*: the run reaches the step and pauses, and Resume runs it.
+    - *Disabled*: the step does not run, nor does anything that only it leads to, so the workflow finishes there on that path.
+  - **This changes what Disabled means.** Before, a disabled step passed its input through and the steps after it still ran. **Existing workflows with a disabled step will now stop at that step.**
+  - Workflows with a trigger step keep their listen on/off Start/Pause/Stop unchanged.
+- **Why:** Non-negotiable #2: the server is the runtime, so Pause and Stop must act on the real run, not the browser.
+- **Risk:**
+  - Pause state can be large, up to the 50k-row cap per step output. It is stored once per pause and overwritten on the next.
+  - A paused run does not count as active for the scheduled-run overlap check (TD-36).
+- **Rollback:**
+  1. Re-deploy the previous `pipeline-run-worker`.
+  2. The SQL 106 columns and functions are additive and can stay.
+  3. Paused runs can be stopped with `stop_pipeline_run`.
+- **Addendum (2026-12-04): the Query step now runs on the server.** The founder reported that the Query activity returned no results and no delivery was prepared.
+  - **What was wrong with the server's Read Schema step:**
+    - It ignored the step's filters, sort, offset, max records, dedupe and selected fields.
+    - It read at most one PostgREST page, about 1,000 rows.
+    - It refused the built-in schemas such as Customer and Web Push Subscriber, because their status is `active`, not `published`.
+    - "SQL Query" and "Database Query" had no executor, so they were skipped silently and passed on nobody.
+  - **What it does now:**
+    - It pages through up to 250,000 records and applies the filter tree with the same operators as the builder preview.
+    - It reads built-in and published schemas; writes still need a published schema.
+    - It logs how many records matched.
+    - "SQL Query" and "Database Query" now fail with a clear message.
+  - **Ships with the same worker redeploy.** Code is in `supabase/functions/pipeline-run-worker/read-schema.ts`; tests are in `apps/web/tests/read-schema-filter.test.ts`.
+
+### D-032 · One workflow builder: Campaign and Journey kinds, 44 steps, one server engine
+- **Date:** 2026-12-05 · **Status:** Proposed. The direction is the founder's (the reviewed step inventory, 2026-12-05); the step-by-step wording in the spec is awaiting the founder's confirmation. Target: live 31 Dec 2026.
+- **Problem:** four builders and four engines, a preview that differs from the real run, and 52 of 79 steps doing nothing on the server.
+- **Selected:**
+  - One builder, with a workflow kind: `campaign` or `journey`. The palette shows only that kind's steps.
+  - 44 steps; 30 are removed or merged.
+  - One engine: the server worker. The preview runs on the server too, so it equals the real run.
+  - Each step's panel shows the columns arriving on its incoming transitions.
+  - Steps can have several named outputs, including Exclusions outputs.
+  - Waits and Batch save their records.
+  - One delivery lifecycle for every channel: Draft → Validating → Suppressing → Preparing → Send now → Sending → Finished.
+  - Legacy canvases, Automations and the browser engines are retired.
+  - Spec: `specs/2026-12-05-workflow-nodes-v2.md`.
+- **Supersedes:** the browser test engine (`pipeline-engine.ts`), the legacy campaign and journey engines, and the parts of D-030 that apply only to Web Push (they are generalised to every channel).
+- **Founder actions:**
+  - Phase 0 merges and deploys.
+  - AWS SES production access.
+  - SMS and WhatsApp provider accounts.
+  - Confirm spec §3.
+- **Cost:** ₹0 for the build. Channel providers and AI usage are billed per use; each gets its own entry when chosen.
+- **Rollback:** each phase is its own PR, and its SQL only adds. Legacy code is deleted only after sign-off.
+- **Phase 1a (2026-12-05, branch `claude/workflow-v2-foundation`):**
+  - **Step catalog.** `supabase/functions/pipeline-run-worker/step-catalog.ts`, with an identical web copy at `apps/web/src/lib/workflow-catalog.ts`. A test fails if the two copies differ.
+  - **Palette by kind.** The palette shows only the kind's steps: Campaign 41, Journey 42, 44 live steps in all.
+  - **Kind.** It is saved in `data_jobs.workflow_kind` (sql/107). Until 107 runs, the kind is inferred. Workflows that no campaign owns get a Campaign/Journey switch.
+  - **Blocking.** An enabled removed or merged step blocks Start, and the worker refuses it.
+  - **Change to decision 8.** Merged steps are not converted automatically, because their settings don't map. They show "Merged into X: replace it" instead.
+  - **Rename.** "Manual Trigger" is now **Start**.
+  - **Database Write runs on the server.** Before this it had no server code, so removing Write Schema would have left schema imports with no step that writes.
+    - Modes: Upsert/Merge, Insert only, Update only.
+    - It is tenant-safe: existing rows are matched only inside the workspace and updated by their own id. New rows are plain inserts, and an upstream `id` is dropped unless the match key is `id`.
+    - The old Write Schema step now shows "Merged into Database Write: replace it".
+    - Built-in schemas `customer`, `events` and `exclusion` are writable, for customer, event and suppression-list imports. Other built-ins are system-managed and stay read-only.
+  - **Live test on dev (2026-12-05) found the server worker has never run there.**
+    - The worker's claim/lease functions and columns existed only in the stale `supabase/migrations/` folder, so every server run stayed "queued".
+    - **sql/108** adds them and cancels runs that have been queued for more than 1 hour, so 2-day-old sends never fire.
+    - SQL 101 and 105 have not run on dev either.
+    - `sql/tools/check_worker_setup.sql` checks the Vault secrets and cron jobs the sweep needs.
+    - The pre-deploy check (`sql/tools/check_retired_steps.sql`, run 2026-12-05) found 3 workflows that still use retired steps, none scheduled: "Imprt New" (Write Schema) and two "jkjkjjkj" test workflows.
+
+### D-033 · Campaign status is the campaign's own; workflows finish only after their deliveries are sent
+- **Date:** 2026-12-05 · **Status:** Approved (founder's direction, 2026-12-05; CTO agrees: no backend, ₹0) · **Supersedes:** the derived campaign status of D-029 (Phase A).
+- **Problem:** the campaign badge followed its workflows (one failed run made the whole campaign "Failed"); a workflow showed "Finished" while its delivery still waited for Send now, and showed "Draft" again after it had run or been stopped; approval sat in a separate "Send steps" table away from the delivery it gates.
+- **Selected:**
+  - **Campaign status** = its own lifecycle only (`lib/campaign-launch.ts` `deriveCampaignStatus`): Draft (not launched) · Scheduled (launched, start date ahead) · Live · Paused · Completed (end date passed) · Cancelled · Archived. Workflow and delivery problems (failed run, deliveries to approve or waiting for Send now) show as "Needs attention" in the banner (`campaignAttention`), never as the status. The old derived values (In review, Approved, Can't send, Ready to send, Sending, Failed) are no longer produced.
+  - **Workflow status** (`lib/workflow-status.ts`): Draft only until its first run; Running / Paused / Waiting / Scheduled while a run is in progress; "Waiting for Send now" while a delivery its last run prepared is not sent; then Finished (also after Stop) or Failed. Builder toolbar and the campaign's Workflows tab use the same rule.
+  - **Approval** moves beside each prepared delivery's status (Approve / Reject; Send now is disabled until approved). The "Send steps" table is removed from the Overview. The launch checklist no longer blocks Run now on content approval (runs only prepare; the server still refuses Send now without a matching approval, sql/101/105).
+  - "Recent delivery batches" moves to the Activity tab as **Activities and Jobs**.
+  - **Delete workflow** in the builder and the Workflows tab. Refused while a run is active or scheduled, or a delivery it prepared waits for Send now. Runs, versions, logs and approvals go with it (ON DELETE CASCADE); deliveries and who-got-what stay (no foreign key to the workflow).
+  - The canvas opens at 100%, centred (smaller only if the steps do not fit); a zoom the user picks is remembered per workflow until Fit View.
+- **Risk / rollback:** front-end only; revert the commit. Campaign list counts by status change meaning (fewer statuses).
+
+## D-034 · Campaign Web Push reaches anonymous devices; a prepared message can be configured (2026-12-05)
+- **Context:** a browser gets a push token when it allows notifications, usually before anyone logs in, so most `web_push_subscribers` rows have no customer. A delivery held one row per customer (D-030), so a workflow targeting subscribers reached only linked devices (27 rows → 1 recipient), and the dropped rows were invisible.
+- **Decision (CEO request, CTO approved):**
+  - A delivery row is a customer (all their devices) **or** an anonymous device (`customer_delivery_log.subscriber_id`, customer_id NULL). Same lifecycle, same Send now, approval, daily cap and idempotency (outbox key per delivery + device). Exclusion lists and profile checks apply to customer rows; device rows are checked for an active, granted subscription. sql/111.
+  - Rows that are neither (and duplicates) are counted on the delivery and listed on its Exclusions tab, so every workflow row is accounted for.
+  - **Configure message** on a Ready delivery edits title / body / link / icon / image in a popup. One server function (sql/112) updates the Send step in the workflow and the prepared delivery together and resets the step's approval; Send now needs a new approval.
+  - Superseded the same day by **sql/113** `configure_campaign_send_step`: the popup is the builder's complete Web Push editor (name, channel, template, message) and works on any delivery: a Ready one is updated with the step (content, channel, template); a sent one is history, so only the step changes for the next run. Approval of the step resets either way.
+  - The campaign status bar is removed; its actions (Run now, Schedule run, Resume, Restore, Cancel) sit in the campaign header.
+- **Risk:** anonymous devices have no exclusion list (exclusions are per customer). Deploy order: sql/111 → sql/112 → redeploy pipeline-run-worker (the worker falls back to the old behaviour if 111 is missing).
+- **Rollback:** re-run the matching blocks of sql/105 and 110; `DROP FUNCTION update_campaign_delivery_content`; revert the commit. The new column can stay.
+
+## D-035 · Web Push personalisation in campaigns (2026-12-05)
+- **Verdict:** APPROVE (P1; the founder asked for it, it uses the existing send path, no new service, no cost).
+- **What:** a Send step's title, body and click link may hold tokens. A **Personalise** button beside each field searches the columns of the step before it and the system values. A **Configure message** button under MESSAGE in the builder's Send step opens the whole message in a popup with a live preview.
+  - `{{column}}`, `{{column|fallback}}`: a column of the rows reaching the step.
+  - `{{system.today}}`, `{{system.today+N}}` (add days), `{{system.today-N}}` (days back), `{{system.weekday}}`, `{{system.month}}`, `{{system.year}}`, `{{system.time}}`: in the step's time zone (`personalization_tz`, defaulting to the editor's browser zone).
+- **How:**
+  - When the delivery is prepared, the worker saves each recipient's values of only the used columns on `customer_delivery_log.personalization`. A token for a column the rows do not have stops the step.
+  - At Send now, `campaign_delivery_dispatch` fills each queued outbox row in the same transaction. Values in a link are percent-encoded; filling is one left-to-right pass, so a value can never inject a token. Saved values are cleared once a recipient is queued.
+  - Grammar is shared: `supabase/functions/_shared/push-personalization.ts` (byte-identical copy in `apps/web/src/lib`, checked by a test) and `push_render_text` in sql/114.
+  - A Ready delivery prepared without a newly used column keeps its message; the step change waits for the next run.
+- **Risk:** personal values sit on delivery rows between prepare and send (tenant-scoped, cleared at send). Icon and image links cannot be personalised. Deploy order: sql/114 → redeploy pipeline-run-worker. Without 114, a personalised step fails to prepare with "run sql/114"; plain messages are unaffected.
+- **Rollback:** see the header of sql/114 (re-run the dispatch block of 111 and all of 113, drop the new functions and column); revert the commit.
+
+## D-036 · Delivery engagement log, sortable recipients, cleaner Send step (2026-12-08)
+- **Verdict:** APPROVE (P1; the founder asked for it; built for every channel, not only Web Push).
+- **Engagement tab on a delivery:**
+  - Every open and click, newest first; a person who clicks 5 times shows 5 rows (repeats are marked).
+  - **Unique people** shows one row per person, with their latest or first event and how many they had.
+  - Filters for opens or clicks, a person search, and sorting by person, event or time.
+- **How repeats are kept without changing any count:**
+  - `engagement_log` stays one row per message per event, so every rate and total is unchanged.
+  - Repeats go to a new append-only table `engagement_hits`, written by the channel's tracker through `record_engagement_repeat`. It drops double-fires within 2 s and keeps at most 50 per message + event (the tracker is a public endpoint).
+  - `campaign_delivery_engagement` reads both. It finds a delivery's messages from its outbox rows and from the message ids on its delivery log rows; the second is how SMS, email and WhatsApp plug in.
+  - Opens and clicks recorded before sql/115 show once per message.
+- **Recipients:** column headers sort by customer, status, reason and updated time (sql/115). The app only sends the sort when one is picked, so the list works before 115 is run.
+- **Send step panel:** with Configure message, the panel shows a read-only summary of the message instead of the edit fields.
+- **Not added:** the Web Push token as a personalisation column. It is a credential that lets anyone push to that browser. Putting it in message text or links would leak it to the device, analytics and redirects, so it stays hidden (security baseline: no secrets in content).
+- **Deploy order:** sql/115 → redeploy push-engage (`supabase/web-deploy/push-engage.ts`).
+- **Rollback:** see the header of sql/115; revert the commit.
+
+## D-037 · Show data after server runs, real device preview, full Web Push options, run-file isolation (2026-12-09)
+- **Verdict:** APPROVE (P1; the founder asked for it). The security fix is P0.
+- **Show data after a server run:**
+  - Before, Show data only worked after a run inside the builder.
+  - Now, each time a step succeeds on the server, the worker keeps its first 200 rows (and the total) in `data-artifacts/<tenant>/samples/<job>/<step>.json`. There is one file per step, and the next run overwrites it, so storage stays bounded.
+  - The builder loads these files, so Show data, the column lists and Personalise work for every step that ran, including while a later step waits for Send now or is paused. It says which run the data comes from, and "first 200 of N" when it is cut.
+  - A run made in the builder since the page opened wins.
+- **Message preview:**
+  - Shows the push as Chrome draws it on Windows 11, macOS and Android, in the Send step panel, Configure message and the delivery's Message tab.
+  - It is filled in for real people from the rows of the last run (step samples), and you can step through them. It uses the same token grammar as the send; without rows, a column shows as ‹column›.
+  - Layouts are close to each OS's notification centre; the device decides exact line breaks.
+- **Configure message now has the template studio's options:**
+  - badge;
+  - up to 2 buttons (label ≤ 40, optional link);
+  - require interaction;
+  - time to live (1–672 h, default 24).
+  - push-worker already sent these. The worker (campaign-send.ts) now puts them in the delivery, and `configure_campaign_send_step` validates and saves them (sql/117).
+  - None of these fields can be personalised.
+- **Deliveries card:** a status filter (with counts) beside refresh.
+- **Security fix:**
+  - `data-artifacts` allowed any signed-in user of any tenant to list, read and overwrite any tenant's run files. That covers previews, exports and pause states; a changed pause state could alter what a resumed run sends.
+  - sql/116 limits reading to the caller's own tenant folder and removes browser write access; only edge functions (service role) write.
+  - No evidence of misuse was checked or found. The founder can check storage logs.
+- **Deploy order:** sql/116 → sql/117 → redeploy pipeline-run-worker (`supabase/web-deploy/pipeline-run-worker.ts`).
+  - Without 117, saving Configure message on a delivery ignores the new options.
+  - Without the redeploy, there are no step samples.
+- **Rollback:** see the headers of sql/116 and sql/117; revert the commit. Sample files can be deleted from storage at any time.
+
+## D-038 · Delete never-sent deliveries; delivery report as funnel + insights (2026-12-09)
+
+**Decision.** A member who may send (`journeys.publish`) can delete a campaign delivery that is Ready, Cancelled
+or Failed (`delete_campaign_delivery`, sql/118): its people rows go with it, an audit row is written. Sending/Sent
+deliveries cannot be deleted (they are the send record that opens/clicks point at); Preparing/Suppressing cannot
+either (the worker is writing them). The four KPI cards on the delivery page are replaced by an **Audience funnel**
+(workflow rows → people → targetable → sent, each drop labelled and linked to Exclusions), a live **people by
+status** bar and an **Insights** column (reach, biggest exclusion reason, duplicate rows, delivery rate, top
+failure), computed by pure, tested functions in `lib/campaign-delivery-lifecycle.ts`.
+**Why.** The cards mixed rows and people ("Targeted 30 · 27 recipients", "Excluded 21") and repeated Targetable
+as "Pending confirmation"; founders had no way to clear test deliveries. **Rollback.** `DROP FUNCTION
+public.delete_campaign_delivery(UUID);` and revert the commit.
+**Also (D-037 addendum).** Deduplicate on the server now routes removed rows to its Duplicates output (red dashed
+link with a count) instead of counting them as failed.
+
+## D-039 · Filter step: one rule engine on server and builder, real Match / No match outputs (2026-12-09)
+
+**Problem (verified).** The server Filter read only the free-text `conditions_text` box (empty unless typed; the
+visible text was a placeholder), ignored the "Expression (advanced)" box (nothing evaluated it anywhere) and the
+"Emit non-matching" checkbox (the step had no No match output on the canvas), and counted non-matching rows as
+failed. **Decision.** Filter saves `{ filter_group, emit_no_match }`: the same nested AND/OR rule tree as Read
+Schema, evaluated by `pipeline-run-worker/read-schema.ts` on the server and by its copy `apps/web/src/lib/filter-rules.ts`
+in the builder (a test fails if they drift). Rules can compare with a typed value or with another column of the
+same row (`valueType: 'field'`). The step has Match and No match outputs; No match is drawn red and dashed, and its
+rows are not failures. Older configs (`mode` + `conditions` / `conditions_text`) still run unchanged and are
+converted on first edit; the expression box is removed. New panel: `components/data-jobs/FilterConfig.tsx` with
+type-aware operators and a live "N of M rows match" count from the last run's sample.
+**Rollback.** Revert the commit and redeploy pipeline-run-worker; saved `filter_group` configs would then pass
+every row (the old worker ignores them), so re-enter rules as text if rolled back.
+
+## D-040 · Filter paths: up to 8 rule sets, each its own output (2026-12-09)
+
+**Decision.** A Filter step can have up to 8 paths (tabs in its panel). Each path has its own name, its own AND/OR
+rules and its own output link; a row takes the **first** path whose rules it meets (left to right), else No match.
+Path 1 keeps the original keys (`filter_group`, `match_label`, handle `match`) so existing links keep working;
+paths 2–8 are `config.paths[] = { id: 'path_N', label, filter_group }`. Routing (`filterStepPaths`,
+`routeFilterRow`) lives in the shared rule file used by the worker and the builder. A step with more than three
+outputs grows taller and shows each output's name; removing a path removes its link.
+**Why first-match.** Every row goes down exactly one path, so counts add up and nobody gets two messages from one
+split. **Rollback.** Revert; extra paths would be ignored by the old worker (their rows go nowhere).
+
+## D-041 · Every workflow step runs on the server or blocks the run (2026-12-09)
+
+**Problem.** 29 of the 44 live steps had no server code. The worker passed their rows straight through and marked
+them "skipped", so a Suppression step suppressed no one and an Email step sent nothing, with no error.
+**Decision.** (1) Server code, with tests, for Select Fields, Format, Union, Intersection, Exclusion, Eligibility,
+Score, Batch, Lookup and Frequency Cap. The pure ones live in `row-steps.ts`, copied exactly to
+`apps/web/src/lib/row-steps.ts` so the builder preview gives the same answer (drift test). Set steps now get one
+input per incoming link (first link = kept, for Exclusion). Frequency Cap counts real sends
+(`customer_delivery_log` status queued/sent/delivered/opened/clicked) in the last 1/7/30 days; a limit of 0 means
+no limit. Lookup reads one column from a published schema. Bad settings now fail the step instead of passing rows.
+(2) The remaining 17 (`NOT_ON_SERVER_YET` in the step catalog: file/connector sources, workflow trigger,
+Suppression (no suppression-list table exists), Decision Engine, AI steps, Email/SMS/WhatsApp, Webhook/HTTP action,
+Audience, Export) stay in the palette but an enabled one is an error in the builder and the worker refuses the run.
+A test fails if a live step is neither on the server nor on that list.
+**Effect on existing data.** Six dev workflows (file sources, Suppression + Email templates) will now be refused
+until those steps are turned off; they were producing fake results before.
+**Rollback.** Revert and redeploy the worker; steps go back to silent pass-through.
+
+## D-042 · Suppression step uses the exclusion list and consent (2026-12-09)
+
+**Decision.** The Suppression step runs on the server. It moves to its Suppressed output anyone with an active
+`exclusions` row for the chosen channel (or for all channels): the same rule the delivery's suppress step applies.
+With "Only people who gave marketing consent" on (default for new steps), it also suppresses people whose
+`customers.global_consent` is false and rows with no customer profile. Each suppressed row carries a reason. The
+made-up "suppression list ID" setting is gone; no new table is needed. Lookup and rule are shared by the worker and
+the builder preview (`row-steps.ts`). **Note.** On dev today no customer has consent, so a consent-required step
+suppresses everyone; turn the toggle off to test. There is no screen to add exclusions yet (Customer 360 only shows
+them). **Rollback.** Revert; the step goes back to being blocked (D-041).
+
+## D-043 · Workflow settings do what they say; the builder never runs workflows (2026-12-10)
+
+**Problem.** A step-by-step check of every panel setting against the server found settings the server ignored:
+- The Schedule step's frequency, time, timezone and dates were never used. Only the separate Schedule tab's
+  cron drove runs, and cron ran in UTC.
+- The builder page ran workflows itself in the browser on its own schedule timer, on trigger broadcasts
+  and on form polling, writing real data. These were duplicates of the server runs.
+- Aggregate, Deduplicate, Split and Merge behaved differently in the preview than on the server.
+- HTTP Request could call internal addresses.
+- About a dozen settings had no effect.
+
+**Decision.**
+1. **The Schedule step is the workflow's schedule.**
+   - On save, the step becomes `schedule_cron` + `schedule_tz` + `next_run_at` (`scheduleToCron` / `scheduleNext`
+     in `cron.ts`, one copy shared by the worker and the builder).
+   - Cron runs in the chosen timezone, honouring daylight saving.
+   - The start and end dates are honoured, and the end date is inclusive in that timezone.
+   - Once runs a single time.
+   - Settings cron can't express are refused when you save or start, with the reason. Examples: every 7
+     minutes, or day 31 of the month.
+   - The countdown on the canvas uses the same code, so it matches the server.
+2. **The browser never runs a workflow.** The browser engine (`pipeline-engine.ts`) and every auto-run path in the
+   builder are removed: the schedule timer, the trigger broadcast listener, form polling and the "Fire" button.
+   Schedules, webhooks and forms start server runs, and the canvas shows those.
+3. **Shared step code.** Aggregate, Deduplicate, Split and Merge run the same `row-steps.ts` code as the server.
+   HTTP Request:
+   - is limited to GET/POST and public http(s) addresses, including every page URL;
+   - follows no redirects;
+   - fails on bad headers or a reply that isn't JSON;
+   - retries 429/5xx with backoff.
+4. **Read Schema settings now work.**
+   - Incremental reads only records newer than the last successful full run.
+   - When no records found → "End the workflow on this path" skips the steps only it leads to.
+   - On query error → "Continue with no records".
+5. **Settings removed because nothing implemented them.**
+   - Schedule: misfire, max concurrent, max executions, holiday calendar/behaviour.
+   - Eligibility: check offers / campaigns.
+   - Frequency cap: lookback hours.
+   - Batch: parallel batches, delay.
+   - Read Schema: processing mode, alternate branch / notify / retry / error-branch options.
+   - HTTP Request: auth credential.
+6. **More builder checks that block Start**, using the server's code:
+   - Schedule, Eligibility rules, Score weights, Aggregate metrics, Split, Format and Merge settings;
+   - HTTP Request URL, method and headers;
+   - Intersection/Exclusion with fewer than 2 inputs;
+   - Lookup missing its schema or keys.
+
+**Not done / follow-ups.**
+- The form trigger (sql/72) skips a submission while another run of the workflow is queued or running.
+- HTTP Request headers still hold secrets in plain text in the workflow; a credential vault is needed.
+- The Schedules page toggle recomputes the next run from the stored cron, not from start/end dates.
+
+**Rollback.** Revert the commit and redeploy `pipeline-run-worker`. Existing `schedule_cron` values keep working.
+
+## D-044 · Plan for the 13 steps that still block the run (2026-12-10)
+
+**Decision.** Build the remaining non-channel steps in seven increments (`specs/2026-12-10-remaining-workflow-steps.md`):
+
+| Increment | Contents |
+|---|---|
+| S1 | SSRF fixes, Webhook, Export |
+| S2 | Secrets vault |
+| S3 | Audience |
+| S4 | Workflow Finished |
+| S5 | File source + File Arrival |
+| S6 | Decision Engine |
+| S7 | AI Generate + Classify — built (D-052) |
+
+**Merged.** HTTP Request action into Webhook; AI Translate and AI Personalize into AI Generate as presets.
+
+**Deferred (P2).**
+- Connector source, because there is no sync engine.
+- Excel files.
+- Export destinations other than storage.
+
+**Rules.**
+- Decision Engine uses the Offer policies held in the DB, not Decision Studio's browser-stored policies.
+- AI steps have hard row caps and a credit check.
+
+**Why.** Two security findings come first:
+- The worker's webhook code calls any URL a workspace enters, with no SSRF guard.
+- The HTTP Request URL check (D-043) doesn't resolve DNS.
+
+Both are fixed in S1. **Rollback.** Per increment.
+
+## D-045 · S1: SSRF fixes, Webhook and Export run on the server (2026-12-10)
+
+**Security fixes.**
+- The worker's webhook code (old `target_webhook`) fetched any URL with no SSRF guard.
+- The HTTP Request URL check (D-043) didn't resolve DNS.
+- Every workspace-supplied URL now passes `assertSafeUrl`: the shared URL rules plus `_shared/net-guard`'s DNS
+  check. Requests use `redirect: 'manual'`.
+
+**Webhook** (`action_webhook`).
+- One call per row: POST / PUT / PATCH / DELETE / GET.
+- `{{field}}` works in the URL, query params, headers and body. Values are escaped for where they land (JSON
+  string, URL path, header line).
+- `{{row}}` sends the whole row.
+- Retries network errors, 429 and 5xx with backoff; a 4xx fails the row at once. Timeout is 1–30 s.
+- Each call carries an `Idempotency-Key`.
+- Outputs: **Sent** and **Failed**. Failed rows carry `_webhook_error`, and the run log shows the top reasons.
+- Dry runs never call out (unchanged).
+
+**HTTP Request action** (`action_http`).
+- Hidden from the palette (new `HIDDEN_STEPS`).
+- Existing steps run the same Webhook code with their settings (`body` is still read).
+
+**Export** (`action_export`; old `target_export` shares the code).
+- Formats: CSV, JSON, JSONL. Gzip optional.
+- File-name tokens `{date}`, `{time}`, `{run_id}`. Saved to the tenant's folder in `data-artifacts`, with a
+  7-day link on the run.
+- CSV cells starting with `= + - @` get a leading `'`, so spreadsheets don't run them as formulas.
+- Destinations other than storage, and Parquet / Excel / XML, are refused with a reason. Those options were
+  removed from the panel.
+- The artifact row was written with an ignored `onConflict`. It is now an insert where a duplicate on retry is
+  fine.
+
+**Builder checks** for Webhook (URL, method, Headers / Query JSON) and Export (format, destination).
+
+**Still open.** Webhook headers hold secrets in plain text until the S2 secrets vault ships. HMAC signing waits
+for S2 too.
+
+**Rollback.** Revert the commit and redeploy `pipeline-run-worker`. Webhook / Export go back to blocked, and
+`target_webhook` goes back to unguarded, so don't roll back without a reason.
+
+## D-046 · S2: workflow steps use workspace variables for keys (2026-12-10)
+
+**Decision.** No new secrets table. The vault already exists: global variables (sql/62, D-019 / SEC-05), with
+Secret values sealed on the server with `MARBEE_SECRETS_KEY`, per-variable scopes, and the Settings screen
+(Settings → API → Encryption & variables). This changes the plan (D-044 S2 proposed `tenant_secrets`).
+
+Webhook, the older HTTP Request action and HTTP Request (source) now resolve `{{vars.NAME}}`
+(`pipeline-run-worker/step-vars.ts`).
+
+**Rules.** Anyone who can edit a workflow chooses where a call goes, so:
+- only variables scoped to Workflows (or Everywhere) resolve;
+- Secret variables work in Headers only, never in the URL, query or body;
+- encryption keys never resolve;
+- values are never logged, put on rows, or included in error messages (tested).
+
+**Signing.** Webhook gains an optional signing key (a Secret variable). Each call then carries:
+- `X-Marbee-Timestamp`;
+- `X-Marbee-Signature: sha256=HMAC(key, "timestamp.body")`.
+
+**Builder.** Warns when a header such as Authorization / API key / token holds a literal value instead of
+`{{vars.NAME}}`.
+
+**Residual risk.** Someone who can edit workflows can send a Workflows-scoped secret, in a header, to a URL they
+choose. An admin limits this by scoping only the secrets workflows need. A per-variable allowed-host list is a
+possible later hardening (not built).
+
+**Deploy.** No SQL. `pipeline-run-worker` needs the `MARBEE_SECRETS_KEY` function secret, which is already set
+for `global-variables`.
+
+**Rollback.** Revert the commit. `{{vars.X}}` then stays literal text in headers.
+
+## D-047 · S3: Audience step runs on the server (2026-12-10)
+
+**Decision.** The Audience step can add, remove or replace the people in the stream in a **static** audience.
+- It can create the audience if it doesn't exist; rule-based audiences are refused.
+- People are matched by customer ID, email or mobile. Each row is looked up in this workspace's customers, so
+  ids from another workspace never get in.
+- It writes a new `cohort_snapshots` row (what the cohort studio shows), keeps `cohort_members` (what "in cohort"
+  rules read) in step, and updates `member_count`.
+- Replace with nobody is refused. The cap is 250,000 members.
+- Outputs: **Matched** and **No profile**. Older settings (`purge_refresh`, `create`) map onto the new ones.
+
+**Known limits.**
+- Emails match as written in the row or in lower case, because customer emails are not normalised. A
+  `lower(email)` index would allow true case-insensitive matching.
+- Two runs writing the same audience at once can race, because the update is read-then-write.
+
+**Verified.** Typecheck, lint and the builder checks on dev (after fixing a panel-text syntax error the first commit shipped).
+
+**Rollback.** Revert; the step goes back to being blocked.
+
+## D-048 · S4: Workflow Finished trigger runs on the server; run-alert URL guarded (2026-12-10)
+
+**Decision.** When a full run of workflow A finishes, the worker starts every **Started** workflow in the same
+workspace and environment whose enabled Workflow Finished step names A.
+- The step's options: start when A succeeds (the default), also when some rows failed, or whenever it finishes.
+- The new run uses the follower's published version and has `trigger_source = 'workflow'`.
+- Its first row holds the finished run's facts (id, status, counts). No customer data is passed between workflows.
+- Test, preview and partial runs start nothing.
+- Loop and depth guards: a workflow never starts itself, a chain never revisits a workflow, and a chain stops after
+  five workflows.
+- The worker starts the new run straight away. If that call is missed, the queue sweep starts it within about two minutes.
+- Problems starting a follower are logged and never change A's result.
+
+**No SQL.** This supersedes the column planned in D-044. The follower is found by reading the workspace's
+started workflows, the same way webhook-trigger finds its workflow. Add an indexed column only if that read gets slow.
+
+**Security fix found on the way.** The run-alert webhook (`alert_config.webhook`) was fetched with no SSRF check.
+It now goes through `assertSafeUrl` with redirects off, and a refusal is logged.
+
+**Verified.** Tests (149), typecheck, lint, bundle, and the builder checks on dev. The chain was not run live,
+because the worker is not redeployed.
+
+**Rollback.** Revert; Workflow Finished goes back to being blocked.
+
+## D-049 · S5: File source and File Arrival run on the server; Files isolated per workspace; form trigger queues (2026-12-10)
+
+**Security fixes, found while building this.**
+- **Files bucket.** The `files` bucket policy (sql/74) only checked the bucket id. Any signed-in user of any
+  workspace could read, overwrite or delete every workspace's files. sql/119 limits each user to their own
+  workspace's folder, using the same rule as data-artifacts (D-037).
+- **File rows.** New `file_entries` rows must point inside their own workspace.
+- **Other buckets.** `assets`, `form-uploads`, `cdn-public` and `landing-pages` have the same flaw. They are
+  logged as TD-40 and are out of scope here.
+
+**Files uploads were simulated.** The Files page showed a fake progress bar and stored no bytes, so its rows
+pointed at nothing. It now uploads to the `files` bucket under `<workspace id>/<file id>/<name>`. Pause is
+removed, because a storage upload cannot be paused. Delete also removes the object. Copy URL is hidden, because
+private files have no public link.
+
+**File source (`source_file`).**
+- Reads CSV (quotes, delimiter, header, skip lines), JSON (an array or `data`/`rows`/`items`) or JSONL.
+  Encodings: UTF-8, Latin-1 and UTF-16.
+- Two ways to pick the file: the file that started the run, or a path in Files (the newest file with that name
+  is read).
+- A test run with no file uses the newest matching file in the File Arrival folder.
+- Limits: 20 MB and 50,000 rows. Bigger files are refused, not cut short. Excel, Parquet and XML are refused
+  with "save as CSV".
+- The worker looks up the file id again inside the run's workspace, and refuses a stored path outside that
+  workspace. The trigger's payload is never trusted for the path.
+
+**File Arrival (`trigger_file`).**
+- A new file in a watched Files folder queues a run of every Started workflow in that workspace and environment
+  whose step matches the name.
+- Name options: exact, with today's date (UTC), or a * pattern.
+- Polling and the SFTP/S3/Azure/GCS options are removed. Starts are event-driven, and Marbee Files is the only
+  source for now.
+
+**Form trigger fix.** Submissions that arrived while the workflow was busy were dropped (sql/72).
+- Form and file events are now queued and run one at a time per workflow, oldest first.
+- The sweep starts them on the next minute.
+- At most 1000 can wait per workflow; beyond that new events are not queued, and a warning is raised.
+- A trigger error never blocks the upload or the submission.
+
+**Verified.**
+- Tests (157), typecheck, lint, bundle, and the builder checks on dev.
+- A real upload on dev: the object is stored under the workspace folder, the row is written, and the file
+  downloads back.
+
+**Not verified.**
+- sql/119 has not been run; no Postgres was available locally.
+- Delete-removes-the-object was refused by dev's current policies; this needs sql/119 first.
+- File Arrival end-to-end needs sql/119 and the worker redeploy.
+
+**Rollback.** See the header of sql/119. Reverting the app restores the simulated uploader.
+
+## D-050 · S6: Decision Engine step picks the best offer on the server (2026-12-10)
+
+**Decision.** The Decision Engine step picks the best offer per person using an Offers decision policy
+(`offer_decision_policies`).
+- It uses the same candidate filters and the same score per strategy as `decide_best_offer` (sql/47): highest
+  value, margin aware, balanced, explore/exploit, personalized. It also applies the policy's offer links and
+  boosts, holdout and fallback offer.
+- It adds each offer's own targeting, which `decide_best_offer` skips: eligibility rules and the audience limit.
+  Audience membership is read from `cohort_members`.
+- Each person is looked up in this workspace's customers. Every query is scoped to the run's workspace, so an id
+  from another workspace gets no offer.
+- Outputs: **Offer** (adds `offer_id`, `offer_name`, `offer_value`, `offer_score` and others), **No offer**
+  (with a reason) and **Holdout**.
+- Real runs record each decision in `offer_decision_log`, which frequency caps read. Tests and previews record nothing.
+
+**No SQL.** This supersedes the batch function planned in D-044. The ranking runs in the worker, so it can apply
+offers' eligibility rules (stored as JSON and evaluated in TypeScript) and can be unit-tested.
+
+**Cost of that choice.** The score formulas now exist twice, here and in sql/47. Tests pin each formula, and
+any change to one must change the other.
+
+**Policy editor now reachable.** The editor for database offer policies (`OfferDecisioningPanel`) existed but
+was mounted nowhere. It is now the **Decision policies** tab on Loyalty → Offers. Decision Studio
+(`/loyalty/decision-engine`) keeps its policies in the browser and is not used by workflows. Having two
+"decision" screens is a known source of confusion; merging them is for later.
+
+**Verified.** Tests (163), typecheck, lint, bundle, the builder check and the new tab on dev.
+
+**Not verified.** No live decision was run: dev has no decision policy, and the worker is not redeployed.
+
+**Rollback.** Revert; Decision Engine goes back to being blocked.
+
+## D-051 · Storage buckets isolated per workspace (TD-40) (2026-12-10)
+
+**Problem.** The policies on four storage buckets only checked the bucket id (sql/04, sql/15, sql/16), so a
+signed-in user of any workspace could reach other workspaces' objects:
+- `assets` (private library): read, upload and delete every workspace's files, drafts included.
+- `form-uploads` (private): read, overwrite and delete everything (`FOR ALL`).
+- `cdn-public` (public): upload into and delete from every workspace's folder; anyone, even signed out, could
+  list every workspace's object names.
+- `landing-pages` (public): upload into any folder; anyone could list every object.
+
+**Decision.** sql/120 applies the rule already used for `data-artifacts` (sql/116, D-037) and `files`
+(sql/119, D-049): a signed-in user may read, upload, overwrite or delete only objects whose first folder is
+one of their workspaces. Each bucket gets four policies (read / insert / update / delete); the update policy is
+new for three buckets and is what lets an upsert replace the user's own object.
+
+**Public reads.** `cdn-public` and `landing-pages` stay public buckets, so published images, form banners,
+avatars and landing-page media keep loading from their public URL (Supabase serves public-bucket URLs without
+checking storage policies). The blanket "anyone may SELECT" policies are removed: they were not needed for
+public URLs and only allowed listing every workspace's files.
+
+**Upload paths checked.** Library uploads and publish copies (`lib/assets.ts`) and form banners
+(`lib/form-ai.ts`, `lib/form-design.ts`) already start with the tenant id. Two did not, and are fixed in the same
+change through `lib/storage-paths.ts`:
+- Workflow trigger-tester sample files: `workflow-samples/<job>/…` → `<tenant>/workflow-samples/<job>/…`.
+- Avatars: `avatars/<user>/…` → `<tenant>/avatars/<user>/…`. Avatars go in the workspace folder (not a
+  per-user exception) because admins upload pictures for other members, and one rule is simpler to reason about.
+
+**Existing objects.** Old sample files stop being readable from the browser (only the tester preview used
+them; re-upload to test). Old avatars keep displaying by public URL. The check query in sql/120 counts objects
+outside any workspace folder.
+
+**Verified.** 54-check PGlite test (`supabase/tests/sql/120_storage_isolation.test.mjs`): own-folder access works,
+cross-workspace and loose paths are refused for all four buckets, signed-out callers list nothing, 120 re-runs
+safely, `files` policies untouched; path unit tests; typecheck and lint.
+
+**Not verified.** sql/120 has not been run on dev; that public URLs still serve after the SELECT policies go
+(expected from how Supabase public buckets work) must be checked on dev by opening a published asset in a
+private window.
+
+**Follow-up (not in this change).** The `form-ai` edge function uploads AI banners to the private `assets`
+bucket and returns its public URL, which cannot load since sql/16 made the bucket private. Pre-existing, not
+caused or worsened by sql/120.
+
+**Rollback.** See the header of sql/120 (re-creates the old policies; re-opens the hole). The app change works
+with the old policies too.
+
+## D-052 · S7: AI Generate and AI Classify run on the server; Translate and Personalize are presets (2026-12-10)
+
+(D-051 is taken by the storage-isolation branch, TD-40.)
+
+**Decision.** Workflows can call AI per row on the server.
+- **AI Generate** writes one answer per row into a column. Outputs: **Done** and **Failed** (with `_ai_error`).
+- **AI Classify** picks one of the listed categories (one per line, 2–50) and saves a confidence. A row below the
+  min confidence, or one where the AI answered a category that is not listed, leaves on **Unsure**.
+  Outputs: Classified, Unsure, Failed.
+- **AI Translate** and **AI Personalize** are AI Generate with a fixed prompt (presets), not separate engines.
+- AI Extract and AI Recommend stay retired.
+
+**Keys and credits: one set of rules.** The key choice and credit charging moved out of `ai-gateway` into
+`_shared/ai-access.ts`, used by both the app and workflows: the workspace's own sealed key first, else Marbee's
+platform key charged to AI credits (D-015, D-018). Gateway behaviour is unchanged, plus one fix: a workspace's
+custom provider address must be a public address (SSRF guard).
+
+**Limits (protect money).**
+- 1,000 rows per step per run by default, at most 10,000. More rows refuses the step rather than silently
+  cutting the list.
+- With the platform key, the credit balance is checked before the first call. Calls are charged in batches of
+  25, only for calls that succeeded, idempotent per run and step. Running out mid-run stops further calls; the
+  rest leave on Failed (`out_of_credits`).
+- Test and preview runs call the AI for the first 5 rows only and are not charged.
+- A step stops calling after 110 seconds so the run can finish (`time_limit`). A rejected key stops it too.
+
+**Customer data and prompt injection.** Only the columns the prompt names (`{{column}}`) are sent, as a JSON data
+block the model is told to treat as data, never as instructions. The answer is stored as text and never run.
+Logs carry counts and token totals only, never row values or answers. The panels say which columns are sent.
+
+**Not done.** No per-run AI usage table (the credit ledger records each batch with run and step ids). Answers
+are not cached across runs.
+
+**Verified.** Tests (172), typecheck, lint, both bundles, builder checks on dev.
+
+**Not verified.** No live AI call from a workflow: the worker and gateway are not redeployed.
+
+**Rollback.** Revert; the AI steps go back to being blocked, and the gateway uses its own copy of the rules.
+
+## D-053 · Read Audience source step, phase A (2026-12-11)
+
+**Idea (CEO).** A step under Sources that starts a workflow with the members of a Marbee audience.
+**Verdict: APPROVE WITH CONDITIONS.** No part of Marbee works out an audience's members on the server. The
+audience screen evaluates rules in the browser over a 5,000-row sample, adding calculated fields as it loads.
+Behaviour rules only run in the browser cohort engine. So the step is built in two phases.
+
+**Phase A (built).** `source_audience`, "Read Audience":
+- **Static audiences:** the latest saved member list (`cohort_snapshots`), in order. Ids not in this workspace's
+  table are skipped.
+- **Rule-based audiences:** their rules are evaluated in the worker over every record (up to 250,000 checked),
+  not a sample, with the app's own evaluator. The worker imports `apps/web/src/lib/schema-filters.ts` and
+  `schema-expressions.ts` directly (their imports became relative `.ts` paths), so there is no second copy to
+  keep in sync.
+- **Refused, never half-run:** behaviour rules; rules the plain-filter form drops (for example "between", or an
+  incomplete rule; detected when the cohort rule count and the plain rule count differ); rules on calculated
+  fields the browser adds (events in the last 7 days, reachability, linked deliveries…); quick search. The
+  message says to make the audience static (snapshot) to use it.
+- Settings: audience (a dropdown that marks which audiences are readable), columns to keep, max members, and
+  "end the workflow on this path" when empty. Campaign reports count it as a source.
+- Every read is scoped to the run's workspace and environment.
+
+**Phase B (next, needs feature planning).** One server audience engine: calculated fields, behaviour rules, and
+scheduled refresh into `cohort_members`. Read Audience, Web Push campaign audiences (TD-31) and journeys would
+all use it.
+
+**Verified.**
+- 181 tests (9 new), typecheck, lint, bundle.
+- On dev, the step ran against all 12 real audiences. Eight read the same members as their saved counts. Two
+  differ only because the saved counts are old: "created today" Web Push subscribers is now 0, and there are no
+  staging customers. Three are refused with the right reason (retention behaviour, reachability, delivery
+  counts).
+- The builder check refuses a step with no audience.
+
+**Not verified.** The audience dropdown was not seen on screen: Chrome is not signed in on this branch's dev
+server port. The worker with this step is not deployed.
+
+**Rollback.** Revert; there's no SQL.
+
+> **Numbering note (2026-12-11):** two decisions were numbered D-045 on parallel branches: S1 (SSRF fixes, Webhook and Export, above) and Real-Time Messaging (below). Both keep their number because code and commits cite them; read "D-045 (RTM)" for the entry below. The next free number is D-054.
+
 ### D-045 · Real-Time Messaging becomes an event-driven engine (supersedes the sql/51 data model)
 - **Date:** 2026-12-10 · **Status:** Approved by the founder 2026-12-10 (Phase 1; A–D as recommended: build Phase 1, replace the old screens, no profile creation from events, maker–checker approval with a self-approve workspace setting) · **Validation:** Validated on dev 2026-12-10: SQL 130–134 run, `rtm-events` deployed (JWT off), worker secret + Vault set, worker answered 200; a console test event (TEST_PING) was received, validated, mapped to an approved + active Web Push template, personalised and delivered to the founder's Chrome. Not yet exercised live: an external system calling the trigger API with a source key (covered by the integration test); retries / dead-letter under real provider errors.
 - **Problem:** brands need event-triggered transactional messages without running campaigns. Today's RTM has a real but fragile server path (no durable queue, no retries, one message per event, sends around the Web Push outbox) and a console that shows invented numbers and browser-made API keys.

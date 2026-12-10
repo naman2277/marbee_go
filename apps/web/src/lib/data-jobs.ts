@@ -55,8 +55,10 @@ export type WorkflowNodeData = {
   /** Phase C run overlay — set only in replay / live-run canvases, never the editor */
   runState?: PipelineNodeRunState;
   runCounts?: { in: number; out: number; failed: number };
-  /** Disabled nodes are skipped at execution and pass their input straight through. */
+  /** Disabled: the step does not run, and its branch ends there (D-031). */
   disabled?: boolean;
+  /** "Pause before running": a run pauses when it reaches this step (D-031). */
+  pauseBefore?: boolean;
 };
 
 export const NODE_SCALE_DEFAULT = 1;
@@ -133,6 +135,7 @@ function normalizeWorkflowNode(node: Node<WorkflowNodeData>): Node<WorkflowNodeD
       status: node.data?.status,
       scale: node.data?.scale ?? NODE_SCALE_DEFAULT,
       disabled: node.data?.disabled ?? false,
+      ...(node.data?.pauseBefore ? { pauseBefore: true } : {}),
     },
   };
 }
@@ -254,14 +257,18 @@ export function validateWorkflow(nodes: Node<WorkflowNodeData>[], edges: Edge[])
   return { ok: messages.length === 0, messages };
 }
 
-/** Parse workflow graph with local draft fallback */
-export function getWorkflowGraph(j: { id: string; workflow_json: unknown }): WorkflowGraph {
+/** The workflow graph. A local draft (kept by the builder) wins only when it is newer than the saved workflow,
+ *  so a change saved elsewhere (another browser, Configure message on a campaign) is not hidden by it. */
+export function getWorkflowGraph(j: { id: string; workflow_json: unknown; updated_at?: unknown }): WorkflowGraph {
   let json = j.workflow_json;
   try {
     const draft = localStorage.getItem(`data_job_draft_${j.id}`);
     if (draft) {
       const parsed = JSON.parse(draft);
-      if (parsed.workflow_json) json = parsed.workflow_json;
+      const draftAt = Date.parse(String(parsed.updated_at ?? ''));
+      const savedAt = Date.parse(String(j.updated_at ?? ''));
+      const draftIsNewer = Number.isFinite(draftAt) && (!Number.isFinite(savedAt) || draftAt > savedAt);
+      if (parsed.workflow_json && (!json || draftIsNewer)) json = parsed.workflow_json;
     }
   } catch {}
   return parseWorkflowGraph(json);

@@ -111,7 +111,7 @@ export function CampaignWizardPage() {
     if (mode === 'attach') {
       const set = new Set<string>();
       attached.forEach((p) =>
-        getWorkflowGraph({ id: p.id, workflow_json: p.workflow_json }).nodes.forEach((n) => {
+        getWorkflowGraph({ id: p.id, workflow_json: p.workflow_json, updated_at: p.updated_at }).nodes.forEach((n) => {
           const d = DELIVERY_NODE_TYPES[String(n.data?.stepType)];
           if (d) set.add(d.channel);
         }),

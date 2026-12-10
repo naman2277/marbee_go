@@ -101,7 +101,7 @@ export function CronEditor({
             parsed ? 'bg-slate-100 text-slate-600' : 'bg-red-50 text-red-600',
           )}
         >
-          {value ? cronDescribe(value) : 'no schedule'}
+          {value ? cronDescribe(value, tz ?? 'UTC') : 'no schedule'}
         </span>
         {onTzChange && (
           <label className="flex items-center gap-1.5 text-slate-500">

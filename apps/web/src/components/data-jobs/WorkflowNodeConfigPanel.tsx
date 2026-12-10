@@ -14,6 +14,7 @@ import { supabase } from '@/lib/supabase';
 import { ExpressionField } from '@/components/data/ExpressionField';
 import type { Node } from 'reactflow';
 import { SendEmailActivityConfigurator } from '@/components/channels/SendEmailActivityConfigurator';
+import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
 import { FilterConditionsEditor, FieldMappingEditor } from '@/components/data-jobs/TransformBuilders';
 
 type Props = {
@@ -231,7 +232,7 @@ export function WorkflowNodeConfigPanel({
               ? 'bg-slate-100 text-slate-500 hover:bg-slate-200'
               : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
           }`}
-          title={disabled ? 'Enable this node — it will run again' : 'Disable this node — it will be skipped and pass data through'}
+          title={disabled ? 'Enable this node — it will run again' : 'Disable this step: it does not run, and the workflow finishes here on this path'}
         >
           <Power className="h-3.5 w-3.5" />
           {disabled ? 'Disabled — click to enable' : 'Enabled'}
@@ -253,6 +254,15 @@ export function WorkflowNodeConfigPanel({
       <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
         {stepType === 'action_email' || stepType === 'target_email' || stepType === 'send_email' || stepType === 'email' ? (
           <SendEmailActivityConfigurator
+            activityName={node.data.label}
+            onActivityNameChange={(label) => onUpdate(node.id, { label })}
+            config={config}
+            onChange={(updatedConfig) => onUpdate(node.id, { config: updatedConfig })}
+            tenantId={tenantId}
+            environment={environment}
+          />
+        ) : stepType === 'action_push' ? (
+          <SendPushActivityConfigurator
             activityName={node.data.label}
             onActivityNameChange={(label) => onUpdate(node.id, { label })}
             config={config}
@@ -315,7 +325,7 @@ export function WorkflowNodeConfigPanel({
             <p className="text-[11px] leading-relaxed text-slate-500">
               Node ID: <span className="font-mono">{node.id.slice(0, 8)}…</span>
               {meta?.outputs?.length ? ` · ${meta.outputs.length} output branches` : ''}
-              {disabled && ' · disabled: skipped at run time, input passes straight through'}
+              {disabled && ' · disabled: not run; the workflow finishes here on this path'}
             </p>
           </div>
         </div>

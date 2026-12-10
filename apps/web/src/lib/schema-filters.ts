@@ -4,7 +4,7 @@ import {
   formatExpr,
   inferExprType,
   type ExprNode,
-} from '@/lib/schema-expressions';
+} from './schema-expressions.ts';
 
 export type FieldType = 'string' | 'number' | 'timestamp' | 'date' | 'enum' | 'json' | 'boolean' | 'uuid';
 
@@ -218,8 +218,8 @@ function compareStringValues(
   leftExpr: ExprNode,
   rightExpr: ExprNode,
 ): boolean {
-  let leftStr = toStr(leftRaw);
-  let rightStr = toStr(rightRaw);
+  let leftStr = filterToStr(leftRaw);
+  let rightStr = filterToStr(rightRaw);
 
   const leftHasFn = exprUsesFunction(leftExpr);
 
@@ -268,7 +268,7 @@ function toComparable(value: unknown, type: FieldType): number | string | null {
   return String(value).toLowerCase();
 }
 
-function toStr(value: unknown): string {
+function filterToStr(value: unknown): string {
   if (value == null) return '';
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value);
@@ -320,10 +320,10 @@ function evaluateCondition(
 
   switch (operator) {
     case 'contains':
-      if (cmpType === 'json') return toStr(leftRaw).toLowerCase().includes(toStr(rightRaw).toLowerCase());
+      if (cmpType === 'json') return filterToStr(leftRaw).toLowerCase().includes(filterToStr(rightRaw).toLowerCase());
       return leftStr.includes(rightStr);
     case 'not_contains':
-      if (cmpType === 'json') return !toStr(leftRaw).toLowerCase().includes(toStr(rightRaw).toLowerCase());
+      if (cmpType === 'json') return !filterToStr(leftRaw).toLowerCase().includes(filterToStr(rightRaw).toLowerCase());
       return !leftStr.includes(rightStr);
     case 'equals':
       return leftStr === rightStr;

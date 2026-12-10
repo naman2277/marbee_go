@@ -1,4 +1,4 @@
-import type { FieldType, SchemaFilterField } from '@/lib/schema-filters';
+import type { FieldType, SchemaFilterField } from './schema-filters.ts';
 
 export type ExprNode =
   | { kind: 'field'; field: string }

@@ -44,10 +44,13 @@ import {
   emptyEngagement,
   fetchEngagement,
   fetchExecution,
+  fetchWorkspaceApprovals,
   fetchLinkedPipelines,
   formatDate,
   setCampaignArchived,
   setCampaignPaused,
+  legacyDeliveries,
+  withServerApprovals,
   summarizeEngagement,
   type CampaignStatus,
   type CampaignWorkflow,
@@ -200,6 +203,11 @@ export function CampaignsPage() {
     refetchInterval: 30_000,
   });
 
+  const { data: serverApprovals } = useQuery({
+    queryKey: ['campaign-approvals-all', tenantId, environment],
+    queryFn: () => fetchWorkspaceApprovals(tenantId, environment),
+  });
+
   const { data: engagementRows = [] } = useQuery({
     queryKey: ['campaign-engagement-all', campaignIds],
     queryFn: () => fetchEngagement(campaignIds),
@@ -212,6 +220,7 @@ export function CampaignsPage() {
     queryClient.invalidateQueries({ queryKey: ['journey-folders'] });
     queryClient.invalidateQueries({ queryKey: ['campaign-linked-pipelines'] });
     queryClient.invalidateQueries({ queryKey: ['campaign-execution-all'] });
+    queryClient.invalidateQueries({ queryKey: ['campaign-approvals-all'] });
   };
 
   const rows: Row[] = useMemo(() => {
@@ -224,7 +233,8 @@ export function CampaignsPage() {
       return {
         journey: j,
         code: campaignCode(j),
-        status: deriveCampaignStatus(j, workflows),
+        // Same inputs as the dashboard (pipeline + older-canvas deliveries) so both show the same status.
+        status: deriveCampaignStatus(serverApprovals ? withServerApprovals(j, serverApprovals.get(j.id) ?? [], workflows.map((w) => w.pipeline)) : j, workflows, { deliveries: [...deliveries, ...legacyDeliveries(j, eng)] }),
         owner: j.settings?.campaign_owner || '—',
         type: meta.type || '—',
         workflows,
@@ -235,7 +245,7 @@ export function CampaignsPage() {
         delivered: eng.delivered || null,
       };
     });
-  }, [campaigns, execution, engagementRows]);
+  }, [campaigns, execution, engagementRows, serverApprovals]);
 
   const owners = useMemo(() => [...new Set(rows.map((r) => r.owner).filter((o) => o !== '—'))].sort(), [rows]);
   const statusCounts = useMemo(() => {
@@ -836,7 +846,7 @@ function RowMenu({
   );
   const archived = row.status === 'archived';
   const paused = row.status === 'paused';
-  const canPause = ['running', 'scheduled'].includes(row.status);
+  const canPause = ['sending', 'live', 'scheduled'].includes(row.status);
   return (
     <>
       <div className="fixed inset-0 z-30" onClick={onClose} />

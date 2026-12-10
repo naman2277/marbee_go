@@ -1,4 +1,5 @@
 import type { LucideIcon } from 'lucide-react';
+import { filterStepPaths, type FilterCondition, type FilterGroup } from './filter-rules';
 import {
   Activity,
   ArrowLeftRight,
@@ -265,7 +266,7 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('trigger_webhook',    'Webhook Trigger',  'Triggers', 'Start when an HTTP webhook is received',          'webhook',        ['http','event']),
   n('trigger_event',      'Event Trigger',    'Triggers', 'Start when a platform event fires',               'event_trigger',  ['realtime','event'], { popular: true }),
   n('trigger_api',        'API Trigger',      'Triggers', 'Start via REST API call',                         'api_trigger',    ['rest','programmatic']),
-  n('trigger_manual',     'Manual Trigger',   'Triggers', 'Start manually with optional input data',         'manual_trigger', ['manual','test']),
+  n('trigger_manual',     'Start',            'Triggers', 'First step of a campaign; Start or the schedule begins here', 'manual_trigger', ['manual','test']),
   n('trigger_file',       'File Arrival',     'Triggers', 'Start when a file lands in storage or SFTP',      'file_trigger',   ['sftp','s3','file']),
   n('trigger_form',       'Form Submission',  'Triggers', 'Start when a form is submitted by a visitor',     'form_trigger',   ['form','input','submission']),
   n('trigger_chat',       'Chat Submission',  'Triggers', 'Start when a message is received on chatbot',     'chat_trigger',   ['chatbot','message','bot']),
@@ -273,6 +274,7 @@ export const NODE_PALETTE: NodePaletteItem[] = [
 
   // ─── SOURCES (8) ───────────────────────────────────────────────────
   n('source',             'Read Schema',      'Sources', 'Query records from a Marbee schema with filters and conditions',  'database',  ['customer','table','query','audience'], { popular: true }),
+  n('source_audience',    'Read Audience',    'Sources', 'Start with the members of a Marbee audience',     'add_audience',   ['audience','segment','cohort','list']),
   n('source_connector',   'Read Connector',   'Sources', 'Ingest from CRM, webhook, or SFTP connector',     'plug',           ['crm','integration'], { popular: true }),
   n('source_api',         'HTTP Request',     'Sources', 'Pull data from a REST API endpoint',               'globe',          ['rest','api'], { popular: true }),
   n('source_file',        'Read File',        'Sources', 'Parse CSV, JSON, Excel, or Parquet from storage',  'file',           ['csv','json','upload']),
@@ -285,7 +287,7 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('transform_select',     'Select Fields',   'Transform', 'Pick specific columns from the data stream',       'select_fields',   ['columns','pick']),
   n('transform_map',        'Map Fields',      'Transform', 'Map source fields to target schema columns',        'map',             ['mapping','etl'], { popular: true }),
   n('transform_rename',     'Rename Fields',   'Transform', 'Rename column headers in the data stream',          'rename',          ['alias','column']),
-  n('filter',               'Filter',          'Transform', 'Keep or remove rows by conditions',                 'filter',          ['where','conditions'], { popular: true }),
+  n('filter',               'Filter',          'Transform', 'Keep or remove rows by conditions',                 'filter',          ['where','conditions'], { popular: true, outputs: [{ id: 'match', label: 'Match' }, { id: 'no_match', label: 'No match' }] }),
   n('transform_calculate',  'Calculate',       'Transform', 'Compute new fields with expressions and formulas',  'calculate',       ['formula','math']),
   n('transform_format',     'Format',          'Transform', 'Format dates, numbers, strings, and casing',         'format',          ['date','string','lower']),
   n('transform_join',       'Join',            'Transform', 'Inner/left/right join two incoming streams',         'join',            ['merge','lookup']),
@@ -305,29 +307,29 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('decision_ab_test',      'A/B Test',        'Decisioning', 'Randomly split traffic into experiment variants',    'ab_test',        ['experiment','variant'], { outputs: [{ id: 'a', label: 'Variant A' }, { id: 'b', label: 'Variant B' }] }),
   n('decision_eligibility',  'Eligibility',     'Decisioning', 'Check offer/campaign eligibility rules',             'eligibility',    ['rules','qualify'], { outputs: [{ id: 'eligible', label: 'Eligible' }, { id: 'ineligible', label: 'Ineligible' }] }),
   n('decision_freq_cap',     'Frequency Cap',   'Decisioning', 'Suppress contacts who exceeded frequency limits',    'frequency_cap',  ['throttle','limit'], { outputs: [{ id: 'pass', label: 'Pass' }, { id: 'capped', label: 'Capped' }] }),
-  n('decision_suppression',  'Suppression',     'Decisioning', 'Remove contacts matching suppression list',           'suppression',    ['exclude','blocklist'], { outputs: [{ id: 'pass', label: 'Pass' }, { id: 'suppressed', label: 'Suppressed' }] }),
-  n('decision_engine',       'Decisioning',     'Decisioning', 'Run multi-criteria decision matrix for next action',  'decisioning',    ['nba','matrix']),
+  n('decision_suppression',  'Suppression',     'Decisioning', 'Remove people on the exclusion list or without consent', 'suppression',    ['exclude','blocklist'], { outputs: [{ id: 'pass', label: 'Pass' }, { id: 'suppressed', label: 'Suppressed' }] }),
+  n('decision_engine',       'Decisioning',     'Decisioning', 'Pick the best offer per person with an Offers decision policy',  'decisioning',    ['nba','matrix','offer','best offer'], { outputs: [{ id: 'offer', label: 'Offer' }, { id: 'no_offer', label: 'No offer' }, { id: 'holdout', label: 'Holdout' }] }),
   n('decision_score',        'Score',           'Decisioning', 'Calculate engagement or propensity score',             'score',          ['lead','propensity']),
 
   // ─── AI & PERSONALIZATION (6) ─────────────────────────────────────
-  n('ai_generate',      'AI Generate',      'AI & Personalization', 'Generate text, subject lines, or content with LLM',    'ai_generate',    ['llm','gpt','claude'], { popular: true }),
-  n('ai_classify',      'AI Classify',      'AI & Personalization', 'Classify records into categories using AI',             'ai_classify',    ['sentiment','category']),
+  n('ai_generate',      'AI Generate',      'AI & Personalization', 'Generate text, subject lines, or content with LLM',    'ai_generate',    ['llm','gpt','claude'], { popular: true, outputs: [{ id: 'done', label: 'Done' }, { id: 'failed', label: 'Failed' }] }),
+  n('ai_classify',      'AI Classify',      'AI & Personalization', 'Classify records into categories using AI',             'ai_classify',    ['sentiment','category'], { outputs: [{ id: 'done', label: 'Classified' }, { id: 'unsure', label: 'Unsure' }, { id: 'failed', label: 'Failed' }] }),
   n('ai_extract',       'AI Extract',       'AI & Personalization', 'Extract structured data from unstructured text',        'ai_extract',     ['ner','parsing']),
-  n('ai_translate',     'AI Translate',     'AI & Personalization', 'Translate text fields to target language',              'ai_translate',   ['language','i18n']),
-  n('ai_personalize',   'AI Personalize',   'AI & Personalization', 'Generate personalized content per customer',            'ai_personalize', ['dynamic','1to1']),
+  n('ai_translate',     'AI Translate',     'AI & Personalization', 'Translate text fields to target language (AI Generate preset)', 'ai_translate',   ['language','i18n'], { outputs: [{ id: 'done', label: 'Done' }, { id: 'failed', label: 'Failed' }] }),
+  n('ai_personalize',   'AI Personalize',   'AI & Personalization', 'Generate personalized content per customer (AI Generate preset)', 'ai_personalize', ['dynamic','1to1'], { outputs: [{ id: 'done', label: 'Done' }, { id: 'failed', label: 'Failed' }] }),
   n('ai_recommend',     'Recommendation',   'AI & Personalization', 'Generate product or content recommendations',           'recommendation', ['product','collaborative']),
 
   // ─── ACTIONS / DESTINATIONS (10) ──────────────────────────────────
   n('action_email',       'Send Email',        'Actions', 'Send email via configured provider',                    'email',        ['campaign','transactional'], { popular: true }),
   n('action_sms',         'Send SMS',          'Actions', 'Send SMS via configured SMS gateway',                   'sms',          ['text','mobile']),
   n('action_whatsapp',    'Send WhatsApp',     'Actions', 'Send WhatsApp message via BSP',                         'whatsapp',     ['chat','template']),
-  n('action_push',        'Push Notification', 'Actions', 'Send web or mobile push notification',                  'push',         ['fcm','apns']),
-  n('action_webhook',     'Webhook POST',      'Actions', 'Send payload to external HTTP endpoint',                'webhook_out',  ['http','notify']),
-  n('action_http',        'HTTP API',          'Actions', 'Call any REST API as an action step',                    'http_api',     ['rest','integration']),
+  n('action_push',        'Web Push',          'Actions', 'Send a Web Push through a configured channel or template', 'push',      ['web push','browser','template','channel']),
+  n('action_webhook',     'Webhook',           'Actions', 'Call a URL once per row (webhook or REST API)',          'webhook_out',  ['http','notify','api','rest'], { outputs: [{ id: 'sent', label: 'Sent' }, { id: 'failed', label: 'Failed' }] }),
+  n('action_http',        'HTTP API',          'Actions', 'Older step: now runs as Webhook',                       'http_api',     ['rest','integration'], { outputs: [{ id: 'sent', label: 'Sent' }, { id: 'failed', label: 'Failed' }] }),
   n('action_crm',         'CRM Update',        'Actions', 'Update records in CRM connector',                       'crm_update',   ['salesforce','hubspot']),
   n('action_db_write',    'Database Write',    'Actions', 'Insert/update/upsert into database or schema',          'db_write',     ['upsert','insert'], { popular: true }),
-  n('action_audience',    'Add to Audience',   'Actions', 'Add or remove contacts from an audience segment',       'add_audience', ['segment','cohort']),
-  n('action_export',      'Export File',       'Actions', 'Write CSV, JSON, or Parquet to storage',                'export_file',  ['csv','download'], { popular: true }),
+  n('action_audience',    'Audience',          'Actions', 'Add, remove or replace people in a static audience',   'add_audience', ['segment','cohort','list'], { outputs: [{ id: 'matched', label: 'Matched' }, { id: 'unmatched', label: 'No profile' }] }),
+  n('action_export',      'Export File',       'Actions', 'Save the rows as a CSV / JSON file to download',                'export_file',  ['csv','download'], { popular: true }),
 
   // ─── CONTROL FLOW (8) ─────────────────────────────────────────────
   n('flow_wait',          'Wait / Delay',   'Control Flow', 'Pause for a duration or until a specific date/time',   'wait',         ['pause','timer','delay','until','schedule']),
@@ -403,20 +405,21 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
   const t = normalizeStepType(type);
   switch (t) {
     // Triggers
-    case 'trigger_schedule': return { frequency: 'daily', run_time: '02:00', timezone: 'UTC', misfire: 'skip', max_concurrent: 1, max_executions: 0, holiday_calendar: '', holiday_behavior: 'skip' };
+    case 'trigger_schedule': return { frequency: 'daily', run_time: '09:00', timezone: 'Asia/Kolkata' };
     case 'trigger_webhook': return { path: crypto.randomUUID(), method: 'POST', auth: 'none', content_type: 'json', respond: 'immediately', response_code: 200, response_data: '', response_content_type: 'json', response_headers: '', allowed_origins: '', ip_allowlist: '', ignore_bots: false, raw_body: false, no_response_body: false, only_run_if: '', binary_field: '', idempotency_key: '', hmac_secret: '', hmac_header: 'X-Signature', hmac_algorithm: 'SHA256', payload_schema: '', response_mode: 'ASYNC', max_payload_size: 1048576, rate_limit: 1000, replay_protection: false };
     case 'trigger_event': return { event_name: '', source: 'platform', filter_expression: '', dedup_window: 0, dedup_key: '', batch_window: 0, max_batch_size: 100 };
     case 'trigger_api': return { auth: 'bearer', rate_limit: 100 };
     case 'trigger_manual': return { input_schema: '', description: '' };
-    case 'trigger_file': return { source: 'storage', watch_folder: '', file_name_pattern: '', file_name_type: 'static', format: 'csv', poll_interval: 5, poll_interval_unit: 'minutes', max_checks: 0, sample_purge_days: 7 };
+    case 'trigger_file': return { watch_folder: '', file_name_type: 'wildcard', file_name_pattern: '' };
     case 'trigger_form': return { form_id: '', form_name: '', fields_filter: '', wait_timeout: 0 };
     case 'trigger_chat': return { chat_name: 'Workflow Bot', welcome_message: 'Hi! Send a message to start.', public_url: '' };
-    case 'trigger_workflow': return { source_workflow_id: '', source_workflow_name: '', pass_data: true };
+    case 'trigger_workflow': return { source_workflow_id: '', run_on: 'succeeded' };
     // Sources
     case 'source': return { schema: '', selected_fields: [], filter_group: { id: 'root', logic: 'and', conditions: [] }, sort_field: '', sort_order: 'desc', limit: 10000, offset: 0, processing_mode: 'batch', batch_size: 1000, page_size: 1000, streaming: false, deduplicate: false, deduplicate_field: '', incremental: false, incremental_field: 'updated_at', on_empty: 'continue', on_error: 'stop' };
     case 'source_connector': return { connector_id: '', object: '', since_last_run: true, fields: '', filter: '' };
     case 'source_api': return { url: '', method: 'GET', headers: '{}', pagination: 'none', auth_credential: '', timeout: 30, retry_count: 3 };
-    case 'source_file': return { format: 'csv', path: '', has_header: true, delimiter: ',', encoding: 'utf-8', skip_rows: 0, batch_size: 10000 };
+    case 'source_audience': return { audience_id: '', selected_fields: '', limit: 10000, on_empty: 'continue' };
+    case 'source_file': return { file_source: 'trigger', path: '', format: '', has_header: true, delimiter: ',', encoding: 'utf-8', skip_rows: 0 };
     case 'source_query': return { query: 'SELECT * FROM customers LIMIT 1000', read_only: true, timeout: 60, max_rows: 100000 };
     case 'source_db_query': return { connector_id: '', query: '', parameterized: true, timeout: 60 };
     case 'source_api_graphql': return { url: '', query: '', variables: '{}', pagination: 'cursor', auth_credential: '' };
@@ -425,11 +428,11 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'transform_select': return { fields: '', exclude: false };
     case 'transform_map': return { target_schema: '', mapping_text: '' };
     case 'transform_rename': return { renames: '' };
-    case 'filter': return { mode: 'and', conditions: [{ field: '', operator: 'equals', value: '' }], emit_no_match: true, condition_expression: '' };
+    case 'filter': return { filter_group: { logic: 'and', conditions: [] }, emit_no_match: true };
     case 'transform_calculate': return { output_field: '', expression: '', type: 'string' };
     case 'transform_format': return { field: '', operation: 'lowercase', format_string: '' };
     case 'transform_join': return { join_type: 'left', left_key: 'id', right_key: 'customer_id', right_schema: '' };
-    case 'transform_aggregate': return { group_by: '', metrics: [{ fn: 'count', field: 'id', alias: 'total' }] };
+    case 'transform_aggregate': return { group_by: '', metrics_text: '' };
     case 'transform_dedupe': return { keys: '', keep: 'first', max_duplicates: 0, output_duplicates: false };
     case 'enrich_lookup': return { lookup_schema: '', local_key: 'email', lookup_key: 'email', fields: '' };
     case 'transform_lookup': return { lookup_table: '', local_key: '', lookup_key: '', return_field: '', default_value: '' };
@@ -444,33 +447,33 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'decision_condition': return { field: '', operator: 'equals', value: '', evaluation_mode: 'workflow', condition_expression: '' };
     case 'decision_audience': return { audience_id: '', check_type: 'is_member' };
     case 'decision_ab_test': return { split_ratio: 50, seed: '', persist_assignment: true };
-    case 'decision_eligibility': return { rules: '', check_offers: true, check_campaigns: true };
-    case 'decision_freq_cap': return { channel: 'all', max_per_day: 3, max_per_week: 10, max_per_month: 30, lookback_hours: 24 };
-    case 'decision_suppression': return { list_id: '', match_field: 'email' };
-    case 'decision_engine': return { strategy: 'highest_score', criteria: '', fallback: 'skip' };
+    case 'decision_eligibility': return { rules: '' };
+    case 'decision_freq_cap': return { channel: 'all', max_per_day: 3, max_per_week: 10, max_per_month: 30 };
+    case 'decision_suppression': return { channel: 'all', require_consent: true };
+    case 'decision_engine': return { policy_slug: '', channel: '', customer_field: 'customer_id', cart_value_field: '', propensity_field: '', output_prefix: 'offer_' };
     case 'decision_score': return { model: 'engagement', field_weights: '', output_field: 'score' };
     // AI
-    case 'ai_generate': return { model: 'claude-sonnet-4', provider: 'anthropic', prompt: '', system_prompt: '', temperature: 0.7, max_tokens: 1024, top_p: 1.0, output_field: 'generated_text', response_format: 'text', json_schema: '', fallback_model: '', fallback_provider: '', track_cost: true, safety_level: 'standard', timeout: 60 };
-    case 'ai_classify': return { model: 'claude-haiku-4-5', categories: '', input_field: '', output_field: 'category', confidence_threshold: 0.8 };
+    case 'ai_generate': return { provider: '', model: '', prompt: '', system_prompt: '', output_field: 'ai_text', temperature: 0.7, max_tokens: 400, max_rows: 1000 };
+    case 'ai_classify': return { provider: '', model: '', categories: '', input_field: '', instructions: '', output_field: 'category', confidence_threshold: 0.7, max_rows: 1000 };
     case 'ai_extract': return { model: 'claude-sonnet-4', schema: '', input_field: '', output_format: 'json' };
-    case 'ai_translate': return { model: 'claude-sonnet-4', source_lang: 'auto', target_lang: 'en', input_field: '', output_field: '' };
-    case 'ai_personalize': return { model: 'claude-sonnet-4', template: '', context_fields: '', output_field: 'personalized_content' };
+    case 'ai_translate': return { provider: '', model: '', source_lang: 'auto', target_lang: 'en', input_field: '', output_field: '', max_rows: 1000 };
+    case 'ai_personalize': return { provider: '', model: '', template: '', context_fields: '', output_field: 'personalized_content', max_rows: 1000 };
     case 'ai_recommend': return { model: 'collaborative', item_catalog: '', user_field: 'customer_id', top_k: 5, output_field: 'recommendations' };
     // Actions
     case 'action_email': return { provider: 'resend', to: '', subject: '', template_id: '', from: '', reply_to: '', track_opens: true, track_clicks: true, preheader: '', cc: '', bcc: '', communication_type: 'promotional', fallback_policy: 'use_default', suppress_duplicates: true, utm_source: '', utm_medium: 'email', utm_campaign: '', send_window_start: '', send_window_end: '', send_window_tz: 'UTC' };
     case 'action_sms': return { provider: 'twilio', to_field: 'mobile', message: '', sender_id: '' };
     case 'action_whatsapp': return { provider: 'meta', to_field: 'mobile', template_id: '', language: 'en', media_url: '' };
-    case 'action_push': return { provider: 'fcm', title: '', body: '', icon: '', url: '', token_field: 'push_token' };
-    case 'action_webhook': return { url: '', method: 'POST', payload_template: '{{row}}', headers: '{}', retry: 3 };
+    case 'action_push': return { provider: 'web', provider_id: '', provider_name: '', content_template_id: '', template_name: '', title: '', body: '', icon: '', image: '', url: '' };
+    case 'action_webhook': return { url: '', method: 'POST', payload_template: '{{row}}', query_params: '{}', headers: '{}', retry: 3, timeout: 10 };
     case 'action_http': return { url: '', method: 'POST', auth_type: 'none', auth_credential: '', headers: '{}', query_params: '{}', body: '', body_content_type: 'json', timeout: 30, retry: 3, follow_redirects: true, response_type: 'json', success_codes: '200-299', pagination_type: 'none', pagination_cursor_path: '', pagination_limit: 100, pagination_max_pages: 100, rate_limit: 0 };
     case 'action_crm': return { connector_id: '', object: '', operation: 'upsert', match_field: 'email', field_mapping: '' };
     case 'action_db_write': return { schema: '', mode: 'upsert', match_key: 'email', batch_size: 500 };
-    case 'action_audience': return { audience_id: '', audience_name: '', operation: 'add', match_field: 'email' };
-    case 'action_export': return { format: 'csv', destination: 'storage', filename: 'export_{date}', compress: false };
+    case 'action_audience': return { audience_id: '', operation: 'add', create_if_missing: false, match_field: 'customer_id' };
+    case 'action_export': return { format: 'csv', filename: 'export_{date}', compress: false };
     // Control Flow
     case 'flow_wait': return { wait_type: 'duration', weeks: 0, days: 0, hours: 0, minutes: 5, seconds: 0, until_datetime: '' };
     case 'flow_loop': return { input_field: 'items', variable_name: 'item', max_iterations: 10000 };
-    case 'flow_batch': return { batch_size: 1000, parallel_batches: 1, delay_between: 0 };
+    case 'flow_batch': return { batch_size: 1000 };
     case 'flow_parallel': return { branches: 2, wait_for_all: true };
     case 'flow_merge': return { strategy: 'wait_all', timeout: 300 };
     case 'flow_sub_workflow': return { workflow_id: '', pass_data: true, wait: true };
@@ -513,14 +516,12 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'trigger_file': {
       const folder = str('watch_folder');
       const nameP = str('file_name_pattern');
-      if (folder && nameP) return `${folder}/${nameP}`;
-      if (folder) return folder;
-      if (nameP) return nameP;
-      return 'Set file pattern';
+      if (!folder) return 'Pick folder';
+      return `${folder.replace(/\/$/, '')}/${nameP || '*'}`;
     }
     case 'trigger_form': return str('form_name') || str('form_id') || 'Select form';
     case 'trigger_chat': return str('chat_name') || 'Workflow Bot';
-    case 'trigger_workflow': return str('source_workflow_name') || 'Select workflow';
+    case 'trigger_workflow': return str('source_workflow_id') ? `After ${str('source_workflow_id').slice(0, 8)}…` : 'Pick workflow';
     // Sources
     case 'source': {
       const s = str('schema');
@@ -536,7 +537,8 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'validate_schema': return str('schema') || 'Pick schema';
     case 'source_connector': case 'target_connector': return str('connector_id') ? 'Connector linked' : 'Pick connector';
     case 'source_api': return str('url') ? new URL(String(config.url)).hostname : 'Set API URL';
-    case 'source_file': return str('format') ? `${String(config.format).toUpperCase()} file` : 'Pick file';
+    case 'source_audience': return str('audience_id') ? 'Audience members' : 'Pick audience';
+    case 'source_file': return str('file_source') === 'path' ? (str('path').split('/').pop() || 'Set path') : 'File that started the run';
     case 'source_query': return str('query') ? 'SQL ready' : 'Write query';
     case 'source_db_query': return str('connector_id') ? 'DB query ready' : 'Pick database';
     case 'source_api_graphql': return str('url') ? 'GraphQL ready' : 'Set endpoint';
@@ -545,7 +547,7 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'transform_select': return str('fields') || 'Select fields';
     case 'transform_map': return str('target_schema') ? `→ ${str('target_schema')}` : 'Map fields';
     case 'transform_rename': return str('renames') || 'Set renames';
-    case 'filter': { const ce = str('condition_expression'); if (ce) return ce.length > 30 ? ce.substring(0, 27) + '…' : ce; const ct = Array.isArray(config.conditions) ? (config.conditions as unknown[]).length : 0; return ct > 0 ? `${ct} condition(s)${config.emit_no_match === false ? '' : ' +no_match'}` : 'Add conditions'; }
+    case 'filter': { const ps = filterStepPaths(config); const ct = ps.reduce((t, p) => t + countRules(p.group), 0); if (!ct) return 'Add rules'; const head = ps.length > 1 ? `${ps.length} paths · ${ct} rules` : `${ct} rule${ct === 1 ? '' : 's'}`; return `${head}${config.emit_no_match === false ? '' : ' · + no match'}`; }
     case 'transform_calculate': return str('expression') || 'Set expression';
     case 'transform_format': return str('operation') || 'Set format';
     case 'transform_join': return `${str('join_type') || 'left'} join on ${str('left_key') || '?'}`;
@@ -570,11 +572,11 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'decision_ab_test': return `${str('split_ratio') || 50}/${100 - Number(config.split_ratio || 50)} split`;
     case 'decision_eligibility': return 'Eligibility check';
     case 'decision_freq_cap': return str('max_per_day') ? `${str('max_per_day')}/day` : 'Set caps';
-    case 'decision_suppression': return str('list_id') ? 'List linked' : 'Pick suppression list';
-    case 'decision_engine': return str('strategy') || 'Set strategy';
+    case 'decision_suppression': return `${str('channel') && str('channel') !== 'all' ? str('channel') : 'All channels'}${config.require_consent === true ? ' · consent required' : ''}`;
+    case 'decision_engine': return str('policy_slug') ? `Policy ${str('policy_slug')}` : 'Pick policy';
     case 'decision_score': return str('model') ? `${str('model')} model` : 'Set model';
     // AI
-    case 'ai_generate': { const m = str('model'); const p = str('provider'); const rf = str('response_format'); return m ? `${p ? p + '/' : ''}${m}${rf && rf !== 'text' ? ` → ${rf.toUpperCase()}` : ''}` : 'Set model'; }
+    case 'ai_generate': return str('prompt') ? `→ ${str('output_field') || 'ai_text'}` : 'Write prompt';
     case 'ai_classify': return str('categories') ? 'Categories set' : 'Set categories';
     case 'ai_extract': return str('schema') ? 'Schema set' : 'Set extraction schema';
     case 'ai_translate': return str('target_lang') ? `→ ${str('target_lang')}` : 'Set language';
@@ -584,7 +586,7 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'action_email': { const s = str('subject') || str('template_id') || 'Set email'; const ct = str('communication_type'); return ct === 'transactional' ? `⚡ ${s}` : s; }
     case 'action_sms': return str('message') ? 'Message set' : 'Set message';
     case 'action_whatsapp': return str('template_id') || 'Set template';
-    case 'action_push': return str('title') || 'Set notification';
+    case 'action_push': { const t = str('template_name') || str('title') || 'Set notification'; const ch = str('provider_name'); return ch ? `${t} · ${ch}` : t; }
     case 'action_webhook': case 'target_webhook': return str('url') ? 'Webhook set' : 'Set URL';
     case 'action_http': { if (!str('url')) return 'Set URL'; try { const h = new URL(String(config.url)).hostname; const pg = str('pagination_type'); return `${str('method') || 'POST'} ${h}${pg && pg !== 'none' ? ' (paginated)' : ''}`; } catch { return `${str('method') || 'POST'} API`; } }
     case 'action_crm': return str('connector_id') ? `${str('operation')} CRM` : 'Pick CRM';
@@ -592,8 +594,7 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'action_audience': {
       const op = str('operation') || 'add';
       const name = str('audience_name') || str('audience_id') || 'Audience';
-      if (op === 'create') return `Create "${name}"`;
-      if (op === 'purge_refresh') return `Purge & refresh "${name}"`;
+      if (op === 'replace' || op === 'purge_refresh') return `Replace "${name}"`;
       if (op === 'remove') return `Remove from "${name}"`;
       return `Add to "${name}"`;
     }
@@ -659,7 +660,8 @@ export type ConfigField =
   | { kind: 'date'; key: string; label: string; placeholder?: string; hint?: string }
   | { kind: 'multi_select'; key: string; label: string; options: { value: string; label: string }[]; hint?: string }
   | { kind: 'column_picker'; key: string; label: string; placeholder?: string; hint?: string }
-  | { kind: 'folder_picker'; key: string; label: string; placeholder?: string; hint?: string };
+  | { kind: 'folder_picker'; key: string; label: string; placeholder?: string; hint?: string }
+  | { kind: 'audience_picker'; key: string; label: string; hint?: string };
 
 export type VisibleWhen = { key: string; value: string };
 /** Show a field only when another field has a value. `equals` may be a sentinel such as
@@ -710,6 +712,16 @@ const FILE_FORMAT_OPTS = [
   { value: 'xml', label: 'XML' },
 ];
 
+const AI_PROVIDER_OPTS = [
+  { value: '', label: 'Workspace default' },
+  { value: 'openai', label: 'OpenAI' },
+  { value: 'claude', label: 'Anthropic Claude' },
+  { value: 'gemini', label: 'Google Gemini' },
+  { value: 'groq', label: 'Groq' },
+  { value: 'deepseek', label: 'DeepSeek' },
+  { value: 'openrouter', label: 'OpenRouter' },
+];
+
 const AI_MODEL_OPTS = [
   { value: 'claude-opus-4', label: 'Claude Opus 4' },
   { value: 'claude-sonnet-4', label: 'Claude Sonnet 4' },
@@ -746,30 +758,17 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
       { value: 'weekdays', label: 'Weekdays (Mon–Fri)' },
       { value: 'custom_cron', label: 'Custom (Cron expression)' },
     ]},
-    { kind: 'number', key: 'interval_minutes', label: 'Run every (minutes)', min: 1, max: 1440, hint: 'Applies to "Every N minutes"' },
+    { kind: 'number', key: 'interval_minutes', label: 'Run every (minutes)', min: 5, max: 1440, hint: 'Every N minutes only. Must divide an hour (5, 10, 15, 20, 30) or a day (60, 120, 180, 240, 360, 480, 720, 1440).' },
     { kind: 'time', key: 'run_time', label: 'Execution time', hint: 'Time of day to run' },
     { kind: 'multi_select', key: 'days_of_week', label: 'Days of week', options: [
       { value: '1', label: 'Mon' }, { value: '2', label: 'Tue' }, { value: '3', label: 'Wed' },
       { value: '4', label: 'Thu' }, { value: '5', label: 'Fri' }, { value: '6', label: 'Sat' }, { value: '0', label: 'Sun' },
     ], hint: 'For weekly frequency' },
-    { kind: 'number', key: 'day_of_month', label: 'Day of month', min: 1, max: 31, hint: 'For monthly frequency' },
-    { kind: 'date', key: 'start_date', label: 'Start date', hint: 'When to begin scheduling' },
-    { kind: 'date', key: 'end_date', label: 'End date', hint: 'Leave empty to run indefinitely' },
+    { kind: 'number', key: 'day_of_month', label: 'Day of month', min: 1, max: 28, hint: 'For monthly frequency (1–28, so every month has it)' },
+    { kind: 'date', key: 'start_date', label: 'Start date', hint: 'No runs before this date. For Once: the date to run on.' },
+    { kind: 'date', key: 'end_date', label: 'End date', hint: 'Last day with runs (in the timezone below). Empty: no end.' },
     { kind: 'text', key: 'cron', label: 'Cron expression', placeholder: '0 2 * * *', hint: 'Standard 5-field cron (custom only)' },
     { kind: 'select', key: 'timezone', label: 'Timezone', options: TIMEZONE_OPTS },
-    { kind: 'select', key: 'misfire', label: 'If execution is missed', options: [
-      { value: 'skip', label: 'Skip missed run' },
-      { value: 'run_once', label: 'Run once to catch up' },
-      { value: 'run_all', label: 'Run all missed executions' },
-    ]},
-    { kind: 'number', key: 'max_concurrent', label: 'Max concurrent runs', min: 1, max: 10 },
-    { kind: 'number', key: 'max_executions', label: 'Max total executions', min: 0, max: 1000000, hint: '0 = unlimited' },
-    { kind: 'text', key: 'holiday_calendar', label: 'Holiday calendar', placeholder: 'e.g. IN, US, UK', hint: 'ISO country code for holiday skipping' },
-    { kind: 'select', key: 'holiday_behavior', label: 'On holiday', options: [
-      { value: 'skip', label: 'Skip execution' },
-      { value: 'next_business_day', label: 'Run next business day' },
-      { value: 'previous_business_day', label: 'Run previous business day' },
-    ]},
   ],
   trigger_webhook: [
     { kind: 'text', key: 'path', label: 'Webhook path', placeholder: 'auto-generated UUID', hint: 'Full URL: {SUPABASE_URL}/functions/v1/webhook-trigger/{path}' },
@@ -844,30 +843,15 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
     { kind: 'text', key: 'description', label: 'Description', placeholder: 'What this workflow does' },
   ],
   trigger_file: [
-    { kind: 'select', key: 'source', label: 'File source', options: [
-      { value: 'storage', label: 'Marbee Storage' },
-      { value: 'sftp', label: 'SFTP' },
-      { value: 's3', label: 'Amazon S3' },
-      { value: 'azure', label: 'Azure Blob' },
-      { value: 'gcs', label: 'Google Cloud Storage' },
+    { kind: 'folder_picker', key: 'watch_folder', label: 'Watch folder', placeholder: '/imports', hint: 'Folder in Files. A file uploaded there starts this workflow (it must be Started). Marbee Files only for now.' },
+    { kind: 'select', key: 'file_name_type', label: 'Which files', options: [
+      { value: 'wildcard', label: 'Name pattern (* = anything)' },
+      { value: 'static', label: 'Exact name' },
+      { value: 'dynamic', label: 'Name with today\u2019s date' },
     ]},
-    { kind: 'folder_picker', key: 'watch_folder', label: 'Watch folder', placeholder: '/imports/campaigns', hint: 'Folder in Files module where incoming files land' },
-    { kind: 'select', key: 'file_name_type', label: 'File name matching', options: [
-      { value: 'static', label: 'Static name' },
-      { value: 'dynamic', label: 'Dynamic (with date tokens)' },
-      { value: 'wildcard', label: 'Wildcard pattern' },
-    ]},
-    { kind: 'text', key: 'file_name_pattern', label: 'File name', placeholder: 'Daily_Import_Campaign', hint: 'Exact file name without extension', visibleWhen: { key: 'file_name_type', value: 'static' } },
-    { kind: 'text', key: 'file_name_pattern', label: 'File name pattern', placeholder: 'Daily_Import_{DDMMYYYY}', hint: 'Tokens: {DDMMYYYY}, {YYYYMMDD}, {DD}, {MM}, {YYYY}, {HH}, {mm}', visibleWhen: { key: 'file_name_type', value: 'dynamic' } },
-    { kind: 'text', key: 'file_name_pattern', label: 'Wildcard pattern', placeholder: 'Daily_Import_*', hint: 'Use * for any characters', visibleWhen: { key: 'file_name_type', value: 'wildcard' } },
-    { kind: 'select', key: 'format', label: 'Expected format', options: FILE_FORMAT_OPTS },
-    { kind: 'number', key: 'poll_interval', label: 'Check file every', min: 1, max: 1440, hint: 'How often to check for new files' },
-    { kind: 'select', key: 'poll_interval_unit', label: 'Interval unit', options: [
-      { value: 'minutes', label: 'Minutes' },
-      { value: 'hours', label: 'Hours' },
-    ]},
-    { kind: 'number', key: 'max_checks', label: 'How many times to check', min: 0, max: 100000, hint: '0 = check indefinitely until file arrives' },
-    { kind: 'number', key: 'sample_purge_days', label: 'Purge sample files after (days)', min: 1, max: 365, hint: 'Sample files older than this are auto-deleted from the system folder' },
+    { kind: 'text', key: 'file_name_pattern', label: 'Exact file name', placeholder: 'Daily_Import', hint: 'With or without the extension. Not case-sensitive.', visibleWhen: { key: 'file_name_type', value: 'static' } },
+    { kind: 'text', key: 'file_name_pattern', label: 'File name with date', placeholder: 'Daily_Import_{DDMMYYYY}', hint: 'Tokens: {DDMMYYYY} {YYYYMMDD} {YYYY} {MM} {DD} {HH} {mm}, filled in UTC. Not case-sensitive.', visibleWhen: { key: 'file_name_type', value: 'dynamic' } },
+    { kind: 'text', key: 'file_name_pattern', label: 'Name pattern', placeholder: 'orders_*.csv', hint: 'Leave empty for every file in the folder. Not case-sensitive.', visibleWhen: { key: 'file_name_type', value: 'wildcard' } },
   ],
   trigger_form: [
     { kind: 'text', key: 'form_id', label: 'Form ID', placeholder: 'Select or paste form ID' },
@@ -881,9 +865,12 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
     { kind: 'text', key: 'public_url', label: 'Public chat URL', placeholder: 'Auto-generated when workflow is live', hint: 'Share this URL to collect chat submissions' },
   ],
   trigger_workflow: [
-    { kind: 'text', key: 'source_workflow_id', label: 'Source workflow ID', placeholder: 'Select workflow' },
-    { kind: 'text', key: 'source_workflow_name', label: 'Source workflow name', placeholder: 'Parent Workflow' },
-    { kind: 'toggle', key: 'pass_data', label: 'Pass data from source workflow' },
+    { kind: 'text', key: 'source_workflow_id', label: 'Workflow ID', placeholder: '3f2a…-…', hint: 'The ID of the workflow to wait for (it is in that workflow’s address: /data/jobs/<ID>). Same workspace and environment. This workflow must be Started.' },
+    { kind: 'select', key: 'run_on', label: 'Start when it', options: [
+      { value: 'succeeded', label: 'Succeeds' },
+      { value: 'succeeded_or_partial', label: 'Succeeds, even with some failed rows' },
+      { value: 'finished', label: 'Finishes (also when it fails)' },
+    ]},
   ],
 
   // ─── SOURCES ───────────────────────────────────────────────────────
@@ -912,24 +899,40 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
   source_api: [
     { kind: 'text', key: 'url', label: 'API URL', placeholder: 'https://api.example.com/customers' },
     { kind: 'select', key: 'method', label: 'Method', options: HTTP_METHOD_OPTS },
-    { kind: 'textarea', key: 'headers', label: 'Headers (JSON)', rows: 3, mono: true, placeholder: '{"Authorization": "Bearer …"}' },
+    { kind: 'textarea', key: 'headers', label: 'Headers (JSON)', rows: 3, mono: true, placeholder: '{"Authorization": "Bearer {{vars.API_TOKEN}}"}', hint: 'Put keys in a Secret variable (Settings → API → Encryption & variables, scope Workflows) and write {{vars.NAME}} here. Secrets work in Headers only.' },
     { kind: 'select', key: 'pagination', label: 'Pagination', options: PAGINATION_OPTS },
-    { kind: 'text', key: 'auth_credential', label: 'Credential', placeholder: 'Select credential' },
     { kind: 'number', key: 'timeout', label: 'Timeout (seconds)', min: 1, max: 300 },
     { kind: 'number', key: 'retry_count', label: 'Retry count', min: 0, max: 10 },
   ],
+  source_audience: [
+    { kind: 'audience_picker', key: 'audience_id', label: 'Audience', hint: 'Static lists use their saved members. Rule-based audiences are worked out at run time over every record. Audiences with behaviour rules, calculated fields or quick search can\u2019t be read yet.' },
+    { kind: 'text', key: 'selected_fields', label: 'Keep only these columns (optional)', placeholder: 'id, email, first_name' },
+    { kind: 'number', key: 'limit', label: 'Max members', min: 1 },
+    { kind: 'select', key: 'on_empty', label: 'When the audience is empty', options: [
+      { value: 'continue', label: 'Continue with nobody' },
+      { value: 'end', label: 'End the workflow on this path' },
+    ]},
+  ],
   source_file: [
-    { kind: 'select', key: 'format', label: 'File format', options: FILE_FORMAT_OPTS },
-    { kind: 'text', key: 'path', label: 'Storage path', placeholder: 'imports/customers.csv' },
-    { kind: 'toggle', key: 'has_header', label: 'First row is header' },
-    { kind: 'text', key: 'delimiter', label: 'Delimiter', placeholder: ',' },
+    { kind: 'select', key: 'file_source', label: 'Which file', options: [
+      { value: 'trigger', label: 'The file that started the run (File Arrival)' },
+      { value: 'path', label: 'A file in Files, by path' },
+    ]},
+    { kind: 'text', key: 'path', label: 'File path', placeholder: '/imports/customers.csv', hint: 'Folder and name in Files. The newest file with that name is read.', visibleWhen: { key: 'file_source', value: 'path' } },
+    { kind: 'select', key: 'format', label: 'File format', options: [
+      { value: '', label: 'From the file name' },
+      { value: 'csv', label: 'CSV' },
+      { value: 'json', label: 'JSON' },
+      { value: 'jsonl', label: 'JSONL' },
+    ], hint: 'Up to 20 MB and 50,000 rows. Excel: save as CSV first.' },
+    { kind: 'toggle', key: 'has_header', label: 'First row is header (CSV)' },
+    { kind: 'text', key: 'delimiter', label: 'Delimiter (CSV)', placeholder: ', or ; or tab' },
     { kind: 'select', key: 'encoding', label: 'Encoding', options: [
       { value: 'utf-8', label: 'UTF-8' },
-      { value: 'latin1', label: 'Latin-1' },
+      { value: 'latin1', label: 'Latin-1 / Windows-1252' },
       { value: 'utf-16', label: 'UTF-16' },
     ]},
-    { kind: 'number', key: 'skip_rows', label: 'Skip rows', min: 0, max: 1000 },
-    { kind: 'number', key: 'batch_size', label: 'Batch size', min: 100, max: 100000, hint: 'Process in chunks for large files' },
+    { kind: 'number', key: 'skip_rows', label: 'Skip lines at the top (CSV)', min: 0, max: 1000 },
   ],
   source_query: [
     { kind: 'textarea', key: 'query', label: 'SQL query', rows: 8, mono: true, placeholder: 'SELECT …' },
@@ -974,16 +977,7 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
   transform_rename: [
     { kind: 'textarea', key: 'renames', label: 'Rename rules', rows: 4, mono: true, placeholder: 'old_name → new_name', hint: 'One per line: source → target' },
   ],
-  filter: [
-    { kind: 'select', key: 'mode', label: 'Match mode', options: [
-      { value: 'and', label: 'All conditions (AND)' },
-      { value: 'or', label: 'Any condition (OR)' },
-    ]},
-    { kind: 'textarea', key: 'conditions_text', label: 'Conditions', rows: 5, mono: true,
-      placeholder: 'email contains @\nstatus equals active', hint: 'One per line: field operator value' },
-    { kind: 'textarea', key: 'condition_expression', label: 'Expression (advanced)', rows: 2, mono: true, placeholder: '{{record.age}} >= 18 AND {{record.email}} != null', hint: 'Use instead of conditions for complex filters' },
-    { kind: 'toggle', key: 'emit_no_match', label: 'Emit non-matching records', hint: 'Route non-matching records to the NO_MATCH output port' },
-  ],
+  filter: [], // custom panel: components/data-jobs/FilterConfig.tsx (D-039)
   transform_calculate: [
     { kind: 'text', key: 'output_field', label: 'Output field', placeholder: 'total_value' },
     { kind: 'textarea', key: 'expression', label: 'Expression', rows: 3, mono: true, placeholder: 'price * quantity * (1 - discount)' },
@@ -1022,7 +1016,7 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
   transform_aggregate: [
     { kind: 'column_picker', key: 'group_by', label: 'Group by field', placeholder: 'country' },
     { kind: 'textarea', key: 'metrics_text', label: 'Metrics', rows: 4, mono: true,
-      placeholder: 'count id total\nsum order_value revenue\navg score avg_score', hint: 'fn field alias per line' },
+      placeholder: 'count * total\nsum order_value revenue\navg score avg_score', hint: 'One per line: function column name. Functions: count, count_distinct, sum, avg, min, max (count * = rows). Empty = row count as "total". No group-by = one totals row.' },
   ],
   transform_dedupe: [
     { kind: 'column_picker', key: 'keys', label: 'Dedupe keys', placeholder: 'email, mobile', hint: 'Comma-separated fields to identify duplicates. Run the pipeline once to populate column list.' },
@@ -1130,8 +1124,6 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
   ],
   decision_eligibility: [
     { kind: 'textarea', key: 'rules', label: 'Eligibility rules', rows: 4, mono: true, placeholder: 'loyalty_tier in [Gold, Platinum]\nage >= 18' },
-    { kind: 'toggle', key: 'check_offers', label: 'Check offer eligibility' },
-    { kind: 'toggle', key: 'check_campaigns', label: 'Check campaign eligibility' },
   ],
   decision_freq_cap: [
     { kind: 'select', key: 'channel', label: 'Channel', options: [
@@ -1144,24 +1136,34 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
     { kind: 'number', key: 'max_per_day', label: 'Max per day', min: 0, max: 100 },
     { kind: 'number', key: 'max_per_week', label: 'Max per week', min: 0, max: 500 },
     { kind: 'number', key: 'max_per_month', label: 'Max per month', min: 0, max: 2000 },
-    { kind: 'number', key: 'lookback_hours', label: 'Lookback (hours)', min: 1, max: 8760 },
   ],
   decision_suppression: [
-    { kind: 'text', key: 'list_id', label: 'Suppression list ID', placeholder: 'sup_12345' },
-    { kind: 'column_picker', key: 'match_field', label: 'Match field', placeholder: 'email' },
+    { kind: 'select', key: 'channel', label: 'Exclusion list for', options: [
+      { value: 'all', label: 'Any channel' },
+      { value: 'email', label: 'Email' },
+      { value: 'web_push', label: 'Web Push' },
+      { value: 'sms', label: 'SMS' },
+      { value: 'whatsapp', label: 'WhatsApp' },
+    ], hint: 'People with an active exclusion for this channel (or for all channels) go to Suppressed. Exclusions are matched on customer_id, else id.' },
+    { kind: 'toggle', key: 'require_consent', label: 'Only people who gave marketing consent', hint: 'Suppresses people whose profile has no marketing consent, and rows with no customer profile.' },
   ],
   decision_engine: [
-    { kind: 'select', key: 'strategy', label: 'Strategy', options: [
-      { value: 'highest_score', label: 'Highest score wins' },
-      { value: 'weighted_random', label: 'Weighted random' },
-      { value: 'round_robin', label: 'Round robin' },
-      { value: 'priority', label: 'Priority order' },
+    { kind: 'text', key: 'policy_slug', label: 'Decision policy', placeholder: 'weekend-best-offer', hint: 'Slug of an active policy in Offers → Decision policies. Its strategy, offers, boosts, holdout and fallback are used, plus each offer’s own eligibility rules and audience.' },
+    { kind: 'select', key: 'channel', label: 'Channel', options: [
+      { value: '', label: 'From the policy' },
+      { value: 'any', label: 'Any' },
+      { value: 'email', label: 'Email' },
+      { value: 'sms', label: 'SMS' },
+      { value: 'whatsapp', label: 'WhatsApp' },
+      { value: 'push', label: 'Push' },
+      { value: 'web', label: 'Web' },
+      { value: 'app', label: 'App' },
+      { value: 'journey', label: 'Journey' },
     ]},
-    { kind: 'textarea', key: 'criteria', label: 'Decision criteria', rows: 4, mono: true, placeholder: 'action: email, score: engagement * 0.7 + recency * 0.3' },
-    { kind: 'select', key: 'fallback', label: 'Fallback', options: [
-      { value: 'skip', label: 'Skip (no action)' },
-      { value: 'default', label: 'Use default action' },
-    ]},
+    { kind: 'text', key: 'customer_field', label: 'Customer ID column', placeholder: 'customer_id', hint: 'Each row is looked up in this workspace’s customers.' },
+    { kind: 'text', key: 'cart_value_field', label: 'Cart value column (optional)', placeholder: 'cart_total', hint: 'Used for offers with a minimum purchase. Empty = 0.' },
+    { kind: 'text', key: 'propensity_field', label: 'Propensity column (optional)', placeholder: 'propensity', hint: 'Used by the Balanced and Personalized strategies. Empty = 1.' },
+    { kind: 'text', key: 'output_prefix', label: 'Prefix for added columns', placeholder: 'offer_', hint: 'Adds offer_id, offer_name, offer_value, offer_score …' },
   ],
   decision_score: [
     { kind: 'select', key: 'model', label: 'Scoring model', options: [
@@ -1177,48 +1179,24 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
 
   // ─── AI & PERSONALIZATION ─────────────────────────────────────────
   ai_generate: [
-    { kind: 'select', key: 'provider', label: 'Provider', options: [
-      { value: 'anthropic', label: 'Anthropic' },
-      { value: 'openai', label: 'OpenAI' },
-      { value: 'google', label: 'Google' },
-      { value: 'azure_openai', label: 'Azure OpenAI' },
-      { value: 'bedrock', label: 'AWS Bedrock' },
-    ]},
-    { kind: 'select', key: 'model', label: 'Model', options: AI_MODEL_OPTS },
-    { kind: 'textarea', key: 'system_prompt', label: 'System prompt', rows: 3, placeholder: 'You are a helpful marketing assistant…', hint: 'System-level instructions for the model' },
-    { kind: 'textarea', key: 'prompt', label: 'User prompt', rows: 6, mono: false, placeholder: 'Generate a personalized subject line for {{customer.first_name}}…' },
-    { kind: 'number', key: 'temperature', label: 'Temperature', min: 0, max: 2, hint: '0 = deterministic, 2 = creative' },
-    { kind: 'number', key: 'max_tokens', label: 'Max tokens', min: 1, max: 128000 },
-    { kind: 'number', key: 'top_p', label: 'Top P', min: 0, max: 1, hint: 'Nucleus sampling. 1.0 = no restriction.' },
-    { kind: 'select', key: 'response_format', label: 'Response format', options: [
-      { value: 'text', label: 'Text' },
-      { value: 'json', label: 'JSON' },
-      { value: 'json_schema', label: 'JSON Schema (structured)' },
-    ], hint: 'JSON Schema mode forces output to match your schema' },
-    { kind: 'textarea', key: 'json_schema', label: 'JSON Schema', rows: 4, mono: true, placeholder: '{"type":"object","properties":{"sentiment":{"type":"string"}}}', hint: 'Required when response format = JSON Schema' },
-    { kind: 'text', key: 'output_field', label: 'Output field', placeholder: 'generated_text' },
-    { kind: 'text', key: 'fallback_model', label: 'Fallback model', placeholder: 'e.g. claude-haiku-4-5', hint: 'Used if primary model is unavailable' },
-    { kind: 'select', key: 'fallback_provider', label: 'Fallback provider', options: [
-      { value: '', label: 'None' },
-      { value: 'anthropic', label: 'Anthropic' },
-      { value: 'openai', label: 'OpenAI' },
-      { value: 'google', label: 'Google' },
-    ]},
-    { kind: 'toggle', key: 'track_cost', label: 'Track token usage & cost' },
-    { kind: 'select', key: 'safety_level', label: 'Safety controls', options: [
-      { value: 'none', label: 'None' },
-      { value: 'low', label: 'Low' },
-      { value: 'standard', label: 'Standard' },
-      { value: 'high', label: 'High' },
-    ]},
-    { kind: 'number', key: 'timeout', label: 'Timeout (seconds)', min: 1, max: 300 },
+    { kind: 'select', key: 'provider', label: 'AI provider', options: AI_PROVIDER_OPTS, hint: 'Uses the workspace key from Settings \u2192 AI Engine; without one, Marbee\u2019s key, charged to AI credits.' },
+    { kind: 'text', key: 'model', label: 'Model (optional)', placeholder: 'Default for the provider', hint: 'e.g. gpt-4o-mini, claude-3-5-haiku-latest, gemini-2.0-flash' },
+    { kind: 'textarea', key: 'prompt', label: 'Prompt', rows: 6, placeholder: 'Write a 6-word subject line for {{first_name}}, who likes {{favourite_category}}.', hint: 'Only the columns named in {{\u2026}} are sent to the AI provider, as data (not instructions).' },
+    { kind: 'textarea', key: 'system_prompt', label: 'Style / rules (optional)', rows: 2, placeholder: 'Friendly, no emojis, under 60 characters.' },
+    { kind: 'text', key: 'output_field', label: 'Save the answer in column', placeholder: 'ai_text' },
+    { kind: 'number', key: 'temperature', label: 'Creativity (0\u20131.5)', min: 0, max: 1.5 },
+    { kind: 'number', key: 'max_tokens', label: 'Max answer length (tokens)', min: 16, max: 2000 },
+    { kind: 'number', key: 'max_rows', label: 'Max rows per run', min: 1, max: 10000, hint: 'The run stops if more rows arrive (protects your credits). Test runs call the AI for 5 rows only.' },
   ],
   ai_classify: [
-    { kind: 'select', key: 'model', label: 'Model', options: AI_MODEL_OPTS },
-    { kind: 'textarea', key: 'categories', label: 'Categories', rows: 4, placeholder: 'positive\nnegative\nneutral', hint: 'One category per line' },
-    { kind: 'column_picker', key: 'input_field', label: 'Input field', placeholder: 'feedback_text' },
-    { kind: 'text', key: 'output_field', label: 'Output field', placeholder: 'sentiment' },
-    { kind: 'number', key: 'confidence_threshold', label: 'Min confidence', min: 0, max: 1 },
+    { kind: 'select', key: 'provider', label: 'AI provider', options: AI_PROVIDER_OPTS, hint: 'Uses the workspace key from Settings \u2192 AI Engine; without one, Marbee\u2019s key, charged to AI credits.' },
+    { kind: 'text', key: 'model', label: 'Model (optional)', placeholder: 'Default for the provider', hint: 'e.g. gpt-4o-mini, claude-3-5-haiku-latest, gemini-2.0-flash' },
+    { kind: 'column_picker', key: 'input_field', label: 'Column to classify', placeholder: 'feedback_text', hint: 'Only this column is sent to the AI provider.' },
+    { kind: 'textarea', key: 'categories', label: 'Categories', rows: 4, placeholder: 'positive\nnegative\nneutral', hint: 'One per line (2\u201350).' },
+    { kind: 'textarea', key: 'instructions', label: 'Extra guidance (optional)', rows: 2, placeholder: 'Complaints about delivery count as negative.' },
+    { kind: 'text', key: 'output_field', label: 'Save the category in column', placeholder: 'category' },
+    { kind: 'number', key: 'confidence_threshold', label: 'Min confidence (0\u20131)', min: 0, max: 1, hint: 'Below this, the row leaves on "Unsure".' },
+    { kind: 'number', key: 'max_rows', label: 'Max rows per run', min: 1, max: 10000, hint: 'The run stops if more rows arrive (protects your credits). Test runs call the AI for 5 rows only.' },
   ],
   ai_extract: [
     { kind: 'select', key: 'model', label: 'Model', options: AI_MODEL_OPTS },
@@ -1230,34 +1208,53 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
     ]},
   ],
   ai_translate: [
-    { kind: 'select', key: 'model', label: 'Model', options: AI_MODEL_OPTS },
-    { kind: 'select', key: 'source_lang', label: 'Source language', options: [
-      { value: 'auto', label: 'Auto-detect' },
+    { kind: 'select', key: 'provider', label: 'AI provider', options: AI_PROVIDER_OPTS, hint: 'Uses the workspace key from Settings \u2192 AI Engine; without one, Marbee\u2019s key, charged to AI credits.' },
+    { kind: 'text', key: 'model', label: 'Model (optional)', placeholder: 'Default for the provider', hint: 'e.g. gpt-4o-mini, claude-3-5-haiku-latest, gemini-2.0-flash' },
+    { kind: 'column_picker', key: 'input_field', label: 'Column to translate', placeholder: 'description', hint: 'Only this column is sent to the AI provider.' },
+    { kind: 'select', key: 'source_lang', label: 'From', options: [{ value: 'auto', label: 'Detect' }, ...[
       { value: 'en', label: 'English' },
       { value: 'hi', label: 'Hindi' },
+      { value: 'mr', label: 'Marathi' },
+      { value: 'ta', label: 'Tamil' },
+      { value: 'te', label: 'Telugu' },
+      { value: 'bn', label: 'Bengali' },
+      { value: 'gu', label: 'Gujarati' },
+      { value: 'kn', label: 'Kannada' },
+      { value: 'ar', label: 'Arabic' },
       { value: 'es', label: 'Spanish' },
       { value: 'fr', label: 'French' },
       { value: 'de', label: 'German' },
+      { value: 'pt', label: 'Portuguese' },
       { value: 'ja', label: 'Japanese' },
       { value: 'zh', label: 'Chinese' },
-    ]},
-    { kind: 'select', key: 'target_lang', label: 'Target language', options: [
+    ]] },
+    { kind: 'select', key: 'target_lang', label: 'To', options: [
       { value: 'en', label: 'English' },
       { value: 'hi', label: 'Hindi' },
+      { value: 'mr', label: 'Marathi' },
+      { value: 'ta', label: 'Tamil' },
+      { value: 'te', label: 'Telugu' },
+      { value: 'bn', label: 'Bengali' },
+      { value: 'gu', label: 'Gujarati' },
+      { value: 'kn', label: 'Kannada' },
+      { value: 'ar', label: 'Arabic' },
       { value: 'es', label: 'Spanish' },
       { value: 'fr', label: 'French' },
       { value: 'de', label: 'German' },
+      { value: 'pt', label: 'Portuguese' },
       { value: 'ja', label: 'Japanese' },
       { value: 'zh', label: 'Chinese' },
-    ]},
-    { kind: 'column_picker', key: 'input_field', label: 'Input field', placeholder: 'description' },
-    { kind: 'text', key: 'output_field', label: 'Output field', placeholder: 'description_translated' },
+    ] },
+    { kind: 'text', key: 'output_field', label: 'Save the translation in column', placeholder: 'description_hi' },
+    { kind: 'number', key: 'max_rows', label: 'Max rows per run', min: 1, max: 10000, hint: 'The run stops if more rows arrive (protects your credits). Test runs call the AI for 5 rows only.' },
   ],
   ai_personalize: [
-    { kind: 'select', key: 'model', label: 'Model', options: AI_MODEL_OPTS },
-    { kind: 'textarea', key: 'template', label: 'Template / instructions', rows: 6, placeholder: 'Write a personalized offer for {{first_name}} who last purchased {{last_purchase_category}}…' },
-    { kind: 'text', key: 'context_fields', label: 'Context fields', placeholder: 'first_name, loyalty_tier, last_purchase_category' },
-    { kind: 'text', key: 'output_field', label: 'Output field', placeholder: 'personalized_content' },
+    { kind: 'select', key: 'provider', label: 'AI provider', options: AI_PROVIDER_OPTS, hint: 'Uses the workspace key from Settings \u2192 AI Engine; without one, Marbee\u2019s key, charged to AI credits.' },
+    { kind: 'text', key: 'model', label: 'Model (optional)', placeholder: 'Default for the provider', hint: 'e.g. gpt-4o-mini, claude-3-5-haiku-latest, gemini-2.0-flash' },
+    { kind: 'textarea', key: 'template', label: 'What to write', rows: 6, placeholder: 'Write a personalized offer for {{first_name}} who last purchased {{last_purchase_category}}\u2026', hint: 'Only the columns named in {{\u2026}} (and in Context columns) are sent to the AI provider.' },
+    { kind: 'text', key: 'context_fields', label: 'Context columns (optional)', placeholder: 'loyalty_tier, city' },
+    { kind: 'text', key: 'output_field', label: 'Save the text in column', placeholder: 'personalized_content' },
+    { kind: 'number', key: 'max_rows', label: 'Max rows per run', min: 1, max: 10000, hint: 'The run stops if more rows arrive (protects your credits). Test runs call the AI for 5 rows only.' },
   ],
   ai_recommend: [
     { kind: 'select', key: 'model', label: 'Model', options: [
@@ -1334,71 +1331,40 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
     ]},
     { kind: 'text', key: 'media_url', label: 'Media URL (optional)', placeholder: 'https://…' },
   ],
+  // Fallback only: the builder shows SendPushActivityConfigurator (channel + template pickers) for this step.
   action_push: [
-    { kind: 'select', key: 'provider', label: 'Provider', options: [
-      { value: 'fcm', label: 'Firebase (FCM)' },
-      { value: 'apns', label: 'Apple (APNs)' },
-      { value: 'web', label: 'Web Push' },
-    ]},
     { kind: 'text', key: 'title', label: 'Title', placeholder: 'New offer just for you!' },
-    { kind: 'textarea', key: 'body', label: 'Body', rows: 2, placeholder: '{{first_name}}, check out our latest deals' },
-    { kind: 'text', key: 'icon', label: 'Icon URL', placeholder: 'https://…' },
+    { kind: 'textarea', key: 'body', label: 'Body', rows: 2, placeholder: 'Up to 40% off today only.' },
     { kind: 'text', key: 'url', label: 'Click URL', placeholder: 'https://app.example.com/offers' },
-    { kind: 'column_picker', key: 'token_field', label: 'Token field', placeholder: 'push_token' },
+    { kind: 'text', key: 'icon', label: 'Icon URL', placeholder: 'https://…' },
+    { kind: 'text', key: 'image', label: 'Image URL', placeholder: 'https://…' },
   ],
   action_webhook: [
-    { kind: 'text', key: 'url', label: 'Endpoint URL', placeholder: 'https://…' },
-    { kind: 'select', key: 'method', label: 'Method', options: [{ value: 'POST', label: 'POST' }, { value: 'PUT', label: 'PUT' }] },
-    { kind: 'textarea', key: 'payload_template', label: 'Payload template', rows: 4, mono: true, placeholder: '{"customerId": "{{customer_id}}", "event": "…"}' },
-    { kind: 'textarea', key: 'headers', label: 'Headers (JSON)', rows: 2, mono: true },
-    { kind: 'number', key: 'retry', label: 'Retry count', min: 0, max: 10 },
-  ],
-  action_http: [
-    { kind: 'text', key: 'url', label: 'URL', placeholder: 'https://api.example.com/…', hint: 'Supports {{field}} expressions. Private IPs blocked by default (SSRF protection).' },
+    { kind: 'text', key: 'url', label: 'URL', placeholder: 'https://api.example.com/hooks/{{customer_id}}', hint: 'Public http(s) address only. {{field}} fills a value from the row.' },
     { kind: 'select', key: 'method', label: 'Method', options: [
-      { value: 'GET', label: 'GET' }, { value: 'POST', label: 'POST' }, { value: 'PUT', label: 'PUT' },
-      { value: 'PATCH', label: 'PATCH' }, { value: 'DELETE', label: 'DELETE' },
-      { value: 'HEAD', label: 'HEAD' }, { value: 'OPTIONS', label: 'OPTIONS' },
+      { value: 'POST', label: 'POST' }, { value: 'PUT', label: 'PUT' }, { value: 'PATCH', label: 'PATCH' },
+      { value: 'DELETE', label: 'DELETE' }, { value: 'GET', label: 'GET' },
     ]},
-    { kind: 'select', key: 'auth_type', label: 'Authentication', options: [
-      { value: 'none', label: 'None' },
-      { value: 'api_key', label: 'API Key' },
-      { value: 'bearer', label: 'Bearer Token' },
-      { value: 'basic', label: 'Basic Auth' },
-      { value: 'oauth2', label: 'OAuth 2.0' },
+    { kind: 'textarea', key: 'payload_template', label: 'Body', rows: 4, mono: true, placeholder: '{"customerId": "{{customer_id}}", "event": "signup"}', hint: '{{row}} sends the whole row as JSON. Put {{field}} inside quotes; values are JSON-escaped. Not sent for GET.' },
+    { kind: 'textarea', key: 'query_params', label: 'Query params (JSON)', rows: 2, mono: true, placeholder: '{"source": "marbee"}' },
+    { kind: 'textarea', key: 'headers', label: 'Headers (JSON)', rows: 2, mono: true, placeholder: '{"Authorization": "Bearer {{vars.CRM_API_KEY}}"}', hint: 'Put keys in a Secret variable (Settings → API → Encryption & variables, scope Workflows) and write {{vars.NAME}} here. Secrets work in Headers only.' },
+    { kind: 'text', key: 'signing_secret', label: 'Signing key (optional)', placeholder: 'WEBHOOK_SIGNING_KEY', hint: 'Name of a Secret variable. Each call then carries X-Marbee-Timestamp and X-Marbee-Signature: sha256=HMAC(key, "timestamp.body") so the receiver can check it came from you.' },
+    { kind: 'number', key: 'retry', label: 'Retries', min: 0, max: 5, hint: 'Retries network errors, 429 and 5xx. Other errors fail the row at once.' },
+    { kind: 'number', key: 'timeout', label: 'Timeout (seconds)', min: 1, max: 30 },
+  ],
+  // Hidden from the palette (D-045): runs the Webhook code; old steps keep their settings.
+  action_http: [
+    { kind: 'text', key: 'url', label: 'URL', placeholder: 'https://api.example.com/hooks/{{customer_id}}', hint: 'Public http(s) address only. {{field}} fills a value from the row.' },
+    { kind: 'select', key: 'method', label: 'Method', options: [
+      { value: 'POST', label: 'POST' }, { value: 'PUT', label: 'PUT' }, { value: 'PATCH', label: 'PATCH' },
+      { value: 'DELETE', label: 'DELETE' }, { value: 'GET', label: 'GET' },
     ]},
-    { kind: 'text', key: 'auth_credential', label: 'Credential reference', placeholder: 'Select credential' },
-    { kind: 'textarea', key: 'headers', label: 'Headers (JSON)', rows: 2, mono: true, placeholder: '{"X-Custom":"value"}' },
-    { kind: 'textarea', key: 'query_params', label: 'Query params (JSON)', rows: 2, mono: true, placeholder: '{"page":"1","limit":"100"}' },
-    { kind: 'select', key: 'body_content_type', label: 'Body content type', options: [
-      { value: 'json', label: 'JSON' },
-      { value: 'form_urlencoded', label: 'Form URL-encoded' },
-      { value: 'multipart', label: 'Multipart' },
-      { value: 'raw', label: 'Raw text' },
-      { value: 'xml', label: 'XML' },
-    ]},
-    { kind: 'textarea', key: 'body', label: 'Body', rows: 4, mono: true, placeholder: '{"key":"{{value}}"}' },
-    { kind: 'toggle', key: 'follow_redirects', label: 'Follow redirects', hint: 'Max 5 redirects' },
-    { kind: 'select', key: 'response_type', label: 'Expected response', options: [
-      { value: 'json', label: 'JSON' },
-      { value: 'text', label: 'Text' },
-      { value: 'binary', label: 'Binary' },
-      { value: 'xml', label: 'XML' },
-    ]},
-    { kind: 'text', key: 'success_codes', label: 'Success status codes', placeholder: '200-299', hint: 'e.g. 200-299,302. Other codes treated as error.' },
-    { kind: 'select', key: 'pagination_type', label: 'Pagination', options: [
-      { value: 'none', label: 'None' },
-      { value: 'cursor', label: 'Cursor' },
-      { value: 'page_number', label: 'Page number' },
-      { value: 'offset', label: 'Offset' },
-      { value: 'link_header', label: 'Link header' },
-    ]},
-    { kind: 'text', key: 'pagination_cursor_path', label: 'Cursor path', placeholder: '$.metadata.nextCursor', hint: 'JSONPath to next cursor in response' },
-    { kind: 'number', key: 'pagination_limit', label: 'Page size', min: 1, max: 10000 },
-    { kind: 'number', key: 'pagination_max_pages', label: 'Max pages', min: 1, max: 1000 },
-    { kind: 'number', key: 'rate_limit', label: 'Rate limit (req/min)', min: 0, max: 10000, hint: '0 = no limit' },
-    { kind: 'number', key: 'timeout', label: 'Timeout (seconds)', min: 1, max: 300 },
-    { kind: 'number', key: 'retry', label: 'Retry count', min: 0, max: 10 },
+    { kind: 'textarea', key: 'payload_template', label: 'Body', rows: 4, mono: true, placeholder: '{"customerId": "{{customer_id}}", "event": "signup"}', hint: '{{row}} sends the whole row as JSON. Put {{field}} inside quotes; values are JSON-escaped. Not sent for GET.' },
+    { kind: 'textarea', key: 'query_params', label: 'Query params (JSON)', rows: 2, mono: true, placeholder: '{"source": "marbee"}' },
+    { kind: 'textarea', key: 'headers', label: 'Headers (JSON)', rows: 2, mono: true, placeholder: '{"Authorization": "Bearer {{vars.CRM_API_KEY}}"}', hint: 'Put keys in a Secret variable (Settings → API → Encryption & variables, scope Workflows) and write {{vars.NAME}} here. Secrets work in Headers only.' },
+    { kind: 'text', key: 'signing_secret', label: 'Signing key (optional)', placeholder: 'WEBHOOK_SIGNING_KEY', hint: 'Name of a Secret variable. Each call then carries X-Marbee-Timestamp and X-Marbee-Signature: sha256=HMAC(key, "timestamp.body") so the receiver can check it came from you.' },
+    { kind: 'number', key: 'retry', label: 'Retries', min: 0, max: 5, hint: 'Retries network errors, 429 and 5xx. Other errors fail the row at once.' },
+    { kind: 'number', key: 'timeout', label: 'Timeout (seconds)', min: 1, max: 30 },
   ],
   action_crm: [
     { kind: 'connector', key: 'connector_id', label: 'CRM Connector' },
@@ -1415,24 +1381,24 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
   ],
   action_audience: [
     { kind: 'select', key: 'operation', label: 'Operation', options: [
-      { value: 'add', label: 'Add to audience (Add if not exist)' },
-      { value: 'purge_refresh', label: 'Purge and refresh audience' },
-      { value: 'remove', label: 'Remove from audience' },
-      { value: 'create', label: 'Create audience' },
+      { value: 'add', label: 'Add the people in the stream' },
+      { value: 'remove', label: 'Remove the people in the stream' },
+      { value: 'replace', label: 'Replace the members with the people in the stream' },
     ]},
-    { kind: 'text', key: 'audience_name', label: 'Audience Name Pattern', placeholder: 'VIP_Segment_{{date}}', showWhen: { key: 'operation', equals: 'create' }, hint: 'Supports dynamic date expressions (e.g. {{date}}, {{now}}, {{timestamp}})' },
-    { kind: 'text', key: 'audience_id', label: 'Audience ID / Name', placeholder: 'aud_12345 or Audience_{{date}}', showWhen: { key: 'operation', equals: '__not_create__' }, hint: 'Target audience identifier. Supports dynamic date expressions.' },
-    { kind: 'column_picker', key: 'match_field', label: 'Match key(s)', placeholder: 'email or email, customer_id', hint: 'Specify single key (e.g. email) or multiple keys separated by comma (e.g. email, customer_id)' },
+    { kind: 'text', key: 'audience_id', label: 'Static audience', placeholder: 'VIP buyers or VIP_{date}', hint: 'Name (or ID) of a static audience in Customer → Audience. {date} is filled in. Rule-based audiences cannot be changed by a workflow.' },
+    { kind: 'toggle', key: 'create_if_missing', label: 'Create it if it does not exist' },
+    { kind: 'select', key: 'match_field', label: 'Match people by', options: [
+      { value: 'customer_id', label: 'Customer ID (customer_id or id)' },
+      { value: 'email', label: 'Email' },
+      { value: 'mobile', label: 'Mobile' },
+    ], hint: 'Each row is looked up in this workspace’s customers. Rows with no customer leave on "No profile".' },
   ],
+
   action_export: [
-    { kind: 'select', key: 'format', label: 'Format', options: FILE_FORMAT_OPTS },
-    { kind: 'select', key: 'destination', label: 'Destination', options: [
-      { value: 'storage', label: 'Storage bucket' },
-      { value: 'sftp', label: 'SFTP' },
-      { value: 's3', label: 'Amazon S3' },
-      { value: 'download', label: 'Direct download' },
+    { kind: 'select', key: 'format', label: 'Format', options: [
+      { value: 'csv', label: 'CSV' }, { value: 'json', label: 'JSON' }, { value: 'jsonl', label: 'JSONL (one row per line)' },
     ]},
-    { kind: 'text', key: 'filename', label: 'Filename pattern', placeholder: 'export_{date}.csv' },
+    { kind: 'text', key: 'filename', label: 'File name', placeholder: 'export_{date}', hint: '{date}, {time} and {run_id} are filled in. The file is listed on the run with a download link for 7 days.' },
     { kind: 'toggle', key: 'compress', label: 'Gzip compress' },
   ],
 
@@ -1456,8 +1422,6 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
   ],
   flow_batch: [
     { kind: 'number', key: 'batch_size', label: 'Batch size', min: 1, max: 100000 },
-    { kind: 'number', key: 'parallel_batches', label: 'Parallel batches', min: 1, max: 10 },
-    { kind: 'number', key: 'delay_between', label: 'Delay between batches (ms)', min: 0, max: 60000 },
   ],
   flow_parallel: [
     { kind: 'number', key: 'branches', label: 'Number of branches', min: 2, max: 10 },
@@ -1606,13 +1570,13 @@ type ValidationRule = { key: string; label: string };
 
 const REQUIRED_FIELDS: Record<string, ValidationRule[]> = {
   source: [{ key: 'schema', label: 'Schema' }],
+  source_audience: [{ key: 'audience_id', label: 'Audience' }],
   source_connector: [{ key: 'connector_id', label: 'Connector' }],
   source_api: [{ key: 'url', label: 'API URL' }],
   source_query: [{ key: 'query', label: 'SQL query' }],
   source_db_query: [{ key: 'connector_id', label: 'Database connector' }],
   source_api_graphql: [{ key: 'url', label: 'Endpoint' }, { key: 'query', label: 'Query' }],
   source_storage: [{ key: 'bucket', label: 'Bucket' }],
-  filter: [{ key: 'conditions_text', label: 'Conditions' }],
   transform_map: [{ key: 'target_schema', label: 'Target schema' }],
   transform_calculate: [{ key: 'output_field', label: 'Output field' }, { key: 'expression', label: 'Expression' }],
   transform_format: [{ key: 'field', label: 'Field' }],
@@ -1623,17 +1587,16 @@ const REQUIRED_FIELDS: Record<string, ValidationRule[]> = {
   transform_lookup: [{ key: 'lookup_table', label: 'Lookup table' }, { key: 'local_key', label: 'Local key' }],
   transform_split: [{ key: 'field', label: 'Split field' }],
   decision_condition: [{ key: 'field', label: 'Field' }],
-  decision_suppression: [{ key: 'list_id', label: 'Suppression list' }],
   action_email: [{ key: 'to', label: 'Recipient field' }, { key: 'subject', label: 'Subject' }],
   action_sms: [{ key: 'to_field', label: 'Phone field' }, { key: 'message', label: 'Message' }],
   action_whatsapp: [{ key: 'to_field', label: 'Phone field' }, { key: 'template_id', label: 'Template' }],
-  action_push: [{ key: 'title', label: 'Title' }, { key: 'token_field', label: 'Token field' }],
+  action_push: [{ key: 'title', label: 'Title' }, { key: 'provider_name', label: 'Channel' }, { key: 'template_name', label: 'Template' }],
   action_webhook: [{ key: 'url', label: 'Endpoint URL' }],
   action_http: [{ key: 'url', label: 'API URL' }],
   action_crm: [{ key: 'connector_id', label: 'CRM connector' }],
   action_db_write: [{ key: 'schema', label: 'Target schema' }],
   action_audience: [{ key: 'audience_id', label: 'Audience' }],
-  ai_generate: [{ key: 'prompt', label: 'Prompt' }, { key: 'provider', label: 'Provider' }, { key: 'model', label: 'Model' }],
+  ai_generate: [{ key: 'prompt', label: 'Prompt' }],
   ai_classify: [{ key: 'categories', label: 'Categories' }, { key: 'input_field', label: 'Input field' }],
   ai_extract: [{ key: 'schema', label: 'Extraction schema' }, { key: 'input_field', label: 'Input field' }],
   ai_translate: [{ key: 'input_field', label: 'Input field' }],
@@ -1664,3 +1627,9 @@ export function validateNodeConfig(stepType: string, config: Record<string, unkn
 }
 
 export const UI_ICONS = { Workflow, Boxes, Hash, Table2, ScanSearch, Repeat, Combine, Bell };
+
+/** Rules with a field in a Filter tree (nested groups included). */
+export function countRules(g: FilterGroup | FilterCondition): number {
+  if (g && Array.isArray((g as FilterGroup).conditions)) return ((g as FilterGroup).conditions ?? []).reduce((t, c) => t + countRules(c), 0);
+  return (g as FilterCondition)?.field ? 1 : 0;
+}

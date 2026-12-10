@@ -4,15 +4,38 @@
 // in-memory row batches for the slice; the interface is deliberately the seam
 // where streaming / object-storage handles slot in later (D2 follow-on).
 //
-// Implemented: source, filter, transform_map, transform_expression, validate,
-// target, target_export, merge_streams, branch_if, transform_split, trigger_*.
-// Any other node type returns null from getExecutor() and is marked 'skipped'.
+// Every live step either has an executor here or is listed in step-catalog.ts NOT_ON_SERVER_YET,
+// which stops the run before it starts (D-041); tests/worker-steps.test.ts checks this for the
+// whole palette. Pure row logic for Select/Format/Union/Intersection/Exclusion/Eligibility/Score/
+// Batch lives in row-steps.ts (shared with the builder preview).
 
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import type { GNode } from './graph.ts';
+import type { GNode, Graph } from './graph.ts';
+import { executeCampaignPush } from './campaign-send.ts';
+import { assertPublicHttpUrl } from '../_shared/net-guard.ts';
+import { fillVars, loadStepVars, signatureHeaders, type StepVars } from './step-vars.ts';
+import { runAudienceStep } from './audience-step.ts';
+import { workflowTriggerRow } from './workflow-chain.ts';
+import { fileTriggerRow, runFileSource } from './file-step.ts';
+import { runDecisionStep } from './offer-decide.ts';
+import { runAiStep } from './ai-step.ts';
+import { runReadAudience } from './read-audience.ts';
+import {
+  filterStepPaths, hasConditions, matchesFilter, pickFields, routeFilterRow, safeColumn, safeSchemaKey, schemaReadable, type FilterGroup,
+} from './read-schema.ts';
+import {
+  aggregateRows, batchRows, dedupeRows, excludeStreams, formatRows, mergeStreams, refusedUrlReason, splitRows, intersectStreams, loadSuppressionFacts, scoreRows, selectFields, splitEligible, suppressRows,
+  unionStreams, type LookupClient,
+} from './row-steps.ts';
+
+/** Read Schema pages through the table (PostgREST returns at most ~1000 rows per request). */
+const SOURCE_PAGE = 1000;
+/** Most records one Read Schema step will look at, filtered or not. */
+const SOURCE_SCAN_CAP = 250_000;
 
 export type Row = Record<string, unknown>;
-export type Dataset = { rows: Row[]; truncated: boolean };
+/** `streams`: one batch per incoming link, in link order (set steps need them apart). `rows` is all of them together. */
+export type Dataset = { rows: Row[]; truncated: boolean; streams?: Row[][] };
 
 export type ExecContext = {
   supabase: SupabaseClient;
@@ -22,6 +45,10 @@ export type ExecContext = {
   runStartedAt: string;
   rowCap: number;
   triggerPayload?: Record<string, unknown>;
+  /** The graph being executed (campaign approval checks compare against it). */
+  graph: Graph;
+  /** Run facts the campaign send gate needs. sendAuthorization is set server-side only (sql/101). */
+  run?: { jobId: string; runMode: string; sendAuthorization: { kind?: string } | null };
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string, nodeId?: string, context?: unknown) => Promise<void>;
 };
 
@@ -51,6 +78,8 @@ export type ExecResult = {
   recordsIn: number;
   recordsOut: number;
   recordsFailed: number;
+  /** Extra facts stored on the node run (e.g. push queue breakdown). */
+  checkpoint?: Record<string, unknown>;
 };
 
 const EMPTY: Dataset = { rows: [], truncated: false };
@@ -59,6 +88,28 @@ const EMPTY: Dataset = { rows: [], truncated: false };
 
 const str = (v: unknown) => (v === null || v === undefined ? '' : String(v));
 
+/**
+ * SSRF guard for every URL a workspace supplies (SEC-08, D-045): the URL rules shared with the builder
+ * (row-steps refusedUrlReason) plus the DNS check in _shared/net-guard, so a public name that points at an
+ * internal address is refused too. Fetch with redirect: 'manual' after this. Results are cached per host.
+ */
+export async function assertSafeUrl(raw: string, cache?: Map<string, string>): Promise<void> {
+  const why = refusedUrlReason(raw);
+  if (why) throw new Error(`the URL ${why}`);
+  const host = new URL(raw).host;
+  const known = cache?.get(host);
+  if (known === 'ok') return;
+  if (known) throw new Error(known);
+  try {
+    await assertPublicHttpUrl(raw);
+    cache?.set(host, 'ok');
+  } catch (e) {
+    const msg = `the URL is not allowed: ${e instanceof Error ? e.message : String(e)}`;
+    cache?.set(host, msg);
+    throw new Error(msg);
+  }
+}
+
 function lines(v: unknown): string[] {
   return str(v)
     .split('\n')
@@ -66,21 +117,38 @@ function lines(v: unknown): string[] {
     .filter(Boolean);
 }
 
-async function resolveTable(ctx: ExecContext, ref: unknown): Promise<string> {
-  const key = str(ref).trim();
-  if (!key) throw new Error('No schema selected');
+/**
+ * Schema key (slug, name or table) → its table in this workspace + environment.
+ * Reads accept built-in schemas ('active') and published custom ones; writes stay published-only.
+ */
+/** Built-in schemas a workflow may write to (customer import, event import, suppression list). */
+const WRITABLE_BUILTIN_SCHEMAS = new Set(['customer', 'events', 'exclusion']);
+
+async function resolveTable(ctx: ExecContext, ref: unknown, mode: 'read' | 'write' = 'read'): Promise<string> {
+  const raw = str(ref).trim();
+  if (!raw) throw new Error('No schema selected. Open the step and pick a schema.');
+  const key = safeSchemaKey(raw);
+  if (!key) throw new Error(`Schema "${raw}" is not a valid schema name`);
   const { data, error } = await ctx.supabase
     .from('schema_definitions')
-    .select('table_name, status, slug, name, tenant_id, environment')
+    .select('table_name, status, slug, name')
     .eq('tenant_id', ctx.tenantId)
     .eq('environment', ctx.environment)
-    .or(`slug.eq.${key},name.eq.${key},table_name.eq.${key}`)
-    .maybeSingle();
+    .or(`slug.eq."${key}",name.eq."${key}",table_name.eq."${key}"`)
+    .limit(5);
   if (error) throw new Error(`Schema lookup failed: ${error.message}`);
-  if (!data) throw new Error(`Schema "${key}" not found in this workspace`);
-  if (!data.table_name || data.status !== 'published')
-    throw new Error(`Schema "${key}" has no published table — publish it first`);
-  return data.table_name as string;
+  const list = (data ?? []) as Array<{ table_name: string | null; status: string; slug: string; name: string }>;
+  const def = list.find((d) => d.slug === key) ?? list.find((d) => d.table_name === key) ?? list[0];
+  if (!def) throw new Error(`Schema "${key}" was not found in this workspace (${ctx.environment})`);
+  // Writes: custom schemas once published, plus the few built-in schemas that hold the tenant's own
+  // imported data. Other built-ins (deliveries, decisioning, loyalty, …) are system-managed: read only.
+  const ok = mode === 'write'
+    ? def.status === 'published' || (WRITABLE_BUILTIN_SCHEMAS.has(def.slug) && schemaReadable(def.status))
+    : schemaReadable(def.status);
+  if (!def.table_name || !ok) {
+    throw new Error(`Schema "${def.name || key}" has no published table yet (status: ${def.status}). Publish it first.`);
+  }
+  return def.table_name;
 }
 
 function compare(op: string, left: unknown, right: string): boolean {
@@ -116,15 +184,205 @@ function applyFx(expr: string, value: unknown): unknown {
   }
 }
 
-async function csvFromRows(rows: Row[]): Promise<{ text: string; columns: string[] }> {
+
+/* ---------------- Export (D-045) ---------------- */
+
+const EXPORT_FORMATS = ['csv', 'json', 'jsonl'];
+
+/** A cell a spreadsheet would run as a formula (=, +, -, @, tab, CR) gets a leading ' (CSV injection). */
+export function csvSafeCell(v: unknown): string {
+  const s = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+/** File name from the pattern: {date} {time} {run_id} tokens, safe characters only, no extension. */
+export function exportFileName(pattern: string, runId: string, now = new Date(), fallback = 'export'): string {
+  const iso = now.toISOString();
+  const name = (pattern || fallback)
+    .replace(/\{date\}/g, iso.slice(0, 10))
+    .replace(/\{time\}/g, iso.slice(11, 19).replace(/:/g, '-'))
+    .replace(/\{run_id\}/g, runId.slice(0, 8))
+    .replace(/\.(csv|json|jsonl|gz)$/i, '')
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/^[._]+/, '')
+    .slice(0, 80);
+  return name || fallback;
+}
+
+/** Rows as file text in the chosen format. */
+export function exportText(rows: Row[], format: string): { text: string; columns: string[]; contentType: string } {
   const columns = Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
-  const esc = (v: unknown) => {
-    const s = str(v);
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  if (format === 'json') return { text: JSON.stringify(rows), columns, contentType: 'application/json' };
+  if (format === 'jsonl') return { text: rows.map((r) => JSON.stringify(r)).join('\n'), columns, contentType: 'application/x-ndjson' };
+  const head = columns.map(csvSafeCell).join(',');
+  const body = rows.map((r) => columns.map((c) => csvSafeCell(r[c])).join(',')).join('\n');
+  return { text: rows.length ? `${head}\n${body}` : head, columns, contentType: 'text/csv' };
+}
+
+async function gzip(text: string): Promise<Uint8Array> {
+  const stream = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/**
+ * Save the rows as a file in the tenant's folder of the private data-artifacts bucket (sql/116), listed on the
+ * run with a 7-day download link. Storage is the only destination for now (SFTP / S3 / email: D-044 deferred).
+ */
+async function exportFile(ctx: ExecContext, node: GNode, input: Dataset): Promise<ExecResult> {
+  const c = node.config;
+  const format = (str(c.format) || 'csv').toLowerCase();
+  if (!EXPORT_FORMATS.includes(format)) throw new Error(`Export: format "${format}" is not supported yet (use CSV, JSON or JSONL)`);
+  const destination = str(c.destination) || 'storage';
+  if (destination !== 'storage') throw new Error(`Export: destination "${destination}" is not supported yet (use Storage)`);
+  const { text, columns, contentType } = exportText(input.rows, format);
+  const compress = c.compress === true;
+  const payload: Uint8Array | string = compress ? await gzip(text) : text;
+  const name = `${exportFileName(str(c.filename), ctx.runId, new Date(), node.id)}.${format}${compress ? '.gz' : ''}`;
+  const path = `${ctx.tenantId}/${ctx.runId}/${name}`;
+  const type = compress ? 'application/gzip' : contentType;
+  const { error: upErr } = await ctx.supabase.storage.from('data-artifacts').upload(path, new Blob([payload]), { upsert: true, contentType: type });
+  if (upErr) throw new Error(`Export upload failed: ${upErr.message}`);
+  // Insert; a retry of the same step hits the unique idempotency key (sql/108, partial index) and is fine.
+  const { error: artErr } = await ctx.supabase.from('data_job_run_artifacts').insert({
+    run_id: ctx.runId,
+    node_id: node.id,
+    kind: 'export',
+    storage_bucket: 'data-artifacts',
+    storage_path: path,
+    content_type: type,
+    byte_size: typeof payload === 'string' ? new TextEncoder().encode(payload).length : payload.length,
+    row_count: input.rows.length,
+    idempotency_key: `${ctx.runId}:${node.id}:export`,
+    expires_at: new Date(Date.now() + 7 * 864e5).toISOString(),
+  });
+  if (artErr && artErr.code !== '23505') throw new Error(`Export saved but could not be listed on the run: ${artErr.message}`);
+  await ctx.log('info', `Exported ${input.rows.length} row(s), ${columns.length} column(s) → ${name}`, node.id);
+  return { out: input, recordsIn: input.rows.length, recordsOut: input.rows.length, recordsFailed: 0, checkpoint: { file: name } };
+}
+
+/* ---------------- Webhook / API call (D-045) ---------------- */
+
+const WEBHOOK_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE', 'GET'];
+
+/**
+ * Fill {{field}} / {{row.field}} (plus now, today, run.id) for a webhook, escaped for where it lands:
+ * 'json' → JSON string content (write "{{name}}" inside quotes), 'path' → URL-encoded, 'text' → no line breaks
+ * (headers, query values; URLSearchParams encodes those).
+ */
+export function fillWebhookTemplate(tpl: string, row: Row, run: { runId: string; startedAt: string }, mode: 'json' | 'path' | 'text', vars?: StepVars): string {
+  if (!tpl.includes('{{')) return tpl;
+  return tpl.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_m, raw) => {
+    const key = String(raw).trim();
+    let v: unknown;
+    if (key === 'now') v = new Date().toISOString();
+    else if (key === 'today') v = new Date().toISOString().slice(0, 10);
+    else if (key === 'run.id') v = run.runId;
+    else if (key === 'run.started_at') v = run.startedAt;
+    else if (key.startsWith('vars.')) v = vars?.get(key.slice(5))?.value ?? '';
+    else v = row[key.startsWith('row.') ? key.slice(4) : key];
+    const text = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+    if (mode === 'json') return JSON.stringify(text).slice(1, -1);
+    if (mode === 'path') return encodeURIComponent(text);
+    return text.replace(/[\r\n]+/g, ' ');
+  });
+}
+
+/** Parse a JSON-object setting ("Headers", "Query params"). Empty → {}. */
+function jsonObjectSetting(raw: unknown, label: string): Record<string, string> {
+  const t = str(raw).trim();
+  if (!t || t === '{}') return {};
+  let v: unknown;
+  try { v = JSON.parse(t); } catch { throw new Error(`Webhook: ${label} must be JSON, e.g. {"X-Api-Key": "…"}`); }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`Webhook: ${label} must be a JSON object`);
+  return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, str(x)]));
+}
+
+/**
+ * One call per row to a public URL. URL, query params, header values and the body may use {{field}}.
+ * Retries network errors, 429 and 5xx with backoff; a 2xx is success, anything else fails the row.
+ * Rows that succeed leave on the default output, failed rows on "failed" with the reason in `_webhook_error`.
+ * Used by Webhook (action_webhook), the older HTTP Request action (action_http) and target_webhook.
+ */
+async function callWebhook(ctx: ExecContext, node: GNode, input: Dataset): Promise<ExecResult> {
+  const c = node.config;
+  const run = { runId: ctx.runId, startedAt: ctx.runStartedAt };
+  const urlTpl = str(c.url).trim();
+  if (!urlTpl) throw new Error('Webhook: set the endpoint URL');
+  const method = (str(c.method) || 'POST').toUpperCase();
+  if (!WEBHOOK_METHODS.includes(method)) throw new Error(`Webhook: method ${method} is not supported (use ${WEBHOOK_METHODS.join(', ')})`);
+  const headerTpl = jsonObjectSetting(c.headers, 'Headers');
+  const queryTpl = jsonObjectSetting(c.query_params, 'Query params');
+  // Older HTTP Request steps keep their body in `body`.
+  const bodyTpl = (str(c.payload_template) || str(c.body)).trim() || '{{row}}';
+  const retries = Math.min(Math.max(Math.trunc(Number(c.retry ?? 3)) || 0, 0), 5);
+  const timeoutMs = Math.min(Math.max(Number(c.timeout) || 10, 1), 30) * 1000;
+  const hostChecks = new Map<string, string>();
+  // {{vars.NAME}} (D-046): secrets in Headers only; values never logged or put on rows.
+  const signingKey = str(c.signing_secret).trim().replace(/^\{\{\s*vars\./, '').replace(/\s*\}\}$/, '');
+  const vars = await loadStepVars(ctx.supabase, ctx.tenantId, ctx.environment, {
+    headerTexts: Object.values(headerTpl),
+    otherTexts: [urlTpl, ...Object.values(queryTpl), bodyTpl],
+    signingKey: signingKey || undefined,
+  });
+
+  const sendOne = async (row: Row, index: number): Promise<string | null> => {
+    let target: URL;
+    try {
+      target = new URL(fillWebhookTemplate(urlTpl, row, run, 'path', vars));
+      for (const [k, v] of Object.entries(queryTpl)) target.searchParams.set(k, fillWebhookTemplate(v, row, run, 'text', vars));
+      await assertSafeUrl(target.toString(), hostChecks);
+    } catch (e) {
+      return e instanceof TypeError ? 'the URL is not valid' : e instanceof Error ? e.message : String(e);
+    }
+    const headers: Record<string, string> = { 'Idempotency-Key': `${ctx.runId}:${node.id}:${index}` };
+    for (const [k, v] of Object.entries(headerTpl)) headers[k] = fillWebhookTemplate(v, row, run, 'text', vars);
+    let body: string | undefined;
+    if (method !== 'GET') {
+      body = bodyTpl === '{{row}}' ? JSON.stringify(row) : fillWebhookTemplate(bodyTpl, row, run, 'json', vars);
+      if (!Object.keys(headers).some((h) => h.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json';
+    }
+    if (signingKey) Object.assign(headers, await signatureHeaders(vars.get(signingKey)!.value, body ?? ''));
+    let last = '';
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, 250 * 2 ** (attempt - 1)));
+      try {
+        const res = await fetch(target, { method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+        await res.body?.cancel();
+        if (res.status >= 200 && res.status < 300) return null;
+        last = res.status >= 300 && res.status < 400 ? `HTTP ${res.status} redirect (redirects are not followed)` : `HTTP ${res.status}`;
+        if (res.status !== 429 && res.status < 500) return last; // a 4xx won't change on retry
+      } catch (e) {
+        last = e instanceof Error && e.name === 'TimeoutError' ? `no answer within ${timeoutMs / 1000}s` : `could not connect (${e instanceof Error ? e.message : e})`;
+      }
+    }
+    return last;
   };
-  const head = columns.map(esc).join(',');
-  const body = rows.map((r) => columns.map((c) => esc(r[c])).join(',')).join('\n');
-  return { text: `${head}\n${body}`, columns };
+
+  const sent: Row[] = [];
+  const failed: Row[] = [];
+  const reasons = new Map<string, number>();
+  const concurrency = 10;
+  for (let i = 0; i < input.rows.length; i += concurrency) {
+    const batch = input.rows.slice(i, i + concurrency);
+    const results = await Promise.all(batch.map((row, k) => sendOne(row, i + k)));
+    results.forEach((err, k) => {
+      if (err === null) { sent.push(batch[k]); return; }
+      failed.push({ ...batch[k], _webhook_error: err });
+      reasons.set(err, (reasons.get(err) ?? 0) + 1);
+    });
+  }
+  let host = urlTpl;
+  try { host = new URL(urlTpl).host; } catch { /* templated host */ }
+  const top = [...reasons.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([r, n]) => `${n}× ${r}`).join('; ');
+  await ctx.log(failed.length ? 'warn' : 'info', `${method} ${host}: ${sent.length} sent, ${failed.length} failed${top ? ` (${top})` : ''}`, node.id);
+  return {
+    out: { rows: sent, truncated: input.truncated },
+    branches: { sent: { rows: sent, truncated: input.truncated }, failed: { rows: failed, truncated: input.truncated } },
+    recordsIn: input.rows.length,
+    recordsOut: sent.length,
+    recordsFailed: failed.length,
+  };
 }
 
 /* ---------------- wait/delay helpers ---------------- */
@@ -174,19 +432,57 @@ async function scheduleResume(ctx: ExecContext, nodeId: string, resumeAt: string
 type Executor = (ctx: ExecContext, node: GNode, input: Dataset) => Promise<ExecResult>;
 
 const passthrough = (input: Dataset): ExecResult => ({
-  out: input,
+  out: { rows: input.rows, truncated: input.truncated },
   recordsIn: input.rows.length,
   recordsOut: input.rows.length,
   recordsFailed: 0,
 });
 
+/** Same rows count in and out; no branches. */
+const rowsResult = (input: Dataset, rows: Row[]): ExecResult => ({
+  out: { rows, truncated: input.truncated },
+  recordsIn: input.rows.length,
+  recordsOut: rows.length,
+  recordsFailed: 0,
+});
+
+const CUSTOMER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** Delivery-log statuses that mean a message really went out (pending/failed/cancelled do not count). */
+const SENT_STATUSES = ['queued', 'sent', 'delivered', 'opened', 'clicked'];
+
 const EXECUTORS: Record<string, Executor> = {
   trigger_schedule: async (_c, _n, input) => passthrough(input),
+  // Start (D-032): the first step of a campaign; Start or the schedule begins here. Nothing to compute.
+  trigger_manual: async (_c, _n, input) => passthrough(input),
   trigger_webhook: async (ctx, _n, input) => {
     if (ctx.triggerPayload && Object.keys(ctx.triggerPayload).length > 0) {
       const rows = [ctx.triggerPayload as Row];
       return { out: { rows, truncated: false }, recordsIn: 1, recordsOut: 1, recordsFailed: 0 };
     }
+    return passthrough(input);
+  },
+  // File Arrival (D-049): one row describing the file that arrived; started by hand it passes through.
+  trigger_file: async (ctx, _n, input) => {
+    const row = fileTriggerRow(ctx.triggerPayload);
+    if (row) return { out: { rows: [row], truncated: false }, recordsIn: 1, recordsOut: 1, recordsFailed: 0 };
+    return passthrough(input);
+  },
+  // File (D-049): rows of a CSV / JSON / JSONL file from Files (this workspace only).
+  source_file: async (ctx, node) => {
+    const r = await runFileSource(ctx, node);
+    return { out: { rows: r.rows, truncated: r.truncated }, recordsIn: r.rows.length, recordsOut: r.rows.length, recordsFailed: 0 };
+  },
+  // AI steps (D-052): Generate, Classify, and the Translate / Personalize presets of Generate.
+  ai_generate: (ctx, node, input) => runAiStep(ctx, node, input),
+  ai_classify: (ctx, node, input) => runAiStep(ctx, node, input),
+  ai_translate: (ctx, node, input) => runAiStep(ctx, node, input),
+  ai_personalize: (ctx, node, input) => runAiStep(ctx, node, input),
+  // Decision Engine (D-050): best offer per person from an Offers decision policy.
+  decision_engine: (ctx, node, input) => runDecisionStep(ctx, node, input),
+  // Workflow Finished (D-048): one row with the finished run's facts; started by hand it passes through.
+  trigger_workflow: async (ctx, _n, input) => {
+    const row = workflowTriggerRow(ctx.triggerPayload);
+    if (row) return { out: { rows: [row], truncated: false }, recordsIn: 1, recordsOut: 1, recordsFailed: 0 };
     return passthrough(input);
   },
   trigger_form: async (ctx, node, input) => {
@@ -225,7 +521,18 @@ const EXECUTORS: Record<string, Executor> = {
     }
     return passthrough(input);
   },
-  merge_streams: async (_c, _n, input) => passthrough(input),
+  // Merge Streams (D-043): append / interleave / union distinct over the separate inputs, optional dedupe keys.
+  merge_streams: async (ctx, node, input) => {
+    const streams = input.streams ?? [input.rows];
+    const { rows, removed } = mergeStreams(streams, node.config);
+    await ctx.log('info', `Merged ${streams.length} input(s) (${str(node.config.mode) || 'append'}): ${rows.length} row(s)${removed ? `, ${removed} duplicate(s) removed` : ''}`, node.id);
+    return { ...rowsResult(input, rows), checkpoint: { removed } };
+  },
+  // End: marks where a path finishes. It does nothing to the rows; it succeeds so the run shows the path as done.
+  flow_end: async (ctx, node, input) => {
+    await ctx.log('info', `Reached End with ${input.rows.length} row(s)`, node.id);
+    return passthrough(input);
+  },
 
   flow_wait: async (ctx, node, input) => {
     const waitType = str(node.config.wait_type) || 'duration';
@@ -256,37 +563,135 @@ const EXECUTORS: Record<string, Executor> = {
     return passthrough(input);
   },
 
+  // Read Schema ("Query"): reads the schema's records page by page and applies the step's filter
+  // tree, sort, offset, max records, dedupe and field selection — what the builder preview shows.
   source: async (ctx, node) => {
-    const table = await resolveTable(ctx, node.config.schema);
-    const { data, error } = await ctx.supabase
-      .from(table)
-      .select('*')
-      .eq('tenant_id', ctx.tenantId)
-      .eq('environment', ctx.environment)
-      .limit(ctx.rowCap);
-    if (error) throw new Error(`Read ${table} failed: ${error.message}`);
-    const rows = (data ?? []) as Row[];
-    await ctx.log('info', `Read ${rows.length} row(s) from ${table}`, node.id);
-    return { out: { rows, truncated: rows.length >= ctx.rowCap }, recordsIn: 0, recordsOut: rows.length, recordsFailed: 0 };
+    const c = node.config;
+    const table = await resolveTable(ctx, str(c.schema) || str(c.table_name));
+    const group = (c.filter_group ?? null) as FilterGroup | null;
+    const filtering = hasConditions(group);
+    const sortCol = safeColumn(c.sort_field);
+    if (str(c.sort_field) && !sortCol) throw new Error(`Sort field "${str(c.sort_field)}" is not a valid column`);
+    const ascending = str(c.sort_order) === 'asc';
+    const wanted = Math.min(Math.max(1, Number(c.limit) || ctx.rowCap), ctx.rowCap);
+    const offset = Math.max(0, Number(c.offset) || 0);
+    const dedupeOn = c.deduplicate === true ? safeColumn(c.deduplicate_field) : null;
+    const resolve = (v: string) => resolveTemplate(v, { runId: ctx.runId, startedAt: ctx.runStartedAt });
+    const now = Date.now();
+    const onError = str(c.on_error) || 'stop';
+    const empty = async (why: string): Promise<ExecResult> => {
+      await ctx.log('warn', `${why} — continuing with no records (On query error: Continue with empty result)`, node.id);
+      return { out: { rows: [], truncated: false }, recordsIn: 0, recordsOut: 0, recordsFailed: 0 };
+    };
+
+    // Incremental (D-043): only records whose field is newer than the start of the last successful full run.
+    let since: string | null = null;
+    const incField = c.incremental === true ? safeColumn(str(c.incremental_field) || 'updated_at') : null;
+    if (c.incremental === true && !incField) throw new Error(`Incremental field "${str(c.incremental_field)}" is not a valid column`);
+    if (incField && ctx.run?.jobId) {
+      const { data: last } = await ctx.supabase
+        .from('data_job_runs')
+        .select('started_at')
+        .eq('job_id', ctx.run.jobId)
+        .eq('status', 'succeeded')
+        .eq('run_mode', 'full')
+        .neq('id', ctx.runId)
+        .not('started_at', 'is', null)
+        .order('started_at', { ascending: false })
+        .limit(1);
+      since = (last?.[0] as { started_at?: string } | undefined)?.started_at ?? null;
+      await ctx.log('info', since ? `Incremental: records with ${incField} after ${since} (last successful run)` : 'Incremental: first run, reading all records', node.id);
+    }
+
+    const kept: Row[] = [];
+    const seen = new Set<string>();
+    let scanned = 0;
+    let skipped = 0;
+    let exhausted = false;
+    for (let from = 0; kept.length < wanted; from += SOURCE_PAGE) {
+      if (scanned >= SOURCE_SCAN_CAP) break;
+      let q = ctx.supabase.from(table).select('*').eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment);
+      if (incField && since) q = q.gt(incField, since);
+      if (sortCol) q = q.order(sortCol, { ascending, nullsFirst: false });
+      q = q.order('id', { ascending: true }).range(from, from + SOURCE_PAGE - 1);
+      const { data, error } = await q;
+      if (error) {
+        if (sortCol && /column/i.test(error.message)) throw new Error(`Read ${table} failed: sort field "${sortCol}" does not exist`);
+        if (incField && /column/i.test(error.message)) throw new Error(`Read ${table} failed: incremental field "${incField}" does not exist`);
+        if (onError === 'continue_empty') return await empty(`Read ${table} failed: ${error.message}`);
+        throw new Error(`Read ${table} failed: ${error.message}`);
+      }
+      const page = (data ?? []) as Row[];
+      scanned += page.length;
+      for (const row of page) {
+        if (filtering && !matchesFilter(row, group!, now, resolve)) continue;
+        if (dedupeOn) {
+          const k = str(row[dedupeOn]);
+          if (seen.has(k)) continue;
+          seen.add(k);
+        }
+        if (skipped < offset) { skipped++; continue; }
+        kept.push(row);
+        if (kept.length >= wanted) break;
+      }
+      if (page.length < SOURCE_PAGE) { exhausted = true; break; }
+    }
+
+    const rows = pickFields(kept, c.selected_fields);
+    const truncated = !exhausted && kept.length >= wanted;
+    const parts = [`Read ${scanned.toLocaleString()} record(s) from ${table}`];
+    if (filtering) parts.push(`${kept.length.toLocaleString()} matched the filter`);
+    if (offset) parts.push(`first ${offset} skipped`);
+    if (kept.length >= wanted && wanted < ctx.rowCap) parts.push(`stopped at the max of ${wanted.toLocaleString()}`);
+    await ctx.log('info', parts.join(' · '), node.id);
+    if (!exhausted && kept.length < wanted && scanned >= SOURCE_SCAN_CAP) {
+      await ctx.log('warn', `Stopped scanning after ${SOURCE_SCAN_CAP.toLocaleString()} records: narrow the filter or raise the limit with support. Later records were not checked.`, node.id);
+    }
+    const endPath = !rows.length && str(c.on_empty) === 'end';
+    if (!rows.length) {
+      const what = filtering ? 'No records matched the filter' : since ? `No new records since ${since}` : `${table} has no records in ${ctx.environment}`;
+      await ctx.log('warn', endPath ? `${what}: the workflow ends here on this path (When no records found: End workflow).` : `${what}, so the steps after this one get nobody.`, node.id);
+    }
+    return { out: { rows, truncated }, recordsIn: scanned, recordsOut: rows.length, recordsFailed: 0, checkpoint: endPath ? { end_path: true } : undefined };
   },
 
+  // Read Audience (D-053): static member lists and rule-based audiences on plain fields.
+  source_audience: (ctx, node) => runReadAudience(ctx, node, (ref) => resolveTable(ctx, ref)),
+
+  // These steps have no server engine yet. Fail clearly instead of passing on nobody.
+  source_query: async () => {
+    throw new Error('The SQL Query step cannot run on the server yet. Use Read Schema with filters instead.');
+  },
+  source_db_query: async () => {
+    throw new Error('The Database Query step cannot run on the server yet. Use Read Schema, or a connector sync into a schema, instead.');
+  },
+
+  // Filter (D-039, D-040): up to 8 paths, each an AND/OR rule tree like Read Schema's. A row takes the first path
+  // whose rules it meets; the rest leave on "no_match" when the step emits it. Rows that match no path are not failures.
   filter: async (ctx, node, input) => {
-    const mode = str(node.config.mode) === 'or' ? 'or' : 'and';
-    const conds = lines(node.config.conditions_text).map((l) => {
-      const [field, op, ...rest] = l.split(/\s+/);
-      return { field, op, value: rest.join(' ') };
-    });
-    const kept = input.rows.filter((row) => {
-      if (!conds.length) return true;
-      const results = conds.map((c) => compare(c.op, row[c.field], c.value));
-      return mode === 'and' ? results.every(Boolean) : results.some(Boolean);
-    });
-    await ctx.log('info', `Filter kept ${kept.length} of ${input.rows.length}`, node.id);
+    const paths = filterStepPaths(node.config);
+    const resolve = (v: string) => resolveTemplate(v, { runId: ctx.runId, startedAt: ctx.runStartedAt });
+    const now = Date.now();
+    const buckets = new Map<string, Row[]>(paths.map((p) => [p.id, []]));
+    const noMatch: Row[] = [];
+    if (!paths.some((p) => hasConditions(p.group))) await ctx.log('warn', 'Filter has no rules yet, so every row passes.', node.id);
+    for (const row of input.rows) {
+      const id = routeFilterRow(row, paths, now, resolve);
+      (id ? buckets.get(id)! : noMatch).push(row);
+    }
+    const matched = input.rows.length - noMatch.length;
+    await ctx.log('info', `Filter: ${paths.map((p) => `${p.label} ${buckets.get(p.id)!.length}`).join(', ')}, no match ${noMatch.length} (of ${input.rows.length})`, node.id);
+    const emitNoMatch = node.config.emit_no_match !== false && node.config.emit_no_match !== 'false';
+    const branches: Record<string, { rows: Row[]; truncated: boolean }> = {};
+    for (const p of paths) branches[p.id] = { rows: buckets.get(p.id)!, truncated: input.truncated };
+    if (emitNoMatch) branches.no_match = { rows: noMatch, truncated: false };
     return {
-      out: { rows: kept, truncated: input.truncated },
+      out: branches.match,
+      branches,
       recordsIn: input.rows.length,
-      recordsOut: kept.length,
-      recordsFailed: input.rows.length - kept.length,
+      recordsOut: matched,
+      recordsFailed: 0,
+      checkpoint: { no_match: noMatch.length },
     };
   },
 
@@ -344,58 +749,25 @@ const EXECUTORS: Record<string, Executor> = {
     return { out: { rows: out, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: out.length, recordsFailed: failed };
   },
 
+  // Deduplicate (D-037 / D-043): shared rule in row-steps.ts. Removed rows go to Duplicates when that output is on.
   transform_dedupe: async (ctx, node, input) => {
-    const keys = str(node.config.keys)
-      .split(',')
-      .map((k) => k.trim())
-      .filter(Boolean);
-    const keep = str(node.config.keep) === 'last' ? 'last' : 'first';
-    const seen = new Map<string, Row>();
-    const order: string[] = [];
-    for (const row of input.rows) {
-      const k = keys.length ? keys.map((f) => str(row[f])).join('') : JSON.stringify(row);
-      if (!seen.has(k)) order.push(k);
-      if (keep === 'last' || !seen.has(k)) seen.set(k, row);
-    }
-    const out = order.map((k) => seen.get(k)!) as Row[];
-    await ctx.log('info', `Deduplicated ${input.rows.length} → ${out.length} on ${keys.join(', ') || 'whole row'}`, node.id);
+    const { kept, removed, keys } = dedupeRows(input.rows, node.config);
+    const outputDuplicates = node.config.output_duplicates === true || node.config.output_duplicates === 'true';
+    await ctx.log('info', `Deduplicated ${input.rows.length} → ${kept.length} kept, ${removed.length} duplicate(s) removed on ${keys.join(', ') || 'whole row'}`, node.id);
+    const unique = { rows: kept, truncated: input.truncated };
     return {
-      out: { rows: out, truncated: input.truncated },
+      out: unique,
+      branches: outputDuplicates ? { unique, duplicates: { rows: removed, truncated: false } } : undefined,
       recordsIn: input.rows.length,
-      recordsOut: out.length,
-      recordsFailed: input.rows.length - out.length,
+      recordsOut: kept.length,
+      // Duplicates are removed on purpose; they are not failures.
+      recordsFailed: 0,
+      checkpoint: { removed: removed.length },
     };
   },
 
   transform_aggregate: async (ctx, node, input) => {
-    const groupBy = str(node.config.group_by)
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const metrics = lines(node.config.metrics_text).map((l) => {
-      const [fn, field, alias] = l.split(/\s+/);
-      return { fn: (fn || 'count').toLowerCase(), field: field || 'id', alias: alias || `${fn}_${field}` };
-    });
-    const groups = new Map<string, Row[]>();
-    for (const row of input.rows) {
-      const k = groupBy.map((f) => str(row[f])).join('');
-      (groups.get(k) ?? groups.set(k, []).get(k)!).push(row);
-    }
-    const out: Row[] = [];
-    for (const [k, rows] of groups) {
-      const rec: Row = {};
-      groupBy.forEach((f, i) => (rec[f] = k.split('')[i]));
-      for (const m of metrics) {
-        const nums = rows.map((r) => Number(r[m.field])).filter((n) => !isNaN(n));
-        rec[m.alias] =
-          m.fn === 'sum' ? nums.reduce((a, b) => a + b, 0)
-          : m.fn === 'avg' ? (nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : 0)
-          : m.fn === 'min' ? Math.min(...nums)
-          : m.fn === 'max' ? Math.max(...nums)
-          : rows.length; // count
-      }
-      out.push(rec);
-    }
+    const out = aggregateRows(input.rows, node.config);
     await ctx.log('info', `Aggregated ${input.rows.length} rows into ${out.length} group(s)`, node.id);
     return { out: { rows: out, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: out.length, recordsFailed: 0 };
   },
@@ -533,57 +905,73 @@ const EXECUTORS: Record<string, Executor> = {
     return { out: { rows: out, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: out.length, recordsFailed: flagged };
   },
 
+  // HTTP Request (D-043): public http(s) addresses only, no redirects, timeout + retries from the step.
   source_api: async (ctx, node) => {
-    const url = resolveTemplate(str(node.config.url), { runId: ctx.runId, startedAt: ctx.runStartedAt });
-    if (!url) throw new Error('HTTP request node has no URL');
-    const method = str(node.config.method) || 'GET';
+    const c = node.config;
+    const rawUrl = str(c.url).trim();
+    if (!rawUrl) throw new Error('HTTP Request: set the API URL');
+    const method = (str(c.method) || 'GET').toUpperCase();
+    if (!['GET', 'POST'].includes(method)) throw new Error(`HTTP Request: method ${method} is not allowed for reading data (use GET or POST)`);
     let headers: Record<string, string> = { Accept: 'application/json' };
-    try {
-      const h = JSON.parse(str(node.config.headers) || '{}');
-      if (h && typeof h === 'object') headers = { ...headers, ...h };
-    } catch { /* ignore bad header JSON */ }
-    const pagination = str(node.config.pagination) || 'none';
+    const rawHeaders = str(c.headers).trim();
+    if (rawHeaders && rawHeaders !== '{}') {
+      let h: unknown;
+      try { h = JSON.parse(rawHeaders); } catch { throw new Error('HTTP Request: Headers must be JSON, e.g. {"Authorization": "Bearer …"}'); }
+      if (!h || typeof h !== 'object' || Array.isArray(h)) throw new Error('HTTP Request: Headers must be a JSON object');
+      for (const [k, v] of Object.entries(h as Record<string, unknown>)) headers[k] = str(v);
+    }
+    // {{vars.NAME}} (D-046): secrets in Headers only.
+    const vars = await loadStepVars(ctx.supabase, ctx.tenantId, ctx.environment, { headerTexts: Object.values(headers), otherTexts: [rawUrl] })
+      .catch((e) => { throw new Error(`HTTP Request: ${e instanceof Error ? e.message : e}`); });
+    headers = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, fillVars(v, vars)]));
+    const url = resolveTemplate(fillVars(rawUrl, vars), { runId: ctx.runId, startedAt: ctx.runStartedAt }).trim();
+    const timeoutMs = Math.min(Math.max(Number(c.timeout) || 30, 1), 60) * 1000;
+    const retries = Math.min(Math.max(Math.trunc(Number(c.retry_count ?? 2)) || 0, 0), 5);
+    const pagination = str(c.pagination) || 'none';
+    const hostChecks = new Map<string, string>();
+
+    const fetchJson = async (target: string): Promise<unknown> => {
+      try { await assertSafeUrl(target, hostChecks); } catch (e) { throw new Error(`HTTP Request: ${e instanceof Error ? e.message : e}`); }
+      let lastErr = '';
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        if (attempt) await new Promise((r) => setTimeout(r, 500 * 2 ** (attempt - 1)));
+        let res: Response;
+        try {
+          res = await fetch(target, { method, headers, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+        } catch (e) {
+          lastErr = e instanceof Error && e.name === 'TimeoutError' ? `no answer within ${timeoutMs / 1000}s` : `could not connect (${e instanceof Error ? e.message : e})`;
+          continue;
+        }
+        if (res.status >= 300 && res.status < 400) throw new Error(`HTTP Request: ${target} redirects (HTTP ${res.status}); use the final address`);
+        if (res.status === 429 || res.status >= 500) { lastErr = `HTTP ${res.status}`; continue; }
+        if (!res.ok) throw new Error(`HTTP Request: ${method} ${target} → HTTP ${res.status}`);
+        const textBody = await res.text();
+        try { return JSON.parse(textBody); } catch { throw new Error(`HTTP Request: ${target} did not return JSON`); }
+      }
+      throw new Error(`HTTP Request: ${method} ${target} failed after ${retries + 1} attempt(s): ${lastErr}`);
+    };
 
     const rows: Row[] = [];
     let next: string | null = url;
     let page = 0;
     while (next && page < 20 && rows.length < ctx.rowCap) {
       page++;
-      const res = await fetch(next, { method, headers, signal: AbortSignal.timeout(15_000) });
-      if (!res.ok) throw new Error(`API ${method} ${next} → HTTP ${res.status}`);
-      const body = await res.json();
-      const batch: unknown[] = Array.isArray(body)
-        ? body
-        : Array.isArray((body as Record<string, unknown>)?.data)
-          ? ((body as Record<string, unknown>).data as unknown[])
-          : Array.isArray((body as Record<string, unknown>)?.results)
-            ? ((body as Record<string, unknown>).results as unknown[])
-            : [body];
-      for (const item of batch) if (item && typeof item === 'object') rows.push(item as Row);
-
-      const b = body as Record<string, unknown>;
-      if (pagination === 'cursor' && b?.next_cursor) {
-        const u = new URL(url);
-        u.searchParams.set('cursor', String(b.next_cursor));
-        next = u.toString();
-      } else if (pagination === 'page' && batch.length) {
-        const u = new URL(url);
-        u.searchParams.set('page', String(page + 1));
-        next = u.toString();
-      } else if (pagination === 'offset' && batch.length) {
-        const u = new URL(url);
-        u.searchParams.set('offset', String(rows.length));
-        next = u.toString();
-      } else {
-        next = null;
-      }
+      const body = await fetchJson(next);
+      const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+      const batch: unknown[] = Array.isArray(body) ? body : Array.isArray(b.data) ? b.data : Array.isArray(b.results) ? b.results : [body];
+      for (const item of batch) if (item && typeof item === 'object' && !Array.isArray(item)) rows.push(item as Row);
+      const u = new URL(url);
+      if (pagination === 'cursor' && b.next_cursor) { u.searchParams.set('cursor', String(b.next_cursor)); next = u.toString(); }
+      else if (pagination === 'page' && batch.length) { u.searchParams.set('page', String(page + 1)); next = u.toString(); }
+      else if (pagination === 'offset' && batch.length) { u.searchParams.set('offset', String(rows.length)); next = u.toString(); }
+      else next = null;
     }
     await ctx.log('info', `Fetched ${rows.length} record(s) from ${url} (${page} page(s))`, node.id);
-    return { out: { rows: rows.slice(0, ctx.rowCap), truncated: rows.length >= ctx.rowCap }, recordsIn: 0, recordsOut: rows.length, recordsFailed: 0 };
+    return { out: { rows: rows.slice(0, ctx.rowCap), truncated: rows.length >= ctx.rowCap }, recordsIn: 0, recordsOut: Math.min(rows.length, ctx.rowCap), recordsFailed: 0 };
   },
 
   target: async (ctx, node, input) => {
-    const table = await resolveTable(ctx, node.config.schema);
+    const table = await resolveTable(ctx, node.config.schema, 'write');
     const matchKey = str(node.config.match_key) || 'id';
     const rows = input.rows.map((r) => ({ ...r, tenant_id: ctx.tenantId, environment: ctx.environment }));
     let written = 0;
@@ -598,75 +986,83 @@ const EXECUTORS: Record<string, Executor> = {
     return { out: { rows: input.rows, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: written, recordsFailed: 0 };
   },
 
-  target_export: async (ctx, node, input) => {
-    const format = str(node.config.format) || 'csv';
-    const { text, columns } = await csvFromRows(input.rows);
-    const nameHint = resolveTemplate(str(node.config.filename), { runId: ctx.runId, startedAt: ctx.runStartedAt });
-    const safeName = nameHint.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || node.id;
-    const path = `${ctx.tenantId}/${ctx.runId}/${safeName}.${format === 'json' ? 'json' : 'csv'}`;
-    const payload = format === 'json' ? JSON.stringify(input.rows) : text;
-    const { error: upErr } = await ctx.supabase.storage
-      .from('data-artifacts')
-      .upload(path, new Blob([payload]), { upsert: true, contentType: format === 'json' ? 'application/json' : 'text/csv' });
-    if (upErr) throw new Error(`Export upload failed: ${upErr.message}`);
-    await ctx.supabase.from('data_job_run_artifacts').insert({
-      run_id: ctx.runId,
-      node_id: node.id,
-      kind: 'export',
-      storage_bucket: 'data-artifacts',
-      storage_path: path,
-      content_type: format === 'json' ? 'application/json' : 'text/csv',
-      byte_size: payload.length,
-      row_count: input.rows.length,
-      idempotency_key: `${ctx.runId}:${node.id}:export`,
-      expires_at: new Date(Date.now() + 7 * 864e5).toISOString(),
-    }, { onConflict: 'idempotency_key' });
-    await ctx.log('info', `Exported ${input.rows.length} row(s), ${columns.length} column(s) → ${path}`, node.id);
-    return { out: input, recordsIn: input.rows.length, recordsOut: input.rows.length, recordsFailed: 0 };
+  // Database Write (D-032: replaces the removed Write Schema step). Tenant-safe by construction:
+  // existing rows are found by match key inside this tenant only, then updated by their own id;
+  // new rows are plain inserts (a clash errors, it never overwrites). tenant_id/environment come from the run.
+  action_db_write: async (ctx, node, input) => {
+    const table = await resolveTable(ctx, node.config.schema, 'write');
+    const matchKey = safeColumn(node.config.match_key) ?? 'id';
+    const mode = str(node.config.mode) || 'upsert';
+    if (!['upsert', 'merge', 'insert', 'update'].includes(mode)) throw new Error(`Unknown write mode '${mode}'`);
+    const batchSize = Math.min(1000, Math.max(1, Number(node.config.batch_size) || 500));
+    const LOOKUP = 200; // keys per lookup request (keeps the URL short)
+    let inserted = 0, updated = 0, skipped = 0;
+
+    for (let i = 0; i < input.rows.length; i += batchSize) {
+      const batch = input.rows.slice(i, i + batchSize).map((r) => {
+        const row: Row = { ...r, tenant_id: ctx.tenantId, environment: ctx.environment };
+        if (matchKey !== 'id') delete row.id; // an id from an upstream table must not address this one
+        return row;
+      });
+      const keyOf = (r: Row) => {
+        const v = r[matchKey];
+        return v === null || v === undefined || v === '' ? null : String(v);
+      };
+      const keys = [...new Set(batch.map(keyOf).filter((k): k is string => k !== null))];
+      const existing = new Map<string, string>(); // match key -> id of this tenant's row
+      for (let k = 0; k < keys.length; k += LOOKUP) {
+        const { data, error } = await ctx.supabase
+          .from(table)
+          .select(matchKey === 'id' ? 'id' : `id, ${matchKey}`)
+          .eq('tenant_id', ctx.tenantId)
+          .in(matchKey, keys.slice(k, k + LOOKUP));
+        if (error) throw new Error(`Look up ${table}.${matchKey} failed: ${error.message}`);
+        for (const r of (data ?? []) as Row[]) existing.set(String(r[matchKey]), String(r.id));
+      }
+
+      // The same key twice in one batch: the last row wins, the earlier ones are skipped.
+      const lastIndex = new Map<string, number>();
+      batch.forEach((r, idx) => { const k = keyOf(r); if (k !== null) lastIndex.set(k, idx); });
+      const toUpdate: Row[] = [];
+      const toInsert: Row[] = [];
+      for (const [idx, r] of batch.entries()) {
+        const key = keyOf(r);
+        if (key !== null && lastIndex.get(key) !== idx) { skipped++; continue; }
+        const id = key === null ? undefined : existing.get(key);
+        if (id) {
+          if (mode === 'insert') skipped++;
+          else toUpdate.push({ ...r, id });
+        } else if (mode === 'update') {
+          skipped++;
+        } else {
+          toInsert.push(r);
+        }
+      }
+      if (toUpdate.length) {
+        const { error } = await ctx.supabase.from(table).upsert(toUpdate, { onConflict: 'id', ignoreDuplicates: false, defaultToNull: false });
+        if (error) throw new Error(`Update ${table} failed: ${error.message}`);
+        updated += toUpdate.length;
+      }
+      if (toInsert.length) {
+        const { error } = await ctx.supabase.from(table).insert(toInsert, { defaultToNull: false });
+        if (error) throw new Error(`Insert into ${table} failed: ${error.message}`);
+        inserted += toInsert.length;
+      }
+      await ctx.log('debug', `${table}: ${inserted} inserted, ${updated} updated, ${skipped} skipped so far`, node.id);
+    }
+    await ctx.log('info', `Database Write → ${table} (${mode} on ${matchKey}): ${inserted} inserted, ${updated} updated, ${skipped} skipped`, node.id);
+    return { out: { rows: input.rows, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: inserted + updated, recordsFailed: 0 };
   },
 
-  target_webhook: async (ctx, node, input) => {
-    const url = resolveTemplate(str(node.config.url), { runId: ctx.runId, startedAt: ctx.runStartedAt });
-    const method = str(node.config.method) || 'POST';
-    const tpl = str(node.config.payload_template) || '{{row}}';
-    if (!url) throw new Error('Webhook node has no URL');
-    let sent = 0;
-    let failed = 0;
-    const concurrency = 20;
-    const sendOne = async (row: Row, index: number) => {
-      const body =
-        tpl.trim() === '{{row}}'
-          ? JSON.stringify(row)
-          : resolveTemplate(tpl, { runId: ctx.runId, startedAt: ctx.runStartedAt, row });
-        for (let attempt = 0; attempt < 3; attempt++) {
-          try {
-            const res = await fetch(url, {
-              method,
-              headers: {
-                'Content-Type': 'application/json',
-                'Idempotency-Key': `${ctx.runId}:${node.id}:${index}`,
-              },
-              body,
-              signal: AbortSignal.timeout(10_000),
-            });
-            if (res.ok) return true;
-          } catch {
-            // Retry transient network and timeout failures below.
-          }
-          if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
-        }
-        return false;
-    };
-    for (let i = 0; i < input.rows.length; i += concurrency) {
-      const results = await Promise.all(
-        input.rows.slice(i, i + concurrency).map((row, offset) => sendOne(row, i + offset)),
-      );
-      sent += results.filter(Boolean).length;
-      failed += results.filter((ok) => !ok).length;
-    }
-    await ctx.log(failed ? 'warn' : 'info', `Webhook ${method} ${url} — ${sent} ok, ${failed} failed`, node.id);
-    return { out: input, recordsIn: input.rows.length, recordsOut: sent, recordsFailed: failed };
-  },
+  target_export: (ctx, node, input) => exportFile(ctx, node, input),
+  action_export: (ctx, node, input) => exportFile(ctx, node, input),
+
+  target_webhook: (ctx, node, input) => callWebhook(ctx, node, input),
+  action_webhook: (ctx, node, input) => callWebhook(ctx, node, input),
+  action_http: (ctx, node, input) => callWebhook(ctx, node, input),
+
+  action_push: (ctx, node, input) => executeCampaignPush(ctx, node, input),
+  action_audience: (ctx, node, input) => runAudienceStep(ctx, node, input),
 
   branch_if: async (_c, node, input) => {
     const field = str(node.config.field);
@@ -684,19 +1080,191 @@ const EXECUTORS: Record<string, Executor> = {
     };
   },
 
-  transform_split: async (_c, node, input) => {
-    const field = str(node.config.field);
-    const op = str(node.config.operator) || 'equals';
-    const value = str(node.config.value);
-    const match: Row[] = [];
-    const other: Row[] = [];
-    for (const row of input.rows) (compare(op, row[field], value) ? match : other).push(row);
+  transform_split: async (ctx, node, input) => {
+    const { match, other } = splitRows(input.rows, node.config);
+    await ctx.log('info', `Split on "${str(node.config.field)}": ${match.length} match, ${other.length} other`, node.id);
     return {
       out: { rows: match, truncated: input.truncated },
       branches: { match: { rows: match, truncated: input.truncated }, other: { rows: other, truncated: input.truncated } },
       recordsIn: input.rows.length,
       recordsOut: match.length,
       recordsFailed: 0,
+    };
+  },
+
+  /* ---- D-041: steps that were silently passed through before ---- */
+
+  transform_select: async (ctx, node, input) => {
+    const rows = selectFields(input.rows, node.config);
+    await ctx.log('info', `${node.config.exclude === true ? 'Removed' : 'Kept'} columns on ${rows.length} row(s)`, node.id);
+    return rowsResult(input, rows);
+  },
+  transform_format: async (ctx, node, input) => {
+    const rows = formatRows(input.rows, node.config);
+    await ctx.log('info', `Formatted "${str(node.config.field)}" (${str(node.config.operation) || 'lowercase'}) on ${rows.length} row(s)`, node.id);
+    return rowsResult(input, rows);
+  },
+  set_union: async (ctx, node, input) => {
+    const streams = input.streams ?? [input.rows];
+    const { rows, duplicates } = unionStreams(streams, node.config);
+    await ctx.log('info', `Union of ${streams.length} input(s): ${rows.length} row(s)${duplicates ? `, ${duplicates} duplicate(s) removed` : ''}`, node.id);
+    return rowsResult(input, rows);
+  },
+  set_intersection: async (ctx, node, input) => {
+    const streams = input.streams ?? [input.rows];
+    const rows = intersectStreams(streams, node.config);
+    await ctx.log('info', `Intersection of ${streams.length} inputs: ${rows.length} of ${streams[0].length} row(s) are in all of them`, node.id);
+    return rowsResult(input, rows);
+  },
+  set_exclusion: async (ctx, node, input) => {
+    const streams = input.streams ?? [input.rows];
+    const { kept, excluded } = excludeStreams(streams, node.config);
+    await ctx.log('info', `Exclusion: kept ${kept.length}, removed ${excluded.length} found in the other input(s)`, node.id);
+    return {
+      out: { rows: kept, truncated: input.truncated },
+      branches: { excluded: { rows: excluded, truncated: input.truncated } },
+      recordsIn: streams[0].length,
+      recordsOut: kept.length,
+      recordsFailed: 0,
+      checkpoint: { excluded: excluded.length },
+    };
+  },
+  decision_eligibility: async (ctx, node, input) => {
+    const { eligible, ineligible, rules } = splitEligible(input.rows, node.config);
+    await ctx.log('info', `Eligibility (${rules} rule(s)): ${eligible.length} eligible, ${ineligible.length} not`, node.id);
+    return {
+      out: { rows: eligible, truncated: input.truncated },
+      branches: { eligible: { rows: eligible, truncated: input.truncated }, ineligible: { rows: ineligible, truncated: input.truncated } },
+      recordsIn: input.rows.length,
+      recordsOut: eligible.length,
+      recordsFailed: 0,
+      checkpoint: { ineligible: ineligible.length },
+    };
+  },
+  decision_score: async (ctx, node, input) => {
+    const rows = scoreRows(input.rows, node.config);
+    await ctx.log('info', `Scored ${rows.length} row(s) into "${str(node.config.output_field) || 'score'}"`, node.id);
+    return rowsResult(input, rows);
+  },
+  flow_batch: async (ctx, node, input) => {
+    const { rows, batches, size } = batchRows(input.rows, node.config);
+    await ctx.log('info', `${rows.length} row(s) in ${batches} batch(es) of up to ${size}`, node.id);
+    return rowsResult(input, rows);
+  },
+
+  // Lookup: adds one column from a reference schema, matched on a key (case-insensitive).
+  transform_lookup: async (ctx, node, input) => {
+    const c = node.config;
+    const localKey = str(c.local_key).trim();
+    const lookupKey = safeColumn(str(c.lookup_key).trim() || localKey);
+    const returnField = safeColumn(str(c.return_field).trim());
+    if (!localKey) throw new Error('Lookup: pick the column to match on (Local key)');
+    if (!lookupKey) throw new Error('Lookup: the lookup key is not a valid column name');
+    if (!returnField) throw new Error('Lookup: set the column to bring back (Return field)');
+    const table = await resolveTable(ctx, c.lookup_table);
+    const wanted = Array.from(new Set(input.rows.map((r) => str(r[localKey]).trim()).filter(Boolean)));
+    const index = new Map<string, unknown>();
+    for (let i = 0; i < wanted.length; i += 200) {
+      const { data, error } = await ctx.supabase
+        .from(table)
+        .select(`${lookupKey},${returnField}`)
+        .eq('tenant_id', ctx.tenantId)
+        .eq('environment', ctx.environment)
+        .in(lookupKey, wanted.slice(i, i + 200));
+      if (error) throw new Error(`Lookup failed: ${error.message}`);
+      for (const r of (data ?? []) as Row[]) {
+        const k = str(r[lookupKey]).trim().toLowerCase();
+        if (!index.has(k)) index.set(k, r[returnField]);
+      }
+    }
+    const fallback = str(c.default_value);
+    let found = 0;
+    const rows = input.rows.map((r) => {
+      const k = str(r[localKey]).trim().toLowerCase();
+      if (k && index.has(k)) { found++; return { ...r, [returnField]: index.get(k) }; }
+      return { ...r, [returnField]: fallback === '' ? null : fallback };
+    });
+    await ctx.log('info', `Lookup in ${table}: found ${found} of ${rows.length} row(s)`, node.id);
+    return { ...rowsResult(input, rows), checkpoint: { found, missing: rows.length - found } };
+  },
+
+  // Frequency Cap: counts what each person was actually sent (customer_delivery_log) in the last day,
+  // 7 days and 30 days. Over any limit → Capped. A limit of 0 or empty means no limit.
+  // Suppression (D-042): removes people on the exclusion list for the channel and, when asked, people
+  // without marketing consent. Same lookup and rule as the builder preview (row-steps.ts).
+  decision_suppression: async (ctx, node, input) => {
+    const facts = await loadSuppressionFacts(ctx.supabase as unknown as LookupClient, ctx, input.rows, node.config);
+    const { pass, suppressed, byReason } = suppressRows(input.rows, node.config, facts);
+    const why = Object.entries(byReason).map(([k, n]) => `${k} ${n}`).join(', ');
+    await ctx.log('info', `Suppression (${str(node.config.channel) || 'all'}): ${pass.length} pass, ${suppressed.length} suppressed${why ? ` (${why})` : ''}`, node.id);
+    return {
+      out: { rows: pass, truncated: input.truncated },
+      branches: { pass: { rows: pass, truncated: input.truncated }, suppressed: { rows: suppressed, truncated: input.truncated } },
+      recordsIn: input.rows.length,
+      recordsOut: pass.length,
+      recordsFailed: 0,
+      checkpoint: { suppressed: suppressed.length, by_reason: byReason },
+    };
+  },
+
+  decision_freq_cap: async (ctx, node, input) => {
+    const c = node.config;
+    const limit = (v: unknown) => { const n = Math.floor(Number(v)); return Number.isFinite(n) && n > 0 ? n : null; };
+    const maxDay = limit(c.max_per_day);
+    const maxWeek = limit(c.max_per_week);
+    const maxMonth = limit(c.max_per_month);
+    const channel = str(c.channel) || 'all';
+    const channels = channel === 'push' ? ['web_push', 'push'] : channel === 'all' ? null : [channel];
+    const idOf = (r: Row) => str(Object.prototype.hasOwnProperty.call(r, 'customer_id') ? r.customer_id : r.id).trim().toLowerCase();
+    const ids = Array.from(new Set(input.rows.map(idOf).filter((id) => CUSTOMER_ID_RE.test(id))));
+    const now = Date.now();
+    const counts = new Map<string, { d: number; w: number; m: number }>();
+    if (maxDay || maxWeek || maxMonth) {
+      const since = new Date(now - 30 * 86_400_000).toISOString();
+      for (let i = 0; i < ids.length; i += 200) {
+        let q = ctx.supabase
+          .from('customer_delivery_log')
+          .select('customer_id,timestamp')
+          .eq('tenant_id', ctx.tenantId)
+          .eq('environment', ctx.environment)
+          .in('customer_id', ids.slice(i, i + 200))
+          .in('status', SENT_STATUSES)
+          .gte('timestamp', since)
+          .limit(50_000);
+        if (channels) q = q.in('channel', channels);
+        const { data, error } = await q;
+        if (error) throw new Error(`Frequency cap could not read send history: ${error.message}`);
+        for (const r of (data ?? []) as Row[]) {
+          const id = str(r.customer_id).toLowerCase();
+          const age = now - new Date(str(r.timestamp)).getTime();
+          const cur = counts.get(id) ?? { d: 0, w: 0, m: 0 };
+          cur.m++;
+          if (age <= 7 * 86_400_000) cur.w++;
+          if (age <= 86_400_000) cur.d++;
+          counts.set(id, cur);
+        }
+      }
+    }
+    const pass: Row[] = [];
+    const capped: Row[] = [];
+    for (const r of input.rows) {
+      const n = counts.get(idOf(r));
+      const reason = !n ? ''
+        : maxDay && n.d >= maxDay ? `${n.d} sent today (limit ${maxDay})`
+        : maxWeek && n.w >= maxWeek ? `${n.w} sent in 7 days (limit ${maxWeek})`
+        : maxMonth && n.m >= maxMonth ? `${n.m} sent in 30 days (limit ${maxMonth})`
+        : '';
+      if (reason) capped.push({ ...r, _capped_reason: reason });
+      else pass.push(r);
+    }
+    await ctx.log('info', `Frequency cap (${channel}): ${pass.length} pass, ${capped.length} capped`, node.id);
+    return {
+      out: { rows: pass, truncated: input.truncated },
+      branches: { pass: { rows: pass, truncated: input.truncated }, capped: { rows: capped, truncated: input.truncated } },
+      recordsIn: input.rows.length,
+      recordsOut: pass.length,
+      recordsFailed: 0,
+      checkpoint: { capped: capped.length },
     };
   },
 };
