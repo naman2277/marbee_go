@@ -74,6 +74,14 @@ const CONFIG_CHECKS: Record<string, (cfg: Record<string, unknown>, inputs: numbe
   set_exclusion: (_c, n) => { if (n < 2) throw new Error('Exclusion needs at least 2 incoming links: the first is kept, the others are removed from it'); },
   action_webhook: webhookCheck,
   action_http: webhookCheck,
+  // Same rules as the worker's workflow-chain.ts.
+  trigger_workflow: (c) => {
+    const id = String(c.source_workflow_id ?? '').trim();
+    if (!id) throw new Error('Workflow Finished: set the ID of the workflow to wait for');
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('Workflow Finished: the workflow ID is not valid (copy it from that workflow’s address)');
+    const on = String(c.run_on ?? 'succeeded');
+    if (!['succeeded', 'succeeded_or_partial', 'finished'].includes(on)) throw new Error(`Workflow Finished: unknown option "${on}"`);
+  },
   // Same rules as the worker's audienceSettings (audience-step.ts).
   action_audience: (c) => {
     const op = String(c.operation ?? 'add');

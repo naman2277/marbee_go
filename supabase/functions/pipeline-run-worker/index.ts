@@ -11,7 +11,8 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 import { buildPlan, parseGraph, unreachedNodes, type GNode } from './graph.ts';
-import { getExecutor, profileRows, WaitError, type Dataset, type ExecContext } from './executors.ts';
+import { assertSafeUrl, getExecutor, profileRows, WaitError, type Dataset, type ExecContext } from './executors.ts';
+import { queueDownstreamRuns } from './workflow-chain.ts';
 import { GateError, SkipError } from './campaign-send.ts';
 import { cronNext, scheduleNext, scheduleToCron } from './cron.ts';
 
@@ -588,12 +589,30 @@ serve(async (req) => {
     .eq('worker_token', workerToken);
   await log(status === 'succeeded' ? 'info' : status === 'failed' ? 'error' : 'warn', `Run ${status} · ${processed} written · ${totalFailed} failed · ${durationMs}ms`);
 
+  const { data: jobRow } = await supabase.from('data_jobs').select('name, alert_config').eq('id', run.job_id).maybeSingle();
+
+  // Workflow Finished triggers (D-048): start the workflows that follow this one. Never changes this run's result.
+  await queueDownstreamRuns(supabase, {
+    jobId: String(run.job_id), jobName: String(jobRow?.name ?? ''), runId, tenantId: String(run.tenant_id),
+    environment: String(run.environment), status, runMode: String(run.run_mode), recordsProcessed: processed,
+    recordsFailed: totalFailed, triggerPayload: run.trigger_payload,
+  }, (level, msg) => log(level, msg), async (id) => {
+    await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/pipeline-run-worker`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''}` },
+      body: JSON.stringify({ run_id: id }),
+      signal: AbortSignal.timeout(3000),
+    }).catch(() => {}); // the queue sweep starts it within ~2 minutes if this kick doesn't land
+  });
+
   // Alerting hooks (D13): POST to the pipeline's webhook when the outcome matches.
   try {
-    const { data: jobRow } = await supabase.from('data_jobs').select('name, alert_config').eq('id', run.job_id).maybeSingle();
     const ac = (jobRow?.alert_config ?? {}) as { on?: string[]; webhook?: string };
     if (ac.webhook && Array.isArray(ac.on) && ac.on.includes(status)) {
+      // SSRF guard (D-048): this URL is workspace-supplied too.
+      await assertSafeUrl(ac.webhook);
       await fetch(ac.webhook, {
+        redirect: 'manual',
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -608,7 +627,10 @@ serve(async (req) => {
         signal: AbortSignal.timeout(8000),
       }).catch(() => {});
     }
-  } catch { /* alerting is best-effort */ }
+  } catch (e) {
+    // Best-effort, but say why it wasn't sent (e.g. the URL is internal).
+    await log('warn', `Run alert not sent: ${e instanceof Error ? e.message : e}`);
+  }
 
   return json({ status, records_processed: processed, records_failed: totalFailed, duration_ms: durationMs });
   } catch (error) {

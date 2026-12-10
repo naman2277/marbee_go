@@ -412,7 +412,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'trigger_file': return { source: 'storage', watch_folder: '', file_name_pattern: '', file_name_type: 'static', format: 'csv', poll_interval: 5, poll_interval_unit: 'minutes', max_checks: 0, sample_purge_days: 7 };
     case 'trigger_form': return { form_id: '', form_name: '', fields_filter: '', wait_timeout: 0 };
     case 'trigger_chat': return { chat_name: 'Workflow Bot', welcome_message: 'Hi! Send a message to start.', public_url: '' };
-    case 'trigger_workflow': return { source_workflow_id: '', source_workflow_name: '', pass_data: true };
+    case 'trigger_workflow': return { source_workflow_id: '', run_on: 'succeeded' };
     // Sources
     case 'source': return { schema: '', selected_fields: [], filter_group: { id: 'root', logic: 'and', conditions: [] }, sort_field: '', sort_order: 'desc', limit: 10000, offset: 0, processing_mode: 'batch', batch_size: 1000, page_size: 1000, streaming: false, deduplicate: false, deduplicate_field: '', incremental: false, incremental_field: 'updated_at', on_empty: 'continue', on_error: 'stop' };
     case 'source_connector': return { connector_id: '', object: '', since_last_run: true, fields: '', filter: '' };
@@ -521,7 +521,7 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     }
     case 'trigger_form': return str('form_name') || str('form_id') || 'Select form';
     case 'trigger_chat': return str('chat_name') || 'Workflow Bot';
-    case 'trigger_workflow': return str('source_workflow_name') || 'Select workflow';
+    case 'trigger_workflow': return str('source_workflow_id') ? `After ${str('source_workflow_id').slice(0, 8)}…` : 'Pick workflow';
     // Sources
     case 'source': {
       const s = str('schema');
@@ -868,9 +868,12 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
     { kind: 'text', key: 'public_url', label: 'Public chat URL', placeholder: 'Auto-generated when workflow is live', hint: 'Share this URL to collect chat submissions' },
   ],
   trigger_workflow: [
-    { kind: 'text', key: 'source_workflow_id', label: 'Source workflow ID', placeholder: 'Select workflow' },
-    { kind: 'text', key: 'source_workflow_name', label: 'Source workflow name', placeholder: 'Parent Workflow' },
-    { kind: 'toggle', key: 'pass_data', label: 'Pass data from source workflow' },
+    { kind: 'text', key: 'source_workflow_id', label: 'Workflow ID', placeholder: '3f2a…-…', hint: 'The ID of the workflow to wait for (it is in that workflow’s address: /data/jobs/<ID>). Same workspace and environment. This workflow must be Started.' },
+    { kind: 'select', key: 'run_on', label: 'Start when it', options: [
+      { value: 'succeeded', label: 'Succeeds' },
+      { value: 'succeeded_or_partial', label: 'Succeeds, even with some failed rows' },
+      { value: 'finished', label: 'Finishes (also when it fails)' },
+    ]},
   ],
 
   // ─── SOURCES ───────────────────────────────────────────────────────

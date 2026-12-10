@@ -24,7 +24,7 @@ export type AudienceOp = 'add' | 'remove' | 'replace';
 /** Most members a static audience may hold (one snapshot array). */
 export const AUDIENCE_MAX_MEMBERS = 250_000;
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const AUD_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const audTxt = (v: unknown) => (v === null || v === undefined ? '' : String(v).trim());
 
 /** Settings as the step uses them; older values (purge_refresh, create, free-text match) map onto them. */
@@ -83,7 +83,7 @@ function rowKey(row: Row, match: string): string {
 async function resolveCustomers(ctx: Ctx, keys: string[], match: string, raws: string[] = keys): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   const col = match === 'customer_id' ? 'id' : match;
-  const wanted = [...new Set(keys.filter((k) => k && (match !== 'customer_id' || UUID.test(k))))];
+  const wanted = [...new Set(keys.filter((k) => k && (match !== 'customer_id' || AUD_UUID.test(k))))];
   for (let i = 0; i < wanted.length; i += 200) {
     const chunk = wanted.slice(i, i + 200);
     const ask = match === 'email'
@@ -117,11 +117,11 @@ export async function runAudienceStep(
     .select('id, name, slug, cohort_type')
     .eq('tenant_id', ctx.tenantId)
     .eq('environment', ctx.environment);
-  const { data: found, error: findErr } = await (UUID.test(s.ref) ? q.eq('id', s.ref) : q.eq('slug', audienceSlug(s.ref))).limit(1);
+  const { data: found, error: findErr } = await (AUD_UUID.test(s.ref) ? q.eq('id', s.ref) : q.eq('slug', audienceSlug(s.ref))).limit(1);
   if (findErr) throw new Error(`Audience lookup failed: ${findErr.message}`);
   let audience = (found?.[0] ?? null) as { id: string; name: string; slug: string; cohort_type?: string } | null;
   if (!audience) {
-    if (!s.create || UUID.test(s.ref)) throw new Error(`Audience "${s.ref}" was not found in this workspace`);
+    if (!s.create || AUD_UUID.test(s.ref)) throw new Error(`Audience "${s.ref}" was not found in this workspace`);
     const { data: made, error: mkErr } = await ctx.supabase.from('audiences').insert({
       tenant_id: ctx.tenantId,
       environment: ctx.environment,

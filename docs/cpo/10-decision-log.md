@@ -686,3 +686,27 @@ for `global-variables`.
 **Verified.** Typecheck, lint and the builder checks on dev (after fixing a panel-text syntax error the first commit shipped).
 
 **Rollback.** Revert; the step goes back to being blocked.
+
+## D-048 · S4: Workflow Finished trigger runs on the server; run-alert URL guarded (2026-12-10)
+
+**Decision.** When a full run of workflow A finishes, the worker starts every **Started** workflow in the same
+workspace and environment whose enabled Workflow Finished step names A.
+- The step's options: start when A succeeds (the default), also when some rows failed, or whenever it finishes.
+- The new run uses the follower's published version and has `trigger_source = 'workflow'`.
+- Its first row holds the finished run's facts (id, status, counts). No customer data is passed between workflows.
+- Test, preview and partial runs start nothing.
+- Loop and depth guards: a workflow never starts itself, a chain never revisits a workflow, and a chain stops after
+  five workflows.
+- The worker starts the new run straight away. If that call is missed, the queue sweep starts it within about two minutes.
+- Problems starting a follower are logged and never change A's result.
+
+**No SQL.** This supersedes the column planned in D-044. The follower is found by reading the workspace's
+started workflows, the same way webhook-trigger finds its workflow. Add an indexed column only if that read gets slow.
+
+**Security fix found on the way.** The run-alert webhook (`alert_config.webhook`) was fetched with no SSRF check.
+It now goes through `assertSafeUrl` with redirects off, and a refusal is logged.
+
+**Verified.** Tests (149), typecheck, lint, bundle, and the builder checks on dev. The chain was not run live,
+because the worker is not redeployed.
+
+**Rollback.** Revert; Workflow Finished goes back to being blocked.

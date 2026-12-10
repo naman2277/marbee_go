@@ -47,7 +47,7 @@ export const MERGE_TARGET_LABELS: Readonly<Record<string, string>> = {
  * tests/worker-steps.test.ts checks every live step is either here or has a server executor.
  */
 export const NOT_ON_SERVER_YET: readonly string[] = [
-  'trigger_file', 'trigger_workflow',
+  'trigger_file',
   'source_connector', 'source_file',
   'decision_engine',
   'ai_generate', 'ai_classify', 'ai_translate', 'ai_personalize',

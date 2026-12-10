@@ -15,6 +15,7 @@ import { executeCampaignPush } from './campaign-send.ts';
 import { assertPublicHttpUrl } from '../_shared/net-guard.ts';
 import { fillVars, loadStepVars, signatureHeaders, type StepVars } from './step-vars.ts';
 import { runAudienceStep } from './audience-step.ts';
+import { workflowTriggerRow } from './workflow-chain.ts';
 import {
   filterStepPaths, hasConditions, matchesFilter, pickFields, routeFilterRow, safeColumn, safeSchemaKey, schemaReadable, type FilterGroup,
 } from './read-schema.ts';
@@ -454,6 +455,12 @@ const EXECUTORS: Record<string, Executor> = {
       const rows = [ctx.triggerPayload as Row];
       return { out: { rows, truncated: false }, recordsIn: 1, recordsOut: 1, recordsFailed: 0 };
     }
+    return passthrough(input);
+  },
+  // Workflow Finished (D-048): one row with the finished run's facts; started by hand it passes through.
+  trigger_workflow: async (ctx, _n, input) => {
+    const row = workflowTriggerRow(ctx.triggerPayload);
+    if (row) return { out: { rows: [row], truncated: false }, recordsIn: 1, recordsOut: 1, recordsFailed: 0 };
     return passthrough(input);
   },
   trigger_form: async (ctx, node, input) => {
