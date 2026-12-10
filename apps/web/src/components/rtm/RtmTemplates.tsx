@@ -169,6 +169,8 @@ function EditorBody({ api, can, detail, events, initialEvent, onClose, onChanged
   const isPending = latest?.approval_status === 'pending';
   const canSave = canWrite && f.name.trim() && rendered && !vars.errors.length && (dirty || !detail);
   const live = LIVE_CHANNELS.includes(f.channel);
+  // Type decides consent rules, so the server locks it once a version is approved (sql/133).
+  const typeLocked = Boolean(detail && (detail.approved_version_id || detail.versions.some((v) => v.approval_status === 'approved' || v.approval_status === 'superseded')));
 
   const footer = (
     <>
@@ -212,8 +214,9 @@ function EditorBody({ api, can, detail, events, initialEvent, onClose, onChanged
                   {(Object.keys(CHANNEL_LABEL) as Channel[]).map((c) => <option key={c} value={c}>{CHANNEL_LABEL[c]}{LIVE_CHANNELS.includes(c) ? '' : ' (not live yet)'}</option>)}
                 </select>
               </Field>
-              <Field label="Type" hint={f.category === 'marketing' ? 'Sent only to customers who opted in to this channel' : 'Service message (booking, payment) — sent unless the customer unsubscribed'}>
-                <select className={selectCls} value={f.category} onChange={(e) => { setF({ ...f, category: e.target.value as Form['category'] }); setDirty(true); }}>
+              <Field label="Type" hint={typeLocked ? 'Fixed once approved — it decides who may receive it. Create a new template to change it.'
+                : f.category === 'marketing' ? 'Sent only to customers who opted in to this channel' : 'Service message (booking, payment) — sent unless the customer unsubscribed'}>
+                <select className={selectCls} value={f.category} disabled={typeLocked} onChange={(e) => { setF({ ...f, category: e.target.value as Form['category'] }); setDirty(true); }}>
                   <option value="transactional">Transactional</option><option value="marketing">Marketing</option>
                 </select>
               </Field>

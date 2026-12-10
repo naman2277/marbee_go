@@ -364,6 +364,9 @@ export function demoRtmApi(): RtmApi {
         db.templates.push(t);
         audit('create', 'template', id, { name: x.name });
       }
+      if (x.category !== t.category && (t.approved_version_id || t.versions.some((v) => v.approval_status === 'approved' || v.approval_status === 'superseded'))) {
+        return fail('The type (transactional / marketing) of an approved template cannot change; create a new template'); // mirrors sql/133
+      }
       t.name = x.name.trim(); t.description = x.description ?? null; t.category = x.category; t.updated_at = now();
       const latest = [...t.versions].sort((a, b) => b.version - a.version)[0];
       if (latest?.approval_status === 'draft') {

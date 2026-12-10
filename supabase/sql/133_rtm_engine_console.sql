@@ -240,6 +240,15 @@ BEGIN
     IF p_channel IS DISTINCT FROM t.channel THEN
       RAISE EXCEPTION 'A template''s channel cannot change; create a new template' USING ERRCODE = 'check_violation';
     END IF;
+    -- Category decides consent enforcement (marketing needs opt-in) and is not part of the approved version, so it
+    -- is locked once any version has been approved: otherwise an editor could turn a live marketing template into
+    -- "transactional" and skip consent without a second member's approval (maker–checker bypass).
+    IF nullif(p_category, '') IS NOT NULL AND p_category IS DISTINCT FROM t.category
+       AND (t.approved_version_id IS NOT NULL OR EXISTS (SELECT 1 FROM public.rtm_template_versions
+             WHERE template_id = v_id AND approval_status IN ('approved', 'superseded'))) THEN
+      RAISE EXCEPTION 'The type (transactional / marketing) of an approved template cannot change; create a new template'
+        USING ERRCODE = 'check_violation';
+    END IF;
     UPDATE public.rtm_delivery_templates SET name = btrim(p_name), description = nullif(btrim(coalesce(p_description, '')), ''),
       category = coalesce(nullif(p_category, ''), category)
     WHERE id = v_id;

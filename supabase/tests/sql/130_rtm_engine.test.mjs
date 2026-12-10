@@ -115,6 +115,18 @@ await as(UA, `SELECT rtm_template_submit('${A}','${tMkt.version_id}')`);
 await as(UA2, `SELECT rtm_template_review('${A}','${tMkt.version_id}', true, '')`);
 await as(UA, `SELECT rtm_template_set_status('${A}','${tMkt.template_id}','active')`);
 ok(await throwsWith(saveTpl(UA, t1.template_id, 'Booking push', pushContent, 'transactional', 'email'), /channel cannot change/), 'template channel is fixed');
+// category decides consent; it must not change outside approval (security review: maker–checker / consent bypass)
+const mktContent = { title: 'Deal for {{customerName}}', body: '', click_url: '', actions: [] };
+ok(await throwsWith(saveTpl(UE, tMkt.template_id, 'Promo push', mktContent, 'transactional'), /type .* cannot change/),
+  'editor cannot turn a live marketing template into transactional (would skip consent)');
+ok(await throwsWith(saveTpl(UA, tMkt.template_id, 'Promo push', mktContent, 'transactional'), /type .* cannot change/),
+  'admin cannot change the type of an approved template either');
+ok((await db.query(`SELECT category FROM rtm_delivery_templates WHERE id = '${tMkt.template_id}'`)).rows[0].category === 'marketing',
+  'live template stays marketing after the refused change');
+ok(Boolean(await saveTpl(UE, tMkt.template_id, 'Promo push', mktContent, 'marketing')), 'editing an approved template with the same type still works');
+const tDraftOnly = await saveTpl(UE, null, 'Draft-only push', mktContent, 'marketing');
+ok((await saveTpl(UE, tDraftOnly.template_id, 'Draft-only push', mktContent, 'transactional')).template_id === tDraftOnly.template_id,
+  'type of a never-approved template can still change');
 ok(await throwsWith(saveTpl(UA, null, 'booking PUSH'), /already exists/), 'template names unique (case-insensitive)');
 r = await one(as(UV, `SELECT rtm_template_get('${A}','${t1.template_id}') AS t`));
 ok(r.t.versions.length === 2 && r.t.versions[1].approval_status === 'approved' && r.t.versions[1].reviewed_by_email === 'a2@test', 'template_get shows version history with reviewer');
