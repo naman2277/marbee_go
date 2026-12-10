@@ -210,6 +210,7 @@ export async function runAiStep(
   const started = deps.now();
   const results: Array<{ ok: true; row: Row; unsure?: boolean } | { ok: false; row: Row; reason: string }> = Array.from({ length: work.length });
   let tokens = 0, okCalls = 0, charged = 0, stopReason = '';
+  const answeredInOrder: number[] = []; // row index of each successful call, in charge order
 
   // Charges run one at a time (parallel calls share one queue). Once out of credits the queue stays failed,
   // so every later call stops too.
@@ -246,6 +247,7 @@ export async function runAiStep(
         }, 1);
         tokens += r.totalTokens || 0;
         okCalls++;
+        answeredInOrder.push(i);
         const a = parseAnswer(task, r.text);
         if (task.kind === 'generate') {
           results[i] = { ok: true, row: { ...row, [task.outputField]: a.text ?? '' } };
@@ -269,6 +271,13 @@ export async function runAiStep(
   };
   await Promise.all(Array.from({ length: Math.min(AI_CONCURRENCY, Math.max(1, work.length)) }, worker));
   try { await chargeUpTo(true); } catch (e) { if (!(e instanceof AiAccessError)) throw e; }
+  // Answers whose calls could not be charged (credits ran out, mid-run or in the final batch) are not handed on:
+  // those rows leave on "Failed" (out_of_credits), so no AI output is ever used without being paid for.
+  if (metered && !testRun) {
+    for (const i of answeredInOrder.slice(charged)) {
+      if (results[i]?.ok) results[i] = { ok: false, row: work[i], reason: 'out_of_credits' };
+    }
+  }
 
   const done: Row[] = [], unsure: Row[] = [], failed: Row[] = [];
   for (const r of results) {

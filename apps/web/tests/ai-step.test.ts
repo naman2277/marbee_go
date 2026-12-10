@@ -174,3 +174,18 @@ test('credits helpers and the steps run on the server', async () => {
     assert.ok(getExecutor(t));
   }
 });
+
+test('Codex review (PR #22): answers whose calls could not be charged are never handed on', async () => {
+  // 30 rows: the first batch of 25 is charged, the final batch of 5 is refused (credits spent elsewhere meanwhile).
+  const db = creditsDb({ failAfterCalls: AI_CHARGE_BATCH });
+  const r = await runAiStep(ctxFor(db), { id: 'n', type: 'ai_generate', config: { prompt: 'p' } }, { rows: rows(30), truncated: false }, deps(() => '{"text":"x"}'));
+  const paid = db.debits.reduce((n, d) => n + Number(d.p_quantity), 0);
+  assert.equal(paid, AI_CHARGE_BATCH);
+  assert.equal(r.branches.done.rows.length, paid, 'only charged answers continue');
+  assert.equal(r.branches.failed.rows.filter((x) => x._ai_error === 'out_of_credits').length, 30 - AI_CHARGE_BATCH);
+
+  // Mid-run: never more answers handed on than calls charged.
+  const mid = creditsDb({ failAfterCalls: AI_CHARGE_BATCH });
+  const r2 = await runAiStep(ctxFor(mid), { id: 'n', type: 'ai_generate', config: { prompt: 'p' } }, { rows: rows(60), truncated: false }, deps(() => '{"text":"x"}'));
+  assert.ok(r2.branches.done.rows.length <= mid.debits.reduce((n, d) => n + Number(d.p_quantity), 0));
+});
