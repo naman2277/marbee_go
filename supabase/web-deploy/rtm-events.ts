@@ -1365,7 +1365,10 @@ async function consoleTest(req: Request) {
   if (!parsed.ok) return parsed.res;
   const b = parsed.body as { tenant_id?: unknown; environment?: unknown; event?: unknown };
   if (typeof b?.tenant_id !== 'string' || !UUID_RE.test(b.tenant_id)) return fail(400, 'INVALID_FIELD', 'tenant_id must be a UUID');
-  const environment = typeof b.environment === 'string' && /^[a-z_]{2,20}$/.test(b.environment) ? b.environment : 'production';
+  if (b.environment !== undefined && (typeof b.environment !== 'string' || !/^[a-z_]{2,20}$/.test(b.environment))) {
+    return fail(400, 'INVALID_FIELD', 'environment must be a lower-case workspace environment name');
+  }
+  const environment = (b.environment as string | undefined) ?? 'production';
   const env = validateEnvelope(b.event);
   if (!env.ok) return fail(400, env.code, 'The test event is invalid', { fields: env.errors });
 
@@ -1389,7 +1392,11 @@ serve(async (req) => {
     if (req.method === 'POST' && (path === '/worker' || req.headers.has('x-rtm-worker-key'))) return await worker(req);
     if (req.method === 'POST' && (path === '/v1/events/trigger' || path === '/')) return await trigger(req);
     const m = path.match(/^\/v1\/events\/([^/]+)$/);
-    if (req.method === 'GET' && m) return await status(req, decodeURIComponent(m[1]));
+    if (req.method === 'GET' && m) {
+      let ref: string;
+      try { ref = decodeURIComponent(m[1]); } catch { return fail(400, 'INVALID_FIELD', 'The event id in the URL is not valid'); }
+      return await status(req, ref);
+    }
     if (req.method === 'POST' && path === '/console/test') return await consoleTest(req);
     return fail(404, 'NOT_FOUND', 'Unknown route. Use POST /v1/events/trigger or GET /v1/events/{eventId}');
   } catch (e) {

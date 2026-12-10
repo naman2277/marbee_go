@@ -113,7 +113,7 @@ function SourceEditor({ api, source, events, onClose, onSaved }: { api: ScreenPr
 
 function ApiDocs({ baseUrl, source, eventName, payload }: { baseUrl: string; source: string; eventName: string; payload: Record<string, unknown> }) {
   const body = { eventName, source, eventId: 'EVT_100001', customerId: 'CUST_98765', timestamp: '2026-12-10T10:30:00Z', payload };
-  const curl = `curl -X POST "${baseUrl}/v1/events/trigger" \\\n  -H "Content-Type: application/json" \\\n  -H "X-Api-Key: $MARBEE_RTM_KEY" \\\n  -d '${JSON.stringify(body)}'`;
+  const curl = `curl -X POST "${baseUrl}/v1/events/trigger" \\\n  -H "Content-Type: application/json" \\\n  -H "X-Api-Key: $MARBEE_RTM_KEY" \\\n  -d '${JSON.stringify(body).replaceAll("'", "'\\''")}'`; // shell-safe: ' → '\''
   const statusCurl = `curl "${baseUrl}/v1/events/EVT_100001" -H "X-Api-Key: $MARBEE_RTM_KEY"`;
   const codes = ['UNAUTHORIZED', 'SOURCE_MISMATCH', 'SOURCE_INACTIVE', 'EVENT_UNKNOWN', 'EVENT_INACTIVE', 'EVENT_NOT_ALLOWED_FOR_SOURCE', 'PAYLOAD_INVALID', 'RATE_LIMITED', 'DAILY_LIMIT_REACHED'];
   return (

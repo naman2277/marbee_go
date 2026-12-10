@@ -1,6 +1,6 @@
 // RTM console → Dashboard. Every number comes from rtm_overview (hourly rollup kept in the same transaction
 // as each state change), so the tiles equal the activity log (spec acceptance criterion 10).
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, Ban, CheckCircle2, Inbox, Loader2, Send, XCircle } from 'lucide-react';
 import { CHANNEL_LABEL, fmtNum, pct, type Overview } from '@/lib/rtm-console';
@@ -11,14 +11,16 @@ type Range = keyof typeof RANGES;
 
 export function RtmDashboard({ api, qk, onOpenEvents }: ScreenProps & { onOpenEvents: (filters: Record<string, string>) => void }) {
   const [range, setRange] = useState<Range>('24h');
-  const from = useMemo(() => {
-    const d = new Date(Date.now() - RANGES[range] * 3600_000); d.setMinutes(0, 0, 0); return d.toISOString();
-  }, [range]);
-  const q = useQuery({ queryKey: [...qk, 'overview', range], queryFn: () => api.overview(from), refetchInterval: 10_000, placeholderData: (p) => p });
+  // Window start is recomputed on every refetch, so a dashboard left open keeps showing the last 24h / 7d / 30d.
+  const q = useQuery({ queryKey: [...qk, 'overview', range], refetchInterval: 10_000, placeholderData: (p) => p,
+    queryFn: async () => {
+      const d = new Date(Date.now() - RANGES[range] * 3600_000); d.setMinutes(0, 0, 0); const from = d.toISOString();
+      return { from, data: await api.overview(from) };
+    } });
 
   if (q.isLoading) return <Loading />;
   if (q.error) return <Notice tone="error">{errMsg(q.error)}</Notice>;
-  const o = q.data!;
+  const { from, data: o } = q.data!;
   const m = o.messages;
   const attempted = m.queued;
 

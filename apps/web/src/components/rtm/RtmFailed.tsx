@@ -29,11 +29,12 @@ export function RtmFailed({ api, qk, can, onOpenEvent }: ScreenProps & { onOpenE
   const s = summary.data!;
   const reasons = new Map<string, number>();
   for (const e of s.events) if (e.error_code) reasons.set(e.error_code, (reasons.get(e.error_code) ?? 0) + e.count);
-  for (const m of s.messages) if (m.error_code) reasons.set(m.error_code, (reasons.get(m.error_code) ?? 0) + m.count);
+  // Cards count EVENTS once each (an event's error_code is its first failed message's code). Message-level counts,
+  // including suppressions (a correct decision, not a failure), are shown below as information only.
 
   return (
     <div className="space-y-5">
-      <Section title="Problems in the last 7 days, by reason" subtitle="Click a reason to see its events.">
+      <Section title="Events with a problem in the last 7 days, by reason" subtitle="Click a reason to see its events.">
         {reasons.size === 0 ? <Empty title="Nothing failed">Every event in the last 7 days was processed.</Empty> : (
           <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
             {[...reasons.entries()].sort((a, b) => b[1] - a[1]).map(([c, n]) => (
@@ -46,7 +47,7 @@ export function RtmFailed({ api, qk, can, onOpenEvent }: ScreenProps & { onOpenE
           </div>
         )}
         {s.messages.length > 0 && (
-          <p className="mt-3 text-xs text-slate-500">Messages: {s.messages.map((m) => `${fmtNum(m.count)} ${m.status.toLowerCase()} on ${CHANNEL_LABEL[m.channel] ?? m.channel}${m.error_code ? ` (${m.error_code})` : ''}`).join(' · ')}</p>
+          <p className="mt-3 text-xs text-slate-500">Messages not sent (suppressed = unsubscribed, no consent or frequency limit — working as intended): {s.messages.map((m) => `${fmtNum(m.count)} ${m.status.toLowerCase()} on ${CHANNEL_LABEL[m.channel] ?? m.channel}${m.error_code ? ` (${m.error_code})` : ''}`).join(' · ')}</p>
         )}
       </Section>
 

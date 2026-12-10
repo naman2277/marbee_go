@@ -41,7 +41,7 @@ export function RtmConsole({ api, scope, can, tab, onTab, eventId, onEvent, samp
       {banner}
       <nav className="flex gap-1 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1" aria-label="Real-time messaging">
         {RTM_TABS.map((t) => (
-          <button key={t.key} type="button" onClick={() => onTab(t.key)} aria-label={t.label} title={t.hint} aria-current={tab === t.key ? 'page' : undefined}
+          <button key={t.key} type="button" onClick={() => { setActivityFilters(undefined); onTab(t.key); }} aria-label={t.label} title={t.hint} aria-current={tab === t.key ? 'page' : undefined}
             className={cn('flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium', tab === t.key ? 'bg-brand-600 text-white' : 'text-slate-600 hover:bg-slate-50')}>
             <t.icon className="h-4 w-4" />{t.label}
           </button>
