@@ -2518,7 +2518,7 @@ type AiDeps = {
   resolveAccess: (svc: SupabaseClient, tenantId: string, env: string, p: LlmProvider | null, m: string) => Promise<AiAccess>;
   now: () => number;
 };
-const REAL_DEPS: AiDeps = { callLlm: realCallLlm, resolveAccess: resolveAiAccess, now: () => Date.now() };
+const REAL_DEPS: AiDeps = { callLlm, resolveAccess: resolveAiAccess, now: () => Date.now() };
 
 async function runAiStep(
   ctx: Ctx, node: { id: string; type: string; config: Row }, input: { rows: Row[]; truncated: boolean }, deps: AiDeps = REAL_DEPS,
