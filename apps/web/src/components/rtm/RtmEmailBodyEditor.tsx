@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { renderField, type RenderContext } from '@rtm-engine/personalize.ts';
 import { cn } from '@/lib/utils';
+import { EmailFrame } from './RtmEmailFrame';
 import { ConditionDialog, FieldPicker, VarField, input, type SampleField } from './RtmTemplateFields';
 
 type Mode = 'visual' | 'html' | 'text';
@@ -144,7 +145,7 @@ function CodeEditor({ value, onChange, taRef, tall }: { value: string; onChange:
   };
   const font = 'font-mono text-[12px] leading-5';
   return (
-    <div className={cn('flex overflow-hidden rounded-xl border border-slate-200 bg-white', tall ? 'h-full' : 'h-[460px]')}>
+    <div className={cn('flex overflow-hidden rounded-xl border border-slate-200 bg-white', tall ? 'h-full' : 'h-[560px]')}>
       <div ref={gutRef} aria-hidden className={cn(font, 'shrink-0 select-none overflow-hidden border-r border-slate-100 bg-slate-50 px-2 py-3 text-right text-slate-400')}>
         {Array.from({ length: lines }, (_, i) => <div key={i}>{i + 1}</div>)}
       </div>
@@ -178,10 +179,10 @@ function VisualCanvas({ html, onChange, frameRef, tall }: { html: string; onChan
     setReady(true);
   };
   return (
-    <div className={cn('overflow-hidden rounded-xl border border-slate-200 bg-slate-100', tall ? 'h-full' : 'h-[460px]')}>
+    <div className={cn('overflow-hidden rounded-xl border border-slate-200 bg-slate-100', tall ? 'h-full' : 'h-[560px]')}>
       {/* No allow-scripts: nothing in the template's HTML can run. allow-same-origin only lets this page edit it. */}
       <iframe ref={frameRef} title="Email visual editor" sandbox="allow-same-origin" onLoad={onLoad} className="h-full w-full border-0"
-        srcDoc={'<!doctype html><html><head><meta charset="utf-8"><style>html{background:#f1f5f9}body{max-width:640px;min-height:calc(100% - 48px);margin:24px auto;padding:8px;background:#fff;border-radius:12px;box-shadow:0 1px 3px rgba(15,23,42,.08);font:15px/1.6 Arial,Helvetica,sans-serif;color:#0f172a;outline:none}img{max-width:100%}hr{border:0;border-top:1px solid #e2e8f0;margin:20px 0}a{color:#4f46e5}</style></head><body contenteditable="true" spellcheck="true"></body></html>'} />
+        srcDoc={'<!doctype html><html><head><meta charset="utf-8"><style>html{background:#f1f5f9;height:100%}body{max-width:640px;min-height:calc(100% - 64px);box-sizing:border-box;margin:24px auto;padding:8px;background:#fff;border-radius:12px;box-shadow:0 1px 3px rgba(15,23,42,.08);font:15px/1.6 Arial,Helvetica,sans-serif;color:#0f172a;outline:none}img{max-width:100%}hr{border:0;border-top:1px solid #e2e8f0;margin:20px 0}a{color:#4f46e5}</style></head><body contenteditable="true" spellcheck="true"></body></html>'} />
     </div>
   );
 }
@@ -363,9 +364,10 @@ function LivePreview({ html, ctx }: { html: string; ctx: RenderContext }) {
         </div>
       </div>
       {r.issues.length > 0 && <p className="rounded-lg bg-amber-50 px-2 py-1 text-[11px] text-amber-900">{r.issues.map((i) => i.message).join(' · ')}</p>}
-      <div className="flex min-h-0 flex-1 justify-center overflow-auto rounded-xl border border-slate-200 bg-slate-100 p-3">
-        <iframe title="Email preview" sandbox="" className={cn('h-full min-h-[400px] rounded-lg border-0 bg-white shadow', size === 'desktop' ? 'w-full max-w-[680px]' : 'w-[375px]')}
-          srcDoc={`<!doctype html><meta charset="utf-8"><style>body{margin:0;font:15px/1.6 Arial,Helvetica,sans-serif;color:#0f172a}img{max-width:100%}</style>${r.text}`} />
+      <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-slate-200 bg-slate-100 p-4">
+        <div className={cn('mx-auto overflow-hidden rounded-lg bg-white shadow', size === 'desktop' ? 'max-w-[680px]' : 'max-w-[375px]')}>
+          <EmailFrame html={r.text} width={size === 'desktop' ? 640 : 375} key={size} />
+        </div>
       </div>
     </div>
   );

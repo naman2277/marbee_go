@@ -196,7 +196,7 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
             ))}
           </nav>
           <div className="min-h-0 flex-1 overflow-y-auto bg-slate-50/60 p-4 lg:p-6">
-            <div className="mx-auto max-w-3xl space-y-4">
+            <div className="mx-auto max-w-5xl space-y-4">
             {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
             {isPending && (
               <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3">
@@ -311,7 +311,7 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
         </section>
 
         {/* ---------------------------------------- preview canvas */}
-        <aside className="flex w-[380px] shrink-0 flex-col bg-slate-50 xl:w-[440px]" aria-label="Preview">
+        <aside className="flex w-[380px] shrink-0 flex-col bg-slate-50 xl:w-[440px] 2xl:w-[520px]" aria-label="Preview">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2">
             <p className="text-xs font-semibold text-slate-600">Preview <span className="font-normal text-slate-400">· sample request{et ? ` of ${et.event_name}` : ''}</span></p>
             {f.channel === 'web_push' && (

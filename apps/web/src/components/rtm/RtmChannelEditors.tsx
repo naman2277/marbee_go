@@ -12,6 +12,7 @@ import type { RenderContext } from '@rtm-engine/personalize.ts';
 import type { Channel } from '@/lib/rtm-console';
 import { cn } from '@/lib/utils';
 import { EmailBodyEditor } from './RtmEmailBodyEditor';
+import { EmailFrame } from './RtmEmailFrame';
 import { ShowIfEditor, VarField, input, type Cond, type SampleField } from './RtmTemplateFields';
 
 type Content = Record<string, unknown>;
@@ -237,15 +238,14 @@ export function ChannelPreview({ channel, rendered, surface, waBody }: { channel
 
 function EmailPreview({ r }: { r: Content }) {
   return (
-    <div className="w-full max-w-xl overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
+    <div className="w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
       <div className="space-y-0.5 border-b border-slate-100 bg-slate-50 px-4 py-3">
         <p className="text-[11px] text-slate-500"><b className="text-slate-700">{s(r, 'from_name') || 'Your brand'}</b> &lt;noreply@…&gt;</p>
         <p className="text-sm font-bold text-slate-900">{s(r, 'subject') || '(no subject)'}</p>
         {s(r, 'preheader') && <p className="truncate text-[11px] text-slate-500">{s(r, 'preheader')}</p>}
       </div>
       {/* sandbox="" = no scripts, no forms, no navigation: the HTML is only drawn. */}
-      <iframe title="Email body preview" sandbox="" srcDoc={`<!doctype html><meta charset="utf-8"><style>body{font:14px/1.5 system-ui,sans-serif;color:#0f172a;margin:16px}img{max-width:100%}</style>${s(r, 'html')}`}
-        className="h-[380px] w-full border-0" />
+      <EmailFrame html={s(r, 'html')} title="Email body preview" />
     </div>
   );
 }
