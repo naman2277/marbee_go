@@ -74,6 +74,20 @@ const CONFIG_CHECKS: Record<string, (cfg: Record<string, unknown>, inputs: numbe
   set_exclusion: (_c, n) => { if (n < 2) throw new Error('Exclusion needs at least 2 incoming links: the first is kept, the others are removed from it'); },
   action_webhook: webhookCheck,
   action_http: webhookCheck,
+  // Same rules as the worker's file-step.ts (D-049).
+  trigger_file: (c) => {
+    if (!String(c.watch_folder ?? '').trim()) throw new Error('File Arrival: pick the folder to watch');
+    const t = String(c.file_name_type || 'wildcard');
+    if (!['wildcard', 'static', 'dynamic'].includes(t)) throw new Error(`File Arrival: unknown name option "${t}"`);
+    if (t !== 'wildcard' && !String(c.file_name_pattern ?? '').trim()) throw new Error('File Arrival: set the file name');
+  },
+  source_file: (c) => {
+    const mode = String(c.file_source || (String(c.path ?? '').trim() ? 'path' : 'trigger'));
+    if (mode === 'path' && !String(c.path ?? '').trim()) throw new Error('File: set the file path, e.g. /imports/customers.csv');
+    const f = String(c.format ?? '').toLowerCase();
+    if (['xlsx', 'parquet', 'xml'].includes(f)) throw new Error(`File: ${f.toUpperCase()} cannot be read yet. Save it as CSV, JSON or JSONL`);
+    if (f && !['csv', 'json', 'jsonl'].includes(f)) throw new Error(`File: unknown format "${f}"`);
+  },
   // Same rules as the worker's workflow-chain.ts.
   trigger_workflow: (c) => {
     const id = String(c.source_workflow_id ?? '').trim();
@@ -115,7 +129,6 @@ const REQUIRED: Record<string, { key: string; label: string }[]> = {
   transform_join: [{ key: 'right_schema', label: 'right schema' }],
   enrich_lookup: [{ key: 'lookup_schema', label: 'lookup schema' }],
   source_api: [{ key: 'url', label: 'API URL' }],
-  source_file: [{ key: 'path', label: 'storage path' }],
   source_query: [{ key: 'query', label: 'SQL query' }],
   source_db_query: [{ key: 'connector_id', label: 'database connector' }, { key: 'query', label: 'query' }],
   source_api_graphql: [{ key: 'url', label: 'endpoint' }, { key: 'query', label: 'query' }],

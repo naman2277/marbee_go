@@ -409,7 +409,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'trigger_event': return { event_name: '', source: 'platform', filter_expression: '', dedup_window: 0, dedup_key: '', batch_window: 0, max_batch_size: 100 };
     case 'trigger_api': return { auth: 'bearer', rate_limit: 100 };
     case 'trigger_manual': return { input_schema: '', description: '' };
-    case 'trigger_file': return { source: 'storage', watch_folder: '', file_name_pattern: '', file_name_type: 'static', format: 'csv', poll_interval: 5, poll_interval_unit: 'minutes', max_checks: 0, sample_purge_days: 7 };
+    case 'trigger_file': return { watch_folder: '', file_name_type: 'wildcard', file_name_pattern: '' };
     case 'trigger_form': return { form_id: '', form_name: '', fields_filter: '', wait_timeout: 0 };
     case 'trigger_chat': return { chat_name: 'Workflow Bot', welcome_message: 'Hi! Send a message to start.', public_url: '' };
     case 'trigger_workflow': return { source_workflow_id: '', run_on: 'succeeded' };
@@ -417,7 +417,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'source': return { schema: '', selected_fields: [], filter_group: { id: 'root', logic: 'and', conditions: [] }, sort_field: '', sort_order: 'desc', limit: 10000, offset: 0, processing_mode: 'batch', batch_size: 1000, page_size: 1000, streaming: false, deduplicate: false, deduplicate_field: '', incremental: false, incremental_field: 'updated_at', on_empty: 'continue', on_error: 'stop' };
     case 'source_connector': return { connector_id: '', object: '', since_last_run: true, fields: '', filter: '' };
     case 'source_api': return { url: '', method: 'GET', headers: '{}', pagination: 'none', auth_credential: '', timeout: 30, retry_count: 3 };
-    case 'source_file': return { format: 'csv', path: '', has_header: true, delimiter: ',', encoding: 'utf-8', skip_rows: 0, batch_size: 10000 };
+    case 'source_file': return { file_source: 'trigger', path: '', format: '', has_header: true, delimiter: ',', encoding: 'utf-8', skip_rows: 0 };
     case 'source_query': return { query: 'SELECT * FROM customers LIMIT 1000', read_only: true, timeout: 60, max_rows: 100000 };
     case 'source_db_query': return { connector_id: '', query: '', parameterized: true, timeout: 60 };
     case 'source_api_graphql': return { url: '', query: '', variables: '{}', pagination: 'cursor', auth_credential: '' };
@@ -514,10 +514,8 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'trigger_file': {
       const folder = str('watch_folder');
       const nameP = str('file_name_pattern');
-      if (folder && nameP) return `${folder}/${nameP}`;
-      if (folder) return folder;
-      if (nameP) return nameP;
-      return 'Set file pattern';
+      if (!folder) return 'Pick folder';
+      return `${folder.replace(/\/$/, '')}/${nameP || '*'}`;
     }
     case 'trigger_form': return str('form_name') || str('form_id') || 'Select form';
     case 'trigger_chat': return str('chat_name') || 'Workflow Bot';
@@ -537,7 +535,7 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'validate_schema': return str('schema') || 'Pick schema';
     case 'source_connector': case 'target_connector': return str('connector_id') ? 'Connector linked' : 'Pick connector';
     case 'source_api': return str('url') ? new URL(String(config.url)).hostname : 'Set API URL';
-    case 'source_file': return str('format') ? `${String(config.format).toUpperCase()} file` : 'Pick file';
+    case 'source_file': return str('file_source') === 'path' ? (str('path').split('/').pop() || 'Set path') : 'File that started the run';
     case 'source_query': return str('query') ? 'SQL ready' : 'Write query';
     case 'source_db_query': return str('connector_id') ? 'DB query ready' : 'Pick database';
     case 'source_api_graphql': return str('url') ? 'GraphQL ready' : 'Set endpoint';
@@ -831,30 +829,15 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
     { kind: 'text', key: 'description', label: 'Description', placeholder: 'What this workflow does' },
   ],
   trigger_file: [
-    { kind: 'select', key: 'source', label: 'File source', options: [
-      { value: 'storage', label: 'Marbee Storage' },
-      { value: 'sftp', label: 'SFTP' },
-      { value: 's3', label: 'Amazon S3' },
-      { value: 'azure', label: 'Azure Blob' },
-      { value: 'gcs', label: 'Google Cloud Storage' },
+    { kind: 'folder_picker', key: 'watch_folder', label: 'Watch folder', placeholder: '/imports', hint: 'Folder in Files. A file uploaded there starts this workflow (it must be Started). Marbee Files only for now.' },
+    { kind: 'select', key: 'file_name_type', label: 'Which files', options: [
+      { value: 'wildcard', label: 'Name pattern (* = anything)' },
+      { value: 'static', label: 'Exact name' },
+      { value: 'dynamic', label: 'Name with today\u2019s date' },
     ]},
-    { kind: 'folder_picker', key: 'watch_folder', label: 'Watch folder', placeholder: '/imports/campaigns', hint: 'Folder in Files module where incoming files land' },
-    { kind: 'select', key: 'file_name_type', label: 'File name matching', options: [
-      { value: 'static', label: 'Static name' },
-      { value: 'dynamic', label: 'Dynamic (with date tokens)' },
-      { value: 'wildcard', label: 'Wildcard pattern' },
-    ]},
-    { kind: 'text', key: 'file_name_pattern', label: 'File name', placeholder: 'Daily_Import_Campaign', hint: 'Exact file name without extension', visibleWhen: { key: 'file_name_type', value: 'static' } },
-    { kind: 'text', key: 'file_name_pattern', label: 'File name pattern', placeholder: 'Daily_Import_{DDMMYYYY}', hint: 'Tokens: {DDMMYYYY}, {YYYYMMDD}, {DD}, {MM}, {YYYY}, {HH}, {mm}', visibleWhen: { key: 'file_name_type', value: 'dynamic' } },
-    { kind: 'text', key: 'file_name_pattern', label: 'Wildcard pattern', placeholder: 'Daily_Import_*', hint: 'Use * for any characters', visibleWhen: { key: 'file_name_type', value: 'wildcard' } },
-    { kind: 'select', key: 'format', label: 'Expected format', options: FILE_FORMAT_OPTS },
-    { kind: 'number', key: 'poll_interval', label: 'Check file every', min: 1, max: 1440, hint: 'How often to check for new files' },
-    { kind: 'select', key: 'poll_interval_unit', label: 'Interval unit', options: [
-      { value: 'minutes', label: 'Minutes' },
-      { value: 'hours', label: 'Hours' },
-    ]},
-    { kind: 'number', key: 'max_checks', label: 'How many times to check', min: 0, max: 100000, hint: '0 = check indefinitely until file arrives' },
-    { kind: 'number', key: 'sample_purge_days', label: 'Purge sample files after (days)', min: 1, max: 365, hint: 'Sample files older than this are auto-deleted from the system folder' },
+    { kind: 'text', key: 'file_name_pattern', label: 'Exact file name', placeholder: 'Daily_Import', hint: 'With or without the extension. Not case-sensitive.', visibleWhen: { key: 'file_name_type', value: 'static' } },
+    { kind: 'text', key: 'file_name_pattern', label: 'File name with date', placeholder: 'Daily_Import_{DDMMYYYY}', hint: 'Tokens: {DDMMYYYY} {YYYYMMDD} {YYYY} {MM} {DD} {HH} {mm}, filled in UTC. Not case-sensitive.', visibleWhen: { key: 'file_name_type', value: 'dynamic' } },
+    { kind: 'text', key: 'file_name_pattern', label: 'Name pattern', placeholder: 'orders_*.csv', hint: 'Leave empty for every file in the folder. Not case-sensitive.', visibleWhen: { key: 'file_name_type', value: 'wildcard' } },
   ],
   trigger_form: [
     { kind: 'text', key: 'form_id', label: 'Form ID', placeholder: 'Select or paste form ID' },
@@ -908,17 +891,25 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
     { kind: 'number', key: 'retry_count', label: 'Retry count', min: 0, max: 10 },
   ],
   source_file: [
-    { kind: 'select', key: 'format', label: 'File format', options: FILE_FORMAT_OPTS },
-    { kind: 'text', key: 'path', label: 'Storage path', placeholder: 'imports/customers.csv' },
-    { kind: 'toggle', key: 'has_header', label: 'First row is header' },
-    { kind: 'text', key: 'delimiter', label: 'Delimiter', placeholder: ',' },
+    { kind: 'select', key: 'file_source', label: 'Which file', options: [
+      { value: 'trigger', label: 'The file that started the run (File Arrival)' },
+      { value: 'path', label: 'A file in Files, by path' },
+    ]},
+    { kind: 'text', key: 'path', label: 'File path', placeholder: '/imports/customers.csv', hint: 'Folder and name in Files. The newest file with that name is read.', visibleWhen: { key: 'file_source', value: 'path' } },
+    { kind: 'select', key: 'format', label: 'File format', options: [
+      { value: '', label: 'From the file name' },
+      { value: 'csv', label: 'CSV' },
+      { value: 'json', label: 'JSON' },
+      { value: 'jsonl', label: 'JSONL' },
+    ], hint: 'Up to 20 MB and 50,000 rows. Excel: save as CSV first.' },
+    { kind: 'toggle', key: 'has_header', label: 'First row is header (CSV)' },
+    { kind: 'text', key: 'delimiter', label: 'Delimiter (CSV)', placeholder: ', or ; or tab' },
     { kind: 'select', key: 'encoding', label: 'Encoding', options: [
       { value: 'utf-8', label: 'UTF-8' },
-      { value: 'latin1', label: 'Latin-1' },
+      { value: 'latin1', label: 'Latin-1 / Windows-1252' },
       { value: 'utf-16', label: 'UTF-16' },
     ]},
-    { kind: 'number', key: 'skip_rows', label: 'Skip rows', min: 0, max: 1000 },
-    { kind: 'number', key: 'batch_size', label: 'Batch size', min: 100, max: 100000, hint: 'Process in chunks for large files' },
+    { kind: 'number', key: 'skip_rows', label: 'Skip lines at the top (CSV)', min: 0, max: 1000 },
   ],
   source_query: [
     { kind: 'textarea', key: 'query', label: 'SQL query', rows: 8, mono: true, placeholder: 'SELECT …' },

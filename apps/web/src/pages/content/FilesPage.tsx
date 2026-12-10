@@ -24,8 +24,6 @@ import {
   LayoutGrid,
   LinkIcon,
   List as ListIcon,
-  Pause,
-  Play,
   Plus,
   Search,
   Trash2,
@@ -54,6 +52,8 @@ interface UploadEntry {
   startedAt: number;
   folder: string;
   error?: string;
+  /** Set once storage confirms the upload. */
+  storagePath?: string;
 }
 
 interface StoredFile {
@@ -64,6 +64,7 @@ interface StoredFile {
   publicUrl: string;
   uploadedAt: string;
   folder: string;
+  storagePath?: string;
 }
 
 interface FolderNode {
@@ -103,9 +104,7 @@ function formatSpeed(bytesPerSec: number): string {
   return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
 }
 
-function generateId() {
-  return `f_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-}
+const FILES_BUCKET = 'files';
 
 const DEFAULT_FOLDERS = ['/Documents', '/Images', '/Videos', '/Archives'];
 
@@ -158,9 +157,15 @@ function buildFolderTree(folders: string[], files: StoredFile[]): FolderNode[] {
 
 // ─── Upload Engine ────────────────────────────────────────────────────────────
 
-function useUploadEngine() {
+/**
+ * Uploads to the private `files` bucket under `<tenant>/<file id>/<name>` (sql/119 limits each workspace to its
+ * own first folder). Storage uploads report no progress, so the bar creeps while the upload is in flight and
+ * completes when storage confirms. A cancelled upload that still lands is removed again.
+ */
+function useUploadEngine(tenantId: string | null | undefined) {
   const [uploads, setUploads] = useState<UploadEntry[]>([]);
   const intervalsRef = useRef<Map<string, ReturnType<typeof setInterval>>>(new Map());
+  const cancelledRef = useRef<Set<string>>(new Set());
 
   const clearTimer = useCallback((id: string) => {
     const timer = intervalsRef.current.get(id);
@@ -171,47 +176,53 @@ function useUploadEngine() {
   }, []);
 
   useEffect(() => {
+    const timers = intervalsRef.current;
     return () => {
-      intervalsRef.current.forEach((timer) => clearInterval(timer));
-      intervalsRef.current.clear();
+      timers.forEach((timer) => clearInterval(timer));
+      timers.clear();
     };
   }, []);
 
-  const startSimulation = useCallback(
+  const startUpload = useCallback(
     (entry: UploadEntry) => {
       clearTimer(entry.id);
-      const baseSpeed = 200_000 + Math.random() * 800_000;
+      if (!tenantId) {
+        setUploads((prev) => prev.map((u) => (u.id === entry.id ? { ...u, status: 'failed', error: 'No workspace selected' } : u)));
+        return;
+      }
+      const safeName = entry.name.replace(/[/\\]/g, '_');
+      const storagePath = `${tenantId}/${entry.id}/${safeName}`;
       const timer = setInterval(() => {
-        setUploads((prev) =>
-          prev.map((u) => {
-            if (u.id !== entry.id || u.status !== 'uploading') return u;
-            const jitter = 0.6 + Math.random() * 0.8;
-            const speed = baseSpeed * jitter;
-            const chunkBytes = speed * 0.1;
-            const uploadedBytes = (u.progress / 100) * u.size + chunkBytes;
-            const rawProgress = (uploadedBytes / u.size) * 100;
-            const newProgress = rawProgress >= 99.5 ? 100 : Math.min(100, rawProgress);
-            if (newProgress >= 100) {
-              clearTimer(u.id);
-              const publicUrl = `https://cdn.marbee.io/files/${u.id}/${encodeURIComponent(u.name)}`;
-              return { ...u, progress: 100, speed: 0, status: 'completed' as const, publicUrl };
-            }
-            return { ...u, progress: newProgress, speed };
-          }),
-        );
-      }, 100);
+        setUploads((prev) => prev.map((u) => (u.id === entry.id && u.status === 'uploading'
+          ? { ...u, progress: Math.min(90, u.progress + (90 - u.progress) * 0.08) }
+          : u)));
+      }, 150);
       intervalsRef.current.set(entry.id, timer);
+      void supabase.storage.from(FILES_BUCKET)
+        .upload(storagePath, entry.file, { upsert: false, contentType: entry.type || undefined })
+        .then(({ error }) => {
+          clearTimer(entry.id);
+          if (cancelledRef.current.has(entry.id)) {
+            if (!error) void supabase.storage.from(FILES_BUCKET).remove([storagePath]);
+            return;
+          }
+          setUploads((prev) => prev.map((u) => {
+            if (u.id !== entry.id) return u;
+            if (error) return { ...u, status: 'failed', speed: 0, error: error.message };
+            return { ...u, status: 'completed', progress: 100, speed: 0, storagePath };
+          }));
+        });
     },
-    [clearTimer],
+    [clearTimer, tenantId],
   );
 
   const addFiles = useCallback(
     (files: File[], folder: string) => {
       const newEntries: UploadEntry[] = files.map((file) => ({
-        id: generateId(),
+        id: crypto.randomUUID(),
         file,
         name: file.name,
-        size: file.size || 1024 * (10 + Math.random() * 500),
+        size: file.size,
         type: file.type || 'application/octet-stream',
         progress: 0,
         speed: 0,
@@ -221,46 +232,18 @@ function useUploadEngine() {
         folder,
       }));
       setUploads((prev) => [...newEntries, ...prev]);
-      newEntries.forEach((e) => startSimulation(e));
+      newEntries.forEach((e) => startUpload(e));
     },
-    [startSimulation],
-  );
-
-  const pauseUpload = useCallback(
-    (id: string) => {
-      clearTimer(id);
-      setUploads((prev) =>
-        prev.map((u) => (u.id === id && u.status === 'uploading' ? { ...u, status: 'paused', speed: 0 } : u)),
-      );
-    },
-    [clearTimer],
-  );
-
-  const resumeUpload = useCallback(
-    (id: string) => {
-      setUploads((prev) => {
-        const entry = prev.find((u) => u.id === id);
-        if (entry && entry.status === 'paused') {
-          startSimulation({ ...entry, status: 'uploading' });
-          return prev.map((u) => (u.id === id ? { ...u, status: 'uploading' } : u));
-        }
-        return prev;
-      });
-    },
-    [startSimulation],
+    [startUpload],
   );
 
   const cancelUpload = useCallback(
     (id: string) => {
       clearTimer(id);
+      cancelledRef.current.add(id);
       setUploads((prev) =>
-        prev.map((u) =>
-          u.id === id && (u.status === 'uploading' || u.status === 'paused')
-            ? { ...u, status: 'cancelled', speed: 0 }
-            : u,
-        ),
+        prev.map((u) => (u.id === id && u.status === 'uploading' ? { ...u, status: 'cancelled', speed: 0 } : u)),
       );
-      // Auto-remove cancelled entry from queue
       setTimeout(() => {
         setUploads((prev) => prev.filter((u) => u.id !== id));
       }, 1000);
@@ -277,10 +260,10 @@ function useUploadEngine() {
   );
 
   const clearCompleted = useCallback(() => {
-    setUploads((prev) => prev.filter((u) => u.status === 'uploading' || u.status === 'paused'));
+    setUploads((prev) => prev.filter((u) => u.status === 'uploading'));
   }, []);
 
-  return { uploads, addFiles, pauseUpload, resumeUpload, cancelUpload, removeUpload, clearCompleted };
+  return { uploads, addFiles, cancelUpload, removeUpload, clearCompleted };
 }
 
 // ─── Folder Tree Sidebar ──────────────────────────────────────────────────────
@@ -368,16 +351,12 @@ function FolderTreeItem({
 
 function UploadCard({
   upload,
-  onPause,
-  onResume,
   onCancel,
   onRemove,
   onCopyUrl,
   copiedId,
 }: {
   upload: UploadEntry;
-  onPause: () => void;
-  onResume: () => void;
   onCancel: () => void;
   onRemove: () => void;
   onCopyUrl: (url: string, id: string) => void;
@@ -436,26 +415,6 @@ function UploadCard({
           <div className="flex items-center justify-between gap-2">
             <p className="truncate text-[13px] font-semibold text-slate-800">{upload.name}</p>
             <div className="flex shrink-0 items-center gap-0.5">
-              {isActive && (
-                <button
-                  type="button"
-                  onClick={onPause}
-                  className="rounded-md p-1 text-slate-400 hover:bg-amber-50 hover:text-amber-600 transition"
-                  title="Pause"
-                >
-                  <Pause className="h-3.5 w-3.5" />
-                </button>
-              )}
-              {isPaused && (
-                <button
-                  type="button"
-                  onClick={onResume}
-                  className="rounded-md p-1 text-amber-500 hover:bg-emerald-50 hover:text-emerald-600 transition"
-                  title="Resume"
-                >
-                  <Play className="h-3.5 w-3.5" />
-                </button>
-              )}
               {(isActive || isPaused) && (
                 <button
                   type="button"
@@ -609,6 +568,7 @@ export function FilesPage() {
             publicUrl: (r.public_url as string) || '',
             uploadedAt: r.uploaded_at as string,
             folder: (r.folder as string) || '/',
+            storagePath: (r.storage_path as string) || undefined,
           })));
         }
       } catch {}
@@ -618,17 +578,15 @@ export function FilesPage() {
   const {
     uploads,
     addFiles,
-    pauseUpload,
-    resumeUpload,
     cancelUpload,
     removeUpload,
     clearCompleted,
-  } = useUploadEngine();
+  } = useUploadEngine(tenantId);
 
   // Persist completed uploads to DB, then remove from queue
   useEffect(() => {
     const newlyCompleted = uploads.filter(
-      (u) => u.status === 'completed' && u.publicUrl && !storedFiles.some((sf) => sf.id === u.id),
+      (u) => u.status === 'completed' && u.storagePath && !storedFiles.some((sf) => sf.id === u.id),
     );
     if (newlyCompleted.length > 0) {
       const completedIds = new Set(newlyCompleted.map((u) => u.id));
@@ -637,9 +595,10 @@ export function FilesPage() {
         name: u.name,
         size: u.size,
         type: u.type,
-        publicUrl: u.publicUrl!,
+        publicUrl: '',
         uploadedAt: new Date().toISOString(),
         folder: u.folder,
+        storagePath: u.storagePath,
       }));
       setStoredFiles((prev) => [...newEntries, ...prev]);
       // Insert into DB
@@ -653,10 +612,15 @@ export function FilesPage() {
             size: u.size,
             mime_type: u.type,
             folder: u.folder,
-            storage_path: `${tenantId}/${u.folder === '/' ? '' : u.folder.slice(1) + '/'}${u.name}`,
-            public_url: u.publicUrl,
+            storage_path: u.storagePath,
+            public_url: null,
             uploaded_by: user?.id,
-          }).then(() => {});
+          }).then(({ error }) => {
+            if (!error) return;
+            // Row refused (e.g. permissions): don't leave an orphaned object behind.
+            void supabase.storage.from(FILES_BUCKET).remove([u.storagePath!]);
+            setStoredFiles((prev) => prev.filter((f) => f.id !== u.id));
+          });
         }
       }
       setTimeout(() => {
@@ -688,11 +652,14 @@ export function FilesPage() {
   }, []);
 
   const deleteStoredFile = useCallback((id: string) => {
+    const path = storedFiles.find((f) => f.id === id)?.storagePath;
     setStoredFiles((prev) => prev.filter((f) => f.id !== id));
     if (tenantId) {
-      supabase.from('file_entries').delete().eq('id', id).then(() => {});
+      supabase.from('file_entries').delete().eq('id', id).then(({ error }) => {
+        if (!error && path && path.startsWith(`${tenantId}/`)) void supabase.storage.from(FILES_BUCKET).remove([path]);
+      });
     }
-  }, [tenantId]);
+  }, [tenantId, storedFiles]);
 
   const createFolder = useCallback(() => {
     const name = newFolderName.trim().replace(/[/\\]/g, '-');
@@ -920,8 +887,6 @@ export function FilesPage() {
               <UploadCard
                 key={u.id}
                 upload={u}
-                onPause={() => pauseUpload(u.id)}
-                onResume={() => resumeUpload(u.id)}
                 onCancel={() => cancelUpload(u.id)}
                 onRemove={() => removeUpload(u.id)}
                 onCopyUrl={copyUrl}
@@ -1125,6 +1090,8 @@ export function FilesPage() {
                           {new Date(file.uploadedAt).toLocaleDateString()}
                         </span>
                         <div className="flex shrink-0 items-center gap-1">
+                          {/* Files are private (no public link), so Copy URL shows only when one exists. */}
+                          {file.publicUrl && (
                           <button
                             type="button"
                             onClick={() => copyUrl(file.publicUrl, file.id)}
@@ -1141,6 +1108,7 @@ export function FilesPage() {
                               <><Copy className="h-3 w-3" /> Copy URL</>
                             )}
                           </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => deleteStoredFile(file.id)}
@@ -1185,6 +1153,7 @@ export function FilesPage() {
                           <span className="min-w-0 flex-1 truncate text-[10px] text-slate-500">
                             {file.publicUrl}
                           </span>
+                          {file.publicUrl && (
                           <button
                             type="button"
                             onClick={() => copyUrl(file.publicUrl, file.id)}
@@ -1201,6 +1170,7 @@ export function FilesPage() {
                               <Copy className="h-3 w-3" />
                             )}
                           </button>
+                          )}
                         </div>
                       </div>
                     );

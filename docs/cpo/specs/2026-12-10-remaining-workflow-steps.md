@@ -1,6 +1,6 @@
 # Plan — the 13 workflow steps that still block the run (D-044)
 
-Date: 2026-12-10 · Owner: AI CTO · Status: S1 built (D-045); S2 built on the existing global variables, no new table (D-046); S3 built (D-047); S4 built with no SQL: the match is found in the workspace's started workflows, like webhook-trigger (D-048); S5–S7 planned · Channel steps (Email, SMS, WhatsApp) are on hold
+Date: 2026-12-10 · Owner: AI CTO · Status: S1 built (D-045); S2 built on the existing global variables, no new table (D-046); S3 built (D-047); S4 built with no SQL: the match is found in the workspace's started workflows, like webhook-trigger (D-048); S5 built (D-049, sql/119); S6–S7 planned · Channel steps (Email, SMS, WhatsApp) are on hold
 and not in this plan.
 
 ## PROBLEM

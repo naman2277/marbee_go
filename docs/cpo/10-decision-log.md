@@ -710,3 +710,54 @@ It now goes through `assertSafeUrl` with redirects off, and a refusal is logged.
 because the worker is not redeployed.
 
 **Rollback.** Revert; Workflow Finished goes back to being blocked.
+
+## D-049 · S5: File source and File Arrival run on the server; Files isolated per workspace; form trigger queues (2026-12-10)
+
+**Security fixes, found while building this.**
+- **Files bucket.** The `files` bucket policy (sql/74) only checked the bucket id. Any signed-in user of any
+  workspace could read, overwrite or delete every workspace's files. sql/119 limits each user to their own
+  workspace's folder, using the same rule as data-artifacts (D-037).
+- **File rows.** New `file_entries` rows must point inside their own workspace.
+- **Other buckets.** `assets`, `form-uploads`, `cdn-public` and `landing-pages` have the same flaw. They are
+  logged as TD-40 and are out of scope here.
+
+**Files uploads were simulated.** The Files page showed a fake progress bar and stored no bytes, so its rows
+pointed at nothing. It now uploads to the `files` bucket under `<workspace id>/<file id>/<name>`. Pause is
+removed, because a storage upload cannot be paused. Delete also removes the object. Copy URL is hidden, because
+private files have no public link.
+
+**File source (`source_file`).**
+- Reads CSV (quotes, delimiter, header, skip lines), JSON (an array or `data`/`rows`/`items`) or JSONL.
+  Encodings: UTF-8, Latin-1 and UTF-16.
+- Two ways to pick the file: the file that started the run, or a path in Files (the newest file with that name
+  is read).
+- A test run with no file uses the newest matching file in the File Arrival folder.
+- Limits: 20 MB and 50,000 rows. Bigger files are refused, not cut short. Excel, Parquet and XML are refused
+  with "save as CSV".
+- The worker looks up the file id again inside the run's workspace, and refuses a stored path outside that
+  workspace. The trigger's payload is never trusted for the path.
+
+**File Arrival (`trigger_file`).**
+- A new file in a watched Files folder queues a run of every Started workflow in that workspace and environment
+  whose step matches the name.
+- Name options: exact, with today's date (UTC), or a * pattern.
+- Polling and the SFTP/S3/Azure/GCS options are removed. Starts are event-driven, and Marbee Files is the only
+  source for now.
+
+**Form trigger fix.** Submissions that arrived while the workflow was busy were dropped (sql/72).
+- Form and file events are now queued and run one at a time per workflow, oldest first.
+- The sweep starts them on the next minute.
+- At most 1000 can wait per workflow; beyond that new events are not queued, and a warning is raised.
+- A trigger error never blocks the upload or the submission.
+
+**Verified.**
+- Tests (157), typecheck, lint, bundle, and the builder checks on dev.
+- A real upload on dev: the object is stored under the workspace folder, the row is written, and the file
+  downloads back.
+
+**Not verified.**
+- sql/119 has not been run; no Postgres was available locally.
+- Delete-removes-the-object was refused by dev's current policies; this needs sql/119 first.
+- File Arrival end-to-end needs sql/119 and the worker redeploy.
+
+**Rollback.** See the header of sql/119. Reverting the app restores the simulated uploader.

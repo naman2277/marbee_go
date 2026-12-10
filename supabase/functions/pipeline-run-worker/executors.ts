@@ -16,6 +16,7 @@ import { assertPublicHttpUrl } from '../_shared/net-guard.ts';
 import { fillVars, loadStepVars, signatureHeaders, type StepVars } from './step-vars.ts';
 import { runAudienceStep } from './audience-step.ts';
 import { workflowTriggerRow } from './workflow-chain.ts';
+import { fileTriggerRow, runFileSource } from './file-step.ts';
 import {
   filterStepPaths, hasConditions, matchesFilter, pickFields, routeFilterRow, safeColumn, safeSchemaKey, schemaReadable, type FilterGroup,
 } from './read-schema.ts';
@@ -456,6 +457,17 @@ const EXECUTORS: Record<string, Executor> = {
       return { out: { rows, truncated: false }, recordsIn: 1, recordsOut: 1, recordsFailed: 0 };
     }
     return passthrough(input);
+  },
+  // File Arrival (D-049): one row describing the file that arrived; started by hand it passes through.
+  trigger_file: async (ctx, _n, input) => {
+    const row = fileTriggerRow(ctx.triggerPayload);
+    if (row) return { out: { rows: [row], truncated: false }, recordsIn: 1, recordsOut: 1, recordsFailed: 0 };
+    return passthrough(input);
+  },
+  // File (D-049): rows of a CSV / JSON / JSONL file from Files (this workspace only).
+  source_file: async (ctx, node) => {
+    const r = await runFileSource(ctx, node);
+    return { out: { rows: r.rows, truncated: r.truncated }, recordsIn: r.rows.length, recordsOut: r.rows.length, recordsFailed: 0 };
   },
   // Workflow Finished (D-048): one row with the finished run's facts; started by hand it passes through.
   trigger_workflow: async (ctx, _n, input) => {
