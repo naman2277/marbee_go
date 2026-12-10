@@ -683,6 +683,6 @@ for `global-variables`.
   `lower(email)` index would allow true case-insensitive matching.
 - Two runs writing the same audience at once can race, because the update is read-then-write.
 
-**Not yet verified.** Typecheck, lint and the browser check were not run for this change.
+**Verified.** Typecheck, lint and the builder checks on dev (after fixing a panel-text syntax error the first commit shipped).
 
 **Rollback.** Revert; the step goes back to being blocked.

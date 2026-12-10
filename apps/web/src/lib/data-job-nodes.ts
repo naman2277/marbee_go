@@ -1368,13 +1368,13 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
       { value: 'remove', label: 'Remove the people in the stream' },
       { value: 'replace', label: 'Replace the members with the people in the stream' },
     ]},
-    { kind: 'text', key: 'audience_id', label: 'Static audience', placeholder: 'VIP buyers or VIP_{date}', hint: 'Name (or ID) of a static audience in Customer → Audience. {date} is filled in. Rule-based audiences can't be changed by a workflow.' },
-    { kind: 'toggle', key: 'create_if_missing', label: 'Create it if it doesn't exist' },
+    { kind: 'text', key: 'audience_id', label: 'Static audience', placeholder: 'VIP buyers or VIP_{date}', hint: 'Name (or ID) of a static audience in Customer → Audience. {date} is filled in. Rule-based audiences cannot be changed by a workflow.' },
+    { kind: 'toggle', key: 'create_if_missing', label: 'Create it if it does not exist' },
     { kind: 'select', key: 'match_field', label: 'Match people by', options: [
       { value: 'customer_id', label: 'Customer ID (customer_id or id)' },
       { value: 'email', label: 'Email' },
       { value: 'mobile', label: 'Mobile' },
-    ], hint: 'Each row is looked up in this workspace's customers. Rows with no customer leave on "No profile".' },
+    ], hint: 'Each row is looked up in this workspace’s customers. Rows with no customer leave on "No profile".' },
   ],
 
   action_export: [
