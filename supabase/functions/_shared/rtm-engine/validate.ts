@@ -190,7 +190,7 @@ export function inferSchema(sample: unknown, prefix = ''): SchemaField[] {
 
 // ---------------------------------------------------------------------------------------------- conditions
 
-export type ConditionRule = { path: string; op: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'contains' | 'in' | 'exists' | 'not_exists'; value?: unknown };
+export type ConditionRule = { path: string; op: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'contains' | 'not_contains' | 'in' | 'exists' | 'not_exists'; value?: unknown };
 export type Condition = { match?: 'all' | 'any'; rules: ConditionRule[] };
 
 /** Mapping condition against {payload, event, profile}; path roots work like the template engine. */
@@ -216,6 +216,7 @@ export function evaluateCondition(cond: Condition | null | undefined, ctx: { pay
       case 'lt': return !empty && Number(left) < Number(r.value);
       case 'lte': return !empty && Number(left) <= Number(r.value);
       case 'contains': return !empty && String(left).toLowerCase().includes(String(r.value ?? '').toLowerCase());
+      case 'not_contains': return empty || !String(left).toLowerCase().includes(String(r.value ?? '').toLowerCase());
       case 'in': return !empty && Array.isArray(r.value) && r.value.map(String).includes(String(left));
       default: return false; // unknown operator never matches (fail closed)
     }

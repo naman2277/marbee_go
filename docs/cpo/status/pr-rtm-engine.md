@@ -11,6 +11,8 @@ External systems POST events to a new `rtm-events` API. Marbee:
 
 **Per-source IP allowlist** (sql/135): each source can list the IP addresses or ranges allowed to call with its keys, on top of the key. Other IPs get `403 IP_NOT_ALLOWED`. It is checked before the body is read (45 s cache) and again in SQL at ingest. Only admins can change it, every change is audited, and wide ranges or lockouts need a confirm.
 
+**Template authoring:** editors and device previews for all six channels; only Web Push sends today. Personalisation offers only the fields of the template’s sample payload, with format and fallback options. A condition builder shows text or hides a whole block (button, image, chip) based on any payload field.
+
 The `/real-time` page is replaced by a 5-tab console: Overview, Activity (with "Needs attention"), Events, Templates and Settings. Templates use maker–checker approval, with an opt-in self-approval setting.
 
 ## Validated on dev (2026-12-10)
@@ -22,7 +24,7 @@ The `/real-time` page is replaced by a 5-tab console: Overview, Activity (with "
 ## Tests
 - SQL (PGlite): 237/237 (includes IP allowlist: RLS/tenant isolation, permissions, validation, audit, fail-closed, aggregation)
 - Integration: 46/46 (includes a spoofed X-Forwarded-For being ignored; an allowed IP passing end to end; a denied call getting 403 with nothing stored)
-- Engine unit tests: 120/120; IP helper + gate: 91/91
+- Engine unit tests: 161/161 (includes and/or/not/contains/else-if conditions, show/hide blocks, every channel); IP helper + gate: 91/91
 - `sql:dryrun` passes; build passes.
 
 ## Security

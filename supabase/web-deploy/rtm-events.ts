@@ -360,7 +360,7 @@ function inferSchema(sample: unknown, prefix = ''): SchemaField[] {
 
 // ---------------------------------------------------------------------------------------------- conditions
 
-type ConditionRule = { path: string; op: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'contains' | 'in' | 'exists' | 'not_exists'; value?: unknown };
+type ConditionRule = { path: string; op: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'contains' | 'not_contains' | 'in' | 'exists' | 'not_exists'; value?: unknown };
 type Condition = { match?: 'all' | 'any'; rules: ConditionRule[] };
 
 /** Mapping condition against {payload, event, profile}; path roots work like the template engine. */
@@ -386,6 +386,7 @@ function evaluateCondition(cond: Condition | null | undefined, ctx: { payload: R
       case 'lt': return !empty && Number(left) < Number(r.value);
       case 'lte': return !empty && Number(left) <= Number(r.value);
       case 'contains': return !empty && String(left).toLowerCase().includes(String(r.value ?? '').toLowerCase());
+      case 'not_contains': return empty || !String(left).toLowerCase().includes(String(r.value ?? '').toLowerCase());
       case 'in': return !empty && Array.isArray(r.value) && r.value.map(String).includes(String(left));
       default: return false; // unknown operator never matches (fail closed)
     }
@@ -474,7 +475,8 @@ function maskRecipient(r: { customerRef?: string | null; email?: string | null; 
 //   {{d | date:"DD MMM YYYY"}} {{t | time:"h:mm A"}} {{ts | datetime:"D MMM, HH:mm"}}
 //   {{n | currency:"INR"}} {{n | number}} {{n | number:2}}
 //   {{s | upper}} {{s | lower}} {{s | title}} {{s | trim}} {{s | truncate:40}}
-//   {{#if seat}}Seat {{seat}}{{else}}Seat at check-in{{/if}}   (== != > < >= <= with "str", number, true/false/null)
+//   {{#if seat}}Seat {{seat}}{{else}}Seat at check-in{{/if}}   (== != > < >= <= contains with "str", number, true/false/null)
+//   {{#if tier == "gold" and miles >= 1000}}…{{else if not seat}}…{{else}}…{{/if}}   (and / or — one kind per condition; not)
 //
 // Rules:
 //   * Strict: a variable used without `default` is required. Missing / empty / wrong type → error, no output.
@@ -507,7 +509,9 @@ type VariableRef = { path: string; required: boolean; fields: string[] };
 type Literal = { kind: 'lit'; value: string | number | boolean | null };
 type Filter = { name: string; arg?: string | number };
 type Expr = { kind: 'expr'; path: string; filters: Filter[] };
-type Cond = { path: string; op?: '==' | '!=' | '>' | '<' | '>=' | '<='; right?: Literal };
+type CondOp = '==' | '!=' | '>' | '<' | '>=' | '<=' | 'contains';
+type Clause = { path: string; not?: boolean; op?: CondOp; right?: Literal };
+type Cond = { join: 'and' | 'or'; clauses: Clause[] };
 type Node =
   | { kind: 'text'; value: string }
   | Expr
@@ -563,17 +567,61 @@ function parseExpr(body: string): Expr {
   return { kind: 'expr', path, filters };
 }
 
+const OPS = new Set(['==', '!=', '>=', '<=', '>', '<', 'contains']);
+const MAX_CLAUSES = 10;
+
+function condTokens(body: string): string[] {
+  const out: string[] = [];
+  const re = /\s*("[^"]*"|'[^']*'|==|!=|>=|<=|>|<|[A-Za-z0-9_.\-]+)/y;
+  let i = 0;
+  while (i < body.length) {
+    if (/^\s*$/.test(body.slice(i))) break;
+    re.lastIndex = i;
+    const m = re.exec(body);
+    if (!m) throw new TemplateSyntaxError(`Bad #if condition "${body.trim()}"`);
+    out.push(m[1]);
+    i = re.lastIndex;
+  }
+  return out;
+}
+
+// clause := [not] path [op value] ; cond := clause ((and|or) clause)*  — one kind of join per condition.
 function parseCond(body: string): Cond {
-  const m = body.match(/^\s*([A-Za-z0-9_.]+)\s*(?:(==|!=|>=|<=|>|<)\s*(.+?))?\s*$/);
-  if (!m || !PATH_RE.test(m[1])) throw new TemplateSyntaxError(`Bad #if condition "${body.trim()}"`);
-  if (!m[2]) return { path: m[1] };
-  return { path: m[1], op: m[2] as Cond['op'], right: parseLiteral(m[3]) };
+  const t = condTokens(body);
+  const bad = () => new TemplateSyntaxError(`Bad #if condition "${body.trim()}"`);
+  const clauses: Clause[] = [];
+  const joins = new Set<'and' | 'or'>();
+  let i = 0;
+  if (!t.length) throw bad();
+  while (i < t.length) {
+    const c: Clause = { path: '' };
+    if (t[i] === 'not') { c.not = true; i++; }
+    const path = t[i++];
+    if (!path || !PATH_RE.test(path) || ['and', 'or', 'not', 'contains'].includes(path)) throw bad();
+    c.path = path;
+    if (i < t.length && OPS.has(t[i])) {
+      c.op = t[i++] as CondOp;
+      if (i >= t.length) throw bad();
+      c.right = parseLiteral(t[i++]);
+    }
+    clauses.push(c);
+    if (clauses.length > MAX_CLAUSES) throw new TemplateSyntaxError(`At most ${MAX_CLAUSES} checks in one condition`);
+    if (i < t.length) {
+      const j = t[i++];
+      if (j !== 'and' && j !== 'or') throw bad();
+      if (i >= t.length) throw bad();
+      joins.add(j);
+    }
+  }
+  if (joins.size > 1) throw new TemplateSyntaxError('Use either "and" or "or" in one condition, not both');
+  return { join: joins.has('or') ? 'or' : 'and', clauses };
 }
 
 function parseTemplate(src: string): Node[] {
   if (src.length > MAX_TEMPLATE) throw new TemplateSyntaxError('Template is larger than 32 KB');
   const root: Node[] = [];
-  const stack: { node: Extract<Node, { kind: 'if' }>; inElse: boolean }[] = [];
+  // chained = created by {{else if}}: closed by the same {{/if}} as the #if it continues.
+  const stack: { node: Extract<Node, { kind: 'if' }>; inElse: boolean; chained?: boolean }[] = [];
   const target = () => {
     const top = stack[stack.length - 1];
     return top ? (top.inElse ? top.node.else : top.node.then) : root;
@@ -591,12 +639,21 @@ function parseTemplate(src: string): Node[] {
       const node = { kind: 'if' as const, cond: parseCond(tag.slice(3)), then: [], else: [] };
       target().push(node);
       stack.push({ node, inElse: false });
+    } else if (/^else\s+if(\s|$)/.test(tag)) {
+      const top = stack[stack.length - 1];
+      if (!top || top.inElse) throw new TemplateSyntaxError('{{else if}} without {{#if}}');
+      top.inElse = true;
+      const node = { kind: 'if' as const, cond: parseCond(tag.replace(/^else\s+if/, '')), then: [], else: [] };
+      top.node.else.push(node);
+      stack.push({ node, inElse: false, chained: true });
     } else if (tag === 'else') {
       const top = stack[stack.length - 1];
       if (!top || top.inElse) throw new TemplateSyntaxError('{{else}} without {{#if}}');
       top.inElse = true;
     } else if (tag === '/if') {
-      if (!stack.pop()) throw new TemplateSyntaxError('{{/if}} without {{#if}}');
+      let p = stack.pop();
+      if (!p) throw new TemplateSyntaxError('{{/if}} without {{#if}}');
+      while (p.chained) p = stack.pop()!;
     } else if (tag.startsWith('#') || tag.startsWith('/')) {
       throw new TemplateSyntaxError(`Unsupported block "${tag}"`);
     } else {
@@ -756,7 +813,14 @@ function truthy(v: unknown): boolean {
   return true;
 }
 
-function compare(left: unknown, op: NonNullable<Cond['op']>, right: Literal['value']): boolean {
+function compare(left: unknown, op: CondOp, right: Literal['value']): boolean {
+  if (op === 'contains') {
+    if (isEmpty(left) || right === null) return false;
+    const needle = String(right).toLowerCase();
+    if (Array.isArray(left)) return left.some((x) => x !== null && typeof x !== 'object' && String(x).toLowerCase() === needle);
+    if (typeof left === 'object') return false;
+    return String(left).toLowerCase().includes(needle);
+  }
   if (op === '==' || op === '!=') {
     let eq: boolean;
     if (right === null) eq = left === null || left === undefined;
@@ -778,6 +842,15 @@ function compare(left: unknown, op: NonNullable<Cond['op']>, right: Literal['val
   return false;
 }
 
+function evalCond(c: Cond, ctx: RenderContext): boolean {
+  const one = (cl: Clause) => {
+    const left = lookup(cl.path, ctx);
+    const r = cl.op ? compare(left, cl.op, cl.right!.value) : truthy(left);
+    return cl.not ? !r : r;
+  };
+  return c.join === 'or' ? c.clauses.some(one) : c.clauses.every(one);
+}
+
 type RenderState = { field: string; mode: FieldMode; issues: RenderIssue[]; single: boolean };
 
 function renderNodes(nodes: Node[], ctx: RenderContext, st: RenderState): string {
@@ -785,8 +858,7 @@ function renderNodes(nodes: Node[], ctx: RenderContext, st: RenderState): string
   for (const n of nodes) {
     if (n.kind === 'text') { out += n.value; continue; }
     if (n.kind === 'if') {
-      const left = lookup(n.cond.path, ctx);
-      const pass = n.cond.op ? compare(left, n.cond.op, n.cond.right!.value) : truthy(left);
+      const pass = evalCond(n.cond, ctx);
       out += renderNodes(pass ? n.then : n.else, ctx, { ...st, single: false });
       continue;
     }
@@ -889,7 +961,7 @@ function extractVariables(content: unknown): { variables: VariableRef[]; errors:
   const visit = (nodes: Node[], inIf: boolean, field: string) => {
     for (const n of nodes) {
       if (n.kind === 'expr') add(n.path, !inIf && !n.filters.some((f) => f.name === 'default'), field);
-      else if (n.kind === 'if') { add(n.cond.path, false, field); visit(n.then, true, field); visit(n.else, true, field); }
+      else if (n.kind === 'if') { for (const c of n.cond.clauses) add(c.path, false, field); visit(n.then, true, field); visit(n.else, true, field); }
     }
   };
   const go = (v: unknown, path: string) => {
@@ -927,6 +999,8 @@ type Spec = {
   /** Normalise stored template content to the channel shape (drops unknown keys). */
   shape: (c: Record<string, unknown>) => Record<string, unknown>;
   example: Record<string, unknown>;
+  /** Single fields that can be shown / hidden by a condition (show_if map). */
+  blocks: string[];
 };
 
 const s = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -936,21 +1010,91 @@ const len = (field: string, v: unknown, max: number, required = false): ContentI
   if ([...t].length > max) return [{ field, message: `${field} is longer than ${max} characters` }];
   return [];
 };
+const obj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
+const list = (v: unknown) => (Array.isArray(v) ? v : []);
+
+// ---------------------------------------------------------------------------------------------- block visibility
+// A block (a button, an image, a chip…) can carry `show_if`, a structured condition on payload fields (same shape
+// and operators as mapping conditions). Array items carry it on the item; single fields in a `show_if` map keyed by
+// field name. Blocks whose condition fails are removed BEFORE personalisation, so their fields are not required.
+
+const COND_OPS = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'contains', 'not_contains', 'in', 'exists', 'not_exists']);
+
+/** Keep only a well-formed condition (max 10 rules); anything else = always shown. */
+function cleanCondition(v: unknown): Condition | undefined {
+  const c = obj(v);
+  const rules = list(c.rules).slice(0, 10).map(obj)
+    .filter((r) => typeof r.path === 'string' && /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)*$/.test(r.path) && COND_OPS.has(String(r.op)))
+    .map((r) => {
+      const rule: ConditionRule = { path: String(r.path), op: r.op as ConditionRule['op'] };
+      if (r.op !== 'exists' && r.op !== 'not_exists') {
+        rule.value = Array.isArray(r.value) ? r.value.slice(0, 50).map((x) => (typeof x === 'object' ? '' : x))
+          : typeof r.value === 'object' && r.value !== null ? '' : r.value ?? '';
+      }
+      return rule;
+    });
+  return rules.length ? { match: c.match === 'any' ? 'any' : 'all', rules } : undefined;
+}
+
+function showIfMap(v: unknown, keys: string[]): Record<string, Condition> | undefined {
+  const out: Record<string, Condition> = {};
+  for (const k of keys) { const c = cleanCondition(obj(v)[k]); if (c) out[k] = c; }
+  return Object.keys(out).length ? out : undefined;
+}
+
+const withShowIf = <T extends Record<string, unknown>>(o: T, raw: Record<string, unknown>): T => {
+  const c = cleanCondition(raw.show_if);
+  return c ? { ...o, show_if: c } : o;
+};
+
+/** Remove hidden blocks for this event and strip every show_if. Pure; returns a new object. */
+function applyVisibility(content: Record<string, unknown>, ctx: VisibilityContext): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const hidden = obj(content.show_if);
+  const visible = (c: Condition) => ctx.always === true || evaluateCondition(c, ctx);
+  for (const [k, v] of Object.entries(content)) {
+    if (k === 'show_if') continue;
+    const cond = hidden[k] as Condition | undefined;
+    if (cond && !visible(cond)) { out[k] = Array.isArray(v) ? [] : typeof v === 'string' ? '' : v; continue; }
+    out[k] = Array.isArray(v)
+      ? v.filter((it) => !(it && typeof it === 'object' && (it as Record<string, unknown>).show_if)
+          || visible((it as Record<string, unknown>).show_if as Condition))
+        .map((it) => {
+          if (!it || typeof it !== 'object' || Array.isArray(it)) return it;
+          const { show_if: _drop, ...rest } = it as Record<string, unknown>;
+          return rest;
+        })
+      : v;
+  }
+  return out;
+}
+
+/** Content without any show_if (for listing the personalisation variables a template uses). */
+function withoutVisibility(content: Record<string, unknown>): Record<string, unknown> {
+  return applyVisibility(content, { payload: {}, always: true });
+}
+
+type VisibilityContext = { payload: Record<string, unknown>; event?: Record<string, unknown>; profile?: Record<string, unknown> | null; always?: boolean };
+
+// ---------------------------------------------------------------------------------------------- channels
 
 const webPush: Spec = {
   modes: { click_url: 'url', icon_url: 'url', image_url: 'url', 'actions.*.url': 'url' },
-  shape: (c) => ({
-    title: s(c.title), body: s(c.body), icon_url: s(c.icon_url), image_url: s(c.image_url), click_url: s(c.click_url),
-    actions: (Array.isArray(c.actions) ? c.actions : []).slice(0, 2).map((a, i) => {
-      const o = (a && typeof a === 'object' ? a : {}) as Record<string, unknown>;
-      return { action: `btn_${i + 1}`, title: s(o.title), url: s(o.url) };
-    }),
-    require_interaction: c.require_interaction === true,
-    ttl_seconds: Number.isInteger(c.ttl_seconds) ? Math.min(Math.max(Number(c.ttl_seconds), 60), 2419200) : 86400,
-  }),
+  blocks: ['icon_url', 'image_url'],
+  shape: (c) => {
+    const out: Record<string, unknown> = {
+      title: s(c.title), body: s(c.body), icon_url: s(c.icon_url), image_url: s(c.image_url), click_url: s(c.click_url),
+      actions: list(c.actions).slice(0, 2).map((a, i) => withShowIf({ action: `btn_${i + 1}`, title: s(obj(a).title), url: s(obj(a).url) }, obj(a))),
+      require_interaction: c.require_interaction === true,
+      ttl_seconds: Number.isInteger(c.ttl_seconds) ? Math.min(Math.max(Number(c.ttl_seconds), 60), 2419200) : 86400,
+    };
+    const sh = showIfMap(c.show_if, ['icon_url', 'image_url']);
+    if (sh) out.show_if = sh;
+    return out;
+  },
   check: (c) => {
     const out = [...len('title', c.title, 120, true), ...len('body', c.body, 400)];
-    const actions = Array.isArray(c.actions) ? c.actions as Record<string, unknown>[] : [];
+    const actions = list(c.actions) as Record<string, unknown>[];
     if (actions.length > 2) out.push({ field: 'actions', message: 'at most 2 buttons' });
     actions.forEach((a, i) => {
       out.push(...len(`actions.${i}.title`, a.title, 40, true));
@@ -968,41 +1112,93 @@ const webPush: Spec = {
 
 const email: Spec = {
   modes: { html: 'html' },
-  shape: (c) => ({ subject: s(c.subject), preheader: s(c.preheader), html: s(c.html), text: s(c.text) }),
-  check: (c) => [...len('subject', c.subject, 200, true), ...len('preheader', c.preheader, 200), ...len('html', c.html, 100_000, true)],
-  example: { subject: 'Your booking {{bookingReference}} is confirmed', preheader: '', html: '<p>Hi {{customerName}},</p>', text: '' },
+  blocks: [],
+  shape: (c) => ({ subject: s(c.subject), preheader: s(c.preheader), from_name: s(c.from_name), html: s(c.html), text: s(c.text) }),
+  check: (c) => [...len('subject', c.subject, 200, true), ...len('preheader', c.preheader, 200), ...len('from_name', c.from_name, 80),
+    ...len('html', c.html, 100_000, true), ...len('text', c.text, 100_000)],
+  example: {
+    subject: 'Your booking {{bookingReference}} is confirmed', preheader: 'Flight {{flightNumber}} — see your trip details', from_name: '',
+    html: '<h2>Hi {{customerName | default:"there"}},</h2>\n<p>Your booking <b>{{bookingReference}}</b> is confirmed.</p>\n<p>Flight {{flightNumber}} departs on {{departureDate | date:"ddd, D MMM YYYY"}}.</p>',
+    text: '',
+  },
 };
 
 const sms: Spec = {
   modes: {},
-  shape: (c) => ({ body: s(c.body), dlt_template_id: s(c.dlt_template_id) }),
-  check: (c) => len('body', c.body, 1000, true),
-  example: { body: 'Payment of {{amount | currency:"INR"}} received. Ref {{paymentId}}.', dlt_template_id: '' },
+  blocks: [],
+  shape: (c) => ({ body: s(c.body), sender_id: s(c.sender_id), dlt_template_id: s(c.dlt_template_id) }),
+  check: (c) => [...len('body', c.body, 1000, true), ...len('sender_id', c.sender_id, 11)],
+  example: { body: 'Payment of {{amount | currency:"INR"}} received. Ref {{paymentId}}.', sender_id: '', dlt_template_id: '' },
 };
 
 const whatsapp: Spec = {
-  modes: {},
-  shape: (c) => ({
-    template_name: s(c.template_name), language: s(c.language) || 'en',
-    variables: (Array.isArray(c.variables) ? c.variables : []).slice(0, 20).map(s),
-  }),
-  check: (c) => {
-    const out = len('template_name', c.template_name, 512, true);
-    (Array.isArray(c.variables) ? c.variables : []).forEach((v, i) => out.push(...len(`variables.${i}`, v, 1024, true)));
+  modes: { header_media_url: 'url' },
+  blocks: ['header_media_url'],
+  shape: (c) => {
+    const out: Record<string, unknown> = {
+      template_name: s(c.template_name), language: s(c.language) || 'en', header_media_url: s(c.header_media_url),
+      variables: list(c.variables).slice(0, 20).map(s),
+      button_variables: list(c.button_variables).slice(0, 2).map(s),
+    };
+    const sh = showIfMap(c.show_if, ['header_media_url']);
+    if (sh) out.show_if = sh;
     return out;
   },
-  example: { template_name: 'flight_cancelled', language: 'en', variables: ['{{customerName}}', '{{flightNumber}}'] },
+  check: (c) => {
+    const out = len('template_name', c.template_name, 512, true);
+    list(c.variables).forEach((v, i) => out.push(...len(`variables.${i}`, v, 1024, true)));
+    list(c.button_variables).forEach((v, i) => out.push(...len(`button_variables.${i}`, v, 2000)));
+    return out;
+  },
+  example: { template_name: 'flight_cancelled', language: 'en', header_media_url: '', variables: ['{{customerName}}', '{{flightNumber}}'], button_variables: [] },
 };
 
-const generic: Spec = {
-  modes: {},
-  shape: (c) => ({ title: s(c.title), body: s(c.body) }),
-  check: (c) => [...len('title', c.title, 120), ...len('body', c.body, 1000, true)],
-  example: { title: '', body: '' },
+const rcs: Spec = {
+  modes: { media_url: 'url', 'suggestions.*.url': 'url' },
+  blocks: ['media_url'],
+  shape: (c) => {
+    const out: Record<string, unknown> = {
+      format: c.format === 'text' ? 'text' : 'rich_card', title: s(c.title), description: s(c.description), media_url: s(c.media_url),
+      suggestions: list(c.suggestions).slice(0, 4).map((x) => {
+        const o = obj(x);
+        const type = o.type === 'url' ? 'url' : 'reply';
+        return withShowIf(type === 'url' ? { type, text: s(o.text), url: s(o.url) } : { type, text: s(o.text) }, o);
+      }),
+      fallback_text: s(c.fallback_text),
+    };
+    const sh = showIfMap(c.show_if, ['media_url']);
+    if (sh) out.show_if = sh;
+    return out;
+  },
+  check: (c) => {
+    const out = [...len('title', c.title, 200), ...len('description', c.description, 2000, true), ...len('fallback_text', c.fallback_text, 1000)];
+    (list(c.suggestions) as Record<string, unknown>[]).forEach((x, i) => {
+      out.push(...len(`suggestions.${i}.text`, x.text, 25, true));
+      if (x.type === 'url' && s(x.url).trim() === '') out.push({ field: `suggestions.${i}.url`, message: 'chip link is required' });
+    });
+    return out;
+  },
+  example: {
+    format: 'rich_card', title: 'Flight {{flightNumber}} is confirmed', description: 'Hi {{customerName | default:"there"}}, PNR {{bookingReference}}.',
+    media_url: '', suggestions: [{ type: 'url', text: 'View booking', url: 'https://example.com/booking/{{bookingReference}}' }], fallback_text: '',
+  },
+};
+
+const appPush: Spec = {
+  modes: { image_url: 'url' },
+  blocks: ['image_url'],
+  shape: (c) => {
+    const out: Record<string, unknown> = { title: s(c.title), body: s(c.body), image_url: s(c.image_url), deep_link: s(c.deep_link) };
+    const sh = showIfMap(c.show_if, ['image_url']);
+    if (sh) out.show_if = sh;
+    return out;
+  },
+  check: (c) => [...len('title', c.title, 65), ...len('body', c.body, 240, true), ...len('deep_link', c.deep_link, 2000)],
+  example: { title: 'Booking confirmed', body: 'Hi {{customerName | default:"there"}}, flight {{flightNumber}} is confirmed.', image_url: '', deep_link: '' },
 };
 
 const CHANNEL_SPECS: Record<Channel, Spec> = {
-  web_push: webPush, email, sms, whatsapp, rcs: generic, app_push: generic,
+  web_push: webPush, email, sms, whatsapp, rcs, app_push: appPush,
 };
 
 function isChannel(x: unknown): x is Channel {
@@ -1078,12 +1274,14 @@ function planDispatches(
 
 type RenderOutcome =
   | { ok: true; rendered: Record<string, unknown> }
-  | { ok: false; code: 'MISSING_VARIABLE' | 'INVALID_VARIABLE' | 'TEMPLATE_SYNTAX' | 'CONTENT_INVALID'; detail: string; issues: RenderIssue[] };
+  | { ok: false; code: 'MISSING_VARIABLE' | 'INVALID_VARIABLE' | 'TEMPLATE_SYNTAX' | 'CONTENT_INVALID'; detail: string; issues: RenderIssue[];
+      /** What could be rendered (for the console preview only — never sent). */ partial?: Record<string, unknown> };
 
 /** Personalise one template version for one event (strict) and check the result for its channel. */
 function renderForChannel(channel: Channel, version: TemplateVersion, ctx: RenderContext): RenderOutcome {
   const spec = CHANNEL_SPECS[channel];
-  const shaped = spec.shape(version.content ?? {});
+  // Blocks hidden by their show_if condition are dropped first: their fields are then not required.
+  const shaped = applyVisibility(spec.shape(version.content ?? {}), ctx);
   const r = renderContent(shaped, {
     ...ctx,
     timezone: version.settings?.timezone || ctx.timezone,
@@ -1094,13 +1292,14 @@ function renderForChannel(channel: Channel, version: TemplateVersion, ctx: Rende
     const code = r.issues.some((i) => i.code === 'TEMPLATE_SYNTAX') ? 'TEMPLATE_SYNTAX'
       : r.issues.some((i) => i.code === 'MISSING_VARIABLE') ? 'MISSING_VARIABLE' : 'INVALID_VARIABLE';
     const names = [...new Set(r.issues.map((i) => i.path ?? i.field))].join(', ');
-    return { ok: false, code, detail: code === 'MISSING_VARIABLE' ? `Missing: ${names}` : first.message, issues: r.issues };
+    return { ok: false, code, detail: code === 'MISSING_VARIABLE' ? `Missing: ${names}` : first.message, issues: r.issues, partial: r.partial };
   }
   const problems = spec.check(r.rendered);
   if (problems.length) {
     return {
       ok: false, code: 'CONTENT_INVALID', detail: problems.map((p) => p.message).join('; '),
       issues: problems.map((p) => ({ code: 'INVALID_VARIABLE' as const, field: p.field, message: p.message })),
+      partial: r.rendered,
     };
   }
   return { ok: true, rendered: r.rendered };

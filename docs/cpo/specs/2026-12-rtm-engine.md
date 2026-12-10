@@ -242,12 +242,14 @@ Grammar (Handlebars-like, safe subset, no code execution, no loops in Phase 1):
 | `{{event.name}}` `{{event.id}}` `{{event.timestamp}}` | Event metadata |
 | `{{customerName \| default:"there"}}` | Default for missing / empty |
 | `{{departureDate \| date:"DD MMM YYYY"}}` `{{departureTime \| time:"h:mm A"}}` `{{amount \| currency:"INR"}}` `\| upper` `\| lower` `\| title` `\| truncate:40` `\| number` | Formatting filters, chainable; timezone from template setting (default Asia/Kolkata) |
-| `{{#if seatNumber}}Seat {{seatNumber}}{{else}}Seat on check-in{{/if}}` | Conditional (truthy); `{{#if status == "CONFIRMED"}}` with `== != > < >= <=` |
+| `{{#if seatNumber}}Seat {{seatNumber}}{{else}}Seat on check-in{{/if}}` | Conditional (truthy); `{{#if status == "CONFIRMED"}}` with `== != > < >= <= contains`; `not`; `and` / `or` (one kind per condition, ≤ 10 checks); `{{else if …}}` chains |
+| `show_if` on a block (button, image, RCS chip, WhatsApp header) | Structured condition (same operators as mapping conditions, plus `not_contains`). A hidden block is removed **before** personalisation, so its fields are not required |
 
 Rules:
 - **Strict:** every variable used without `default` is *required*. If any required variable is missing or the
   wrong type → dispatch `FAILED` with `MISSING_VARIABLE` / `INVALID_VARIABLE` listing the names. **Nothing is sent.**
 - Variables inside an `{{#if}}` branch that is not taken are not required.
+- **Authoring (console):** each template stores a *sample payload* (`settings.sample_payload`, ≤ 16 KB, preview only — never sent). The field picker offers only its fields, with format and “if missing, show” options; a condition builder writes the `{{#if}}` syntax; blocks get “Show only when…”. All six channels have editors and device previews; only Web Push sends in Phase 1.
 - **One pass**: inserted values are never re-parsed (a payload value `{{x}}` stays literal → no template injection).
 - **Escaping per field:** HTML-escape for email HTML; percent-encode inside URL fields; strip control chars everywhere;
   URL fields must render to `https://` (or the template's allowed domains) else `INVALID_VARIABLE`.

@@ -1,7 +1,7 @@
 // Event → template mapping resolution and per-template rendering (D-045, spec §4/§5). Pure TypeScript.
 // Given an event, its registry entry, its mappings and the mapped templates, decide what to send and render it.
 // No I/O: process.ts loads the inputs and stores the outputs.
-import { CHANNEL_SPECS, LIVE_CHANNELS, isChannel, type Channel } from './channels.ts';
+import { CHANNEL_SPECS, LIVE_CHANNELS, applyVisibility, isChannel, type Channel } from './channels.ts';
 import type { ErrorCode } from './errors.ts';
 import { renderContent, type RenderContext, type RenderIssue } from './personalize.ts';
 import { evaluateCondition, type Condition } from './validate.ts';
@@ -70,12 +70,14 @@ export function planDispatches(
 
 export type RenderOutcome =
   | { ok: true; rendered: Record<string, unknown> }
-  | { ok: false; code: 'MISSING_VARIABLE' | 'INVALID_VARIABLE' | 'TEMPLATE_SYNTAX' | 'CONTENT_INVALID'; detail: string; issues: RenderIssue[] };
+  | { ok: false; code: 'MISSING_VARIABLE' | 'INVALID_VARIABLE' | 'TEMPLATE_SYNTAX' | 'CONTENT_INVALID'; detail: string; issues: RenderIssue[];
+      /** What could be rendered (for the console preview only — never sent). */ partial?: Record<string, unknown> };
 
 /** Personalise one template version for one event (strict) and check the result for its channel. */
 export function renderForChannel(channel: Channel, version: TemplateVersion, ctx: RenderContext): RenderOutcome {
   const spec = CHANNEL_SPECS[channel];
-  const shaped = spec.shape(version.content ?? {});
+  // Blocks hidden by their show_if condition are dropped first: their fields are then not required.
+  const shaped = applyVisibility(spec.shape(version.content ?? {}), ctx);
   const r = renderContent(shaped, {
     ...ctx,
     timezone: version.settings?.timezone || ctx.timezone,
@@ -86,13 +88,14 @@ export function renderForChannel(channel: Channel, version: TemplateVersion, ctx
     const code = r.issues.some((i) => i.code === 'TEMPLATE_SYNTAX') ? 'TEMPLATE_SYNTAX'
       : r.issues.some((i) => i.code === 'MISSING_VARIABLE') ? 'MISSING_VARIABLE' : 'INVALID_VARIABLE';
     const names = [...new Set(r.issues.map((i) => i.path ?? i.field))].join(', ');
-    return { ok: false, code, detail: code === 'MISSING_VARIABLE' ? `Missing: ${names}` : first.message, issues: r.issues };
+    return { ok: false, code, detail: code === 'MISSING_VARIABLE' ? `Missing: ${names}` : first.message, issues: r.issues, partial: r.partial };
   }
   const problems = spec.check(r.rendered);
   if (problems.length) {
     return {
       ok: false, code: 'CONTENT_INVALID', detail: problems.map((p) => p.message).join('; '),
       issues: problems.map((p) => ({ code: 'INVALID_VARIABLE' as const, field: p.field, message: p.message })),
+      partial: r.rendered,
     };
   }
   return { ok: true, rendered: r.rendered };

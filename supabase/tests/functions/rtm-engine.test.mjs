@@ -208,5 +208,67 @@ ok(E.ERRORS.PROVIDER_ERROR.retryable && !E.ERRORS.MISSING_VARIABLE.retryable, 'r
 eq([1, 2, 3, 4, 5, 6].map((n) => E.backoffSeconds(n, () => 0.5)), [30, 60, 120, 240, 480, 480], 'exponential backoff capped at 8 min');
 ok(E.isErrorCode('NO_MAPPING') && !E.isErrorCode('nope'), 'isErrorCode');
 
+// ------------------------------------------------------------------ conditions: and / or / not / contains / else if
+eq(R('{{#if vip and amount > 1000}}A{{else}}B{{/if}}').text, 'A', 'and: both true');
+eq(R('{{#if vip and amount > 9999}}A{{else}}B{{/if}}').text, 'B', 'and: one false');
+eq(R('{{#if count or empty}}A{{else}}B{{/if}}').text, 'B', 'or: both falsy');
+eq(R('{{#if count or vip}}A{{else}}B{{/if}}').text, 'A', 'or: one true');
+eq(R('{{#if not seat}}no seat{{/if}}').text, 'no seat', 'not on a missing field');
+eq(R('{{#if not vip}}x{{else}}y{{/if}}').text, 'y', 'not on a true field');
+eq(R('{{#if customerName contains "rah"}}yes{{/if}}').text, 'yes', 'contains (case-insensitive)');
+eq(R('{{#if not customerName contains "zz"}}yes{{/if}}').text, 'yes', 'not … contains');
+eq(R('{{#if missing contains "a"}}y{{else}}n{{/if}}').text, 'n', 'contains on a missing field is false');
+eq(R('{{#if tags contains "gold"}}y{{else}}n{{/if}}', { payload: { tags: ['Gold', 'x'] } }).text, 'y', 'contains on a list = has that item');
+eq(R('{{#if obj contains "a"}}y{{else}}n{{/if}}').text, 'n', 'contains on an object is false');
+eq(R('{{#if origin == "BLR"}}1{{else if origin == "DEL"}}2{{else}}3{{/if}}').text, '2', 'else if: second branch');
+eq(R('{{#if origin == "BLR"}}1{{else if origin == "BOM"}}2{{else}}3{{/if}}').text, '3', 'else if: falls to else');
+eq(R('{{#if origin == "DEL"}}1{{else if nope}}{{nope}}{{/if}}!').text, '1!', 'else if: branch not taken is not evaluated');
+eq(R('{{#if a}}1{{else if b}}2{{else if vip}}3{{/if}}', { payload: { vip: true } }).text, '3', 'three-way else if chain closed by one /if');
+eq(R('{{#if vip}}{{#if count}}x{{else if amount >= 4599.5}}inner{{/if}}{{/if}}').text, 'inner', 'else if nested inside another if');
+eq(R('{{#if note contains "and"}}y{{else}}n{{/if}}', { payload: { note: 'this and that' } }).text, 'y', 'quoted "and" is a value, not a keyword');
+eq(R('{{#if a and b or c}}x{{/if}}').issues[0]?.code, 'TEMPLATE_SYNTAX', 'mixing and / or is refused');
+eq(R('{{#if vip and}}x{{/if}}').issues[0]?.code, 'TEMPLATE_SYNTAX', 'dangling and is refused');
+eq(R('{{#if amount >}}x{{/if}}').issues[0]?.code, 'TEMPLATE_SYNTAX', 'operator without a value is refused');
+eq(R('{{#if a}}x{{else}}y{{else if b}}z{{/if}}').issues[0]?.code, 'TEMPLATE_SYNTAX', 'else if after else is refused');
+eq(R('{{else if a}}').issues[0]?.code, 'TEMPLATE_SYNTAX', 'else if without if is refused');
+eq(R(`{{#if ${Array.from({ length: 11 }, (_, i) => `f${i}`).join(' and ')}}}x{{/if}}`).issues[0]?.code, 'TEMPLATE_SYNTAX', 'more than 10 checks refused');
+eq(P.extractVariables({ t: '{{#if tier == "gold" and miles > 5}}{{name}}{{else if city}}x{{/if}}' }).variables.map((v) => `${v.path}:${v.required}`),
+  ['city:false', 'miles:false', 'name:false', 'tier:false'], 'every condition field is listed (not required)');
+
+// ------------------------------------------------------------------ block visibility (show_if)
+const wpv = { id: 'v', version: 1, content: {
+  title: 'Hi', body: 'b', click_url: 'https://x.com', image_url: 'https://img.example.com/{{imageName}}',
+  show_if: { image_url: { rules: [{ path: 'imageName', op: 'exists' }] } },
+  actions: [
+    { title: 'Upgrade', url: 'https://x.com/up/{{upgradeCode}}', show_if: { rules: [{ path: 'tier', op: 'eq', value: 'gold' }] } },
+    { title: 'Manage', url: 'https://x.com/m' },
+  ] } };
+let rv = M.renderForChannel('web_push', wpv, { payload: { tier: 'silver' } });
+ok(rv.ok && rv.rendered.image_url === '' && rv.rendered.actions.length === 1 && rv.rendered.actions[0].title === 'Manage',
+  'hidden blocks removed; their fields are not required');
+ok(rv.ok && !('show_if' in rv.rendered) && !rv.rendered.actions.some((a) => 'show_if' in a), 'show_if never reaches the rendered message');
+rv = M.renderForChannel('web_push', wpv, { payload: { tier: 'gold', imageName: 'a.png', upgradeCode: 'U1' } });
+ok(rv.ok && rv.rendered.image_url === 'https://img.example.com/a.png' && rv.rendered.actions.length === 2 && rv.rendered.actions[0].url === 'https://x.com/up/U1',
+  'shown blocks are personalised');
+rv = M.renderForChannel('web_push', wpv, { payload: { tier: 'gold' } });
+ok(!rv.ok && rv.code === 'MISSING_VARIABLE' && /upgradeCode/.test(rv.detail), 'a shown block still needs its fields (strict)');
+eq(C.cleanCondition({ rules: [{ path: '__x', op: 'eq', value: 1 }, { path: 'a', op: 'bogus' }] })?.rules.length, 1, 'cleanCondition keeps only valid rules');
+eq(C.cleanCondition({ rules: [{ path: 'a.b', op: 'eq', value: { evil: 1 } }] })?.rules[0].value, '', 'cleanCondition drops object values');
+eq(C.cleanCondition({ rules: [] }), undefined, 'empty condition = always shown');
+ok(V.evaluateCondition({ rules: [{ path: 'city', op: 'not_contains', value: 'del' }] }, { payload: { city: 'Mumbai' } })
+  && !V.evaluateCondition({ rules: [{ path: 'city', op: 'not_contains', value: 'del' }] }, { payload: { city: 'New Delhi' } }), 'not_contains');
+eq(Object.keys(C.withoutVisibility(C.CHANNEL_SPECS.web_push.shape(wpv.content))).includes('show_if'), false, 'withoutVisibility strips the map');
+
+// ------------------------------------------------------------------ every channel renders and checks
+const chCtx = { payload: { customerName: 'Asha', flightNumber: '6E1', bookingReference: 'PNR9', amount: 10, paymentId: 'P1', departureDate: '2026-12-15', origin: 'DEL', destination: 'BOM', departureTime: '08:30' } };
+for (const ch of C.CHANNELS) {
+  const r = M.renderForChannel(ch, { id: 'v', version: 1, content: C.CHANNEL_SPECS[ch].example }, chCtx);
+  ok(r.ok, `${ch}: example renders and passes its checks${r.ok ? '' : ` (${r.detail})`}`);
+}
+const rcsV = M.renderForChannel('rcs', { id: 'v', version: 1, content: { description: 'd', suggestions: [{ type: 'url', text: 'Go' }] } }, chCtx);
+ok(!rcsV.ok && rcsV.code === 'CONTENT_INVALID', 'rcs: url chip without a link is refused');
+const emailV = M.renderForChannel('email', { id: 'v', version: 1, content: { subject: 's', html: '<p>{{customerName}}</p>' } }, { payload: { customerName: '<script>' } });
+ok(emailV.ok && emailV.rendered.html === '<p>&lt;script&gt;</p>', 'email: values are HTML-escaped');
+
 console.log(`\n${count - failures}/${count} passed`);
 if (failures) { console.log(`${failures} FAILED`); process.exit(1); }

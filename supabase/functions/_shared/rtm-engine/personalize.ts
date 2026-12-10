@@ -10,7 +10,8 @@
 //   {{d | date:"DD MMM YYYY"}} {{t | time:"h:mm A"}} {{ts | datetime:"D MMM, HH:mm"}}
 //   {{n | currency:"INR"}} {{n | number}} {{n | number:2}}
 //   {{s | upper}} {{s | lower}} {{s | title}} {{s | trim}} {{s | truncate:40}}
-//   {{#if seat}}Seat {{seat}}{{else}}Seat at check-in{{/if}}   (== != > < >= <= with "str", number, true/false/null)
+//   {{#if seat}}Seat {{seat}}{{else}}Seat at check-in{{/if}}   (== != > < >= <= contains with "str", number, true/false/null)
+//   {{#if tier == "gold" and miles >= 1000}}…{{else if not seat}}…{{else}}…{{/if}}   (and / or — one kind per condition; not)
 //
 // Rules:
 //   * Strict: a variable used without `default` is required. Missing / empty / wrong type → error, no output.
@@ -43,7 +44,9 @@ export type VariableRef = { path: string; required: boolean; fields: string[] };
 type Literal = { kind: 'lit'; value: string | number | boolean | null };
 type Filter = { name: string; arg?: string | number };
 type Expr = { kind: 'expr'; path: string; filters: Filter[] };
-type Cond = { path: string; op?: '==' | '!=' | '>' | '<' | '>=' | '<='; right?: Literal };
+type CondOp = '==' | '!=' | '>' | '<' | '>=' | '<=' | 'contains';
+type Clause = { path: string; not?: boolean; op?: CondOp; right?: Literal };
+type Cond = { join: 'and' | 'or'; clauses: Clause[] };
 type Node =
   | { kind: 'text'; value: string }
   | Expr
@@ -99,17 +102,61 @@ function parseExpr(body: string): Expr {
   return { kind: 'expr', path, filters };
 }
 
+const OPS = new Set(['==', '!=', '>=', '<=', '>', '<', 'contains']);
+const MAX_CLAUSES = 10;
+
+function condTokens(body: string): string[] {
+  const out: string[] = [];
+  const re = /\s*("[^"]*"|'[^']*'|==|!=|>=|<=|>|<|[A-Za-z0-9_.\-]+)/y;
+  let i = 0;
+  while (i < body.length) {
+    if (/^\s*$/.test(body.slice(i))) break;
+    re.lastIndex = i;
+    const m = re.exec(body);
+    if (!m) throw new TemplateSyntaxError(`Bad #if condition "${body.trim()}"`);
+    out.push(m[1]);
+    i = re.lastIndex;
+  }
+  return out;
+}
+
+// clause := [not] path [op value] ; cond := clause ((and|or) clause)*  — one kind of join per condition.
 function parseCond(body: string): Cond {
-  const m = body.match(/^\s*([A-Za-z0-9_.]+)\s*(?:(==|!=|>=|<=|>|<)\s*(.+?))?\s*$/);
-  if (!m || !PATH_RE.test(m[1])) throw new TemplateSyntaxError(`Bad #if condition "${body.trim()}"`);
-  if (!m[2]) return { path: m[1] };
-  return { path: m[1], op: m[2] as Cond['op'], right: parseLiteral(m[3]) };
+  const t = condTokens(body);
+  const bad = () => new TemplateSyntaxError(`Bad #if condition "${body.trim()}"`);
+  const clauses: Clause[] = [];
+  const joins = new Set<'and' | 'or'>();
+  let i = 0;
+  if (!t.length) throw bad();
+  while (i < t.length) {
+    const c: Clause = { path: '' };
+    if (t[i] === 'not') { c.not = true; i++; }
+    const path = t[i++];
+    if (!path || !PATH_RE.test(path) || ['and', 'or', 'not', 'contains'].includes(path)) throw bad();
+    c.path = path;
+    if (i < t.length && OPS.has(t[i])) {
+      c.op = t[i++] as CondOp;
+      if (i >= t.length) throw bad();
+      c.right = parseLiteral(t[i++]);
+    }
+    clauses.push(c);
+    if (clauses.length > MAX_CLAUSES) throw new TemplateSyntaxError(`At most ${MAX_CLAUSES} checks in one condition`);
+    if (i < t.length) {
+      const j = t[i++];
+      if (j !== 'and' && j !== 'or') throw bad();
+      if (i >= t.length) throw bad();
+      joins.add(j);
+    }
+  }
+  if (joins.size > 1) throw new TemplateSyntaxError('Use either "and" or "or" in one condition, not both');
+  return { join: joins.has('or') ? 'or' : 'and', clauses };
 }
 
 export function parseTemplate(src: string): Node[] {
   if (src.length > MAX_TEMPLATE) throw new TemplateSyntaxError('Template is larger than 32 KB');
   const root: Node[] = [];
-  const stack: { node: Extract<Node, { kind: 'if' }>; inElse: boolean }[] = [];
+  // chained = created by {{else if}}: closed by the same {{/if}} as the #if it continues.
+  const stack: { node: Extract<Node, { kind: 'if' }>; inElse: boolean; chained?: boolean }[] = [];
   const target = () => {
     const top = stack[stack.length - 1];
     return top ? (top.inElse ? top.node.else : top.node.then) : root;
@@ -127,12 +174,21 @@ export function parseTemplate(src: string): Node[] {
       const node = { kind: 'if' as const, cond: parseCond(tag.slice(3)), then: [], else: [] };
       target().push(node);
       stack.push({ node, inElse: false });
+    } else if (/^else\s+if(\s|$)/.test(tag)) {
+      const top = stack[stack.length - 1];
+      if (!top || top.inElse) throw new TemplateSyntaxError('{{else if}} without {{#if}}');
+      top.inElse = true;
+      const node = { kind: 'if' as const, cond: parseCond(tag.replace(/^else\s+if/, '')), then: [], else: [] };
+      top.node.else.push(node);
+      stack.push({ node, inElse: false, chained: true });
     } else if (tag === 'else') {
       const top = stack[stack.length - 1];
       if (!top || top.inElse) throw new TemplateSyntaxError('{{else}} without {{#if}}');
       top.inElse = true;
     } else if (tag === '/if') {
-      if (!stack.pop()) throw new TemplateSyntaxError('{{/if}} without {{#if}}');
+      let p = stack.pop();
+      if (!p) throw new TemplateSyntaxError('{{/if}} without {{#if}}');
+      while (p.chained) p = stack.pop()!;
     } else if (tag.startsWith('#') || tag.startsWith('/')) {
       throw new TemplateSyntaxError(`Unsupported block "${tag}"`);
     } else {
@@ -292,7 +348,14 @@ function truthy(v: unknown): boolean {
   return true;
 }
 
-function compare(left: unknown, op: NonNullable<Cond['op']>, right: Literal['value']): boolean {
+function compare(left: unknown, op: CondOp, right: Literal['value']): boolean {
+  if (op === 'contains') {
+    if (isEmpty(left) || right === null) return false;
+    const needle = String(right).toLowerCase();
+    if (Array.isArray(left)) return left.some((x) => x !== null && typeof x !== 'object' && String(x).toLowerCase() === needle);
+    if (typeof left === 'object') return false;
+    return String(left).toLowerCase().includes(needle);
+  }
   if (op === '==' || op === '!=') {
     let eq: boolean;
     if (right === null) eq = left === null || left === undefined;
@@ -314,6 +377,15 @@ function compare(left: unknown, op: NonNullable<Cond['op']>, right: Literal['val
   return false;
 }
 
+function evalCond(c: Cond, ctx: RenderContext): boolean {
+  const one = (cl: Clause) => {
+    const left = lookup(cl.path, ctx);
+    const r = cl.op ? compare(left, cl.op, cl.right!.value) : truthy(left);
+    return cl.not ? !r : r;
+  };
+  return c.join === 'or' ? c.clauses.some(one) : c.clauses.every(one);
+}
+
 type RenderState = { field: string; mode: FieldMode; issues: RenderIssue[]; single: boolean };
 
 function renderNodes(nodes: Node[], ctx: RenderContext, st: RenderState): string {
@@ -321,8 +393,7 @@ function renderNodes(nodes: Node[], ctx: RenderContext, st: RenderState): string
   for (const n of nodes) {
     if (n.kind === 'text') { out += n.value; continue; }
     if (n.kind === 'if') {
-      const left = lookup(n.cond.path, ctx);
-      const pass = n.cond.op ? compare(left, n.cond.op, n.cond.right!.value) : truthy(left);
+      const pass = evalCond(n.cond, ctx);
       out += renderNodes(pass ? n.then : n.else, ctx, { ...st, single: false });
       continue;
     }
@@ -425,7 +496,7 @@ export function extractVariables(content: unknown): { variables: VariableRef[]; 
   const visit = (nodes: Node[], inIf: boolean, field: string) => {
     for (const n of nodes) {
       if (n.kind === 'expr') add(n.path, !inIf && !n.filters.some((f) => f.name === 'default'), field);
-      else if (n.kind === 'if') { add(n.cond.path, false, field); visit(n.then, true, field); visit(n.else, true, field); }
+      else if (n.kind === 'if') { for (const c of n.cond.clauses) add(c.path, false, field); visit(n.then, true, field); visit(n.else, true, field); }
     }
   };
   const go = (v: unknown, path: string) => {

@@ -2,20 +2,21 @@
 // approval pipeline and actions, editor on the left (Content · Settings · Versions), live preview on the right
 // rendered by the SAME engine the server runs (@rtm-engine). Every text field has an "Insert field" picker fed by
 // the chosen event's payload fields, so personalisation is pick-and-click. Only an approved version is ever sent.
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { ArrowLeft, Braces, Check, CheckCircle2, ChevronRight, Clock, Monitor, Plus, Power, Send, ShieldCheck, Smartphone, Trash2, XCircle } from 'lucide-react';
+import { ArrowLeft, Check, CheckCircle2, ChevronRight, Clock, Monitor, Power, Send, ShieldCheck, Smartphone, Trash2, XCircle } from 'lucide-react';
 import { renderForChannel } from '@rtm-engine/mapping.ts';
 import { extractVariables } from '@rtm-engine/personalize.ts';
-import { CHANNEL_SPECS } from '@rtm-engine/channels.ts';
+import { CHANNEL_SPECS, withoutVisibility } from '@rtm-engine/channels.ts';
 import { ConfirmDialog } from '@/components/audiences/ConfirmDialog';
-import { WebPushPreview } from '@/components/content-templates/channel-studio/WebPushPreview';
 import { StudioSection } from '@/components/content-templates/channel-studio/studio-ui';
 import { CHANNEL_LABEL, LIVE_CHANNELS, fmtTime, type Channel, type EventType, type TemplateDetail, type TemplateVersion } from '@/lib/rtm-console';
 import { cn } from '@/lib/utils';
 import { CHANNEL_ICON } from './RtmEvents';
 import { sampleFromSchema } from './RtmEventEditor';
-import { JsonView, Loading, Notice, errMsg, type ScreenProps } from './RtmUi';
+import { ChannelPreview, ContentEditor } from './RtmChannelEditors';
+import { flattenSample, input } from './RtmTemplateFields';
+import { Loading, Notice, errMsg, type ScreenProps } from './RtmUi';
 
 const APPROVAL_TONE: Record<TemplateVersion['approval_status'], string> = {
   draft: 'bg-slate-100 text-slate-700', pending: 'bg-amber-50 text-amber-800', approved: 'bg-emerald-50 text-emerald-700',
@@ -24,12 +25,12 @@ const APPROVAL_TONE: Record<TemplateVersion['approval_status'], string> = {
 const APPROVAL_LABEL: Record<TemplateVersion['approval_status'], string> = {
   draft: 'Draft', pending: 'Waiting for approval', approved: 'Approved', rejected: 'Rejected', superseded: 'Superseded',
 };
-const PROFILE_VARS = ['profile.first_name', 'profile.last_name', 'profile.full_name', 'profile.email'];
-const EVENT_VARS = ['event.name', 'event.id', 'event.timestamp'];
-const input = 'w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 outline-hidden transition focus:border-brand-500 focus:ring-2 focus:ring-brand-100 disabled:bg-slate-50';
+const MAX_SAMPLE = 16 * 1024;
 
 type Form = { name: string; description: string; channel: Channel; category: 'transactional' | 'marketing'; content: Record<string, unknown>;
-  settings: { timezone: string; locale: string; recipient_limit?: { max: number; window_seconds: number } | null }; change_note: string };
+  settings: { timezone: string; locale: string; recipient_limit?: { max: number; window_seconds: number } | null;
+    /** The sample payload the author designed against: its fields are the ones offered for personalisation. Preview only. */
+    sample_payload?: Record<string, unknown>; sample_event?: string; wa_body?: string }; change_note: string };
 
 export function TemplateStudio({ api, qk, can, id, initialEvent, onClose, onChanged }: ScreenProps & { id: string | null; initialEvent?: string; onClose: () => void; onChanged: (id?: string) => void }) {
   const detail = useQuery({ queryKey: [...qk, 'template', id], queryFn: () => api.template(id!), enabled: Boolean(id) });
@@ -40,7 +41,7 @@ export function TemplateStudio({ api, qk, can, id, initialEvent, onClose, onChan
   }, [onClose]);
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-slate-50" role="dialog" aria-modal="true" aria-label="Template studio">
-      {id && detail.isLoading ? <Loading /> : id && detail.error ? <div className="p-6"><Notice tone="error">{errMsg(detail.error)}</Notice></div>
+      {id && detail.isLoading ? <Loading /> : id && detail.error ? <div className="space-y-3 p-6"><Notice tone="error">{errMsg(detail.error)}</Notice><StudioBtn onClick={onClose} icon={<ArrowLeft className="h-3.5 w-3.5" />}>Back to templates</StudioBtn></div>
         : <StudioBody key={detail.data?.versions[0]?.id ?? 'new'} api={api} qk={qk} can={can} detail={detail.data ?? null} events={events.data ?? []} initialEvent={initialEvent} onClose={onClose} onChanged={onChanged} />}
     </div>
   );
@@ -50,7 +51,7 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
   const latest = detail?.versions[0] ?? null;
   const [f, setF] = useState<Form>(() => ({
     name: detail?.name ?? '', description: detail?.description ?? '', channel: detail?.channel ?? 'web_push', category: detail?.category ?? 'transactional',
-    content: latest?.content ?? { ...CHANNEL_SPECS.web_push.example, title: '', body: '' },
+    content: latest?.content ?? CHANNEL_SPECS.web_push.shape({}),
     settings: { timezone: 'Asia/Kolkata', locale: 'en-IN', ...(latest?.settings ?? {}) } as Form['settings'], change_note: '',
   }));
   const [dirty, setDirty] = useState(!detail);
@@ -59,25 +60,47 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
   const [msg, setMsg] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [note, setNote] = useState('');
-  const [eventPick, setEventPick] = useState<string>(initialEvent ?? '');
+  // Sample payload: saved with the template (settings.sample_payload); a new template starts from its event's example.
+  const savedSample = f.settings.sample_payload;
+  const [eventPick, setEventPick] = useState<string>(f.settings.sample_event ?? initialEvent ?? '');
   const eventName = eventPick || events[0]?.event_name || '';
   const et = events.find((e) => e.event_name === eventName);
-  const [sampleText, setSampleText] = useState<string | null>(null);
+  const [sampleText, setSampleText] = useState<string>(() => (savedSample ? JSON.stringify(savedSample, null, 2) : ''));
   const sample = useMemo(() => {
-    if (sampleText === null) return { ok: true as const, value: sampleFromSchema(et?.payload_schema ?? []) };
-    try { const v = JSON.parse(sampleText); return v && typeof v === 'object' && !Array.isArray(v) ? { ok: true as const, value: v as Record<string, unknown> } : { ok: false as const }; }
+    if (!sampleText.trim()) return { ok: true as const, value: {} as Record<string, unknown>, empty: true };
+    try { const v = JSON.parse(sampleText); return v && typeof v === 'object' && !Array.isArray(v) ? { ok: true as const, value: v as Record<string, unknown>, empty: false } : { ok: false as const }; }
     catch { return { ok: false as const }; }
-  }, [sampleText, et]);
+  }, [sampleText]);
+  const fillFromEvent = (name: string) => {
+    const e = events.find((x) => x.event_name === name);
+    setEventPick(name);
+    const text = JSON.stringify(sampleFromSchema(e?.payload_schema ?? []), null, 2);
+    setSampleText(text);
+    setF((x) => ({ ...x, settings: { ...x.settings, sample_event: name, sample_payload: JSON.parse(text) } })); setDirty(true);
+  };
+  // A brand-new template: start from the chosen event's example payload once events have loaded.
+  // (Templates saved before samples existed get one too, without counting as an unsaved change.)
+  useEffect(() => {
+    if (sampleText || !events.length) return;
+    fillFromEvent(eventName);
+    if (detail) setDirty(false);
+  }, [events.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const onSample = (text: string) => {
+    setSampleText(text); setDirty(true);
+    try {
+      const v = JSON.parse(text);
+      if (v && typeof v === 'object' && !Array.isArray(v) && text.length <= MAX_SAMPLE) setF((x) => ({ ...x, settings: { ...x.settings, sample_payload: v } }));
+    } catch { /* keep the last valid sample */ }
+  };
 
   const patch = (p: Partial<Form>) => { setF((x) => ({ ...x, ...p })); setDirty(true); };
   const setContent = (k: string, v: unknown) => { setF((x) => ({ ...x, content: { ...x.content, [k]: v } })); setDirty(true); };
   const rendered = useMemo(() => renderForChannel(f.channel, { id: 'preview', version: 0, content: f.content, settings: f.settings },
-    { payload: sample.ok ? sample.value : {}, event: { name: eventName, id: 'EVT_PREVIEW', timestamp: new Date().toISOString() },
-      profile: { first_name: 'Rahul', last_name: 'Verma', full_name: 'Rahul Verma', email: 'rahul@example.com' } }), [f.channel, f.content, f.settings, sample, eventName]);
-  const vars = useMemo(() => extractVariables(CHANNEL_SPECS[f.channel].shape(f.content)), [f.channel, f.content]);
-  const fieldPaths = (et?.payload_schema ?? []).map((x) => x.path).filter(Boolean);
-  const schemaPaths = new Set(fieldPaths);
-  const unknownVars = vars.variables.filter((v) => !v.path.startsWith('event.') && !v.path.startsWith('profile.') && !schemaPaths.has(v.path.replace(/^payload\./, '')));
+    { payload: sample.ok ? sample.value : {}, event: { name: eventName, id: 'EVT_PREVIEW', timestamp: new Date().toISOString() } }), [f.channel, f.content, f.settings, sample, eventName]);
+  const vars = useMemo(() => extractVariables(withoutVisibility(CHANNEL_SPECS[f.channel].shape(f.content))), [f.channel, f.content]);
+  const fields = useMemo(() => flattenSample(sample.ok ? sample.value : {}), [sample]);
+  const known = new Set(fields.map((x) => x.path));
+  const unknownVars = vars.variables.filter((v) => !v.path.startsWith('event.') && !known.has(v.path.replace(/^payload\./, '')));
 
   const save = useMutation({
     mutationFn: () => api.saveTemplate({ id: detail?.id ?? null, name: f.name, description: f.description || null, channel: f.channel, category: f.category,
@@ -170,9 +193,40 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
 
             {tab === 'content' && (
               <fieldset disabled={!editable} className="space-y-4">
-                <ContentEditor channel={f.channel} content={f.content} onChange={setContent} fields={fieldPaths} eventName={eventName} />
+                {!detail && (
+                  <StudioSection title="Channel" description="Fixed once the template is saved.">
+                    <div className="grid grid-cols-3 gap-2">
+                      {(Object.keys(CHANNEL_LABEL) as Channel[]).map((c) => {
+                        const Icon = CHANNEL_ICON[c];
+                        return (
+                          <button key={c} type="button" onClick={() => patch({ channel: c, content: CHANNEL_SPECS[c].shape({}) })} aria-pressed={f.channel === c}
+                            className={cn('flex items-center gap-1.5 rounded-xl border px-2 py-1.5 text-left text-[11px] font-bold', f.channel === c ? 'border-brand-400 bg-brand-50 text-brand-800' : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300')}>
+                            <Icon className="h-3.5 w-3.5 shrink-0" /><span className="truncate">{CHANNEL_LABEL[c]}</span>
+                            {!LIVE_CHANNELS.includes(c) && <span className="ml-auto text-[9px] font-semibold text-slate-400">soon</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </StudioSection>
+                )}
+                <StudioSection title="Sample payload" description="The JSON your system sends for this event. Its fields are the ones you can personalise with and build conditions on. Use made-up values, not real customer data.">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-semibold text-slate-600">Fill from event</span>
+                    <select className={cn(input, 'w-auto font-mono')} value={eventName} onChange={(e) => fillFromEvent(e.target.value)} aria-label="Fill sample from event">
+                      {events.length === 0 && <option value="">No events yet</option>}
+                      {events.map((e) => <option key={e.id} value={e.event_name}>{e.event_name}</option>)}
+                    </select>
+                    <span className="text-[10px] text-slate-400">{fields.filter((x) => !Array.isArray(x.value)).length} fields</span>
+                  </div>
+                  <textarea className={cn(input, 'h-40 font-mono')} value={sampleText} onChange={(e) => onSample(e.target.value)} aria-label="Sample payload"
+                    placeholder={'{ "customerName": "Rahul", "bookingReference": "PNR123" }'} spellCheck={false} />
+                  {!sample.ok && <p className="text-xs text-red-600">Not valid JSON — the last valid sample is kept.</p>}
+                  {sample.ok && sampleText.length > MAX_SAMPLE && <p className="text-xs text-amber-700">Larger than 16 KB: it is used for the preview but not saved. Trim it.</p>}
+                </StudioSection>
+                <ContentEditor channel={f.channel} content={f.content} onChange={setContent} fields={fields} sample={sample.ok ? sample.value : {}}
+                  waBody={f.settings.wa_body ?? ''} onWaBody={(v) => patch({ settings: { ...f.settings, wa_body: v } })} />
                 {vars.errors.length > 0 && <Notice tone="error">Template syntax: {vars.errors.map((e) => `${e.field}: ${e.message}`).join(' · ')}</Notice>}
-                {unknownVars.length > 0 && et && <Notice tone="warn">Not in {et.event_name}’s payload: {unknownVars.map((v) => v.path).join(', ')} — events without them fail with “missing variable” unless you add a default, e.g. {'{{name | default:"there"}}'}.</Notice>}
+                {unknownVars.length > 0 && <Notice tone="warn">Not in the sample payload: {unknownVars.map((v) => v.path).join(', ')} — events without them fail with “missing variable” unless you set “If missing, show”.</Notice>}
               </fieldset>
             )}
 
@@ -181,7 +235,7 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
                 <StudioSection title="About">
                   <SField label="Description"><input className={input} value={f.description} onChange={(e) => patch({ description: e.target.value })} placeholder="What is this message for?" /></SField>
                   <SField label="Channel" hint={detail ? 'Fixed once created' : undefined}>
-                    <select className={input} value={f.channel} disabled={Boolean(detail)} onChange={(e) => { const c = e.target.value as Channel; patch({ channel: c, content: { ...CHANNEL_SPECS[c].example } }); }}>
+                    <select className={input} value={f.channel} disabled={Boolean(detail)} onChange={(e) => { const c = e.target.value as Channel; patch({ channel: c, content: CHANNEL_SPECS[c].shape({}) }); }}>
                       {(Object.keys(CHANNEL_LABEL) as Channel[]).map((c) => <option key={c} value={c}>{CHANNEL_LABEL[c]}{LIVE_CHANNELS.includes(c) ? '' : ' (not live yet)'}</option>)}
                     </select>
                   </SField>
@@ -219,13 +273,7 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
         {/* ---------------------------------------- preview canvas */}
         <main className="flex min-w-0 flex-1 flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2">
-            <div className="flex items-center gap-2 text-xs text-slate-600">
-              <span className="font-semibold">Preview with event</span>
-              <select className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-xs" value={eventName} onChange={(e) => { setEventPick(e.target.value); setSampleText(null); }} aria-label="Preview with event">
-                {events.length === 0 && <option value="">No events yet</option>}
-                {events.map((e) => <option key={e.id} value={e.event_name}>{e.event_name}</option>)}
-              </select>
-            </div>
+            <p className="text-xs font-semibold text-slate-600">Preview <span className="font-normal text-slate-400">— with the sample payload{et ? ` of ${et.event_name}` : ''}</span></p>
             {f.channel === 'web_push' && (
               <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5" role="group" aria-label="Device">
                 {([['desktop', Monitor, 'Desktop'], ['android', Smartphone, 'Android']] as const).map(([k, Icon, l]) => (
@@ -239,20 +287,15 @@ function StudioBody({ api, can, detail, events, initialEvent, onClose, onChanged
             <div className="mx-auto max-w-2xl space-y-4">
               <div className="flex min-h-[280px] items-center justify-center rounded-2xl border border-slate-200 bg-gradient-to-br from-slate-100 to-slate-200/70 p-6">
                 {vars.errors.length > 0 ? <Notice tone="error">Fix the template syntax to see the preview.</Notice>
-                  : rendered.ok ? (f.channel === 'web_push'
-                    ? <WebPushPreview surface={surface} siteName="your website" content={{ title: String(rendered.rendered.title ?? ''), body: String(rendered.rendered.body ?? ''),
-                        icon_url: String(rendered.rendered.icon_url ?? '') || undefined, image_url: String(rendered.rendered.image_url ?? '') || undefined,
-                        action_url: String(rendered.rendered.click_url ?? ''), actions: (rendered.rendered.actions as { title?: string; url?: string }[]) ?? [] }} />
-                    : <div className="w-full"><JsonView value={rendered.rendered} maxHeight={320} /></div>)
-                  : <Notice tone="warn"><b>{rendered.code}</b> — {rendered.detail}. With this payload the message would <b>not</b> be sent.</Notice>}
+                  : rendered.ok ? <ChannelPreview channel={f.channel} rendered={rendered.rendered} surface={surface} waBody={f.settings.wa_body ?? ''} />
+                  : (
+                    <div className="flex w-full flex-col items-center gap-4">
+                      <Notice tone="warn"><b>{rendered.code}</b> — {rendered.detail}. With this payload the message would <b>not</b> be sent.</Notice>
+                      {rendered.partial && <div className="opacity-60"><ChannelPreview channel={f.channel} rendered={rendered.partial} surface={surface} waBody={f.settings.wa_body ?? ''} /></div>}
+                    </div>
+                  )}
               </div>
-              <p className="text-center text-[11px] text-slate-500">Rendered by the same engine the server uses, with the sample payload below and a sample customer (Rahul Verma).</p>
-              <details className="rounded-2xl border border-slate-200 bg-white p-4" open={sampleText !== null}>
-                <summary className="cursor-pointer text-xs font-bold uppercase tracking-wider text-slate-700">Sample payload <span className="font-normal normal-case text-slate-400">— edit to try other values, e.g. remove a field</span></summary>
-                <textarea className={`${input} mt-3 h-44 font-mono`} value={sampleText ?? JSON.stringify(sample.ok ? sample.value : {}, null, 2)} onChange={(e) => setSampleText(e.target.value)} aria-label="Sample payload" />
-                {!sample.ok && <p className="mt-1 text-xs text-red-600">Not valid JSON.</p>}
-                {sampleText !== null && <button type="button" className="mt-1 text-[11px] font-semibold text-brand-700" onClick={() => setSampleText(null)}>Reset to the event’s example</button>}
-              </details>
+              <p className="text-center text-[11px] text-slate-500">Rendered by the same engine the server uses. Edit the sample payload (left) to try other values — e.g. remove a field to see a condition switch.</p>
             </div>
           </div>
         </main>
@@ -280,112 +323,6 @@ function SField({ label, hint, children }: { label: string; hint?: string; child
       {children}
     </label>
   );
-}
-
-/** Text input/area with an "Insert field" menu that drops {{path}} at the cursor. */
-function VarField({ label, value, onChange, fields, area, max, hint, mono, placeholder }: {
-  label: string; value: string; onChange: (v: string) => void; fields: string[]; area?: boolean; max?: number; hint?: string; mono?: boolean; placeholder?: string;
-}) {
-  const ref = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
-  const [open, setOpen] = useState(false);
-  const insert = (path: string) => {
-    const el = ref.current; const token = `{{${path}}}`;
-    const s = el?.selectionStart ?? value.length; const e = el?.selectionEnd ?? value.length;
-    onChange(value.slice(0, s) + token + value.slice(e)); setOpen(false);
-    requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(s + token.length, s + token.length); });
-  };
-  const count = [...value].length;
-  return (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between">
-        <span className="text-[11px] font-bold text-slate-700">{label}</span>
-        <span className="flex items-center gap-2">
-          {max && <span className={cn('text-[10px]', count > max ? 'text-red-600' : 'text-slate-400')}>{count}/{max}</span>}
-          <span className="relative">
-            <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-bold text-brand-700 hover:bg-brand-50">
-              <Braces className="h-3 w-3" />Insert field</button>
-            {open && (
-              <div className="absolute right-0 top-full z-20 mt-1 max-h-72 w-60 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-xl" onMouseLeave={() => setOpen(false)}>
-                <VarGroup title="Event payload" items={fields} onPick={insert} empty="Pick an event above the preview to see its fields." />
-                <VarGroup title="Customer" items={PROFILE_VARS} onPick={insert} />
-                <VarGroup title="Event" items={EVENT_VARS} onPick={insert} />
-              </div>
-            )}
-          </span>
-        </span>
-      </div>
-      {area
-        ? <textarea ref={ref} className={cn(input, 'min-h-[90px] resize-y leading-relaxed', mono && 'font-mono')} value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} aria-label={label} />
-        : <input ref={ref} className={cn(input, mono && 'font-mono')} value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} aria-label={label} />}
-      {hint && <p className="text-[10px] text-slate-400">{hint}</p>}
-    </div>
-  );
-}
-
-function VarGroup({ title, items, onPick, empty }: { title: string; items: string[]; onPick: (p: string) => void; empty?: string }) {
-  return (
-    <div className="py-1">
-      <p className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">{title}</p>
-      {items.length === 0 && empty && <p className="px-2 py-1 text-[11px] text-slate-400">{empty}</p>}
-      {items.map((p) => <button key={p} type="button" onClick={() => onPick(p)} className="block w-full truncate rounded-md px-2 py-1 text-left font-mono text-[11px] text-slate-700 hover:bg-brand-50 hover:text-brand-800">{p}</button>)}
-    </div>
-  );
-}
-
-function ContentEditor({ channel, content, onChange, fields }: { channel: Channel; content: Record<string, unknown>; onChange: (k: string, v: unknown) => void; fields: string[]; eventName: string }) {
-  const str = (k: string) => (typeof content[k] === 'string' ? (content[k] as string) : '');
-  const vf = (k: string, label: string, o: { area?: boolean; max?: number; hint?: string; mono?: boolean; placeholder?: string } = {}) =>
-    <VarField label={label} value={str(k)} onChange={(v) => onChange(k, v)} fields={fields} {...o} />;
-  if (channel === 'web_push') {
-    const actions = (Array.isArray(content.actions) ? content.actions : []) as { title?: string; url?: string }[];
-    const setAction = (i: number, p: { title?: string; url?: string }) => onChange('actions', actions.map((a, j) => (j === i ? { ...a, ...p } : a)));
-    return (
-      <>
-        <StudioSection title="Message" description="What the notification says. Insert fields to personalise it.">
-          {vf('title', 'Title', { max: 120, placeholder: 'Booking confirmed: {{flightNumber}}' })}
-          {vf('body', 'Message', { area: true, max: 400, placeholder: 'Hi {{customerName | default:"there"}}, your PNR is {{bookingReference}}.' })}
-        </StudioSection>
-        <StudioSection title="On click" description="https only. Fields inside a link are URL-encoded automatically.">
-          {vf('click_url', 'Link when clicked', { mono: true, placeholder: 'https://www.example.com/booking/{{bookingReference}}' })}
-          <div className="space-y-2">
-            <p className="text-[11px] font-bold text-slate-700">Buttons <span className="font-normal text-slate-400">(up to 2)</span></p>
-            {actions.map((a, i) => (
-              <div key={i} className="flex gap-2">
-                <input className={`${input} w-32`} value={a.title ?? ''} placeholder="Button text" onChange={(e) => setAction(i, { title: e.target.value })} aria-label={`Button ${i + 1} text`} />
-                <input className={input} value={a.url ?? ''} placeholder="https://…" onChange={(e) => setAction(i, { url: e.target.value })} aria-label={`Button ${i + 1} link`} />
-                <button type="button" aria-label="Remove button" className="rounded p-1 text-slate-400 hover:text-red-600" onClick={() => onChange('actions', actions.filter((_, j) => j !== i))}><Trash2 className="h-4 w-4" /></button>
-              </div>
-            ))}
-            {actions.length < 2 && <button type="button" onClick={() => onChange('actions', [...actions, { title: '', url: '' }])} className="inline-flex items-center gap-1 text-[11px] font-bold text-brand-700"><Plus className="h-3.5 w-3.5" />Add button</button>}
-          </div>
-        </StudioSection>
-        <StudioSection title="Media" description="Optional. Use https image links.">
-          {vf('icon_url', 'Icon URL', { mono: true })}
-          {vf('image_url', 'Large image URL', { mono: true })}
-        </StudioSection>
-      </>
-    );
-  }
-  if (channel === 'email') return <StudioSection title="Email">{vf('subject', 'Subject', { max: 200 })}{vf('preheader', 'Preheader')}{vf('html', 'HTML body', { area: true, mono: true, hint: 'Field values are HTML-escaped.' })}{vf('text', 'Plain-text body', { area: true })}</StudioSection>;
-  if (channel === 'sms') return <StudioSection title="SMS">{vf('body', 'Message', { area: true, max: 1000 })}{vf('dlt_template_id', 'DLT template id (India)', { mono: true })}</StudioSection>;
-  if (channel === 'whatsapp') {
-    const wv = (Array.isArray(content.variables) ? content.variables : []) as string[];
-    return (
-      <StudioSection title="WhatsApp template" description="Uses a template already approved by Meta.">
-        {vf('template_name', 'Approved template name', { mono: true })}{vf('language', 'Language')}
-        <p className="text-[11px] font-bold text-slate-700">Template variables, in order</p>
-        {wv.map((v, i) => (
-          <div key={i} className="flex items-start gap-2">
-            <span className="w-10 pt-6 text-[11px] text-slate-500">{`{{${i + 1}}}`}</span>
-            <div className="flex-1"><VarField label={`Variable ${i + 1}`} value={v} onChange={(x) => onChange('variables', wv.map((y, j) => (j === i ? x : y)))} fields={fields} mono /></div>
-            <button type="button" aria-label="Remove variable" className="mt-6 rounded p-1 text-slate-400 hover:text-red-600" onClick={() => onChange('variables', wv.filter((_, j) => j !== i))}><Trash2 className="h-4 w-4" /></button>
-          </div>
-        ))}
-        <button type="button" onClick={() => onChange('variables', [...wv, ''])} className="inline-flex items-center gap-1 text-[11px] font-bold text-brand-700"><Plus className="h-3.5 w-3.5" />Add variable</button>
-      </StudioSection>
-    );
-  }
-  return <StudioSection title="Message">{vf('title', 'Title', { max: 120 })}{vf('body', 'Message', { area: true, max: 1000 })}</StudioSection>;
 }
 
 function VersionList({ versions, liveId }: { versions: TemplateVersion[]; liveId: string | null }) {
