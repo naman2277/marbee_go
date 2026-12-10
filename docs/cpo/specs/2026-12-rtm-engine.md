@@ -346,6 +346,13 @@ Web Push via FCM is free. No new paid service. Fits ₹5–10k/month.
 
 ## 9. PRODUCT DESIGN
 
+> **As built (2026-12-10, founder ask "make it simple and clean"):** the 8 screens below are folded into **5 tabs** —
+> **Overview** (6-step setup checklist until connected, 4 KPIs, volume chart, busiest events) · **Activity** (All events |
+> Needs attention — the Failed & Retry view) · **Events** (registry + mapping on one card per event: "Sends" list with
+> on/off switches and "Add a message") · **Templates** (one plain status per template: Live / Waiting for approval /
+> Draft / Approved · off) · **Settings** (Connect your systems = sources, keys, API docs | Channels & approvals).
+> Error codes show a plain title first (`ERROR_TITLE`), the code stays visible for developers. Old URLs redirect.
+
 Navigation under **Real-Time** (left sub-nav, design system 06: tables, drawers, status pills, empty states, no invented numbers):
 
 1. **Dashboard** — KPI row (events received, processed, messages triggered, delivered, failed, pending, success rate);

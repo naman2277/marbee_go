@@ -10,7 +10,7 @@ import { Button } from '@/components/ui';
 import { ConfirmDialog } from '@/components/audiences/ConfirmDialog';
 import { WebPushPreview } from '@/components/content-templates/channel-studio/WebPushPreview';
 import { CHANNEL_LABEL, LIVE_CHANNELS, fmtTime, type Channel, type EventType, type TemplateDetail, type TemplateSummary, type TemplateVersion } from '@/lib/rtm-console';
-import { Drawer, Empty, Field, JsonView, Loading, Notice, errMsg, inputCls, selectCls, type ScreenProps } from './RtmUi';
+import { Drawer, Empty, Field, JsonView, Loading, Notice, errMsg, fieldCls, inputCls, selectCls, type ScreenProps } from './RtmUi';
 
 const APPROVAL_TONE: Record<TemplateVersion['approval_status'], string> = {
   draft: 'bg-slate-100 text-slate-700', pending: 'bg-amber-50 text-amber-800', approved: 'bg-emerald-50 text-emerald-700',
@@ -34,23 +34,22 @@ export function RtmTemplates({ api, qk, can }: ScreenProps) {
         <div className="flex flex-wrap gap-2">
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
-            <input className={`${inputCls} w-64 pl-8`} placeholder="Search templates" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search templates" />
+            <input className={`${fieldCls} w-64 pl-8`} placeholder="Search templates" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search templates" />
           </div>
-          <select className={`${selectCls} w-40`} value={channel} onChange={(e) => setChannel(e.target.value as Channel | '')} aria-label="Channel">
+          <select className={`${fieldCls} w-40`} value={channel} onChange={(e) => setChannel(e.target.value as Channel | '')} aria-label="Channel">
             <option value="">All channels</option>
             {(Object.keys(CHANNEL_LABEL) as Channel[]).map((c) => <option key={c} value={c}>{CHANNEL_LABEL[c]}</option>)}
           </select>
         </div>
-        {can('journeys.write') && <Button size="sm" onClick={() => setOpen('new')}><Plus className="mr-1 h-4 w-4" />New template</Button>}
+        {can('journeys.write') && <Button onClick={() => setOpen('new')}><Plus className="mr-1 h-4 w-4" />New template</Button>}
       </div>
       {list.isLoading ? <Loading /> : list.error ? <Notice tone="error">{errMsg(list.error)}</Notice> : rows.length === 0 ? (
-        <Empty title="No templates">Create a template, get it approved, then map it to an event.</Empty>
+        <Empty title="No templates yet">Write a message, have a teammate approve it, then pick which event sends it (in Events).</Empty>
       ) : (
         <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-left text-xs text-slate-500"><tr>
-              <th className="px-4 py-2 font-medium">Template</th><th className="px-4 py-2 font-medium">Channel</th><th className="px-4 py-2 font-medium">Live version</th>
-              <th className="px-4 py-2 font-medium">Latest</th><th className="px-4 py-2 font-medium">Events</th><th className="px-4 py-2 font-medium">Status</th></tr></thead>
+              <th className="px-4 py-2.5 font-medium">Message</th><th className="px-4 py-2.5 font-medium">Status</th><th className="px-4 py-2.5 font-medium">Sent for</th></tr></thead>
             <tbody className="divide-y divide-slate-100">
               {rows.map((t) => <TemplateRow key={t.id} t={t} onOpen={() => setOpen(t.id)} />)}
             </tbody>
@@ -63,15 +62,28 @@ export function RtmTemplates({ api, qk, can }: ScreenProps) {
   );
 }
 
+/** One plain-language status per template, instead of separate version/approval/active columns. */
+function templateStatus(t: TemplateSummary): { label: string; tone: string; note?: string } {
+  const pending = t.latest?.approval_status === 'pending';
+  const newer = t.latest && t.approved_version && t.latest.version > t.approved_version.version;
+  if (t.status === 'active' && t.approved_version) {
+    return { label: 'Live', tone: 'bg-emerald-50 text-emerald-700', note: pending ? `v${t.latest!.version} waiting for approval` : newer ? `draft v${t.latest!.version} not submitted` : undefined };
+  }
+  if (pending) return { label: 'Waiting for approval', tone: 'bg-amber-50 text-amber-800' };
+  if (t.approved_version) return { label: 'Approved · off', tone: 'bg-slate-100 text-slate-700', note: 'Switch it on to start sending' };
+  if (t.latest?.approval_status === 'rejected') return { label: 'Changes requested', tone: 'bg-red-50 text-red-700' };
+  return { label: 'Draft', tone: 'bg-slate-100 text-slate-600' };
+}
+
 function TemplateRow({ t, onOpen }: { t: TemplateSummary; onOpen: () => void }) {
+  const st = templateStatus(t);
   return (
     <tr className="cursor-pointer hover:bg-slate-50" onClick={onOpen}>
-      <td className="px-4 py-2.5"><p className="font-medium text-slate-900">{t.name}</p><p className="text-xs text-slate-500">{t.category === 'marketing' ? 'Marketing — needs consent' : 'Transactional'}</p></td>
-      <td className="px-4 py-2.5 text-xs text-slate-700">{CHANNEL_LABEL[t.channel]}{!LIVE_CHANNELS.includes(t.channel) && <span className="ml-1 text-slate-500">(not live yet)</span>}</td>
-      <td className="px-4 py-2.5 text-xs">{t.approved_version ? `v${t.approved_version.version}` : <span className="text-slate-500">none</span>}</td>
-      <td className="px-4 py-2.5">{t.latest && <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${APPROVAL_TONE[t.latest.approval_status]}`}>v{t.latest.version} · {APPROVAL_LABEL[t.latest.approval_status]}</span>}</td>
-      <td className="px-4 py-2.5 font-mono text-[11px] text-slate-600">{t.events.map((e) => e.event_name).join(', ') || '—'}</td>
-      <td className="px-4 py-2.5"><span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${t.status === 'active' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{t.status === 'active' ? 'Active' : 'Inactive'}</span></td>
+      <td className="px-4 py-3"><p className="font-medium text-slate-900">{t.name}</p>
+        <p className="text-xs text-slate-500">{CHANNEL_LABEL[t.channel]}{!LIVE_CHANNELS.includes(t.channel) && ' (coming soon)'} · {t.category === 'marketing' ? 'Marketing' : 'Transactional'}</p></td>
+      <td className="px-4 py-3"><span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${st.tone}`}>{st.label}</span>
+        {st.note && <p className="mt-1 text-[11px] text-slate-500">{st.note}</p>}</td>
+      <td className="px-4 py-3 text-xs text-slate-600">{t.events.length ? t.events.map((e) => e.event_name).join(', ') : <span className="text-slate-400">Not used yet</span>}</td>
     </tr>
   );
 }
@@ -223,7 +235,7 @@ function EditorBody({ api, can, detail, events, initialEvent, onClose, onChanged
             <div className="rounded-xl border border-slate-200 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-sm font-semibold text-slate-900">Live preview</p>
-                <select className={`${selectCls} w-60 text-xs`} value={eventName} onChange={(e) => { setEventName(e.target.value); setSampleText(null); }} aria-label="Preview with event">
+                <select className={`${fieldCls} w-60 text-xs`} value={eventName} onChange={(e) => { setEventName(e.target.value); setSampleText(null); }} aria-label="Preview with event">
                   {events.map((e) => <option key={e.id} value={e.event_name}>{e.event_name}</option>)}
                 </select>
               </div>
@@ -285,7 +297,7 @@ function ContentFields({ channel, content, onChange, onFocusField }: { channel: 
           <div className="mt-1 space-y-2">
             {actions.map((a, i) => (
               <div key={i} className="flex gap-2">
-                <input className={`${inputCls} w-40`} value={a.title ?? ''} placeholder="Button text" onChange={(e) => setAction(i, { title: e.target.value })} aria-label={`Button ${i + 1} text`} />
+                <input className={`${fieldCls} w-40`} value={a.title ?? ''} placeholder="Button text" onChange={(e) => setAction(i, { title: e.target.value })} aria-label={`Button ${i + 1} text`} />
                 <input className={inputCls} value={a.url ?? ''} placeholder="https://…" onChange={(e) => setAction(i, { url: e.target.value })} aria-label={`Button ${i + 1} link`} />
                 <button type="button" aria-label="Remove button" className="rounded p-1 text-slate-400 hover:text-red-600" onClick={() => onChange('actions', actions.filter((_, j) => j !== i))}><Trash2 className="h-4 w-4" /></button>
               </div>

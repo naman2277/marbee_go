@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui';
-import { CHANNEL_LABEL, ERROR_HELP, fmtNum, fmtTime, type EventFilters } from '@/lib/rtm-console';
+import { CHANNEL_LABEL, ERROR_HELP, ERROR_TITLE, fmtNum, fmtTime, type EventFilters } from '@/lib/rtm-console';
 import { Empty, ErrorCode, Loading, Notice, Section, StatusPill, errMsg, type ScreenProps } from './RtmUi';
 
 const RETRYABLE = ['FAILED', 'PARTIAL', 'DEAD_LETTER'];
@@ -34,14 +34,15 @@ export function RtmFailed({ api, qk, can, onOpenEvent }: ScreenProps & { onOpenE
 
   return (
     <div className="space-y-5">
-      <Section title="Events with a problem in the last 7 days, by reason" subtitle="Click a reason to see its events.">
-        {reasons.size === 0 ? <Empty title="Nothing failed">Every event in the last 7 days was processed.</Empty> : (
+      <Section title="What went wrong (last 7 days)" subtitle="Click a reason to filter the list below.">
+        {reasons.size === 0 ? <Empty title="All good">Nothing needs your attention.</Empty> : (
           <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
             {[...reasons.entries()].sort((a, b) => b[1] - a[1]).map(([c, n]) => (
               <button key={c} type="button" onClick={() => setCode(code === c ? null : c)} aria-pressed={code === c}
                 className={`rounded-lg border p-3 text-left ${code === c ? 'border-brand-500 bg-brand-50' : 'border-slate-200 hover:bg-slate-50'}`}>
-                <div className="flex items-center justify-between"><ErrorCode code={c} /><span className="text-lg font-bold tabular-nums text-slate-900">{fmtNum(n)}</span></div>
+                <div className="flex items-start justify-between gap-2"><p className="text-sm font-semibold text-slate-900">{ERROR_TITLE[c] ?? c}</p><span className="text-lg font-bold tabular-nums text-slate-900">{fmtNum(n)}</span></div>
                 <p className="mt-1 text-xs text-slate-600">{ERROR_HELP[c] ?? ''}</p>
+                <p className="mt-1.5 font-mono text-[10px] text-slate-400">{c}</p>
               </button>
             ))}
           </div>
@@ -51,7 +52,7 @@ export function RtmFailed({ api, qk, can, onOpenEvent }: ScreenProps & { onOpenE
         )}
       </Section>
 
-      <Section title={code ? `Events with ${code}` : 'Events with a problem'} subtitle="Rejected and no-mapping events cannot be retried — fix the cause (registry, mapping) and have the source resend."
+      <Section title={code ? `Events with ${code}` : 'Events to look at'} subtitle="Failed sends can be retried safely — nobody gets a message twice. Refused events can’t: fix the cause, then ask the sender to resend."
         action={canRetry && retryable.length > 0 ? (
           <div className="flex gap-2">
             {picked.size > 0 && <Button size="sm" onClick={() => retry.mutate([...picked])} disabled={retry.isPending}><RotateCcw className="mr-1 h-4 w-4" />Retry {picked.size} selected</Button>}

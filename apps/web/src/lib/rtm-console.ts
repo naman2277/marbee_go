@@ -252,17 +252,17 @@ export const DISPATCH_STATUS_TONE: Record<DispatchStatus, string> = {
 export const ERROR_HELP: Record<string, string> = {
   UNAUTHORIZED: 'The API key is missing, wrong, expired or revoked.',
   SOURCE_MISMATCH: 'The "source" in the request is not the source this API key belongs to.',
-  SOURCE_INACTIVE: 'The source system is switched off in API & Sources.',
-  EVENT_UNKNOWN: 'This event name is not in the Event Registry. Register it first.',
+  SOURCE_INACTIVE: 'The sending system is switched off in Settings → Connect your systems.',
+  EVENT_UNKNOWN: 'Marbee doesn’t know this event name. Add it under Events first.',
   EVENT_INACTIVE: 'The event is registered but switched off.',
-  EVENT_NOT_ALLOWED_FOR_SOURCE: 'This source is not allowed to send this event (see the source’s allowed events).',
-  PAYLOAD_INVALID: 'The payload does not match the event’s schema — see the field errors.',
+  EVENT_NOT_ALLOWED_FOR_SOURCE: 'This system isn’t allowed to send this event (see its allowed events in Settings).',
+  PAYLOAD_INVALID: 'The event’s data didn’t match what was expected — open it to see which field.',
   RATE_LIMITED: 'Too many events per second from this source. Retry after a second.',
   DAILY_LIMIT_REACHED: 'The daily event limit was reached. It resets at midnight UTC.',
-  NO_MAPPING: 'No active template is mapped to this event, so nothing was sent.',
-  CONDITION_NOT_MET: 'The mapping’s condition did not match this event, so that template was skipped.',
-  TEMPLATE_INACTIVE: 'The mapped template is switched off.',
-  TEMPLATE_NOT_APPROVED: 'The mapped template has no approved version yet.',
+  NO_MAPPING: 'No message is set up for this event, so nothing was sent. Add one under Events.',
+  CONDITION_NOT_MET: 'The message’s condition didn’t match this event, so it was skipped.',
+  TEMPLATE_INACTIVE: 'The message template is switched off.',
+  TEMPLATE_NOT_APPROVED: 'The message template hasn’t been approved yet.',
   CHANNEL_NOT_CONFIGURED: 'This channel cannot send from the RTM engine yet (only Web Push is live).',
   RECIPIENT_NOT_FOUND: 'No Marbee customer matches the event’s customerId, email or mobile. Marbee never creates customers from events.',
   NO_ENDPOINT: 'The customer has no active Web Push subscription on any device.',
@@ -277,7 +277,21 @@ export const ERROR_HELP: Record<string, string> = {
   PROVIDER_REJECTED: 'The push service rejected the message on every device.',
   PROVIDER_ERROR: 'Handing the message to the channel failed. It will be retried.',
   DELIVERY_TIMEOUT: 'No delivery report within 24 hours.',
-  ENGINE_ERROR: 'An internal processing error. The engine retries automatically, then moves the event to Failed & Retry.',
+  ENGINE_ERROR: 'An internal processing error. The engine retries automatically, then shows it under Activity → Needs attention.',
+};
+
+/** Short plain-language name for each code (the code itself stays visible for developers). */
+export const ERROR_TITLE: Record<string, string> = {
+  UNAUTHORIZED: 'Wrong or revoked API key', SOURCE_MISMATCH: 'Wrong sending system', SOURCE_INACTIVE: 'Sending system switched off',
+  EVENT_UNKNOWN: 'Unknown event', EVENT_INACTIVE: 'Event switched off', EVENT_NOT_ALLOWED_FOR_SOURCE: 'Event not allowed for this system',
+  PAYLOAD_INVALID: 'Event data didn’t match', RATE_LIMITED: 'Too many events at once', DAILY_LIMIT_REACHED: 'Daily event limit reached',
+  NO_MAPPING: 'No message set up', CONDITION_NOT_MET: 'Condition not met', TEMPLATE_INACTIVE: 'Template switched off',
+  TEMPLATE_NOT_APPROVED: 'Template not approved', CHANNEL_NOT_CONFIGURED: 'Channel not live yet', RECIPIENT_NOT_FOUND: 'Customer not found',
+  NO_ENDPOINT: 'Customer has no device subscribed', CONSENT_MISSING: 'No marketing consent', SUPPRESSED: 'Customer opted out',
+  RATE_LIMITED_RECIPIENT: 'Sent too often to this customer', CHANNEL_DAILY_CAP: 'Daily push limit reached', MISSING_VARIABLE: 'Missing personal detail',
+  INVALID_VARIABLE: 'Unusable personal detail', TEMPLATE_SYNTAX: 'Template error', CONTENT_INVALID: 'Message breaks a channel rule',
+  PROVIDER_REJECTED: 'Push service refused it', PROVIDER_ERROR: 'Couldn’t reach the push service', DELIVERY_TIMEOUT: 'No delivery report',
+  ENGINE_ERROR: 'Internal error',
 };
 
 export const fmtNum = (n: number | null | undefined) => (n ?? 0).toLocaleString('en-IN');

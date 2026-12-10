@@ -6,17 +6,21 @@ import { CheckCircle2, ChevronRight, Circle, FlaskConical, Lock, RefreshCw, Rota
 import { Button } from '@/components/ui';
 import { WebPushPreview } from '@/components/content-templates/channel-studio/WebPushPreview';
 import { CHANNEL_LABEL, ERROR_HELP, fmtTime, type EventDetail, type EventFilters, type EventRow, type EventStatus, type IngestResponse } from '@/lib/rtm-console';
-import { Drawer, Empty, ErrorCode, Field, JsonView, Loading, Notice, StatusPill, errMsg, inputCls, selectCls, type ScreenProps } from './RtmUi';
+import { RtmFailed } from './RtmFailed';
+import { Drawer, Empty, ErrorCode, Field, JsonView, Loading, Notice, StatusPill, errMsg, fieldCls, inputCls, selectCls, type ScreenProps } from './RtmUi';
 
 const STATUSES: EventStatus[] = ['COMPLETED', 'PARTIAL', 'FAILED', 'NO_MAPPING', 'REJECTED', 'DEAD_LETTER', 'RECEIVED', 'PROCESSING'];
 const PAGE = 50;
 
-export function RtmActivity({ api, qk, can, initialFilters, openEventId, onOpenEvent, samples }: ScreenProps & {
+export function RtmActivity({ api, qk, can, initialFilters, openEventId, onOpenEvent, samples, problems, onProblems, startTest }: ScreenProps & {
   initialFilters?: EventFilters; openEventId: string | null; onOpenEvent: (id: string | null) => void; samples?: Record<string, Record<string, unknown>>;
+  problems: boolean; onProblems: (v: boolean) => void; startTest?: boolean;
 }) {
   const [filters, setFilters] = useState<EventFilters>(initialFilters ?? {});
   const [search, setSearch] = useState(initialFilters?.search ?? '');
-  const [testOpen, setTestOpen] = useState(false);
+  const [testOpen, setTestOpen] = useState(Boolean(startTest));
+  const attention = useQuery({ queryKey: [...qk, 'events', 'attention-count'], queryFn: () => api.events({ failed_only: true }, null, 100), refetchInterval: 15_000 });
+  const nAttention = attention.data?.length ?? 0;
   useEffect(() => { if (initialFilters) setFilters(initialFilters); }, [initialFilters]);
   const events = useQuery({ queryKey: [...qk, 'event-types'], queryFn: () => api.eventTypes() });
   const list = useInfiniteQuery({
@@ -30,36 +34,46 @@ export function RtmActivity({ api, qk, can, initialFilters, openEventId, onOpenE
 
   return (
     <div className="space-y-4">
-      <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); setFilters({ ...filters, search: search.trim() || undefined }); }}>
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
-          <input className={`${inputCls} w-72 pl-8`} placeholder="eventId, rtm_evt_… or customerId" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search by id" />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1" role="tablist" aria-label="Activity view">
+          <button type="button" role="tab" aria-selected={!problems} onClick={() => onProblems(false)}
+            className={`rounded-lg px-3 py-1.5 text-sm font-medium ${!problems ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'}`}>All events</button>
+          <button type="button" role="tab" aria-selected={problems} onClick={() => onProblems(true)}
+            className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium ${problems ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'}`}>
+            Needs attention{nAttention > 0 && <span className={`rounded-full px-1.5 text-[11px] font-semibold ${problems ? 'bg-white/20' : 'bg-red-100 text-red-700'}`}>{nAttention >= 100 ? '99+' : nAttention}</span>}
+          </button>
         </div>
-        <select className={`${selectCls} w-56`} value={filters.event_name ?? ''} onChange={(e) => setFilters({ ...filters, event_name: e.target.value || undefined })} aria-label="Event">
-          <option value="">All events</option>
-          {(events.data ?? []).map((e) => <option key={e.id} value={e.event_name}>{e.event_name}</option>)}
-        </select>
-        <select className={`${selectCls} w-40`} value={filters.status ?? ''} onChange={(e) => setFilters({ ...filters, status: (e.target.value || undefined) as EventStatus | undefined })} aria-label="Status">
-          <option value="">Any status</option>
-          {STATUSES.map((s) => <option key={s} value={s}>{s.replace(/_/g, ' ').toLowerCase()}</option>)}
-        </select>
-        <label className="flex items-center gap-1.5 text-sm text-slate-700"><input type="checkbox" checked={Boolean(filters.failed_only)} onChange={(e) => setFilters({ ...filters, failed_only: e.target.checked || undefined })} />Problems only</label>
-        <Button type="submit" size="sm" variant="secondary">Search</Button>
-        {(Object.values(filters).some(Boolean)) && <Button size="sm" variant="ghost" onClick={() => { setFilters({}); setSearch(''); }}>Clear</Button>}
-        <div className="ml-auto flex gap-2">
+        <div className="flex gap-2">
           <Button size="sm" variant="ghost" onClick={() => void list.refetch()} aria-label="Refresh"><RefreshCw className={`h-4 w-4 ${list.isFetching ? 'animate-spin' : ''}`} /></Button>
           {can('journeys.publish') && <Button size="sm" onClick={() => setTestOpen(true)}><FlaskConical className="mr-1 h-4 w-4" />Send test event</Button>}
         </div>
+      </div>
+      {problems ? <RtmFailed api={api} qk={qk} can={can} onOpenEvent={(id) => onOpenEvent(id)} /> : <>
+      <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); setFilters({ ...filters, search: search.trim() || undefined }); }}>
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
+          <input className={`${fieldCls} w-72 pl-8`} placeholder="Search by event id or customer id" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search by id" />
+        </div>
+        <select className={`${fieldCls} w-56`} value={filters.event_name ?? ''} onChange={(e) => setFilters({ ...filters, event_name: e.target.value || undefined })} aria-label="Event">
+          <option value="">All events</option>
+          {(events.data ?? []).map((e) => <option key={e.id} value={e.event_name}>{e.event_name}</option>)}
+        </select>
+        <select className={`${fieldCls} w-40`} value={filters.status ?? ''} onChange={(e) => setFilters({ ...filters, status: (e.target.value || undefined) as EventStatus | undefined })} aria-label="Status">
+          <option value="">Any result</option>
+          {STATUSES.map((s) => <option key={s} value={s}>{s.replace(/_/g, ' ').toLowerCase()}</option>)}
+        </select>
+        <Button type="submit" size="sm" variant="secondary">Search</Button>
+        {(Object.values(filters).some(Boolean)) && <Button size="sm" variant="ghost" onClick={() => { setFilters({}); setSearch(''); }}>Clear</Button>}
       </form>
 
       {list.isLoading ? <Loading /> : list.error ? <Notice tone="error">{errMsg(list.error)}</Notice> : rows.length === 0 ? (
-        <Empty title="No events found">{Object.values(filters).some(Boolean) ? 'Try clearing the filters.' : 'Events your systems POST to the API appear here within a second.'}</Empty>
+        <Empty title="No events found">{Object.values(filters).some(Boolean) ? 'Try clearing the filters.' : 'Events your systems send appear here within a second. Try “Send test event”.'}</Empty>
       ) : (
         <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-left text-xs text-slate-500"><tr>
-              <th className="px-4 py-2 font-medium">Received</th><th className="px-4 py-2 font-medium">Event</th><th className="px-4 py-2 font-medium">Source / customer</th>
-              <th className="px-4 py-2 font-medium">Status</th><th className="px-4 py-2 font-medium">Messages</th><th /></tr></thead>
+              <th className="px-4 py-2 font-medium">Received</th><th className="px-4 py-2 font-medium">Event</th><th className="px-4 py-2 font-medium">Customer</th>
+              <th className="px-4 py-2 font-medium">Result</th><th className="px-4 py-2 font-medium">Messages</th><th /></tr></thead>
             <tbody className="divide-y divide-slate-100">
               {rows.map((r) => <Row key={r.id} r={r} onOpen={() => onOpenEvent(r.id)} />)}
             </tbody>
@@ -67,6 +81,7 @@ export function RtmActivity({ api, qk, can, initialFilters, openEventId, onOpenE
           {list.hasNextPage && <div className="border-t border-slate-100 p-2 text-center"><Button size="sm" variant="ghost" onClick={() => void list.fetchNextPage()} disabled={list.isFetchingNextPage}>{list.isFetchingNextPage ? 'Loading…' : 'Load older events'}</Button></div>}
         </div>
       )}
+      </>}
       {openEventId && <EventDetails api={api} qk={qk} can={can} id={openEventId} onClose={() => onOpenEvent(null)} />}
       {testOpen && <TestEvent api={api} qk={qk} can={can} samples={samples} onClose={() => setTestOpen(false)} onOpen={(id) => { setTestOpen(false); onOpenEvent(id); }} />}
     </div>
@@ -79,7 +94,7 @@ function Row({ r, onOpen }: { r: EventRow; onOpen: () => void }) {
       <td className="whitespace-nowrap px-4 py-2.5 text-xs text-slate-600">{fmtTime(r.received_at)}</td>
       <td className="px-4 py-2.5"><p className="font-mono text-xs font-semibold text-slate-900">{r.event_name}</p>
         <p className="font-mono text-[11px] text-slate-500">{r.external_event_id}{r.is_test && <span className="ml-1 rounded bg-violet-50 px-1 text-violet-700">test</span>}</p></td>
-      <td className="px-4 py-2.5 text-xs text-slate-600"><p>{r.source_code ?? '—'}</p><p className="text-slate-500">{r.customer_ref ?? 'no customer id'}</p></td>
+      <td className="px-4 py-2.5 text-xs text-slate-600"><p>{r.customer_ref ?? <span className="text-slate-400">—</span>}</p><p className="text-[11px] text-slate-400">via {r.source_code ?? 'unknown'}</p></td>
       <td className="px-4 py-2.5"><StatusPill status={r.status} />{r.error_code && <div className="mt-1"><ErrorCode code={r.error_code} /></div>}</td>
       <td className="px-4 py-2.5">
         <div className="flex flex-wrap gap-1">
