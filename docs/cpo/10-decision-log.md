@@ -918,7 +918,63 @@ server port. The worker with this step is not deployed.
 
 **Rollback.** Revert; there's no SQL.
 
-> **Numbering note (2026-12-11):** two decisions were numbered D-045 on parallel branches: S1 (SSRF fixes, Webhook and Export, above) and Real-Time Messaging (below). Both keep their number because code and commits cite them; read "D-045 (RTM)" for the entry below. The next free number is D-054.
+## D-054 · Audience builder on one server cohort engine (2026-12-11) — Proposed
+
+**Idea (CEO).** Revamp Customers → Audiences:
+- a cleaner home with **Build audience**, **Build with AI** and an **AI Recommended Audiences** tab;
+- one-click create from fully written recommended conditions;
+- the strongest cohort engine.
+
+**Verdict (CTO): APPROVE WITH CONDITIONS, P1.** Spec: `specs/2026-12-audience-builder.md`. Mockup:
+`specs/mockups/audience-builder/index.html`.
+
+**Found (verified):**
+- Customers see the old flat builder. The strong IR cohort studio only runs at `/dev/cohort-studio`.
+- Every count comes from a browser sample of 5,000 profiles.
+- "Scheduled refresh" only runs while someone has the page open.
+- The studio's AI edge function `cohort-ai` doesn't exist.
+- `audience-ai` has no caller auth and debits no credits (SEC-24).
+- Any member of a workspace can write to `cohort_members`.
+
+**Selected:**
+- An IR → SQL whitelist compiler **inside Postgres**, behind RPCs that take IR and never SQL:
+  - the tenant comes from the JWT;
+  - identifiers come from the schema-registry catalog;
+  - values are added with `%L`.
+- Rollups: `customer_activity_daily` and `customer_metrics` (RFM, lifecycle).
+- Server refresh by `pg_cron` into `cohort_members`.
+- Purchase "semantic roles", so recipes fit each brand.
+- Recommendations: a free recipe library, plus an optional weekly AI ranking paid for in credits.
+- A rewritten, authenticated `audience-ai`.
+- Read Audience (D-053 phase B), Web Push (TD-31), journeys, RTM and MCP all read this same engine.
+
+**Rejected:**
+- a separate analytics database;
+- compiling in Deno and executing the SQL text;
+- SQL written by the LLM;
+- the browser evaluator as the source of truth.
+
+**Cost (estimate):**
+- ₹0 for infrastructure.
+- AI costs about ₹0.05–0.10 per Build-with-AI request and about ₹0.2 per tenant per month for recommendations. Both
+  are debited as credits.
+
+**Effort (estimate):** increments 1–6 (the MVP) take about 15–20 days; increments 7–8 about 5–7 more. SQL range
+**140–149** is reserved.
+
+**Conditions:**
+- The engine (increments 1–3) is built before the new screens.
+- The founder runs 140–143 on dev.
+- The `audience-ai` rewrite ships with the UI, and the old function retires.
+- No recommendations are shown until the purchase roles are confirmed.
+
+**Status:** Proposed. Waiting for the founder's verdict on:
+- A: phasing;
+- B: business type;
+- C: retiring the old builder;
+- D: AI cost.
+
+> **Numbering note (2026-12-11):** two decisions were numbered D-045 on parallel branches: S1 (SSRF fixes, Webhook and Export, above) and Real-Time Messaging (below). Both keep their number because code and commits cite them; read "D-045 (RTM)" for the entry below. The next free number is D-055 (D-054 is the audience builder, proposed).
 
 ### D-045 · Real-Time Messaging becomes an event-driven engine (supersedes the sql/51 data model)
 - **Date:** 2026-12-10 · **Status:** Approved by the founder 2026-12-10 (Phase 1; A–D as recommended: build Phase 1, replace the old screens, no profile creation from events, maker–checker approval with a self-approve workspace setting) · **Validation:** Validated on dev 2026-12-10: SQL 130–134 run, `rtm-events` deployed (JWT off), worker secret + Vault set, worker answered 200; a console test event (TEST_PING) was received, validated, mapped to an approved + active Web Push template, personalised and delivered to the founder's Chrome. Not yet exercised live: an external system calling the trigger API with a source key (covered by the integration test); retries / dead-letter under real provider errors.
