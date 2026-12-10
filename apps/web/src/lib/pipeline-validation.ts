@@ -62,6 +62,14 @@ const webhookCheck = (c: Record<string, unknown>) => {
  * Settings checks that use the same code the server runs (D-043), so a bad setting blocks Start here
  * instead of failing the run. Each throws a readable error.
  */
+const AI_STEP_PROVIDERS = ['', 'openai', 'claude', 'gemini', 'grok', 'deepseek', 'groq', 'openrouter', 'jev', 'custom_llm', 'anthropic', 'google'];
+function aiCommon(label: string, c: Record<string, unknown>) {
+  const p = String(c.provider ?? '').trim().toLowerCase();
+  if (!AI_STEP_PROVIDERS.includes(p)) throw new Error(`${label}: "${p}" is not a supported AI provider`);
+  const max = c.max_rows;
+  if (max !== undefined && max !== '' && !(Number(max) >= 1 && Number(max) <= 10000)) throw new Error(`${label}: max rows must be 1–10,000`);
+}
+
 const CONFIG_CHECKS: Record<string, (cfg: Record<string, unknown>, inputs: number) => void> = {
   trigger_schedule: (c) => { scheduleToCron(c); },
   decision_eligibility: (c) => { parseEligibilityRules(c.rules); },
@@ -74,6 +82,23 @@ const CONFIG_CHECKS: Record<string, (cfg: Record<string, unknown>, inputs: numbe
   set_exclusion: (_c, n) => { if (n < 2) throw new Error('Exclusion needs at least 2 incoming links: the first is kept, the others are removed from it'); },
   action_webhook: webhookCheck,
   action_http: webhookCheck,
+  // Same rules as the worker's ai-step.ts (D-052).
+  ai_generate: (c) => { aiCommon('AI Generate', c); if (!String(c.prompt ?? '').trim()) throw new Error('AI Generate: write the prompt'); },
+  ai_classify: (c) => {
+    aiCommon('AI Classify', c);
+    const cats = String(c.categories ?? '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    if (new Set(cats).size < 2) throw new Error('AI Classify: list at least two categories, one per line');
+    if (cats.length > 50) throw new Error('AI Classify: at most 50 categories');
+    if (!String(c.input_field ?? '').trim()) throw new Error('AI Classify: pick the column to classify');
+    const t = c.confidence_threshold;
+    if (t !== undefined && t !== '' && !(Number(t) >= 0 && Number(t) <= 1)) throw new Error('AI Classify: min confidence must be between 0 and 1');
+  },
+  ai_translate: (c) => { aiCommon('AI Translate', c); if (!String(c.input_field ?? '').trim()) throw new Error('AI Translate: pick the column to translate'); },
+  ai_personalize: (c) => { aiCommon('AI Personalize', c); if (!String(c.template ?? '').trim()) throw new Error('AI Personalize: write the instructions'); },
+  // Same rules as the worker's offer-decide.ts (D-050).
+  decision_engine: (c) => {
+    if (!String(c.policy_slug ?? c.policy ?? '').trim()) throw new Error('Decision Engine: pick the offer decision policy (Offers → Decision policies)');
+  },
   // Same rules as the worker's file-step.ts (D-049).
   trigger_file: (c) => {
     if (!String(c.watch_folder ?? '').trim()) throw new Error('File Arrival: pick the folder to watch');
@@ -139,10 +164,7 @@ const REQUIRED: Record<string, { key: string; label: string }[]> = {
   branch_if: [{ key: 'field', label: 'condition field' }],
   decision_condition: [{ key: 'field', label: 'condition field' }],
   transform_lookup: [{ key: 'lookup_table', label: 'lookup schema' }, { key: 'local_key', label: 'local key' }, { key: 'return_field', label: 'return field' }],
-  ai_generate: [{ key: 'prompt', label: 'prompt' }],
-  ai_classify: [{ key: 'categories', label: 'categories' }, { key: 'input_field', label: 'input field' }],
   ai_extract: [{ key: 'schema', label: 'extraction schema' }, { key: 'input_field', label: 'input field' }],
-  ai_translate: [{ key: 'input_field', label: 'input field' }, { key: 'target_lang', label: 'target language' }],
   action_sms: [{ key: 'to_field', label: 'phone field' }, { key: 'message', label: 'message' }],
   action_whatsapp: [{ key: 'to_field', label: 'phone field' }, { key: 'template_id', label: 'template' }],
   action_webhook: [{ key: 'url', label: 'endpoint URL' }],

@@ -307,15 +307,15 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('decision_eligibility',  'Eligibility',     'Decisioning', 'Check offer/campaign eligibility rules',             'eligibility',    ['rules','qualify'], { outputs: [{ id: 'eligible', label: 'Eligible' }, { id: 'ineligible', label: 'Ineligible' }] }),
   n('decision_freq_cap',     'Frequency Cap',   'Decisioning', 'Suppress contacts who exceeded frequency limits',    'frequency_cap',  ['throttle','limit'], { outputs: [{ id: 'pass', label: 'Pass' }, { id: 'capped', label: 'Capped' }] }),
   n('decision_suppression',  'Suppression',     'Decisioning', 'Remove people on the exclusion list or without consent', 'suppression',    ['exclude','blocklist'], { outputs: [{ id: 'pass', label: 'Pass' }, { id: 'suppressed', label: 'Suppressed' }] }),
-  n('decision_engine',       'Decisioning',     'Decisioning', 'Run multi-criteria decision matrix for next action',  'decisioning',    ['nba','matrix']),
+  n('decision_engine',       'Decisioning',     'Decisioning', 'Pick the best offer per person with an Offers decision policy',  'decisioning',    ['nba','matrix','offer','best offer'], { outputs: [{ id: 'offer', label: 'Offer' }, { id: 'no_offer', label: 'No offer' }, { id: 'holdout', label: 'Holdout' }] }),
   n('decision_score',        'Score',           'Decisioning', 'Calculate engagement or propensity score',             'score',          ['lead','propensity']),
 
   // ─── AI & PERSONALIZATION (6) ─────────────────────────────────────
-  n('ai_generate',      'AI Generate',      'AI & Personalization', 'Generate text, subject lines, or content with LLM',    'ai_generate',    ['llm','gpt','claude'], { popular: true }),
-  n('ai_classify',      'AI Classify',      'AI & Personalization', 'Classify records into categories using AI',             'ai_classify',    ['sentiment','category']),
+  n('ai_generate',      'AI Generate',      'AI & Personalization', 'Generate text, subject lines, or content with LLM',    'ai_generate',    ['llm','gpt','claude'], { popular: true, outputs: [{ id: 'done', label: 'Done' }, { id: 'failed', label: 'Failed' }] }),
+  n('ai_classify',      'AI Classify',      'AI & Personalization', 'Classify records into categories using AI',             'ai_classify',    ['sentiment','category'], { outputs: [{ id: 'done', label: 'Classified' }, { id: 'unsure', label: 'Unsure' }, { id: 'failed', label: 'Failed' }] }),
   n('ai_extract',       'AI Extract',       'AI & Personalization', 'Extract structured data from unstructured text',        'ai_extract',     ['ner','parsing']),
-  n('ai_translate',     'AI Translate',     'AI & Personalization', 'Translate text fields to target language',              'ai_translate',   ['language','i18n']),
-  n('ai_personalize',   'AI Personalize',   'AI & Personalization', 'Generate personalized content per customer',            'ai_personalize', ['dynamic','1to1']),
+  n('ai_translate',     'AI Translate',     'AI & Personalization', 'Translate text fields to target language (AI Generate preset)', 'ai_translate',   ['language','i18n'], { outputs: [{ id: 'done', label: 'Done' }, { id: 'failed', label: 'Failed' }] }),
+  n('ai_personalize',   'AI Personalize',   'AI & Personalization', 'Generate personalized content per customer (AI Generate preset)', 'ai_personalize', ['dynamic','1to1'], { outputs: [{ id: 'done', label: 'Done' }, { id: 'failed', label: 'Failed' }] }),
   n('ai_recommend',     'Recommendation',   'AI & Personalization', 'Generate product or content recommendations',           'recommendation', ['product','collaborative']),
 
   // ─── ACTIONS / DESTINATIONS (10) ──────────────────────────────────
@@ -448,14 +448,14 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'decision_eligibility': return { rules: '' };
     case 'decision_freq_cap': return { channel: 'all', max_per_day: 3, max_per_week: 10, max_per_month: 30 };
     case 'decision_suppression': return { channel: 'all', require_consent: true };
-    case 'decision_engine': return { strategy: 'highest_score', criteria: '', fallback: 'skip' };
+    case 'decision_engine': return { policy_slug: '', channel: '', customer_field: 'customer_id', cart_value_field: '', propensity_field: '', output_prefix: 'offer_' };
     case 'decision_score': return { model: 'engagement', field_weights: '', output_field: 'score' };
     // AI
-    case 'ai_generate': return { model: 'claude-sonnet-4', provider: 'anthropic', prompt: '', system_prompt: '', temperature: 0.7, max_tokens: 1024, top_p: 1.0, output_field: 'generated_text', response_format: 'text', json_schema: '', fallback_model: '', fallback_provider: '', track_cost: true, safety_level: 'standard', timeout: 60 };
-    case 'ai_classify': return { model: 'claude-haiku-4-5', categories: '', input_field: '', output_field: 'category', confidence_threshold: 0.8 };
+    case 'ai_generate': return { provider: '', model: '', prompt: '', system_prompt: '', output_field: 'ai_text', temperature: 0.7, max_tokens: 400, max_rows: 1000 };
+    case 'ai_classify': return { provider: '', model: '', categories: '', input_field: '', instructions: '', output_field: 'category', confidence_threshold: 0.7, max_rows: 1000 };
     case 'ai_extract': return { model: 'claude-sonnet-4', schema: '', input_field: '', output_format: 'json' };
-    case 'ai_translate': return { model: 'claude-sonnet-4', source_lang: 'auto', target_lang: 'en', input_field: '', output_field: '' };
-    case 'ai_personalize': return { model: 'claude-sonnet-4', template: '', context_fields: '', output_field: 'personalized_content' };
+    case 'ai_translate': return { provider: '', model: '', source_lang: 'auto', target_lang: 'en', input_field: '', output_field: '', max_rows: 1000 };
+    case 'ai_personalize': return { provider: '', model: '', template: '', context_fields: '', output_field: 'personalized_content', max_rows: 1000 };
     case 'ai_recommend': return { model: 'collaborative', item_catalog: '', user_field: 'customer_id', top_k: 5, output_field: 'recommendations' };
     // Actions
     case 'action_email': return { provider: 'resend', to: '', subject: '', template_id: '', from: '', reply_to: '', track_opens: true, track_clicks: true, preheader: '', cc: '', bcc: '', communication_type: 'promotional', fallback_policy: 'use_default', suppress_duplicates: true, utm_source: '', utm_medium: 'email', utm_campaign: '', send_window_start: '', send_window_end: '', send_window_tz: 'UTC' };
@@ -570,10 +570,10 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'decision_eligibility': return 'Eligibility check';
     case 'decision_freq_cap': return str('max_per_day') ? `${str('max_per_day')}/day` : 'Set caps';
     case 'decision_suppression': return `${str('channel') && str('channel') !== 'all' ? str('channel') : 'All channels'}${config.require_consent === true ? ' · consent required' : ''}`;
-    case 'decision_engine': return str('strategy') || 'Set strategy';
+    case 'decision_engine': return str('policy_slug') ? `Policy ${str('policy_slug')}` : 'Pick policy';
     case 'decision_score': return str('model') ? `${str('model')} model` : 'Set model';
     // AI
-    case 'ai_generate': { const m = str('model'); const p = str('provider'); const rf = str('response_format'); return m ? `${p ? p + '/' : ''}${m}${rf && rf !== 'text' ? ` → ${rf.toUpperCase()}` : ''}` : 'Set model'; }
+    case 'ai_generate': return str('prompt') ? `→ ${str('output_field') || 'ai_text'}` : 'Write prompt';
     case 'ai_classify': return str('categories') ? 'Categories set' : 'Set categories';
     case 'ai_extract': return str('schema') ? 'Schema set' : 'Set extraction schema';
     case 'ai_translate': return str('target_lang') ? `→ ${str('target_lang')}` : 'Set language';
@@ -706,6 +706,16 @@ const FILE_FORMAT_OPTS = [
   { value: 'xlsx', label: 'Excel' },
   { value: 'parquet', label: 'Parquet' },
   { value: 'xml', label: 'XML' },
+];
+
+const AI_PROVIDER_OPTS = [
+  { value: '', label: 'Workspace default' },
+  { value: 'openai', label: 'OpenAI' },
+  { value: 'claude', label: 'Anthropic Claude' },
+  { value: 'gemini', label: 'Google Gemini' },
+  { value: 'groq', label: 'Groq' },
+  { value: 'deepseek', label: 'DeepSeek' },
+  { value: 'openrouter', label: 'OpenRouter' },
 ];
 
 const AI_MODEL_OPTS = [
@@ -1125,17 +1135,22 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
     { kind: 'toggle', key: 'require_consent', label: 'Only people who gave marketing consent', hint: 'Suppresses people whose profile has no marketing consent, and rows with no customer profile.' },
   ],
   decision_engine: [
-    { kind: 'select', key: 'strategy', label: 'Strategy', options: [
-      { value: 'highest_score', label: 'Highest score wins' },
-      { value: 'weighted_random', label: 'Weighted random' },
-      { value: 'round_robin', label: 'Round robin' },
-      { value: 'priority', label: 'Priority order' },
+    { kind: 'text', key: 'policy_slug', label: 'Decision policy', placeholder: 'weekend-best-offer', hint: 'Slug of an active policy in Offers → Decision policies. Its strategy, offers, boosts, holdout and fallback are used, plus each offer’s own eligibility rules and audience.' },
+    { kind: 'select', key: 'channel', label: 'Channel', options: [
+      { value: '', label: 'From the policy' },
+      { value: 'any', label: 'Any' },
+      { value: 'email', label: 'Email' },
+      { value: 'sms', label: 'SMS' },
+      { value: 'whatsapp', label: 'WhatsApp' },
+      { value: 'push', label: 'Push' },
+      { value: 'web', label: 'Web' },
+      { value: 'app', label: 'App' },
+      { value: 'journey', label: 'Journey' },
     ]},
-    { kind: 'textarea', key: 'criteria', label: 'Decision criteria', rows: 4, mono: true, placeholder: 'action: email, score: engagement * 0.7 + recency * 0.3' },
-    { kind: 'select', key: 'fallback', label: 'Fallback', options: [
-      { value: 'skip', label: 'Skip (no action)' },
-      { value: 'default', label: 'Use default action' },
-    ]},
+    { kind: 'text', key: 'customer_field', label: 'Customer ID column', placeholder: 'customer_id', hint: 'Each row is looked up in this workspace’s customers.' },
+    { kind: 'text', key: 'cart_value_field', label: 'Cart value column (optional)', placeholder: 'cart_total', hint: 'Used for offers with a minimum purchase. Empty = 0.' },
+    { kind: 'text', key: 'propensity_field', label: 'Propensity column (optional)', placeholder: 'propensity', hint: 'Used by the Balanced and Personalized strategies. Empty = 1.' },
+    { kind: 'text', key: 'output_prefix', label: 'Prefix for added columns', placeholder: 'offer_', hint: 'Adds offer_id, offer_name, offer_value, offer_score …' },
   ],
   decision_score: [
     { kind: 'select', key: 'model', label: 'Scoring model', options: [
@@ -1151,48 +1166,24 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
 
   // ─── AI & PERSONALIZATION ─────────────────────────────────────────
   ai_generate: [
-    { kind: 'select', key: 'provider', label: 'Provider', options: [
-      { value: 'anthropic', label: 'Anthropic' },
-      { value: 'openai', label: 'OpenAI' },
-      { value: 'google', label: 'Google' },
-      { value: 'azure_openai', label: 'Azure OpenAI' },
-      { value: 'bedrock', label: 'AWS Bedrock' },
-    ]},
-    { kind: 'select', key: 'model', label: 'Model', options: AI_MODEL_OPTS },
-    { kind: 'textarea', key: 'system_prompt', label: 'System prompt', rows: 3, placeholder: 'You are a helpful marketing assistant…', hint: 'System-level instructions for the model' },
-    { kind: 'textarea', key: 'prompt', label: 'User prompt', rows: 6, mono: false, placeholder: 'Generate a personalized subject line for {{customer.first_name}}…' },
-    { kind: 'number', key: 'temperature', label: 'Temperature', min: 0, max: 2, hint: '0 = deterministic, 2 = creative' },
-    { kind: 'number', key: 'max_tokens', label: 'Max tokens', min: 1, max: 128000 },
-    { kind: 'number', key: 'top_p', label: 'Top P', min: 0, max: 1, hint: 'Nucleus sampling. 1.0 = no restriction.' },
-    { kind: 'select', key: 'response_format', label: 'Response format', options: [
-      { value: 'text', label: 'Text' },
-      { value: 'json', label: 'JSON' },
-      { value: 'json_schema', label: 'JSON Schema (structured)' },
-    ], hint: 'JSON Schema mode forces output to match your schema' },
-    { kind: 'textarea', key: 'json_schema', label: 'JSON Schema', rows: 4, mono: true, placeholder: '{"type":"object","properties":{"sentiment":{"type":"string"}}}', hint: 'Required when response format = JSON Schema' },
-    { kind: 'text', key: 'output_field', label: 'Output field', placeholder: 'generated_text' },
-    { kind: 'text', key: 'fallback_model', label: 'Fallback model', placeholder: 'e.g. claude-haiku-4-5', hint: 'Used if primary model is unavailable' },
-    { kind: 'select', key: 'fallback_provider', label: 'Fallback provider', options: [
-      { value: '', label: 'None' },
-      { value: 'anthropic', label: 'Anthropic' },
-      { value: 'openai', label: 'OpenAI' },
-      { value: 'google', label: 'Google' },
-    ]},
-    { kind: 'toggle', key: 'track_cost', label: 'Track token usage & cost' },
-    { kind: 'select', key: 'safety_level', label: 'Safety controls', options: [
-      { value: 'none', label: 'None' },
-      { value: 'low', label: 'Low' },
-      { value: 'standard', label: 'Standard' },
-      { value: 'high', label: 'High' },
-    ]},
-    { kind: 'number', key: 'timeout', label: 'Timeout (seconds)', min: 1, max: 300 },
+    { kind: 'select', key: 'provider', label: 'AI provider', options: AI_PROVIDER_OPTS, hint: 'Uses the workspace key from Settings \u2192 AI Engine; without one, Marbee\u2019s key, charged to AI credits.' },
+    { kind: 'text', key: 'model', label: 'Model (optional)', placeholder: 'Default for the provider', hint: 'e.g. gpt-4o-mini, claude-3-5-haiku-latest, gemini-2.0-flash' },
+    { kind: 'textarea', key: 'prompt', label: 'Prompt', rows: 6, placeholder: 'Write a 6-word subject line for {{first_name}}, who likes {{favourite_category}}.', hint: 'Only the columns named in {{\u2026}} are sent to the AI provider, as data (not instructions).' },
+    { kind: 'textarea', key: 'system_prompt', label: 'Style / rules (optional)', rows: 2, placeholder: 'Friendly, no emojis, under 60 characters.' },
+    { kind: 'text', key: 'output_field', label: 'Save the answer in column', placeholder: 'ai_text' },
+    { kind: 'number', key: 'temperature', label: 'Creativity (0\u20131.5)', min: 0, max: 1.5 },
+    { kind: 'number', key: 'max_tokens', label: 'Max answer length (tokens)', min: 16, max: 2000 },
+    { kind: 'number', key: 'max_rows', label: 'Max rows per run', min: 1, max: 10000, hint: 'The run stops if more rows arrive (protects your credits). Test runs call the AI for 5 rows only.' },
   ],
   ai_classify: [
-    { kind: 'select', key: 'model', label: 'Model', options: AI_MODEL_OPTS },
-    { kind: 'textarea', key: 'categories', label: 'Categories', rows: 4, placeholder: 'positive\nnegative\nneutral', hint: 'One category per line' },
-    { kind: 'column_picker', key: 'input_field', label: 'Input field', placeholder: 'feedback_text' },
-    { kind: 'text', key: 'output_field', label: 'Output field', placeholder: 'sentiment' },
-    { kind: 'number', key: 'confidence_threshold', label: 'Min confidence', min: 0, max: 1 },
+    { kind: 'select', key: 'provider', label: 'AI provider', options: AI_PROVIDER_OPTS, hint: 'Uses the workspace key from Settings \u2192 AI Engine; without one, Marbee\u2019s key, charged to AI credits.' },
+    { kind: 'text', key: 'model', label: 'Model (optional)', placeholder: 'Default for the provider', hint: 'e.g. gpt-4o-mini, claude-3-5-haiku-latest, gemini-2.0-flash' },
+    { kind: 'column_picker', key: 'input_field', label: 'Column to classify', placeholder: 'feedback_text', hint: 'Only this column is sent to the AI provider.' },
+    { kind: 'textarea', key: 'categories', label: 'Categories', rows: 4, placeholder: 'positive\nnegative\nneutral', hint: 'One per line (2\u201350).' },
+    { kind: 'textarea', key: 'instructions', label: 'Extra guidance (optional)', rows: 2, placeholder: 'Complaints about delivery count as negative.' },
+    { kind: 'text', key: 'output_field', label: 'Save the category in column', placeholder: 'category' },
+    { kind: 'number', key: 'confidence_threshold', label: 'Min confidence (0\u20131)', min: 0, max: 1, hint: 'Below this, the row leaves on "Unsure".' },
+    { kind: 'number', key: 'max_rows', label: 'Max rows per run', min: 1, max: 10000, hint: 'The run stops if more rows arrive (protects your credits). Test runs call the AI for 5 rows only.' },
   ],
   ai_extract: [
     { kind: 'select', key: 'model', label: 'Model', options: AI_MODEL_OPTS },
@@ -1204,34 +1195,53 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
     ]},
   ],
   ai_translate: [
-    { kind: 'select', key: 'model', label: 'Model', options: AI_MODEL_OPTS },
-    { kind: 'select', key: 'source_lang', label: 'Source language', options: [
-      { value: 'auto', label: 'Auto-detect' },
+    { kind: 'select', key: 'provider', label: 'AI provider', options: AI_PROVIDER_OPTS, hint: 'Uses the workspace key from Settings \u2192 AI Engine; without one, Marbee\u2019s key, charged to AI credits.' },
+    { kind: 'text', key: 'model', label: 'Model (optional)', placeholder: 'Default for the provider', hint: 'e.g. gpt-4o-mini, claude-3-5-haiku-latest, gemini-2.0-flash' },
+    { kind: 'column_picker', key: 'input_field', label: 'Column to translate', placeholder: 'description', hint: 'Only this column is sent to the AI provider.' },
+    { kind: 'select', key: 'source_lang', label: 'From', options: [{ value: 'auto', label: 'Detect' }, ...[
       { value: 'en', label: 'English' },
       { value: 'hi', label: 'Hindi' },
+      { value: 'mr', label: 'Marathi' },
+      { value: 'ta', label: 'Tamil' },
+      { value: 'te', label: 'Telugu' },
+      { value: 'bn', label: 'Bengali' },
+      { value: 'gu', label: 'Gujarati' },
+      { value: 'kn', label: 'Kannada' },
+      { value: 'ar', label: 'Arabic' },
       { value: 'es', label: 'Spanish' },
       { value: 'fr', label: 'French' },
       { value: 'de', label: 'German' },
+      { value: 'pt', label: 'Portuguese' },
       { value: 'ja', label: 'Japanese' },
       { value: 'zh', label: 'Chinese' },
-    ]},
-    { kind: 'select', key: 'target_lang', label: 'Target language', options: [
+    ]] },
+    { kind: 'select', key: 'target_lang', label: 'To', options: [
       { value: 'en', label: 'English' },
       { value: 'hi', label: 'Hindi' },
+      { value: 'mr', label: 'Marathi' },
+      { value: 'ta', label: 'Tamil' },
+      { value: 'te', label: 'Telugu' },
+      { value: 'bn', label: 'Bengali' },
+      { value: 'gu', label: 'Gujarati' },
+      { value: 'kn', label: 'Kannada' },
+      { value: 'ar', label: 'Arabic' },
       { value: 'es', label: 'Spanish' },
       { value: 'fr', label: 'French' },
       { value: 'de', label: 'German' },
+      { value: 'pt', label: 'Portuguese' },
       { value: 'ja', label: 'Japanese' },
       { value: 'zh', label: 'Chinese' },
-    ]},
-    { kind: 'column_picker', key: 'input_field', label: 'Input field', placeholder: 'description' },
-    { kind: 'text', key: 'output_field', label: 'Output field', placeholder: 'description_translated' },
+    ] },
+    { kind: 'text', key: 'output_field', label: 'Save the translation in column', placeholder: 'description_hi' },
+    { kind: 'number', key: 'max_rows', label: 'Max rows per run', min: 1, max: 10000, hint: 'The run stops if more rows arrive (protects your credits). Test runs call the AI for 5 rows only.' },
   ],
   ai_personalize: [
-    { kind: 'select', key: 'model', label: 'Model', options: AI_MODEL_OPTS },
-    { kind: 'textarea', key: 'template', label: 'Template / instructions', rows: 6, placeholder: 'Write a personalized offer for {{first_name}} who last purchased {{last_purchase_category}}…' },
-    { kind: 'text', key: 'context_fields', label: 'Context fields', placeholder: 'first_name, loyalty_tier, last_purchase_category' },
-    { kind: 'text', key: 'output_field', label: 'Output field', placeholder: 'personalized_content' },
+    { kind: 'select', key: 'provider', label: 'AI provider', options: AI_PROVIDER_OPTS, hint: 'Uses the workspace key from Settings \u2192 AI Engine; without one, Marbee\u2019s key, charged to AI credits.' },
+    { kind: 'text', key: 'model', label: 'Model (optional)', placeholder: 'Default for the provider', hint: 'e.g. gpt-4o-mini, claude-3-5-haiku-latest, gemini-2.0-flash' },
+    { kind: 'textarea', key: 'template', label: 'What to write', rows: 6, placeholder: 'Write a personalized offer for {{first_name}} who last purchased {{last_purchase_category}}\u2026', hint: 'Only the columns named in {{\u2026}} (and in Context columns) are sent to the AI provider.' },
+    { kind: 'text', key: 'context_fields', label: 'Context columns (optional)', placeholder: 'loyalty_tier, city' },
+    { kind: 'text', key: 'output_field', label: 'Save the text in column', placeholder: 'personalized_content' },
+    { kind: 'number', key: 'max_rows', label: 'Max rows per run', min: 1, max: 10000, hint: 'The run stops if more rows arrive (protects your credits). Test runs call the AI for 5 rows only.' },
   ],
   ai_recommend: [
     { kind: 'select', key: 'model', label: 'Model', options: [
@@ -1572,7 +1582,7 @@ const REQUIRED_FIELDS: Record<string, ValidationRule[]> = {
   action_crm: [{ key: 'connector_id', label: 'CRM connector' }],
   action_db_write: [{ key: 'schema', label: 'Target schema' }],
   action_audience: [{ key: 'audience_id', label: 'Audience' }],
-  ai_generate: [{ key: 'prompt', label: 'Prompt' }, { key: 'provider', label: 'Provider' }, { key: 'model', label: 'Model' }],
+  ai_generate: [{ key: 'prompt', label: 'Prompt' }],
   ai_classify: [{ key: 'categories', label: 'Categories' }, { key: 'input_field', label: 'Input field' }],
   ai_extract: [{ key: 'schema', label: 'Extraction schema' }, { key: 'input_field', label: 'Input field' }],
   ai_translate: [{ key: 'input_field', label: 'Input field' }],
