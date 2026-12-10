@@ -13,7 +13,7 @@ External systems POST events to a new `rtm-events` API. Marbee:
 
 **Template authoring:** editors and device previews for all six channels; only Web Push sends today. Each template keeps a sample **request**; personalisation offers only its fields (`event.email`, `event.mobile`, `event.eventName`, `event.payload.x` …), with format and fallback options. A condition builder shows text or hides a whole block (button, image, chip) based on any of them.
 
-**Direct contacts** (sql/136): a request may carry `email`, `mobile` and `token`. No customer is needed: a `token` sends Web Push to exactly that browser; email/mobile are used by those channels once they go live. Customers are still never created; when one matches, its consent and exclusions apply.
+**Direct contacts** (sql/136): a request may carry `email`, `mobile` and `token`. No customer is needed: a `token` sends Web Push to exactly that browser; email/mobile are used by those channels once they go live. Customers are still never created; when one matches, its consent and exclusions apply. Verified on dev 2026-12-11: SQL 136 run, rtm-events redeployed, a token-only test event delivered a push with no customer.
 
 The `/real-time` page is replaced by a 5-tab console: Overview, Activity (with "Needs attention"), Events, Templates and Settings. Templates use maker–checker approval, with an opt-in self-approval setting.
 
