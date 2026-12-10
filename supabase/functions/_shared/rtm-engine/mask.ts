@@ -1,10 +1,10 @@
 // PII masking for RTM logs (D-045, spec §6.1). Pure TypeScript.
 import { getPath, type SchemaField } from './validate.ts';
 
-const EMAIL_RE = /^([^\s@]+)@([^\s@]+)$/;
+const MASK_EMAIL_RE = /^([^\s@]+)@([^\s@]+)$/;
 
 export function maskEmail(s: string): string {
-  const m = s.trim().match(EMAIL_RE);
+  const m = s.trim().match(MASK_EMAIL_RE);
   if (!m) return maskText(s);
   const local = m[1];
   return `${local.slice(0, Math.min(2, local.length))}***@${m[2]}`;
@@ -66,4 +66,3 @@ export function maskRecipient(r: { customerRef?: string | null; email?: string |
   return 'unknown';
 }
 
-export { getPath };

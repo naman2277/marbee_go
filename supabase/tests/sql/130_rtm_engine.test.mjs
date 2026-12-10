@@ -209,15 +209,16 @@ ok(burst.filter((x) => x.http === 429).length >= 1 && burst.find((x) => x.http =
   'per-source per-second limit → 429 RATE_LIMITED with retry_after');
 await svc(`UPDATE rtm_sources SET rate_per_second = 50 WHERE id = '${SRC}'`);
 await db.query(`UPDATE tenants SET settings = coalesce(settings,'{}'::jsonb) || '{"rtm_daily_cap": 1}'::jsonb WHERE id = '${B}'`);
+await ingest(KB.key, env({ eventId: 'EVT_CAP0' }));
 r = await ingest(KB.key, env({ eventId: 'EVT_CAP' }));
 ok(r.http === 429 && r.error.code === 'DAILY_LIMIT_REACHED' && r.retry_after > 1, 'workspace daily cap → 429 DAILY_LIMIT_REACHED');
 await db.query(`UPDATE tenants SET settings = settings - 'rtm_daily_cap' WHERE id = '${B}'`);
 
 // ------------------------------------------------------------------ 8. claim / lease / backoff / dead-letter
-await svc(`UPDATE rtm_events SET next_attempt_at = now() + interval '1 hour' WHERE status = 'RECEIVED' AND external_event_id <> 'EVT_1'`);
-const eid = (await one(svc(`SELECT id FROM rtm_events WHERE tenant_id = '${A}' AND external_event_id = 'EVT_1'`))).id;
+await svc(`UPDATE rtm_events SET next_attempt_at = now() + interval '1 hour' WHERE status = 'RECEIVED' AND external_event_id IS DISTINCT FROM 'EVT_1'`);
+const eid = (await one(svc(`SELECT id FROM rtm_events WHERE tenant_id = '${A}' AND external_event_id = 'EVT_1' AND status <> 'REJECTED'`))).id;
 let claimed = (await svc(`SELECT rtm_claim_events(10, NULL) AS c`)).rows.map((x) => x.c);
-ok(claimed.length === 2 && claimed.some((c) => c.event.id === eid), 'claim returns due events only (A EVT_1 + B EVT_1)');
+ok(claimed.length === 2 && claimed.some((c) => c.event.id === eid), `claim returns due events only (A EVT_1 + B EVT_1) got ${claimed.map((c) => c.event.tenant_id?.slice(0,1) + ':' + c.event.external_event_id)}`);
 const cA = claimed.find((c) => c.event.id === eid);
 ok(cA.customer?.id === C1 && cA.customer.first_name === 'Rahul', 'customer resolved from external id CUST_98765 inside the right workspace');
 ok(cA.mappings.length === 2 && Object.keys(cA.templates).length === 2 && cA.templates[t1.template_id].approved_version.version === 1, 'context carries mappings + approved versions');
@@ -343,13 +344,12 @@ const page = (await one(as(UV, `SELECT rtm_event_list('${A}','production','{}'::
 const page2 = (await one(as(UV, `SELECT rtm_event_list('${A}','production','{}'::jsonb, $1, $2, 3) AS l`, [page[2].received_at, page[2].id]))).l;
 ok(page2.length === 3 && !page2.some((x) => page.some((y) => y.id === x.id)), 'keyset pagination has no overlap');
 r = await one(as(UV, `SELECT rtm_event_list('${A}','production','{"search":"EVT_1"}'::jsonb, NULL, NULL, 50) AS l`));
-ok(r.l.length === 1 && r.l[0].id === eid, 'search by eventId');
+ok(r.l.some((x) => x.id === eid) && r.l.every((x) => x.external_event_id === 'EVT_1'), 'search by eventId (accepted + earlier rejected attempts)');
 r = await one(as(UV, `SELECT rtm_event_list('${A}','production',$1::jsonb, NULL, NULL, 50) AS l`, [j({ search: acc.referenceId })]));
 ok(r.l.length === 1 && r.l[0].id === eid, 'search by referenceId');
 r = await one(as(UV, `SELECT rtm_event_list('${A}','production','{"failed_only":true}'::jsonb, NULL, NULL, 200) AS l`));
 ok(r.l.length > 0 && r.l.every((x) => ['FAILED', 'PARTIAL', 'DEAD_LETTER', 'REJECTED', 'NO_MAPPING'].includes(x.status)), 'failed-only filter');
-r = await one(as(UV, `SELECT rtm_event_list('${B}','production','{}'::jsonb, NULL, NULL, 200) AS l`).catch(() => ({ l: null })));
-ok(r.l === null, 'A viewer cannot list B events');
+ok(await throwsWith(as(UV, `SELECT rtm_event_list('${B}','production','{}'::jsonb, NULL, NULL, 200)`), /Access denied/), 'A viewer cannot list B events');
 
 // dashboard numbers equal table counts (acceptance criterion 10)
 const ov = (await one(as(UV, `SELECT rtm_overview('${A}','production', now() - interval '2 days', now() + interval '1 hour') AS o`))).o;

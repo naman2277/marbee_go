@@ -773,6 +773,44 @@ BEGIN
 END;
 $$;
 
+-- ---- API status lookup: GET /v1/events/{eventId | referenceId} ----------------------------------------------
+-- Same key auth as ingest; returns status only (no payload, no personalised content, no recipient details).
+CREATE OR REPLACE FUNCTION public.rtm_api_event_status(p_key_hash TEXT, p_ref TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $$
+DECLARE k RECORD; e public.rtm_events%ROWTYPE; v_id UUID;
+BEGIN
+  SELECT sk.tenant_id, sk.environment INTO k
+  FROM public.rtm_source_keys sk JOIN public.rtm_sources s ON s.id = sk.source_id
+  WHERE p_key_hash ~ '^[0-9a-f]{64}$' AND sk.key_hash = p_key_hash AND sk.revoked_at IS NULL
+    AND (sk.expires_at IS NULL OR sk.expires_at > NOW()) AND s.status = 'active';
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('http', 401, 'success', FALSE, 'error', jsonb_build_object('code', 'UNAUTHORIZED',
+      'message', 'Missing, invalid, expired or revoked API key', 'retryable', FALSE));
+  END IF;
+  IF coalesce(p_ref, '') ~ '^rtm_evt_[0-9a-f]{32}$' THEN
+    v_id := (substr(p_ref, 9, 8) || '-' || substr(p_ref, 17, 4) || '-' || substr(p_ref, 21, 4) || '-' ||
+             substr(p_ref, 25, 4) || '-' || substr(p_ref, 29, 12))::uuid;
+    SELECT * INTO e FROM public.rtm_events WHERE id = v_id AND tenant_id = k.tenant_id AND environment = k.environment LIMIT 1;
+  END IF;
+  IF e.id IS NULL AND length(coalesce(p_ref, '')) BETWEEN 1 AND 128 THEN
+    SELECT * INTO e FROM public.rtm_events WHERE tenant_id = k.tenant_id AND environment = k.environment AND external_event_id = p_ref
+    ORDER BY (status <> 'REJECTED') DESC, received_at DESC LIMIT 1;
+  END IF;
+  IF e.id IS NULL THEN
+    RETURN jsonb_build_object('http', 404, 'success', FALSE, 'error', jsonb_build_object('code', 'NOT_FOUND',
+      'message', 'No event with this eventId or referenceId', 'retryable', FALSE));
+  END IF;
+  RETURN jsonb_build_object('http', 200, 'success', TRUE, 'referenceId', public._rtm_ref(e.id), 'eventId', e.external_event_id,
+    'eventName', e.event_name, 'status', e.status, 'receivedAt', e.received_at, 'completedAt', e.completed_at,
+    'error', CASE WHEN e.error_code IS NOT NULL THEN jsonb_build_object('code', e.error_code, 'message', e.error_detail) END,
+    'messages', coalesce((SELECT jsonb_agg(jsonb_build_object('template', d.template_name, 'channel', d.channel, 'status', d.status,
+        'errorCode', d.error_code, 'queuedAt', d.queued_at, 'deliveredAt', d.delivered_at) ORDER BY d.template_name)
+      FROM public.rtm_dispatches d WHERE d.event_id = e.id AND d.created_at = e.received_at), '[]'::JSONB));
+END;
+$$;
+
 -- ---- grants: service role only --------------------------------------------------------------------------------
 DO $$
 DECLARE f TEXT;
@@ -780,7 +818,7 @@ BEGIN
   FOREACH f IN ARRAY ARRAY[
     'public._rtm_ref(UUID)', 'public._rtm_value_error(JSONB, TEXT)', 'public._rtm_validate_payload(JSONB, JSONB)',
     'public._rtm_rate_hit(TEXT, TIMESTAMPTZ, INT)', 'public._rtm_resolve_customer(UUID, TEXT, TEXT, JSONB)',
-    'public._rtm_accept(UUID, TEXT, UUID, TEXT, TEXT[], JSONB, JSONB, BOOLEAN)', 'public.rtm_ingest_event(TEXT, JSONB, JSONB)',
+    'public._rtm_accept(UUID, TEXT, UUID, TEXT, TEXT[], JSONB, JSONB, BOOLEAN)', 'public.rtm_ingest_event(TEXT, JSONB, JSONB)', 'public.rtm_api_event_status(TEXT, TEXT)',
     'public.rtm_claim_events(INT, UUID)', 'public._rtm_finish_event(UUID, TIMESTAMPTZ)',
     'public.rtm_record_processing(UUID, INT, JSONB)', 'public.rtm_fail_event(UUID, INT, TEXT, TEXT, BOOLEAN)',
     'public.rtm_sync_deliveries(INT)', 'public.rtm_worker_kick()', 'public.rtm_worker_tick()', 'public.rtm_housekeeping()'
