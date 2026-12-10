@@ -3,10 +3,11 @@
 // transaction as each state change), so it always equals the Activity list.
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, CheckCircle2, ChevronRight, Circle, Inbox, Send } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronRight, Circle, Inbox, Send, X } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { fmtNum, pct, type Overview } from '@/lib/rtm-console';
-import { Empty, Kpi, Loading, Notice, Section, errMsg, type ScreenProps } from './RtmUi';
+import { Empty, Kpi, Loading, Notice, Section, errMsg, fieldCls, type ScreenProps } from './RtmUi';
+import { Sparkline, bucketOf, fillTrend, useEventTrends } from './RtmTrend';
 
 const RANGES = { '24h': 24, '7d': 24 * 7, '30d': 24 * 30 } as const;
 type Range = keyof typeof RANGES;
@@ -14,6 +15,8 @@ type Go = (tab: 'activity' | 'events' | 'templates' | 'settings', opts?: { probl
 
 export function RtmDashboard({ api, qk, can, onGo }: ScreenProps & { onGo: Go }) {
   const [range, setRange] = useState<Range>('24h');
+  const [focus, setFocus] = useState<string>(''); // '' = all events
+  const trends = useEventTrends(api, qk, range);
   // Window start is recomputed on every refetch, so a dashboard left open keeps showing the last 24h / 7d / 30d.
   const q = useQuery({ queryKey: [...qk, 'overview', range], refetchInterval: 10_000, placeholderData: (p) => p,
     queryFn: async () => {
@@ -24,8 +27,18 @@ export function RtmDashboard({ api, qk, can, onGo }: ScreenProps & { onGo: Go })
   if (q.isLoading) return <Loading />;
   if (q.error) return <Notice tone="error">{errMsg(q.error)}</Notice>;
   const { from, data: o } = q.data!;
-  const m = o.messages;
-  const problems = m.failed + o.totals.rejected + o.totals.dead_letter;
+  const ft = focus ? trends.data?.rows.find((r) => r.event_name === focus) : undefined;
+  // One event selected: its own totals and series (from rtm_event_trends); otherwise the workspace totals.
+  const k = focus
+    ? { received: Number(ft?.totals.received ?? 0), pendingEvents: 0, queued: Number(ft?.totals.queued ?? 0), held: 0,
+        delivered: Number(ft?.totals.delivered ?? 0), problems: Number(ft?.totals.failed ?? 0) + Number(ft?.totals.rejected ?? 0) }
+    : { received: o.totals.received, pendingEvents: o.pending.events, queued: o.messages.queued, held: o.messages.suppressed + o.messages.skipped,
+        delivered: o.messages.delivered, problems: o.messages.failed + o.totals.rejected + o.totals.dead_letter };
+  const chartSeries = focus
+    ? (trends.data ? fillTrend(ft?.points, trends.data.from, trends.data.to, bucketOf(range)) : [])
+        .map((p) => ({ hour: p.t, received: p.received, rejected: p.rejected, queued: 0, delivered: p.delivered, failed: p.failed }))
+    : fillBuckets(o.series, from, range === '24h' ? 1 : range === '7d' ? 6 : 24);
+  const eventNames = [...new Set([...(trends.data?.rows ?? []).map((r) => r.event_name), ...o.by_event.map((e) => e.event_name)])].sort();
 
   return (
     <div className="space-y-6">
@@ -33,6 +46,12 @@ export function RtmDashboard({ api, qk, can, onGo }: ScreenProps & { onGo: Go })
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="flex items-center gap-2 text-sm text-slate-500"><span className="relative flex h-2 w-2"><span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" /><span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" /></span>Live</p>
+        <div className="flex flex-wrap items-center gap-2">
+        <select className={`${fieldCls} h-8 w-64 py-1 text-xs`} value={focus} onChange={(e) => setFocus(e.target.value)} aria-label="Show metrics for">
+          <option value="">All events</option>
+          {eventNames.map((n) => <option key={n} value={n}>{n}</option>)}
+        </select>
+        {focus && <button type="button" onClick={() => setFocus('')} className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-slate-500 hover:bg-slate-100"><X className="h-3 w-3" />Clear</button>}
         <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5" role="group" aria-label="Time range">
           {(Object.keys(RANGES) as Range[]).map((r) => (
             <button key={r} type="button" onClick={() => setRange(r)} aria-pressed={range === r}
@@ -41,43 +60,56 @@ export function RtmDashboard({ api, qk, can, onGo }: ScreenProps & { onGo: Go })
             </button>
           ))}
         </div>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Kpi label="Events received" value={fmtNum(o.totals.received)} icon={<Inbox className="h-3.5 w-3.5" />}
-          hint={o.pending.events ? `${fmtNum(o.pending.events)} being processed` : 'from your systems'} />
-        <Kpi label="Messages sent" value={fmtNum(m.queued)} icon={<Send className="h-3.5 w-3.5" />}
-          hint={m.suppressed || m.skipped ? `${fmtNum(m.suppressed + m.skipped)} held back (opt-outs, conditions)` : 'to customers'} />
-        <Kpi label="Delivered" value={pct(m.delivered, m.queued)} tone="good" icon={<CheckCircle2 className="h-3.5 w-3.5" />}
-          hint={`${fmtNum(m.delivered)} of ${fmtNum(m.queued)} messages`} />
-        <button type="button" onClick={() => onGo('activity', { problems: true })} className="text-left" aria-label="Open events that need attention">
-          <Kpi label="Needs attention" value={fmtNum(problems)} tone={problems ? 'bad' : 'default'} icon={<AlertTriangle className="h-3.5 w-3.5" />}
-            hint={problems ? 'Click to see what went wrong' : 'Nothing to fix'} />
+        <Kpi label={focus ? 'Received' : 'Events received'} value={fmtNum(k.received)} icon={<Inbox className="h-3.5 w-3.5" />}
+          hint={k.pendingEvents ? `${fmtNum(k.pendingEvents)} being processed` : 'from your systems'} />
+        <Kpi label="Messages sent" value={fmtNum(k.queued)} icon={<Send className="h-3.5 w-3.5" />}
+          hint={k.held ? `${fmtNum(k.held)} held back (opt-outs, conditions)` : 'to customers'} />
+        <Kpi label="Delivered" value={pct(k.delivered, k.queued)} tone="good" icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+          hint={`${fmtNum(k.delivered)} of ${fmtNum(k.queued)} messages`} />
+        <button type="button" onClick={() => onGo('activity', focus ? { problems: true, event_name: focus } : { problems: true })} className="text-left" aria-label="Open events that need attention">
+          <Kpi label="Needs attention" value={fmtNum(k.problems)} tone={k.problems ? 'bad' : 'default'} icon={<AlertTriangle className="h-3.5 w-3.5" />}
+            hint={k.problems ? 'Click to see what went wrong' : 'Nothing to fix'} />
         </button>
       </div>
 
-      <Section title="Events over time" subtitle="Hover a bar to see the numbers.">
-        <HourlyBars series={fillBuckets(o.series, from, range === '24h' ? 1 : range === '7d' ? 6 : 24)} />
+      <Section title={focus ? `${focus} over time` : 'Events over time'} subtitle={`${range === '24h' ? 'Per hour' : focus || range === '30d' ? 'Per day' : 'Per 6 hours'}. Hover a bar to see the numbers.`}>
+        <HourlyBars series={chartSeries} />
       </Section>
 
-      <Section title="Busiest events" subtitle="Click an event to see each one in Activity.">
-        {o.by_event.length === 0 ? <Empty title="Nothing in this period" /> : (
-          <ul className="divide-y divide-slate-100">
-            {o.by_event.slice(0, 8).map((e) => {
-              const bad = (e.failed ?? 0) + (e.rejected ?? 0);
-              return (
-                <li key={e.event_name}>
-                  <button type="button" onClick={() => onGo('activity', { event_name: e.event_name })} className="flex w-full items-center gap-4 py-2.5 text-left hover:bg-slate-50">
-                    <span className="min-w-0 flex-1 truncate font-mono text-xs text-slate-800">{e.event_name}</span>
-                    <span className="w-24 text-right text-sm tabular-nums text-slate-900">{fmtNum(e.received)} <span className="text-xs text-slate-500">received</span></span>
-                    <span className="w-24 text-right text-sm tabular-nums text-emerald-700">{fmtNum(e.delivered)} <span className="text-xs text-slate-500">delivered</span></span>
-                    <span className={`w-20 text-right text-sm tabular-nums ${bad ? 'text-red-700' : 'text-slate-400'}`}>{bad ? `${fmtNum(bad)} issues` : 'no issues'}</span>
-                    <ChevronRight className="h-4 w-4 text-slate-300" />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+      <Section title="Traffic by event" subtitle="Click a row to show its numbers above · the arrow opens its events in Activity.">
+        {trends.isLoading ? <Loading /> : (trends.data?.rows ?? []).length === 0 ? <Empty title="Nothing in this period" /> : (
+          <div className="-mx-5 -my-5 overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-50 text-left text-[11px] uppercase tracking-wide text-slate-500"><tr>
+                <th className="px-5 py-2 font-medium">Event</th><th className="px-3 py-2 font-medium">Trend</th>
+                <th className="px-3 py-2 text-right font-medium">Received</th><th className="px-3 py-2 text-right font-medium">Sent</th>
+                <th className="px-3 py-2 text-right font-medium">Delivered</th><th className="px-3 py-2 text-right font-medium">Failed</th>
+                <th className="px-3 py-2 text-right font-medium">Rejected</th><th className="w-10" /></tr></thead>
+              <tbody className="divide-y divide-slate-100">
+                {trends.data!.rows.map((r) => {
+                  const t = r.totals; const sel = focus === r.event_name;
+                  return (
+                    <tr key={r.event_name} onClick={() => setFocus(sel ? '' : r.event_name)} aria-selected={sel}
+                      className={`cursor-pointer ${sel ? 'bg-brand-50/60' : 'hover:bg-slate-50'}`}>
+                      <td className="px-5 py-2 font-mono text-xs text-slate-800">{r.event_name}</td>
+                      <td className="px-3 py-1"><Sparkline data={fillTrend(r.points, trends.data!.from, trends.data!.to, bucketOf(range))} bucket={bucketOf(range)} label={r.event_name} width={110} height={26} /></td>
+                      <td className="px-3 py-2 text-right tabular-nums text-slate-900">{fmtNum(t.received ?? 0)}</td>
+                      <td className="px-3 py-2 text-right tabular-nums text-slate-700">{fmtNum(t.queued)}</td>
+                      <td className="px-3 py-2 text-right tabular-nums text-emerald-700">{fmtNum(t.delivered)} <span className="text-[11px] text-slate-400">{pct(t.delivered, t.queued)}</span></td>
+                      <td className={`px-3 py-2 text-right tabular-nums ${t.failed ? 'text-red-700' : 'text-slate-400'}`}>{fmtNum(t.failed)}</td>
+                      <td className={`px-3 py-2 text-right tabular-nums ${t.rejected ? 'text-amber-700' : 'text-slate-400'}`}>{fmtNum(t.rejected ?? 0)}</td>
+                      <td className="pr-3"><button type="button" aria-label={`Open ${r.event_name} in Activity`} onClick={(ev) => { ev.stopPropagation(); onGo('activity', { event_name: r.event_name }); }}
+                        className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"><ChevronRight className="h-4 w-4" /></button></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
       </Section>
     </div>

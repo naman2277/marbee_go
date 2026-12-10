@@ -384,6 +384,38 @@ ok(ov.messages.queued === dc.queued, `dashboard queued = dispatches handed to a 
 r = await one(as(UV, `SELECT rtm_failure_summary('${A}','production', now() - interval '1 day') AS s`));
 ok(r.s.messages.some((m) => m.error_code === 'NO_ENDPOINT'), 'failure summary groups by error code');
 
+// per-event trends (Overview by event + event-card trend line)
+const tr = (await one(as(UV, `SELECT rtm_event_trends('${A}','production', now() - interval '2 days', now() + interval '1 hour', 'hour', NULL, 'Asia/Kolkata') AS t`))).t;
+const trFlight = tr.find((x) => x.event_name === 'FLIGHT_BOOKED');
+ok(trFlight && trFlight.points.length >= 1 && trFlight.points.every((p) => p.t), 'trends: one series per event with hourly points');
+const ovFlight = ov.by_event.find((x) => x.event_name === 'FLIGHT_BOOKED');
+ok(Number(trFlight.totals.received) === Number(ovFlight.received), `trends totals = overview by_event (${trFlight.totals.received}/${ovFlight.received})`);
+const trDay = (await one(as(UV, `SELECT rtm_event_trends('${A}','production', now() - interval '2 days', now() + interval '1 hour', 'day', 'FLIGHT_BOOKED', 'Asia/Kolkata') AS t`))).t;
+ok(trDay.length === 1 && trDay[0].points.reduce((n, p) => n + Number(p.received ?? 0), 0) === Number(trFlight.totals.received), 'trends: daily buckets for one event keep the same total');
+ok(await throwsWith(as(UV, `SELECT rtm_event_trends('${A}','production', now() - interval '1 day', now(), 'week', NULL, 'UTC')`), /hour or day/), 'trends: unknown bucket refused');
+ok(await throwsWith(as(UV, `SELECT rtm_event_trends('${B}','production', now() - interval '1 day', now(), 'hour', NULL, 'UTC')`), /Access denied/), 'trends: other workspace refused');
+ok((await one(as(UV, `SELECT rtm_event_trends('${A}','production', now() - interval '1 day', now(), 'hour', NULL, 'Not/AZone') AS t`))).t !== null, 'trends: bad time zone falls back to UTC');
+
+// activity: message-status filter + payload conditions (conditions need customers.read)
+r = await one(as(UV, `SELECT rtm_event_list('${A}','production','{"message_status":"DELIVERED"}'::jsonb, NULL, NULL, 200) AS l`));
+ok(r.l.length > 0 && r.l.every((e) => e.dispatches.some((d) => d.status === 'DELIVERED')), 'activity: filter by message status');
+const cond = (c) => j({ conditions: c });
+ok(await throwsWith(as(UV, `SELECT rtm_event_list('${A}','production',$1::jsonb, NULL, NULL, 50)`, [cond([{ path: 'flightNumber', op: 'eq', value: '6E203' }])]), /View customers/),
+  'activity: viewer without customers.read cannot filter on payload values');
+r = await one(as(UA, `SELECT rtm_event_list('${A}','production',$1::jsonb, NULL, NULL, 200) AS l`, [cond([{ path: 'flightNumber', op: 'eq', value: '6e203' }])]));
+const flightCount = (await one(svc(`SELECT count(*)::int n FROM rtm_events WHERE tenant_id = '${A}' AND payload->>'flightNumber' = '6E203'`))).n;
+ok(r.l.length === flightCount && flightCount > 0, `activity: payload eq (case-insensitive) matches ${r.l.length}/${flightCount}`);
+r = await one(as(UA, `SELECT rtm_event_list('${A}','production',$1::jsonb, NULL, NULL, 200) AS l`, [cond([{ path: 'booking.pnr', op: 'contains', value: 'pnr' }, { path: 'customerName', op: 'exists' }])]));
+ok(r.l.length > 0, 'activity: nested path + contains + exists (all must match)');
+r = await one(as(UA, `SELECT rtm_event_list('${A}','production',$1::jsonb, NULL, NULL, 200) AS l`, [cond([{ path: 'flightNumber', op: 'gt', value: '5' }])]));
+ok(r.l.length === 0, 'activity: gt on a non-number never matches');
+ok(await throwsWith(as(UA, `SELECT rtm_event_list('${A}','production',$1::jsonb, NULL, NULL, 50)`, [cond([{ path: "a'; drop table x;--", op: 'eq', value: '1' }])]), /Invalid payload field/),
+  'activity: payload path is validated');
+ok(await throwsWith(as(UA, `SELECT rtm_event_list('${A}','production',$1::jsonb, NULL, NULL, 50)`, [cond([{ path: 'a', op: 'regex', value: '.*' }])]), /Unknown filter operator/),
+  'activity: unknown operator refused');
+ok(await throwsWith(as(UA, `SELECT rtm_event_list('${A}','production',$1::jsonb, NULL, NULL, 50)`, [cond(Array.from({ length: 11 }, () => ({ path: 'a', op: 'exists' })))]), /At most 10/),
+  'activity: at most 10 conditions');
+
 // test event from the console
 ok(await throwsWith(as(UE, `SELECT rtm_console_accept('${A}','production',$1::jsonb,'{}'::jsonb)`, [j(env({ eventId: 'T1' }))]), /Permission denied/), 'editor cannot send test events');
 r = await one(as(UA, `SELECT rtm_console_accept('${A}','production',$1::jsonb,'{}'::jsonb) AS r`, [j(env({ eventId: 'T1', source: 'EVIL' }))]));

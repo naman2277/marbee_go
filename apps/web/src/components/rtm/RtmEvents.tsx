@@ -9,6 +9,7 @@ import { CHANNEL_LABEL, LIVE_CHANNELS, fmtNum, type Channel, type EventType, typ
 import { EventEditor, blankEvent, type EventDraft } from './RtmEventEditor';
 import { MappingEditor, describeCondition, type MappingDraft } from './RtmMappingEditor';
 import { Empty, Loading, Notice, Toggle, errMsg, fieldCls, type ScreenProps } from './RtmUi';
+import { RangeSwitch, Sparkline, TREND_RANGES, bucketOf, fillTrend, trendFor, useEventTrends, type TrendRange } from './RtmTrend';
 
 export const CHANNEL_ICON: Record<Channel, typeof Mail> = {
   web_push: BellRing, email: Mail, sms: MessageSquare, whatsapp: MessageCircle, rcs: Smartphone, app_push: Smartphone,
@@ -27,6 +28,8 @@ export function RtmEvents({ api, qk, can }: ScreenProps) {
   const maps = useQuery({ queryKey: [...qk, 'mappings'], queryFn: () => api.mappings() });
   const templates = useQuery({ queryKey: [...qk, 'templates'], queryFn: () => api.templates() });
   const [search, setSearch] = useState('');
+  const [range, setRange] = useState<TrendRange>('24h');
+  const trends = useEventTrends(api, qk, range);
   const [editEvent, setEditEvent] = useState<EventDraft | null>(null);
   const [editMap, setEditMap] = useState<MappingDraft | null>(null);
   const [delEvent, setDelEvent] = useState<EventType | null>(null);
@@ -59,9 +62,12 @@ export function RtmEvents({ api, qk, can }: ScreenProps) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-          <input className={`${fieldCls} w-72 pl-9`} placeholder="Search events" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search events" />
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+            <input className={`${fieldCls} w-72 pl-9`} placeholder="Search events" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search events" />
+          </div>
+          <span className="flex items-center gap-2 text-xs text-slate-500">Trend <RangeSwitch value={range} onChange={setRange} /></span>
         </div>
         {canWrite && <Button onClick={() => setEditEvent(blankEvent())}><Plus className="mr-1 h-4 w-4" />New event</Button>}
       </div>
@@ -75,6 +81,9 @@ export function RtmEvents({ api, qk, can }: ScreenProps) {
         <div className="grid gap-4 lg:grid-cols-2">
           {rows.map((e) => {
             const list = byEvent.get(e.id) ?? [];
+            const series = trends.data ? fillTrend(trendFor(trends.data.rows, e.event_name)?.points, trends.data.from, trends.data.to, bucketOf(range)) : [];
+            const inRange = series.reduce((n, x) => n + x.received, 0);
+            const rangeLabel = TREND_RANGES.find((r) => r.key === range)!;
             return (
               <article key={e.id} className="flex flex-col rounded-2xl border border-slate-200 bg-white shadow-sm">
                 <header className="flex items-start justify-between gap-3 px-5 pt-4">
@@ -85,7 +94,11 @@ export function RtmEvents({ api, qk, can }: ScreenProps) {
                     </h3>
                     <p className="mt-0.5 truncate font-mono text-[11px] text-slate-500">{e.event_name}</p>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
+                  <div className="flex shrink-0 items-center gap-2">
+                    <div className="text-right" title={`Events received per ${bucketOf(range)} — ${rangeLabel.label}`}>
+                      <Sparkline data={series} bucket={bucketOf(range)} label={`${e.display_name} events, ${rangeLabel.label}`} width={120} height={32} />
+                      <p className="text-[10px] leading-tight text-slate-500"><b className="text-slate-700">{fmtNum(inRange)}</b> in {rangeLabel.label} · {rangeLabel.hint}</p>
+                    </div>
                     <button type="button" onClick={() => setEditEvent({ ...e, description: e.description ?? '' })} aria-label={`Edit ${e.display_name}`}
                       className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"><Pencil className="h-4 w-4" /></button>
                     {canWrite && <button type="button" onClick={() => setDelEvent(e)} aria-label={`Delete ${e.display_name}`}

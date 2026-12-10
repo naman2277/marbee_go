@@ -63,6 +63,86 @@ BEGIN
 END;
 $$;
 
+-- Per-event traffic over time (Overview "by event" + the trend line on each event card).
+-- p_bucket: 'hour' | 'day' (days cut in p_tz, e.g. 'Asia/Kolkata'). Points are sparse: buckets without traffic are omitted.
+-- Returns [{ event_name, totals: {received, rejected, queued, delivered, failed}, points: [{ t, received, rejected, delivered, failed }] }]
+CREATE OR REPLACE FUNCTION public.rtm_event_trends(
+  p_tenant_id UUID, p_environment TEXT, p_from TIMESTAMPTZ, p_to TIMESTAMPTZ DEFAULT NOW(),
+  p_bucket TEXT DEFAULT 'hour', p_event_name TEXT DEFAULT NULL, p_tz TEXT DEFAULT 'UTC'
+)
+RETURNS JSONB
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_env TEXT := coalesce(nullif(p_environment, ''), 'production'); v_from TIMESTAMPTZ; v_to TIMESTAMPTZ;
+  v_day BOOLEAN := coalesce(p_bucket, 'hour') = 'day'; v_tz TEXT := coalesce(nullif(p_tz, ''), 'UTC');
+BEGIN
+  PERFORM public.require_permission(p_tenant_id, 'journeys.read');
+  IF coalesce(p_bucket, 'hour') NOT IN ('hour', 'day') THEN RAISE EXCEPTION 'Bucket must be hour or day' USING ERRCODE = '22023'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = v_tz) THEN v_tz := 'UTC'; END IF;
+  v_to := coalesce(p_to, NOW());
+  v_from := date_trunc('hour', coalesce(p_from, v_to - INTERVAL '24 hours'));
+  IF v_to - v_from > INTERVAL '93 days' THEN v_from := v_to - INTERVAL '93 days'; END IF;
+  RETURN coalesce((
+    SELECT jsonb_agg(ev ORDER BY (ev->'totals'->>'received')::bigint DESC, ev->>'event_name') FROM (
+      SELECT jsonb_build_object('event_name', b.event_name,
+        'totals', jsonb_build_object('received', sum(b.received), 'rejected', sum(b.rejected), 'queued', sum(b.queued),
+                                     'delivered', sum(b.delivered), 'failed', sum(b.failed)),
+        'points', jsonb_agg(jsonb_build_object('t', b.t, 'received', b.received, 'rejected', b.rejected,
+                                               'delivered', b.delivered, 'failed', b.failed) ORDER BY b.t)) AS ev
+      FROM (
+        SELECT h.event_name,
+               CASE WHEN v_day THEN (date_trunc('day', h.hour AT TIME ZONE v_tz) AT TIME ZONE v_tz) ELSE h.hour END AS t,
+               sum(h.received) FILTER (WHERE h.channel = '') AS received, sum(h.rejected) FILTER (WHERE h.channel = '') AS rejected,
+               coalesce(sum(h.queued) FILTER (WHERE h.channel <> ''), 0) AS queued,
+               coalesce(sum(h.delivered) FILTER (WHERE h.channel <> ''), 0) AS delivered,
+               coalesce(sum(h.failed) FILTER (WHERE h.channel <> ''), 0) AS failed
+        FROM public.rtm_stats_hourly h
+        WHERE h.tenant_id = p_tenant_id AND h.environment = v_env AND h.hour >= v_from AND h.hour <= v_to
+          AND (nullif(p_event_name, '') IS NULL OR h.event_name = p_event_name)
+        GROUP BY 1, 2
+      ) b
+      GROUP BY b.event_name
+    ) q), '[]'::JSONB);
+END;
+$$;
+
+-- Activity "conditions" on payload fields: [{ path: 'booking.amount', op: eq|neq|contains|gt|gte|lt|lte|exists|not_exists, value }].
+-- All must match. Text compares are case-insensitive; gt/lt compare as numbers (non-numbers never match).
+CREATE OR REPLACE FUNCTION public._rtm_payload_match(p_payload JSONB, p_conds JSONB)
+RETURNS BOOLEAN
+LANGUAGE plpgsql IMMUTABLE SET search_path = public, pg_temp
+AS $$
+DECLARE c JSONB; v TEXT; want TEXT; op TEXT; vn NUMERIC; wn NUMERIC;
+BEGIN
+  IF p_conds IS NULL OR jsonb_typeof(p_conds) <> 'array' OR jsonb_array_length(p_conds) = 0 THEN RETURN TRUE; END IF;
+  IF p_payload IS NULL THEN RETURN FALSE; END IF;
+  FOR c IN SELECT x FROM jsonb_array_elements(p_conds) x LOOP
+    op := c->>'op'; want := coalesce(c->>'value', '');
+    IF op IS NULL OR op NOT IN ('eq', 'neq', 'contains', 'gt', 'gte', 'lt', 'lte', 'exists', 'not_exists') THEN
+      RAISE EXCEPTION 'Unknown filter operator %', coalesce(op, '(none)') USING ERRCODE = '22023';
+    END IF;
+    IF coalesce(c->>'path', '') !~ '^[A-Za-z0-9_]{1,64}(\.[A-Za-z0-9_]{1,64}){0,7}$' THEN
+      RAISE EXCEPTION 'Invalid payload field in filter' USING ERRCODE = '22023';
+    END IF;
+    v := p_payload #>> string_to_array(c->>'path', '.');
+    IF op = 'exists' THEN IF v IS NULL THEN RETURN FALSE; END IF; CONTINUE; END IF;
+    IF op = 'not_exists' THEN IF v IS NOT NULL THEN RETURN FALSE; END IF; CONTINUE; END IF;
+    IF v IS NULL THEN RETURN FALSE; END IF;
+    IF op IN ('gt', 'gte', 'lt', 'lte') THEN
+      -- plain decimals only: '6E203' is a flight number, not 6×10^203
+      IF v !~ '^\s*-?[0-9]+(\.[0-9]+)?\s*$' OR want !~ '^\s*-?[0-9]+(\.[0-9]+)?\s*$' THEN RETURN FALSE; END IF;
+      vn := v::numeric; wn := want::numeric;
+      IF NOT (CASE op WHEN 'gt' THEN vn > wn WHEN 'gte' THEN vn >= wn WHEN 'lt' THEN vn < wn ELSE vn <= wn END) THEN RETURN FALSE; END IF;
+    ELSIF op = 'eq' THEN IF lower(v) <> lower(want) THEN RETURN FALSE; END IF;
+    ELSIF op = 'neq' THEN IF lower(v) = lower(want) THEN RETURN FALSE; END IF;
+    ELSIF op = 'contains' THEN IF strpos(lower(v), lower(want)) = 0 THEN RETURN FALSE; END IF;
+    END IF;
+  END LOOP;
+  RETURN TRUE;
+END;
+$$;
+
 -- ---------------------------------------------------------------------------- registry
 CREATE OR REPLACE FUNCTION public.rtm_event_type_list(p_tenant_id UUID, p_environment TEXT)
 RETURNS JSONB
@@ -517,7 +597,8 @@ END;
 $$;
 
 -- ---------------------------------------------------------------------------- activity
--- p_filters: { status, event_name, source_code, channel, search (eventId / referenceId / customerId), from, to, failed_only, is_test }
+-- p_filters: { status, event_name, source_code, channel, message_status, error_code, search (eventId / referenceId / customerId),
+--              from, to, failed_only, is_test, conditions: [{ path, op, value }] on payload fields (needs customers.read) }
 CREATE OR REPLACE FUNCTION public.rtm_event_list(
   p_tenant_id UUID, p_environment TEXT, p_filters JSONB DEFAULT '{}'::JSONB,
   p_before_at TIMESTAMPTZ DEFAULT NULL, p_before_id UUID DEFAULT NULL, p_limit INT DEFAULT 50
@@ -531,6 +612,13 @@ DECLARE
   v_from TIMESTAMPTZ; v_to TIMESTAMPTZ;
 BEGIN
   PERFORM public.require_permission(p_tenant_id, 'journeys.read');
+  IF jsonb_typeof(f->'conditions') = 'array' AND jsonb_array_length(f->'conditions') > 0 THEN
+    IF jsonb_array_length(f->'conditions') > 10 THEN RAISE EXCEPTION 'At most 10 conditions' USING ERRCODE = '22023'; END IF;
+    -- payload values can be personal data: filtering on them would let a member without access probe them
+    IF NOT public.user_has_permission(p_tenant_id, 'customers.read') THEN
+      RAISE EXCEPTION 'Filtering on payload fields needs the View customers permission' USING ERRCODE = '42501';
+    END IF;
+  END IF;
   BEGIN v_from := (f->>'from')::timestamptz; EXCEPTION WHEN others THEN v_from := NULL; END;
   BEGIN v_to := (f->>'to')::timestamptz; EXCEPTION WHEN others THEN v_to := NULL; END;
   IF v_search ~ '^rtm_evt_[0-9a-f]{32}$' THEN
@@ -561,6 +649,9 @@ BEGIN
         AND (nullif(f->>'channel', '') IS NULL OR EXISTS (SELECT 1 FROM public.rtm_dispatches d
                WHERE d.event_id = e.id AND d.created_at = e.received_at AND d.channel = f->>'channel'))
         AND (v_search IS NULL OR e.id = v_ref OR e.external_event_id = v_search OR e.customer_ref = v_search)
+        AND (nullif(f->>'message_status', '') IS NULL OR EXISTS (SELECT 1 FROM public.rtm_dispatches d
+               WHERE d.event_id = e.id AND d.created_at = e.received_at AND d.status = f->>'message_status'))
+        AND (jsonb_typeof(f->'conditions') IS DISTINCT FROM 'array' OR public._rtm_payload_match(e.payload, f->'conditions'))
       ORDER BY e.received_at DESC, e.id DESC
       LIMIT v_lim
     ) q), '[]'::JSONB);
@@ -723,10 +814,14 @@ DO $$
 DECLARE f TEXT;
 BEGIN
   REVOKE ALL ON FUNCTION public._rtm_version_json(public.rtm_template_versions) FROM PUBLIC;
+  REVOKE ALL ON FUNCTION public._rtm_payload_match(JSONB, JSONB) FROM PUBLIC;
+  BEGIN EXECUTE 'REVOKE ALL ON FUNCTION public._rtm_payload_match(JSONB, JSONB) FROM anon, authenticated';
+  EXCEPTION WHEN undefined_object THEN NULL; END;
   BEGIN EXECUTE 'REVOKE ALL ON FUNCTION public._rtm_version_json(public.rtm_template_versions) FROM anon, authenticated';
   EXCEPTION WHEN undefined_object THEN NULL; END;
   FOREACH f IN ARRAY ARRAY[
     'public.rtm_overview(UUID, TEXT, TIMESTAMPTZ, TIMESTAMPTZ)', 'public.rtm_event_type_list(UUID, TEXT)',
+    'public.rtm_event_trends(UUID, TEXT, TIMESTAMPTZ, TIMESTAMPTZ, TEXT, TEXT, TEXT)',
     'public.rtm_event_type_save(UUID, TEXT, UUID, TEXT, TEXT, TEXT, TEXT, JSONB, TEXT[], TEXT)', 'public.rtm_event_type_delete(UUID, UUID)',
     'public.rtm_template_list(UUID, TEXT)', 'public.rtm_template_get(UUID, UUID)',
     'public.rtm_template_save(UUID, TEXT, UUID, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB, JSONB, TEXT)',

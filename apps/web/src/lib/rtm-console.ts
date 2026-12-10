@@ -111,10 +111,18 @@ export type ChannelStatus = {
 
 export type AuditRow = { at: string; actor: string | null; action: string; entity: string; entity_id: string | null; detail: Record<string, unknown> };
 
+export type PayloadOp = 'eq' | 'neq' | 'contains' | 'gt' | 'gte' | 'lt' | 'lte' | 'exists' | 'not_exists';
+export type PayloadCondition = { path: string; op: PayloadOp; value?: string };
+
 export type EventFilters = {
   status?: EventStatus | ''; event_name?: string; source_code?: string; channel?: Channel | ''; error_code?: string;
-  search?: string; from?: string; to?: string; failed_only?: boolean; is_test?: boolean;
+  message_status?: DispatchStatus | ''; search?: string; from?: string; to?: string; failed_only?: boolean; is_test?: boolean;
+  /** Payload-field conditions (all must match). Needs the View customers permission. */
+  conditions?: PayloadCondition[];
 };
+
+export type TrendPoint = { t: string; received: number | null; rejected: number | null; delivered: number; failed: number };
+export type EventTrend = { event_name: string; totals: { received: number | null; rejected: number | null; queued: number; delivered: number; failed: number }; points: TrendPoint[] };
 
 export type IngestResponse = {
   success: boolean; status?: 'ACCEPTED' | 'DUPLICATE'; eventId?: string; referenceId?: string; receivedAt?: string; message?: string;
@@ -124,6 +132,8 @@ export type IngestResponse = {
 /** Everything the console screens need. `liveRtmApi` talks to Supabase; the dev harness passes `demoRtmApi`. */
 export type RtmApi = {
   overview(from: string, to?: string): Promise<Overview>;
+  /** Traffic per event over time; bucket 'hour' or 'day' (days in the browser's time zone). */
+  trends(from: string, to: string, bucket: 'hour' | 'day', eventName?: string | null): Promise<EventTrend[]>;
   eventTypes(): Promise<EventType[]>;
   saveEventType(e: { id?: string | null; event_name: string; display_name: string; description?: string | null; category?: string;
     payload_schema: SchemaField[]; supported_channels: Channel[]; status: 'active' | 'inactive' }): Promise<string>;
@@ -168,6 +178,9 @@ export function liveRtmApi(tenantId: string, environment: RtmEnv): RtmApi {
   return {
     apiBaseUrl: `${base}/functions/v1/rtm-events`,
     overview: (from, to) => rpc('rtm_overview', { ...te, p_from: from, p_to: to ?? new Date().toISOString() }),
+    trends: (from, to, bucket, eventName) => rpc('rtm_event_trends', {
+      ...te, p_from: from, p_to: to, p_bucket: bucket, p_event_name: eventName ?? null, p_tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    }),
     eventTypes: () => rpc('rtm_event_type_list', te),
     saveEventType: (e) => rpc('rtm_event_type_save', {
       ...te, p_id: e.id ?? null, p_event_name: e.event_name, p_display_name: e.display_name, p_description: e.description ?? null,

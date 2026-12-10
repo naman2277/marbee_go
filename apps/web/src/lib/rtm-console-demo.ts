@@ -5,7 +5,7 @@ import { buildResult } from '@rtm-engine/process.ts';
 import { validateEnvelope, validatePayload } from '@rtm-engine/validate.ts';
 import { maskPayload } from '@rtm-engine/mask.ts';
 import type {
-  AuditRow, Channel, ChannelStatus, EventDetail, EventRow, EventStatus, EventType, IngestResponse, Mapping, Overview, RtmApi,
+  AuditRow, Channel, ChannelStatus, EventDetail, EventRow, EventStatus, EventTrend, EventType, IngestResponse, Mapping, Overview, PayloadCondition, RtmApi,
   Source, TemplateDetail, TemplateSummary, TemplateVersion,
 } from './rtm-console';
 
@@ -172,6 +172,47 @@ function seed() {
   names.forEach((n, i) => { void ingest({ eventName: n, source: 'INDIGO_WEBSITE', eventId: `EVT_DEMO_${i + 1}`, customerId: i === 4 ? 'CUST_00001' : 'CUST_98765', payload: DEMO_SAMPLES[n] }, false, true); });
   void ingest({ eventName: 'FLIGHT_BOOKING_CONFIRMED', source: 'INDIGO_WEBSITE', eventId: 'EVT_DEMO_BAD', customerId: 'CUST_98765', payload: { ...DEMO_SAMPLES.FLIGHT_BOOKING_CONFIRMED, departureDate: '15/12/2026' } }, false, true);
   void ingest({ eventName: 'LOYALTY_POINTS_EARNED', source: 'INDIGO_WEBSITE', eventId: 'EVT_DEMO_UNK', payload: { points: 120 } }, false, true);
+  // a week of background traffic (busier in the day) so trend lines have a shape; timestamps are moved back once processed
+  const pool = ['FLIGHT_BOOKING_CONFIRMED', 'PAYMENT_SUCCESS', 'CHECKIN_COMPLETED', 'CART_ABANDONED', 'PAYMENT_FAILED', 'HOTEL_BOOKING_CONFIRMED'].filter((n) => DEMO_SAMPLES[n]);
+  const stamps = new Map<string, string>(); const runs: Promise<IngestResponse>[] = []; let n = 0;
+  for (let h = 1; h <= 7 * 24; h += 1) {
+    const at = Date.now() - h * 3_600_000; const hod = new Date(at).getHours();
+    const k = (hod >= 8 && hod <= 22 ? 2 : 0) + ((h * 7) % 5 === 0 ? 1 : 0);
+    for (let i = 0; i < k; i += 1) {
+      const id = `EVT_HIST_${++n}`; stamps.set(id, new Date(at - i * 600_000).toISOString());
+      runs.push(ingest({ eventName: pool[(h + i) % pool.length], source: 'INDIGO_WEBSITE', eventId: id, customerId: n % 3 ? 'CUST_00001' : 'CUST_98765', payload: DEMO_SAMPLES[pool[(h + i) % pool.length]] }, false, true));
+    }
+  }
+  void Promise.all(runs).then(() => {
+    for (const e of db.events) {
+      const ts = e.external_event_id ? stamps.get(e.external_event_id) : undefined;
+      if (!ts) continue;
+      e.received_at = ts; if (e.completed_at) e.completed_at = ts; for (const x of e.history) x.at = ts;
+      for (const d of e.dispatches) { for (const x of d.history) x.at = ts; if (d.queued_at) d.queued_at = ts; if (d.sent_at) d.sent_at = ts; if (d.delivered_at) d.delivered_at = ts; if (d.failed_at) d.failed_at = ts; }
+    }
+    db.events.sort((a, b) => b.received_at.localeCompare(a.received_at) || b.id.localeCompare(a.id));
+  });
+}
+
+/** Same rules as SQL _rtm_payload_match (133). */
+function payloadMatch(payload: Record<string, unknown> | null, conds: PayloadCondition[] | undefined): boolean {
+  if (!conds?.length) return true;
+  if (!payload) return false;
+  const num = /^\s*-?[0-9]+(\.[0-9]+)?\s*$/;
+  return conds.every((c) => {
+    const raw = c.path.split('.').reduce<unknown>((o, k) => (o && typeof o === 'object' ? (o as Record<string, unknown>)[k] : undefined), payload);
+    const v = raw === undefined || raw === null ? null : typeof raw === 'object' ? JSON.stringify(raw) : String(raw);
+    const want = c.value ?? '';
+    if (c.op === 'exists') return v !== null;
+    if (c.op === 'not_exists') return v === null;
+    if (v === null) return false;
+    if (c.op === 'eq') return v.toLowerCase() === want.toLowerCase();
+    if (c.op === 'neq') return v.toLowerCase() !== want.toLowerCase();
+    if (c.op === 'contains') return v.toLowerCase().includes(want.toLowerCase());
+    if (!num.test(v) || !num.test(want)) return false;
+    const a = Number(v), b = Number(want);
+    return c.op === 'gt' ? a > b : c.op === 'gte' ? a >= b : c.op === 'lt' ? a < b : a <= b;
+  });
 }
 
 function mapTo(etId: string, eventName: string, templateId: string, priority: number, status: 'active' | 'inactive', id = uid()) {
@@ -319,6 +360,27 @@ export function demoRtmApi(): RtmApi {
           .sort((a, b) => b.received - a.received),
         series: [...hours.values()].sort((a, b) => a.hour.localeCompare(b.hour)),
       });
+    },
+    trends(from, to, bucket, eventName) {
+      const key = (iso: string) => { const d = new Date(iso); if (bucket === 'day') d.setHours(0, 0, 0, 0); else d.setMinutes(0, 0, 0); return d.toISOString(); };
+      const by = new Map<string, EventTrend>();
+      for (const e of db.events) {
+        if (e.received_at < from || e.received_at > to || (eventName && e.event_name !== eventName)) continue;
+        const tr = by.get(e.event_name) ?? { event_name: e.event_name, totals: { received: 0, rejected: 0, queued: 0, delivered: 0, failed: 0 }, points: [] };
+        const t = key(e.received_at); let pt = tr.points.find((x) => x.t === t);
+        if (!pt) { pt = { t, received: 0, rejected: 0, delivered: 0, failed: 0 }; tr.points.push(pt); }
+        if (e.status === 'REJECTED') { pt.rejected = (pt.rejected ?? 0) + 1; tr.totals.rejected = (tr.totals.rejected ?? 0) + 1; }
+        else { pt.received = (pt.received ?? 0) + 1; tr.totals.received = (tr.totals.received ?? 0) + 1; }
+        for (const d of e.dispatches) {
+          if (d.queued_at) tr.totals.queued += 1;
+          if (d.status === 'DELIVERED') { pt.delivered += 1; tr.totals.delivered += 1; }
+          if (d.status === 'FAILED') { pt.failed += 1; tr.totals.failed += 1; }
+        }
+        by.set(e.event_name, tr);
+      }
+      const out = [...by.values()];
+      for (const tr of out) tr.points.sort((a, b) => a.t.localeCompare(b.t));
+      return delay(out.sort((a, b) => (b.totals.received ?? 0) - (a.totals.received ?? 0) || a.event_name.localeCompare(b.event_name)));
     },
     eventTypes() {
       for (const e of db.eventTypes) {
@@ -468,6 +530,10 @@ export function demoRtmApi(): RtmApi {
         && (!f.channel || e.dispatches.some((d) => d.channel === f.channel))
         && (!f.error_code || e.error_code === f.error_code || e.dispatches.some((d) => d.error_code === f.error_code))
         && (!f.failed_only || ['FAILED', 'PARTIAL', 'DEAD_LETTER', 'REJECTED', 'NO_MAPPING'].includes(e.status))
+        && (!f.message_status || e.dispatches.some((d) => d.status === f.message_status))
+        && (f.is_test === undefined || e.is_test === f.is_test)
+        && (!f.from || e.received_at >= f.from) && (!f.to || e.received_at <= f.to)
+        && payloadMatch(e.payload, f.conditions)
         && (!q || e.reference_id === q || e.external_event_id === q || e.customer_ref === q));
       if (before) rows = rows.filter((e) => e.received_at < before.at || (e.received_at === before.at && e.id < before.id));
       return delay(rows.slice(0, limit).map<EventRow>((e) => ({
