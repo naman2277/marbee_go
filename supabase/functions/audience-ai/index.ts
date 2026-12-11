@@ -20,7 +20,7 @@ import { rateLimited } from '../_shared/ingest-auth.ts';
 import { callLlm } from '../_shared/llm.ts';
 import { AiAccessError, debitAiCredits, resolveAiAccess } from '../_shared/ai-access.ts';
 import {
-  coerceAiAnswer, MAX_PROMPT_CHARS, parseModelJson, SYSTEM_PROMPT, userMessage,
+  coerceAiAnswer, MAX_PROMPT_CHARS, mergeRefinement, parseModelJson, SYSTEM_PROMPT, userMessage,
   type AiCatalog, type BuilderGroup,
 } from '../_shared/audience-ai-core.ts';
 
@@ -103,7 +103,8 @@ async function build(user: AuthedUser, p: Json) {
       throw new AuthError(502, 'The AI request failed — try again');
     }
 
-    const answer = coerceAiAnswer(parseModelJson(text), catalog, prompt);
+    const parsed = parseModelJson(text);
+    const answer = coerceAiAnswer(current ? mergeRefinement(parsed, current) : parsed, catalog, prompt);
     if (!answer.rowCount) {
       return { ...answer, preview: null, source: access.source, model: access.model, metered };
     }

@@ -73,8 +73,10 @@ Row kinds (use ONLY names from the CATALOG; never invent fields, events or audie
 Operators: ${FIELD_OPERATORS.join(', ')}. For is_empty / is_not_empty use value "".
 Booleans use value "true" or "false". Dates use YYYY-MM-DD. Numbers are plain digits.
 "join" links a row to the rows before it, read left to right: "and", "or", or "except" (and not).
-When CURRENT ROWS are given, the request is a change to them: keep every current row exactly as it is unless the
-request asks to remove, replace or loosen it, and add new rows (join "and" unless the request says otherwise).
+When CURRENT ROWS (numbered) are given, the request is a CHANGE to them. Then answer with
+  "remove": [numbers of current rows the request explicitly drops or replaces; usually []],
+  "rows": [ONLY the new rows to add after the current ones; do not repeat current rows]
+"Only those with X", "also X", "and X" mean ADD a row (join "and"). "Exclude X" means ADD a row with join "except".
 Use at most ${MAX_ROWS} rows. Prefer fewer, precise rows. If nothing fits, return "rows": [] and explain in "unresolved".`;
 
 /** The catalog as compact text for the prompt (names and types only; no customer data). */
@@ -89,7 +91,8 @@ export function catalogText(c: AiCatalog): string {
 export function userMessage(c: AiCatalog, prompt: string, current?: BuilderGroup | null, engineError?: string | null): string {
   const parts = [`CATALOG\n${catalogText(c)}`];
   if (current && current.children.length) {
-    parts.push(`CURRENT ROWS (keep them all unless the request says to remove or replace one; add what the request asks; return the full new list)\n${JSON.stringify(filterToAiRows(current))}`);
+    const rows = filterToAiRows(current).map((r, i) => `${i + 1}. ${JSON.stringify(r)}`).join('\n');
+    parts.push(`CURRENT ROWS (answer with "remove" and the new "rows" to add)\n${rows}`);
   }
   if (engineError) parts.push(`YOUR PREVIOUS ANSWER WAS REJECTED: ${engineError.slice(0, 300)}. Fix it.`);
   parts.push(`REQUEST\n${prompt.slice(0, MAX_PROMPT_CHARS)}`);
@@ -216,6 +219,17 @@ export function coerceAiAnswer(raw: unknown, c: AiCatalog, fallbackName = 'AI au
     unresolved: [...new Set(unresolved)].slice(0, 10),
     rowCount: count,
   };
+}
+
+/**
+ * A change to the current rows: the model names rows to remove (1-based) and the rows to add; the merge is done
+ * here, so current rows are never lost by accident. Kept rows are checked against the catalog again.
+ */
+export function mergeRefinement(raw: unknown, current: BuilderGroup): unknown {
+  const o = (raw && typeof raw === 'object' ? raw : {}) as Json;
+  const drop = new Set((Array.isArray(o.remove) ? o.remove : []).map((n) => Math.round(Number(n))).filter(Number.isFinite));
+  const kept = filterToAiRows(current).filter((_, i) => !drop.has(i + 1));
+  return { ...o, rows: [...kept, ...(Array.isArray(o.rows) ? o.rows : [])] };
 }
 
 /** At most 48 characters, cut at a word boundary. */

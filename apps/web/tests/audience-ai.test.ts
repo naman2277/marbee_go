@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  catalogText, coerceAiAnswer, filterToAiRows, parseModelJson, userMessage, type AiCatalog, type BuilderCondition,
+  catalogText, coerceAiAnswer, filterToAiRows, mergeRefinement, parseModelJson, userMessage, type AiCatalog, type BuilderCondition,
 } from '../../../supabase/functions/_shared/audience-ai-core.ts';
 import { irToFilterRoot } from '../src/lib/audience-ai-rows.ts';
 import { createCohortIR, createGroup, createPropertyCondition, createEventCondition } from '../src/lib/cohorts/ir.ts';
@@ -94,7 +94,8 @@ test('refine: rows go back to the model in its own language', () => {
     { join: 'and', group: 'or', rows: [{ join: 'and', reachable: 'email' }, { join: 'and', reachable: 'sms' }] },
   ]);
   const msg = userMessage(catalog, 'only Delhi', a.filter, 'Unknown field');
-  assert.match(msg, /CURRENT ROWS \(keep them all/);
+  assert.match(msg, /CURRENT ROWS \(answer with "remove"/);
+  assert.match(msg, /\n1\. \{"join":"and","field":"city"/);
   assert.match(msg, /REJECTED: Unknown field/);
   assert.match(msg, /REQUEST\nonly Delhi/);
 });
@@ -132,4 +133,16 @@ test('basic understanding: local IR becomes builder rows (events as activity row
 test('names are cut at a word boundary', () => {
   const a = coerceAiAnswer({ name: 'Email ID Audience without Recent Cart Abandonment in the last month', rows: [] }, catalog);
   assert.equal(a.name, 'Email ID Audience without Recent Cart');
+});
+
+test('a change keeps current rows unless the model removes them by number', () => {
+  const cur = coerceAiAnswer({ rows: [
+    { event: 'order_placed', performed: 'did', times: 2, days: 90 },
+    { join: 'or', reachable: 'web_push' },
+  ] }, catalog).filter;
+  const add = coerceAiAnswer(mergeRefinement({ name: 'x', rows: [{ join: 'and', field: 'email', operator: 'is_not_empty' }] }, cur), catalog);
+  assert.deepEqual(add.lines, ['Did "order_placed" at least 2 times in the last 90 days', 'Or Reachable on Web push', 'And email is not empty']);
+  const swap = coerceAiAnswer(mergeRefinement({ remove: [2, 'x', 9], rows: [{ join: 'except', audience: 'VIP' }] }, cur), catalog);
+  assert.deepEqual(swap.lines, ['Did "order_placed" at least 2 times in the last 90 days', 'Except Is in audience "VIP"']);
+  assert.equal(coerceAiAnswer(mergeRefinement(null, cur), catalog).rowCount, 2, 'an unreadable answer keeps the current rows');
 });
