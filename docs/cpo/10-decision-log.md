@@ -999,6 +999,11 @@ cleaner UI with a strong backend."
   - is / isn't in another audience;
   - reachable on a channel.
   The server evaluates these rows; the browser never treats one as a match. PGlite: 29/29 checks pass; verified on dev 2026-12-11.
+- Increment 5 (Build with AI) is built; it needs no SQL. `audience-ai` is rewritten:
+  - only signed-in members with customer read access can call it; the workspace comes from a verified membership;
+  - it uses the workspace's AI key, or Marbee's key charged to AI credits;
+  - it is limited to 20 calls per user per 10 minutes.
+  This closes SEC-24 for this function. The model answers in builder rows rather than IR, so the existing Build audience screens can open and edit what it makes. Catalog names are checked first, then the engine checks and counts the rows. The model only gets workspace field, event and audience names, never customer data.
 
 > **Numbering note (2026-12-11):** two decisions were numbered D-045 on parallel branches: S1 (SSRF fixes, Webhook and Export, above) and Real-Time Messaging (below). Both keep their number because code and commits cite them; read "D-045 (RTM)" for the entry below. The next free number is D-055 (D-054 is the audience builder, proposed).
 

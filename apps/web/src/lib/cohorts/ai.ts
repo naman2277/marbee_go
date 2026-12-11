@@ -86,6 +86,8 @@ export type AgentPlan = {
   suggestedName: string;
   source: AgentSource;
   validation: ValidationResult;
+  /** Plain-words rows when the plan came from the server (`audience-ai`); the IR is then empty. */
+  lines?: string[];
 };
 
 export type AgentSource = 'edge' | 'openai' | 'local';
