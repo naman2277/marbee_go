@@ -199,23 +199,23 @@ function useBreadcrumbs() {
   const path = location.pathname;
   const crumbs: { label: string; path?: string }[] = [];
 
+  // The most specific nav item wins (e.g. /customers/audiences over /customers).
+  let best: { section: string; label: string; path: string } | null = null;
   for (const section of NAV_SECTIONS) {
     for (const item of section.items) {
       if (!('path' in item) || !item.path) continue;
-      if (path === item.path || (item.path !== '/dashboard' && item.path !== '/loyalty' && path.startsWith(item.path))) {
-        crumbs.push({ label: section.title, path: item.path });
-        crumbs.push({ label: item.label, path: item.path });
-        // If current path is deeper than the nav item (e.g. /data/jobs/:id), add the tail as a crumb
-        if (path !== item.path) {
-          const tail = path.slice(item.path.length).replace(/^\//, '');
-          if (tail && !tail.includes('/')) {
-            crumbs.push({ label: tail });
-          }
-        }
-        return crumbs;
-      }
+      const hit =
+        path === item.path ||
+        (item.path !== '/dashboard' && item.path !== '/loyalty' && path.startsWith(`${item.path}/`));
+      if (hit && (!best || item.path.length > best.path.length)) best = { section: section.title, label: item.label, path: item.path };
     }
   }
+  if (!best) return crumbs;
+  crumbs.push({ label: best.section, path: best.path });
+  crumbs.push({ label: best.label, path: best.path });
+  // If current path is deeper than the nav item (e.g. /data/jobs/:id), add the tail as a crumb
+  const tail = path.slice(best.path.length).replace(/^\//, '');
+  if (tail && !tail.includes('/')) crumbs.push({ label: tail });
   return crumbs;
 }
 
