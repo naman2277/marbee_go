@@ -8,7 +8,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  SlidersHorizontal,
   Sparkles,
   Target,
   Users,
@@ -20,6 +19,7 @@ import { BulkDeleteDialog } from '@/components/bulk/BulkDeleteDialog';
 import { AudienceDiyBuilder } from '@/components/audiences/AudienceDiyBuilder';
 import { AudienceAiPanel } from '@/components/audiences/AudienceAiPanel';
 import { AudienceCohortCard } from '@/components/audiences/AudienceCohortCard';
+import { CreateAudienceDialog } from '@/components/audiences/CreateAudienceDialog';
 import { AudienceRecommendedTab, type RecommendedPick } from '@/components/audiences/AudienceRecommendedTab';
 import { setRecommendationState } from '@/lib/audience-recommend';
 import { fetchSchemasWithFields } from '@/lib/fetch-schemas';
@@ -31,6 +31,7 @@ import {
   createAudience,
   deleteAudience,
   fetchAudiences,
+  fetchAudienceSizeTrends,
   refreshAudience,
   slugifyAudienceName,
 } from '@/lib/audiences';
@@ -109,6 +110,7 @@ export function AudiencePage() {
 
   useAudienceScheduler(tenantId, environment, tab === 'cohorts');
 
+  const [chooserOpen, setChooserOpen] = useState(false);
   const setTab = (t: Tab) => {
     setSearchParams(t === 'cohorts' ? {} : { tab: t }, { replace: true });
   };
@@ -155,6 +157,13 @@ export function AudiencePage() {
     () => (filteredAudiences ?? []).map((a) => ({ id: a.id, label: a.name })),
     [filteredAudiences],
   );
+
+  const { data: trends } = useQuery({
+    queryKey: ['audience-size-trends', tenantId, environment, audiences?.length ?? 0],
+    queryFn: () => fetchAudienceSizeTrends(tenantId, environment, 30),
+    enabled: Boolean(tenantId),
+    staleTime: 5 * 60_000,
+  });
 
   const bulk = useListBulkDelete({
     module: 'customers.audiences',
@@ -283,19 +292,24 @@ export function AudiencePage() {
               Refresh all
             </Button>
           )}
-          <Button variant="secondary" onClick={() => setTab('ai')} className="shadow-2xs">
-            <Sparkles className="mr-1.5 h-4 w-4" />
-            Build with AI
-          </Button>
           <Button
-            onClick={() => setTab('diy')}
+            onClick={() => setChooserOpen(true)}
             className="bg-brand-600 hover:bg-brand-700 text-white shadow-xs"
           >
             <Plus className="mr-1.5 h-4 w-4" />
-            Build audience
+            Create audience
           </Button>
         </div>
       </div>
+
+      <CreateAudienceDialog
+        open={chooserOpen}
+        onClose={() => setChooserOpen(false)}
+        onPick={(way) => {
+          setChooserOpen(false);
+          if (way !== 'list') setTab(way);
+        }}
+      />
 
       {/* KPI Stat Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -428,6 +442,7 @@ export function AudiencePage() {
                   <div key={a.id}>
                     <AudienceCohortCard
                       audience={a}
+                      trend={trends?.[a.id]}
                       selected={bulk.selection.isSelected(a.id)}
                       onToggleSelect={canDelete ? () => bulk.selection.toggle(a.id) : undefined}
                       refreshing={refreshingId === a.id}
@@ -456,17 +471,13 @@ export function AudiencePage() {
                 <p className="text-xs text-slate-500 max-w-sm mx-auto">
                   {searchQuery
                     ? `No audience cohorts matched "${searchQuery}". Try clearing search or sub-filters.`
-                    : 'Build your first audience, describe it to AI, or pick one from Recommended.'}
+                    : 'Create your first audience: with rules, from a ready template, or by describing it to AI.'}
                 </p>
               </div>
               <div className="flex items-center justify-center gap-2 pt-2">
-                <Button variant="secondary" onClick={() => setTab('diy')} className="font-bold text-xs">
-                  <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" />
-                  DIY Cohort
-                </Button>
-                <Button onClick={() => setTab('ai')} className="font-bold text-xs">
-                  <Sparkles className="mr-1.5 h-3.5 w-3.5" />
-                  AI Cohort
+                <Button onClick={() => setChooserOpen(true)} className="bg-brand-600 hover:bg-brand-700 text-white text-xs">
+                  <Plus className="mr-1.5 h-3.5 w-3.5" />
+                  Create audience
                 </Button>
               </div>
             </div>

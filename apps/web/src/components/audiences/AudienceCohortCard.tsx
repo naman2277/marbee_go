@@ -16,6 +16,7 @@ import { DeleteConfirmModal } from '@/components/journeys/DeleteConfirmModal';
 import { SelectCheckbox } from '@/components/bulk/SelectCheckbox';
 import { cronLabel, formatRelativeTime, type Audience } from '@/lib/audiences';
 import { cn } from '@/lib/utils';
+import { AudienceSizeSparkline } from './AudienceSizeSparkline';
 
 type Props = {
   audience: Audience;
@@ -26,6 +27,8 @@ type Props = {
   /** Bulk selection (shown only when given). */
   selected?: boolean;
   onToggleSelect?: () => void;
+  /** Daily member counts (oldest first) for the growth line. */
+  trend?: number[];
 };
 
 const MODE = {
@@ -45,6 +48,7 @@ export function AudienceCohortCard({
   deleting,
   selected,
   onToggleSelect,
+  trend,
 }: Props) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const mode = audience.creation_mode === 'ai' ? MODE.ai : audience.creation_mode === 'diy' ? MODE.diy : MODE.template;
@@ -108,9 +112,9 @@ export function AudienceCohortCard({
             </p>
           </div>
 
-          {/* Size & refresh */}
+          {/* Size, growth & refresh */}
           <div className="flex items-end justify-between gap-3">
-            <div>
+            <div className="min-w-0">
               <div className="flex items-baseline gap-1.5">
                 <span className="text-2xl font-bold tabular-nums tracking-tight text-slate-900">
                   {(audience.member_count ?? 0).toLocaleString()}
@@ -122,6 +126,9 @@ export function AudienceCohortCard({
                 {audience.last_refreshed_at ? `Updated ${formatRelativeTime(audience.last_refreshed_at)}` : 'Not counted yet'}
               </p>
             </div>
+            <AudienceSizeSparkline points={trend} />
+          </div>
+          <div className="-mt-1 flex items-center">
             {audience.refresh_error ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-700" title={audience.refresh_error}>
                 <AlertTriangle className="h-3 w-3" /> Refresh failed

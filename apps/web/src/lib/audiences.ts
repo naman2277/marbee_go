@@ -933,3 +933,22 @@ export async function fetchAudienceRefreshLogs(
 }
 
 
+
+/** Daily member counts per audience for the last `days` days (sql/145); empty when unavailable. */
+export async function fetchAudienceSizeTrends(
+  tenantId: string,
+  environment: string,
+  days = 30,
+): Promise<Record<string, number[]>> {
+  const { data, error } = await supabase.rpc('audience_size_trend', {
+    p_tenant_id: tenantId,
+    p_environment: environment,
+    p_days: days,
+  });
+  if (error || !Array.isArray(data)) return {};
+  const out: Record<string, number[]> = {};
+  for (const r of data as { audience_id: string; day: string; member_count: number }[]) {
+    (out[r.audience_id] ??= []).push(Number(r.member_count) || 0);
+  }
+  return out;
+}

@@ -647,3 +647,21 @@ Conditions:
 - **C. Old builder:** retire it after dev parity (one builder, per the MVP scope).
 - **D. AI cost:** tier-1 recipes free for everyone. Build with AI and the weekly AI ranking draw from the tenant's
   AI credits.
+
+## Addendum 2026-12-11 — growth graph, Create chooser, Build from a list
+
+**Shipped on the branch (small, no new decision):**
+- *Growth graph* on each audience card: a 30-day line of daily member counts and the % change. Server: `audience_size_trend` (sql/145, runs as the caller, row-level security keeps workspaces apart, max 90 days, failed refreshes ignored). Shows "No trend yet" until two days have a refresh.
+- *Create audience* chooser: one primary button opens four ways — Build with rules · Templates & recommendations · Build with AI · Build from a list (marked "Coming next").
+
+**Build from a list (CSV / Excel) — plan, verdict APPROVE WITH CONDITIONS (P1, next increment):**
+- *Problem.* Marketers already hold lists (event attendees, a sales team's leads, an offline store's buyers) and want to message exactly those people.
+- *Journey.* Create audience → Build from a list → drop a CSV/XLSX (max 50k rows, 10 MB) → preview the first rows → choose:
+  1. **Match to customers** — pick the column that holds email, mobile or customer ID. Marbee normalises it (lower-case email, E.164 mobile) and matches inside the workspace. Result: "8,412 of 9,000 matched · 588 not found (download)". The audience is the matched customers; it is a *static* audience (no rules, no auto-refresh), can be used in every rule, journey and campaign.
+  2. **Keep as a list (no matching)** — for lists that carry their own address (a push token, device ID, email or mobile not yet a customer). Each row stays a list member with the chosen columns; no customer profiles are created. Usable only by the channel whose address the list carries.
+- *Technical design.* The browser parses (papaparse / xlsx are already in the app) and sends only the chosen identifier column(s) in batches of 1,000 to RPCs; the server is the matcher. New: `audience_list_members` (tenant, env, audience_id, customer_id NULL, identifier kind, identifier value, extra jsonb ≤ 2 KB) with RLS by tenant; RPCs `audience_list_import(audience_id, kind, values[])` (checks `customers.write`, caps batch size, dedupes, returns matched/unmatched counts) and `audience_list_unmatched(audience_id)`. The engine gets one new rule kind `{list: audience_id}` so list audiences work in "is / isn't in audience" rows. Refresh of a list audience recounts members only.
+- *Security conditions.* PII stays in the tenant's own rows under RLS — never in storage files, logs or the URL; the original file is not uploaded or kept. Values are validated server-side (email/phone formats, 256-char cap). Delete audience deletes its list rows (cascade). Tenant-isolation test in PGlite (workspace B cannot read or import into A's list). The "unmatched" download is generated in the browser from the user's own file, not stored.
+- *Cost.* None beyond database rows (50k rows ≈ 10 MB). No new services.
+- *Risks.* Big lists slow the browser → stream parse and batch. Consent: a list import does not create consent; sends still require consent per channel (the engine's reachable rules apply).
+- *Rollback.* Drop the two RPCs and the table; list audiences disappear, rule audiences untouched.
+- *Acceptance.* 10k-row CSV with emails imports in < 30 s on dev, counts match, unmatched file downloads, list audience works in a rule row and in a campaign, PGlite isolation test passes.
