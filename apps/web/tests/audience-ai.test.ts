@@ -142,7 +142,9 @@ test('a change keeps current rows unless the model removes them by number', () =
   ] }, catalog).filter;
   const add = coerceAiAnswer(mergeRefinement({ name: 'x', rows: [{ join: 'and', field: 'email', operator: 'is_not_empty' }] }, cur), catalog);
   assert.deepEqual(add.lines, ['Did "order_placed" at least 2 times in the last 90 days', 'Or Reachable on Web push', 'And email is not empty']);
-  const swap = coerceAiAnswer(mergeRefinement({ remove: [2, 'x', 9], rows: [{ join: 'except', audience: 'VIP' }] }, cur), catalog);
+  const swap = coerceAiAnswer(mergeRefinement({ remove: [2, 'x', 9], rows: [{ join: 'except', audience: 'VIP' }] }, cur, 'drop web push and exclude VIP'), catalog);
   assert.deepEqual(swap.lines, ['Did "order_placed" at least 2 times in the last 90 days', 'Except Is in audience "VIP"']);
   assert.equal(coerceAiAnswer(mergeRefinement(null, cur), catalog).rowCount, 2, 'an unreadable answer keeps the current rows');
+  const only = coerceAiAnswer(mergeRefinement({ remove: [1, 2], rows: [{ field: 'email', operator: 'is_not_empty' }] }, cur, 'only those with a valid email'), catalog);
+  assert.equal(only.rowCount, 3, '"only those with" adds a row; removals are ignored without a removal word');
 });

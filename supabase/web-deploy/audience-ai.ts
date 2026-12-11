@@ -854,7 +854,7 @@ Answer with ONE JSON object and nothing else:
 Row kinds (use ONLY names from the CATALOG; never invent fields, events or audiences):
   {"join":"and","field":"<field key>","operator":"<operator>","value":"<text>"}
   {"join":"and","event":"<event name>","performed":"did|did_not","times":1,"days":30}
-      times = at least N times (did only); days = within the last N days, or null for any time
+      times = at least N times (did only); days = within the last N days (any whole number 1 to 3650), or null for any time
   {"join":"and","audience":"<audience id>","member":true}      member false = not in that audience
   {"join":"and","reachable":"email|sms|whatsapp|web_push"}     can be messaged on that channel (has consent)
   {"join":"and","group":"or","rows":[ ...field/event/audience/reachable rows... ]}   one level only
@@ -1009,13 +1009,16 @@ function coerceAiAnswer(raw: unknown, c: AiCatalog, fallbackName = 'AI audience'
   };
 }
 
+const REMOVAL_WORDS = /\b(remove|drop|delete|without|instead|replace|swap|change|switch|undo|forget|ignore|start over|no longer|don'?t|do not|not need|get rid|loosen|broaden|widen|clear)\b/i;
+
 /**
  * A change to the current rows: the model names rows to remove (1-based) and the rows to add; the merge is done
  * here, so current rows are never lost by accident. Kept rows are checked against the catalog again.
  */
-function mergeRefinement(raw: unknown, current: BuilderGroup): unknown {
+function mergeRefinement(raw: unknown, current: BuilderGroup, request = ''): unknown {
   const o = (raw && typeof raw === 'object' ? raw : {}) as Json;
-  const drop = new Set((Array.isArray(o.remove) ? o.remove : []).map((n) => Math.round(Number(n))).filter(Number.isFinite));
+  // Removals only when the request asks for one (models read "only those with X" as "start over").
+  const drop = !REMOVAL_WORDS.test(request) ? new Set<number>() : new Set((Array.isArray(o.remove) ? o.remove : []).map((n) => Math.round(Number(n))).filter(Number.isFinite));
   const kept = filterToAiRows(current).filter((_, i) => !drop.has(i + 1));
   return { ...o, rows: [...kept, ...(Array.isArray(o.rows) ? o.rows : [])] };
 }
@@ -1165,7 +1168,7 @@ async function build(user: AuthedUser, p: Json) {
     }
 
     const parsed = parseModelJson(text);
-    const answer = coerceAiAnswer(current ? mergeRefinement(parsed, current) : parsed, catalog, prompt);
+    const answer = coerceAiAnswer(current ? mergeRefinement(parsed, current, prompt) : parsed, catalog, prompt);
     if (!answer.rowCount) {
       return { ...answer, preview: null, source: access.source, model: access.model, metered };
     }

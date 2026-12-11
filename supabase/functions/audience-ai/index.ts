@@ -104,7 +104,7 @@ async function build(user: AuthedUser, p: Json) {
     }
 
     const parsed = parseModelJson(text);
-    const answer = coerceAiAnswer(current ? mergeRefinement(parsed, current) : parsed, catalog, prompt);
+    const answer = coerceAiAnswer(current ? mergeRefinement(parsed, current, prompt) : parsed, catalog, prompt);
     if (!answer.rowCount) {
       return { ...answer, preview: null, source: access.source, model: access.model, metered };
     }
