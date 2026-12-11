@@ -992,7 +992,7 @@ cleaner UI with a strong backend."
   - a 5-minute job reads the existing schedules;
   - Refresh keeps the member list in step and logs who joined and who left;
   - workflows read members through the service-only `audience_members_for`;
-  - PGlite: 47/47 checks pass; not yet run on dev.
+  - PGlite: 47/47 checks pass; run on dev 2026-12-11 and verified (refresh, the 5-minute job, Read Audience via the engine).
   The browser scheduler remains only for non-customer schemas, which the engine cannot run yet.
 
 > **Numbering note (2026-12-11):** two decisions were numbered D-045 on parallel branches: S1 (SSRF fixes, Webhook and Export, above) and Real-Time Messaging (below). Both keep their number because code and commits cite them; read "D-045 (RTM)" for the entry below. The next free number is D-055 (D-054 is the audience builder, proposed).
