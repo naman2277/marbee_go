@@ -968,11 +968,17 @@ server port. The worker with this step is not deployed.
 - The `audience-ai` rewrite ships with the UI, and the old function retires.
 - No recommendations are shown until the purchase roles are confirmed.
 
-**Status:** Proposed. Waiting for the founder's verdict on:
-- A: phasing;
-- B: business type;
-- C: retiring the old builder;
-- D: AI cost.
+**Status:** Proposed.
+
+**Founder direction (2026-12-11):** "Keep the UI the same, with the same look and feel and features. I just want a
+cleaner UI with a strong backend."
+- **C is decided:** the existing Audience screens stay as they are. They get a clean-up only (spec §4, the
+  founder-direction box), and the dev cohort studio is not promoted.
+- **A, B and D:** the CTO's recommendations apply unless the founder says otherwise:
+  - A: build increments 1–6;
+  - B: a business-type dropdown in Settings;
+  - D: recipes are free, and the AI features use credits.
+- The engine build (increment 1) has started on `claude/audience-builder`.
 
 > **Numbering note (2026-12-11):** two decisions were numbered D-045 on parallel branches: S1 (SSRF fixes, Webhook and Export, above) and Real-Time Messaging (below). Both keep their number because code and commits cite them; read "D-045 (RTM)" for the entry below. The next free number is D-055 (D-054 is the audience builder, proposed).
 

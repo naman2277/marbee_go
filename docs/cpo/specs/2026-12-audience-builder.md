@@ -119,6 +119,43 @@ matches it.
 
 ## 4. PRODUCT DESIGN
 
+> **Founder direction (2026-12-11) — this overrides §4.2 where they differ:**
+> "Keep the UI same, and also the look and feel, with features looking as they are. Just wanted a cleaner UI with
+> strong backend."
+>
+> So the existing Audience screens keep their components, styling and features:
+> - `AudiencePage`, `AudienceCohortCard`, `AudienceDiyBuilder`, `AudienceAiPanel` and `AudienceDetailPage`;
+> - the rounded cards, stat tiles, slate/brand colours, filter pills and refresh panel.
+>
+> The dev-only cohort studio is **not** promoted to replace them. The HTML mockup only shows the *flow*; it is not
+> the visual target.
+>
+> **The clean-up, and nothing more:**
+> 1. **Header:**
+>    - title "Audiences";
+>    - **Build audience** (opens today's DIY builder) and **Build with AI** (opens today's AI panel) replace
+>      "Create Cohort";
+>    - the "Choose Cohort Creation Mode" pop-up goes, so creating takes one click less;
+>    - "Refresh All" stays as a secondary button.
+> 2. **Tabs:** today's Cohorts / DIY / AI tabs become **Audiences** and **Recommended**. DIY and AI are reached from
+>    the two header buttons and keep their current screens, with a "← Audiences" back link.
+> 3. **Stat tiles:** the same 4 tiles. "Connected Schemas: Customer +" (a placeholder) shows the real schema count.
+>    "Total Reachable Members" becomes the real server count.
+> 4. **Templates bar:** "1-Click Ready Cohort Templates" moves into the Recommended tab. It shows as the same
+>    card style as today's cohort cards, each with its written conditions, size and a **Review → Create** button.
+> 5. **Cards:**
+>    - the same `AudienceCohortCard`;
+>    - sizes now come from the server engine, and an estimate shows "≈";
+>    - a small reachability line (Email · WhatsApp · SMS · Push) is added inside the existing card.
+> 6. **Builders:**
+>    - `AudienceDiyBuilder` keeps its look. Its row picker gains the engine's extra condition types (did / didn't
+>      do an event, in a time window, RFM / lifecycle, reachable on a channel, in / not in another audience,
+>      groups) as more options **in the same row style**;
+>    - the count under the builder becomes the exact server count;
+>    - `AudienceAiPanel` keeps its look and calls the rewritten, authenticated `audience-ai`.
+>
+> **Backend:** §5–§6 are unchanged. This is where the work goes.
+
 ### 4.1 User journeys
 
 **A. "I know what I want"** (Build audience)
@@ -540,11 +577,11 @@ No new vendor, no new paid service.
 | 1 | **Engine core.** `140` compiler + count / sample / explain, guardrails, `reachable`, new property operators; PGlite tests (correctness, hostile IR, RLS); shared pure-TS validator + unit tests. | 3–4 | Server counts in the dev studio |
 | 2 | **Rollups + RFM.** `141` + `143` roles; metric conditions; load test on dev with the 59 seed. | 2–3 | Fast behaviour rules, RFM |
 | 3 | **Lifecycle.** `142` create / update / refresh / snapshot / versions; server refresh cron; remove the browser scheduler; Read Audience and Web Push use `audience_members_for`. | 2–3 | Real dynamic audiences |
-| 4 | **New home + Build.** S1, S2, S5, S6 on the cohort studio (fix TD-26), behind `audience_v2`. | 3–4 | What the founder asked for, part 1 |
-| 5 | **Build with AI.** Rewritten `audience-ai` (auth, credits, IR, validation) + S3. | 2 | Part 2 |
+| 4 | **Cleaner home (same look).** The clean-up in §4's founder-direction box: header buttons, 2 tabs, real stat values, server sizes and reachability on the existing cards; extra condition types in the existing DIY builder rows. | 2–3 | What the founder asked for, part 1 |
+| 5 | **Build with AI.** Rewritten `audience-ai` (auth, credits, IR, validation) behind the existing AI panel. | 2 | Part 2 |
 | 6 | **Recommended.** Recipes, `144`, `audience-recommend`, S4 → S5 one-click. | 3–4 | Part 3 |
 | 7 | **Power.** `145` overlap / compare, engagement, percentile, holdout, then sequence / relative / retention in SQL; `related_record`. | 4–6 | Phase 4 |
-| 8 | **Retire the old builder.** Remove `AudienceDiyBuilder`, `AudienceAiPanel` and the old `audience-ai` contract once parity is checked (TD-06). | 0.5 | One builder |
+| 8 | **One engine.** The existing screens stay; the dev cohort studio and the browser evaluator are kept only as the dev harness. The old unauthenticated `audience-ai` contract is retired (TD-06 closes on the engine side). | 0.5 | One engine |
 
 Total about **20–27 days** (estimate). Increments 1–6 are the MVP (about 15–20 days). Each increment is a PR that
 the founder validates on dev.
