@@ -125,7 +125,7 @@ export function AudienceRecommendedTab({
         </div>
       )}
 
-      {!loading && resolved && statsQ.data && !visible.length && (
+      {!loading && resolved && statsQ.data && !cards.length && (
         <p className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-sm text-slate-500">
           No recommendations match anyone yet. They appear as your customer and event data grows.
         </p>
