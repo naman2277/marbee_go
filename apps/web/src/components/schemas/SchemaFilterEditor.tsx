@@ -1,7 +1,9 @@
 import { useState, type ReactNode } from 'react';
-import { Layers, Plus, Search, SlidersHorizontal, X } from 'lucide-react';
+import { Activity, Layers, Plus, Search, SlidersHorizontal, X } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { FilterSideInput } from '@/components/schemas/FilterSideInput';
+import { ActivityRuleRow } from '@/components/schemas/ActivityRuleRow';
+import { createActivityCondition, type ActivityOptions } from '@/lib/audience-activity';
 import { fieldKeyFromExpr } from '@/lib/schema-expressions';
 import {
   operatorsForType,
@@ -34,6 +36,8 @@ type Props = {
   sampleRow?: Record<string, unknown>;
   /** Extra icon buttons shown in the toolbar (e.g. columns picker) */
   toolbarEnd?: ReactNode;
+  /** Audience builder only: enables "+ Activity" rows (events, other audiences, reachability; server-evaluated) */
+  activity?: ActivityOptions;
 };
 
 export function SchemaFilterEditor({
@@ -46,6 +50,7 @@ export function SchemaFilterEditor({
   layout = 'default',
   sampleRow,
   toolbarEnd,
+  activity,
 }: Props) {
   const [filtersExpanded, setFiltersExpanded] = useState(false);
   const sidebar = layout === 'sidebar';
@@ -132,6 +137,17 @@ export function SchemaFilterEditor({
                 <Plus className="mr-1 h-3.5 w-3.5" />
                 Rule
               </Button>
+              {activity && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => onChange(addChildToGroup(root, root.id, createActivityCondition(activity)))}
+                  title="Did / didn't do an event, in another audience, reachable on a channel"
+                >
+                  <Activity className="mr-1 h-3.5 w-3.5" />
+                  Activity
+                </Button>
+              )}
               <Button
                 variant="ghost"
                 size="sm"
@@ -154,7 +170,9 @@ export function SchemaFilterEditor({
           <div className="p-3">
             {root.children.length === 0 ? (
               <p className="py-6 text-center text-xs text-slate-500">
-                No rules yet. Add a rule to filter by field or transformed column.
+                {activity
+                  ? 'No rules yet. Add a rule to filter by a field, or an activity (events, other audiences, reachability).'
+                  : 'No rules yet. Add a rule to filter by field or transformed column.'}
               </p>
             ) : (
               <NodeList
@@ -163,6 +181,12 @@ export function SchemaFilterEditor({
                 depth={0}
                 layout={layout}
                 sampleRow={sampleRow}
+                activity={activity}
+                onAddActivity={
+                  activity
+                    ? (groupId) => onChange(addChildToGroup(root, groupId, createActivityCondition(activity)))
+                    : undefined
+                }
                 onUpdate={(nodeId, updater) => onChange(updateFilterNode(root, nodeId, updater))}
                 onRemove={(nodeId) => onChange(removeFilterNode(root, nodeId))}
                 onAddRule={(groupId) => onChange(addChildToGroup(root, groupId, createFilterCondition(fields)))}
@@ -199,6 +223,8 @@ function NodeList({
   depth,
   layout = 'default',
   sampleRow,
+  activity,
+  onAddActivity,
   onUpdate,
   onRemove,
   onAddRule,
@@ -210,6 +236,8 @@ function NodeList({
   depth: number;
   layout?: 'default' | 'sidebar';
   sampleRow?: Record<string, unknown>;
+  activity?: ActivityOptions;
+  onAddActivity?: (groupId: string) => void;
   onUpdate: (id: string, updater: (n: FilterNode) => FilterNode) => void;
   onRemove: (id: string) => void;
   onAddRule: (groupId: string) => void;
@@ -224,7 +252,14 @@ function NodeList({
             <JoinToggle value={node.join ?? 'and'} onChange={(join) => onJoinChange(node.id, join)} layout={layout} />
           )}
 
-          {node.type === 'condition' ? (
+          {node.type === 'condition' && node.left.kind === 'rule' ? (
+            <ActivityRuleRow
+              condition={node}
+              options={activity ?? { events: [], audiences: [] }}
+              onChange={(next) => onUpdate(node.id, () => next)}
+              onRemove={() => onRemove(node.id)}
+            />
+          ) : node.type === 'condition' ? (
             <FilterRow
               condition={node}
               fields={fields}
@@ -240,6 +275,8 @@ function NodeList({
               depth={depth}
               layout={layout}
               sampleRow={sampleRow}
+              activity={activity}
+              onAddActivity={onAddActivity}
               onUpdate={onUpdate}
               onRemove={() => onRemove(node.id)}
               onRemoveNode={onRemove}
@@ -260,6 +297,8 @@ function GroupBox({
   depth,
   layout = 'default',
   sampleRow,
+  activity,
+  onAddActivity,
   onUpdate,
   onRemove,
   onRemoveNode,
@@ -272,6 +311,8 @@ function GroupBox({
   depth: number;
   layout?: 'default' | 'sidebar';
   sampleRow?: Record<string, unknown>;
+  activity?: ActivityOptions;
+  onAddActivity?: (groupId: string) => void;
   onUpdate: (id: string, updater: (n: FilterNode) => FilterNode) => void;
   onRemove: () => void;
   onRemoveNode: (id: string) => void;
@@ -302,6 +343,17 @@ function GroupBox({
           >
             + Rule
           </Button>
+          {onAddActivity && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => onAddActivity(group.id)}
+              className="h-7 text-xs font-bold px-2.5"
+            >
+              + Activity
+            </Button>
+          )}
           <Button
             type="button"
             variant="secondary"
@@ -330,6 +382,8 @@ function GroupBox({
           depth={depth + 1}
           layout={layout}
           sampleRow={sampleRow}
+          activity={activity}
+          onAddActivity={onAddActivity}
           onUpdate={onUpdate}
           onRemove={onRemoveNode}
           onAddRule={onAddRule}

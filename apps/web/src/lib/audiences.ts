@@ -277,11 +277,12 @@ export const PURCHASE_METRIC_FIELDS: SchemaFilterField[] = (
 
 const SERVER_ONLY_KEYS = new Set(PURCHASE_METRIC_FIELDS.map((f) => f.key));
 
-/** True when any rule uses a field only the server engine can evaluate. */
+/** True when any rule uses a field or an activity row (sql/143) only the server engine can evaluate. */
 export function usesServerOnlyFields(root: FilterRoot | null | undefined): boolean {
   const walk = (n: unknown): boolean => {
     if (!n || typeof n !== 'object') return false;
-    const o = n as { left?: { field?: string }; right?: { field?: string }; children?: unknown[] };
+    const o = n as { left?: { field?: string; kind?: string }; right?: { field?: string }; children?: unknown[] };
+    if (o.left?.kind === 'rule') return true;
     if (o.left?.field && SERVER_ONLY_KEYS.has(o.left.field)) return true;
     if (o.right?.field && SERVER_ONLY_KEYS.has(o.right.field)) return true;
     return Array.isArray(o.children) && o.children.some(walk);
@@ -411,6 +412,13 @@ export async function evaluateAudienceMembers(opts: {
     schema_slug: opts.schema.slug,
     quick_search: opts.quickSearch ?? '',
   });
+
+  // Activity rows (sql/143) only run on the server. Without its answer the browser can't
+  // evaluate them (an EXCEPT on one would widen the audience), so nobody matches.
+  if (JSON.stringify(opts.filterRoot ?? {}).includes('"kind":"rule"')) {
+    const server = await serverPromise;
+    if (!server?.ok) return { members: [], total: 0, filterFields: [], server };
+  }
 
   const rows = await fetchSchemaRows(tableName, opts.tenantId, opts.environment, 5000);
 
@@ -760,6 +768,59 @@ export async function refreshAudienceOnServer(
   } catch {
     return null;
   }
+}
+
+/**
+ * Every member id of a saved customer audience, from the server: refreshed first, then read
+ * from its kept member list (cohort_members, sql/142) in pages of 1,000. Null when the server
+ * can't do it (sql/142 not installed, or a schema the engine can't run).
+ */
+export async function fetchServerAudienceMemberIds(
+  audienceId: string,
+  maxIds = 100_000,
+): Promise<{ ids: string[]; total: number } | null> {
+  const refreshed = await refreshAudienceOnServer(audienceId, 'manual');
+  if (!refreshed?.ok) return null;
+  const ids: string[] = [];
+  for (let from = 0; ids.length < Math.min(refreshed.count, maxIds); from += 1000) {
+    const { data, error } = await supabase
+      .from('cohort_members')
+      .select('customer_id')
+      .eq('cohort_id', audienceId)
+      .order('customer_id', { ascending: true })
+      .range(from, from + 999);
+    if (error) return null;
+    const page = (data ?? []).map((r) => String((r as { customer_id: string }).customer_id));
+    ids.push(...page);
+    if (page.length < 1000) break;
+  }
+  return { ids: ids.slice(0, maxIds), total: refreshed.count };
+}
+
+/** Choices for the builder's activity rows: recent event names and the other customer audiences. */
+export async function fetchAudienceActivityOptions(
+  tenantId: string,
+  environment: string,
+  excludeAudienceId?: string,
+): Promise<{ events: string[]; audiences: { id: string; name: string }[] }> {
+  const [{ data: ev }, audiences] = await Promise.all([
+    supabase
+      .from('events')
+      .select('event_type')
+      .eq('tenant_id', tenantId)
+      .eq('environment', environment)
+      .order('timestamp', { ascending: false })
+      .limit(2000),
+    fetchAudiences(tenantId, environment).catch(() => [] as Audience[]),
+  ]);
+  const events = [...new Set((ev ?? []).map((r) => String((r as { event_type: string }).event_type ?? '')).filter(Boolean))].sort();
+  return {
+    events,
+    audiences: audiences
+      .filter((a) => a.id !== excludeAudienceId && isServerRefreshed(a))
+      .map((a) => ({ id: a.id, name: a.name }))
+      .sort((x, y) => x.name.localeCompare(y.name)),
+  };
 }
 
 /** Audiences the server refreshes on its own schedule (customer profiles). */

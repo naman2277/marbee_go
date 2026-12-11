@@ -12,6 +12,8 @@ import {
   updateAudience,
   refreshAudience,
   formatAudienceCount,
+  fetchAudienceActivityOptions,
+  isServerRefreshed,
   type SimpleAudienceRule,
 } from '@/lib/audiences';
 import { AudienceServerSummary } from './AudienceServerSummary';
@@ -73,6 +75,15 @@ export function AudienceDiyBuilder({
     queryKey: ['audience-schema-rows', schema?.table_name, tenantId, environment],
     queryFn: () => fetchSchemaRows(schema!.table_name!, tenantId, environment),
     enabled: Boolean(schema?.table_name),
+  });
+
+  // Activity rows (events, other audiences, reachability) run on the server engine: customer schemas only.
+  const activityEnabled = Boolean(schema) && isServerRefreshed({ schema_slug: schemaSlug });
+  const { data: activityOptions } = useQuery({
+    queryKey: ['audience-activity-options', tenantId, environment, audienceId ?? ''],
+    queryFn: () => fetchAudienceActivityOptions(tenantId, environment, audienceId),
+    enabled: activityEnabled,
+    staleTime: 5 * 60_000,
   });
 
   const filterFields = useMemo(
@@ -189,6 +200,7 @@ export function AudienceDiyBuilder({
                 quickSearch={quickSearch}
                 onQuickSearchChange={setQuickSearch}
                 sampleRow={rows?.[0]}
+                activity={activityEnabled ? (activityOptions ?? { events: [], audiences: [] }) : undefined}
               />
             </div>
           )}

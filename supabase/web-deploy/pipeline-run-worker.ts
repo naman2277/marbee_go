@@ -2657,7 +2657,39 @@ async function runAiStep(
 type ExprNode =
   | { kind: 'field'; field: string }
   | { kind: 'literal'; value: string }
-  | { kind: 'func'; name: string; args: ExprNode[] };
+  | { kind: 'func'; name: string; args: ExprNode[] }
+  /** An audience-engine rule carried by a builder row (sql/143). Server-only: browser evaluation never matches it. */
+  | { kind: 'rule'; rule: AudienceRowRule };
+
+/** Engine rules a builder row can carry (validated again on the server; see sql/143). */
+type AudienceRowRule =
+  | {
+      kind: 'event';
+      event: string;
+      performed: 'did' | 'did_not';
+      operator: 'count_gte';
+      value: number;
+      window: { kind: 'all_time' } | { kind: 'last'; value: number; unit: 'day' };
+    }
+  | { kind: 'cohort'; cohortId: string; member: boolean }
+  | { kind: 'reachable'; channel: 'email' | 'sms' | 'whatsapp' | 'web_push' };
+
+const CHANNEL_WORDS: Record<string, string> = { email: 'Email', sms: 'SMS', whatsapp: 'WhatsApp', web_push: 'Web push' };
+
+/** Plain words for a row rule, e.g. `Did "order_placed" at least 2 times in the last 30 days`. */
+function describeRowRule(rule: AudienceRowRule, audienceName?: (id: string) => string | undefined): string {
+  if (rule.kind === 'event') {
+    const when = rule.window.kind === 'last' ? ` in the last ${rule.window.value} days` : '';
+    if (rule.performed === 'did_not') return `Did not do "${rule.event || '…'}"${when}`;
+    const times = rule.value > 1 ? ` at least ${rule.value} times` : '';
+    return `Did "${rule.event || '…'}"${times}${when}`;
+  }
+  if (rule.kind === 'cohort') {
+    const name = audienceName?.(rule.cohortId) ?? 'another audience';
+    return `${rule.member ? 'Is in' : 'Is not in'} audience "${name}"`;
+  }
+  return `Reachable on ${CHANNEL_WORDS[rule.channel] ?? rule.channel}`;
+}
 
 type FunctionCategory = 'string' | 'date' | 'number' | 'other';
 
@@ -2971,6 +3003,7 @@ function inferExprType(node: ExprNode, fields: SchemaFilterField[]): FieldType {
     if (node.value === 'true' || node.value === 'false') return 'boolean';
     return 'string';
   }
+  if (node.kind === 'rule') return 'boolean';
   return FUNCTION_MAP.get(node.name)?.returnType ?? 'string';
 }
 
@@ -2982,6 +3015,8 @@ function formatExpr(node: ExprNode, fields: SchemaFilterField[]): string {
       return node.value.includes(' ') ? `"${node.value}"` : node.value || '""';
     case 'func':
       return `${node.name}(${node.args.map((a) => formatExpr(a, fields)).join(', ')})`;
+    case 'rule':
+      return describeRowRule(node.rule);
     default:
       return '';
   }
@@ -3547,6 +3582,7 @@ function formatGroupInternal(group: FilterGroup, fields: SchemaFilterField[]): s
 }
 
 function formatConditionBody(condition: FilterCondition, fields: SchemaFilterField[]): string {
+  if (condition.left.kind === 'rule') return describeRowRule(condition.left.rule);
   const leftType = inferExprType(condition.left, fields);
   const op = operatorLabel(condition.operator, leftType);
   const left = formatExpr(condition.left, fields);
@@ -3711,6 +3747,9 @@ function audiencePlan(a: AudienceRow, plainColumns: Set<string>):
     return { kind: 'refused', reason: `it has behaviour rules (${[...new Set(behaviour)].join(', ')}), which cannot run in a workflow yet. Make it static (snapshot) to use it` };
   }
   const root = filterRootOf(a.filter_json) ?? { type: 'group', id: 'root', logic: 'and', children: [] } as FilterRoot;
+  if (JSON.stringify(root).includes('"kind":"rule"')) {
+    return { kind: 'refused', reason: 'it has activity rules (events, other audiences, reachability), which need the audience engine (database script 143)' };
+  }
   const active = countActiveFilterRules(root);
   if (a.ir_json && kinds.length !== active) {
     return { kind: 'refused', reason: `${kinds.length - active > 0 ? kinds.length - active : 'some'} of its rules use a form a workflow cannot run yet (for example "between" or "is one of", or an incomplete rule). Make it static (snapshot) to use it` };

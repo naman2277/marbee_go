@@ -3,7 +3,39 @@ import type { FieldType, SchemaFilterField } from './schema-filters.ts';
 export type ExprNode =
   | { kind: 'field'; field: string }
   | { kind: 'literal'; value: string }
-  | { kind: 'func'; name: string; args: ExprNode[] };
+  | { kind: 'func'; name: string; args: ExprNode[] }
+  /** An audience-engine rule carried by a builder row (sql/143). Server-only: browser evaluation never matches it. */
+  | { kind: 'rule'; rule: AudienceRowRule };
+
+/** Engine rules a builder row can carry (validated again on the server; see sql/143). */
+export type AudienceRowRule =
+  | {
+      kind: 'event';
+      event: string;
+      performed: 'did' | 'did_not';
+      operator: 'count_gte';
+      value: number;
+      window: { kind: 'all_time' } | { kind: 'last'; value: number; unit: 'day' };
+    }
+  | { kind: 'cohort'; cohortId: string; member: boolean }
+  | { kind: 'reachable'; channel: 'email' | 'sms' | 'whatsapp' | 'web_push' };
+
+const CHANNEL_WORDS: Record<string, string> = { email: 'Email', sms: 'SMS', whatsapp: 'WhatsApp', web_push: 'Web push' };
+
+/** Plain words for a row rule, e.g. `Did "order_placed" at least 2 times in the last 30 days`. */
+export function describeRowRule(rule: AudienceRowRule, audienceName?: (id: string) => string | undefined): string {
+  if (rule.kind === 'event') {
+    const when = rule.window.kind === 'last' ? ` in the last ${rule.window.value} days` : '';
+    if (rule.performed === 'did_not') return `Did not do "${rule.event || '…'}"${when}`;
+    const times = rule.value > 1 ? ` at least ${rule.value} times` : '';
+    return `Did "${rule.event || '…'}"${times}${when}`;
+  }
+  if (rule.kind === 'cohort') {
+    const name = audienceName?.(rule.cohortId) ?? 'another audience';
+    return `${rule.member ? 'Is in' : 'Is not in'} audience "${name}"`;
+  }
+  return `Reachable on ${CHANNEL_WORDS[rule.channel] ?? rule.channel}`;
+}
 
 export type FunctionCategory = 'string' | 'date' | 'number' | 'other';
 
@@ -317,6 +349,7 @@ export function inferExprType(node: ExprNode, fields: SchemaFilterField[]): Fiel
     if (node.value === 'true' || node.value === 'false') return 'boolean';
     return 'string';
   }
+  if (node.kind === 'rule') return 'boolean';
   return FUNCTION_MAP.get(node.name)?.returnType ?? 'string';
 }
 
@@ -328,6 +361,8 @@ export function formatExpr(node: ExprNode, fields: SchemaFilterField[]): string 
       return node.value.includes(' ') ? `"${node.value}"` : node.value || '""';
     case 'func':
       return `${node.name}(${node.args.map((a) => formatExpr(a, fields)).join(', ')})`;
+    case 'rule':
+      return describeRowRule(node.rule);
     default:
       return '';
   }

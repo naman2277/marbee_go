@@ -3,7 +3,7 @@
 // customer ids (today's audience engine runs in the browser over at most API_ROW_CAP customers).
 import { supabase } from './supabase';
 import type { WebPushContent } from './content-templates';
-import { evaluateAudienceMembers, type Audience } from './audiences';
+import { evaluateAudienceMembers, fetchServerAudienceMemberIds, type Audience } from './audiences';
 import { fetchSchemasWithFields } from './fetch-schemas';
 
 export type BroadcastFilter = {
@@ -101,9 +101,9 @@ export function hasTokens(payload: Record<string, unknown>): boolean {
 }
 
 /**
- * Customer ids of a Marbee audience (customer-schema audiences only). `truncated` = the
- * workspace has more customers than the browser-side engine can read, so the result would be
- * a partial audience — the composer refuses to send it (TD-31).
+ * Customer ids of a Marbee audience (customer-schema audiences only), from the server engine's
+ * kept member list (up to 100,000). Without the engine, the browser evaluation is used and
+ * `truncated` = it could not read every customer, so the composer refuses to send (TD-31).
  */
 export async function resolveAudienceCustomerIds(
   tenantId: string,
@@ -116,6 +116,11 @@ export async function resolveAudienceCustomerIds(
   if (!schema || !isCustomers) {
     throw new Error('Only customer audiences can receive web push.');
   }
+  // The server engine: every member, any rule kind (sql/142). The browser evaluation below is
+  // the fallback when the engine isn't installed.
+  const server = await fetchServerAudienceMemberIds(audience.id);
+  if (server) return { ids: server.ids, truncated: server.total > server.ids.length };
+
   const { members, total } = await evaluateAudienceMembers({
     tenantId,
     environment,

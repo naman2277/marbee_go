@@ -89,6 +89,9 @@ export function audiencePlan(a: AudienceRow, plainColumns: Set<string>):
     return { kind: 'refused', reason: `it has behaviour rules (${[...new Set(behaviour)].join(', ')}), which cannot run in a workflow yet. Make it static (snapshot) to use it` };
   }
   const root = filterRootOf(a.filter_json) ?? { type: 'group', id: 'root', logic: 'and', children: [] } as FilterRoot;
+  if (JSON.stringify(root).includes('"kind":"rule"')) {
+    return { kind: 'refused', reason: 'it has activity rules (events, other audiences, reachability), which need the audience engine (database script 143)' };
+  }
   const active = countActiveFilterRules(root);
   if (a.ir_json && kinds.length !== active) {
     return { kind: 'refused', reason: `${kinds.length - active > 0 ? kinds.length - active : 'some'} of its rules use a form a workflow cannot run yet (for example "between" or "is one of", or an incomplete rule). Make it static (snapshot) to use it` };
