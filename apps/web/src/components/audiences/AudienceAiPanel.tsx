@@ -583,8 +583,8 @@ export function AudienceAiPanel({ tenantId, environment, onSaved }: Props) {
             )}
           </div>
 
-          {/* Save */}
-          {plan && (
+          {/* Save (only when there are rules to save) */}
+          {plan && filterRoot && (
             <Button
               className="w-full bg-indigo-600 hover:bg-indigo-500"
               onClick={() => saveMutation.mutate()}
