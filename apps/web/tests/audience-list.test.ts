@@ -59,3 +59,10 @@ test('growth change over 7 and 30 days', () => {
   assert.equal(growthChange(pts.slice(0, 1), 7), null);
   assert.deepEqual(growthChange([{ day: '2026-12-01', count: 0 }, { day: '2026-12-11', count: 5 }], 30), { abs: 5, pct: null });
 });
+
+test('kept sheet columns travel with each value, keyed by header, identifier column never kept', () => {
+  const l = toParsedList([['email', 'Plan', 'Spend'], ['a@x.in', 'Gold', ''], ['a@x.in', 'Silver', '9'], ['b@x.in', 'Basic', '120']]);
+  const r = buildImportRows(l, 0, undefined, [0, 1, 2]);
+  assert.deepEqual(r.attrs, [{ Plan: 'Gold' }, { Plan: 'Basic', Spend: '120' }]);
+  assert.equal(buildImportRows(l, 0).attrs, null);
+});

@@ -358,7 +358,7 @@ export function AudienceDetailPage() {
                   <thead>
                     <tr className="border-b border-slate-100 text-left text-slate-500">
                       {(members?.members[0]
-                        ? Object.keys(members.members[0]).filter((k) => !['id', 'tenant_id', 'environment'].includes(k)).slice(0, 6)
+                        ? Object.keys(members.members[0]).filter((k) => !['id', 'tenant_id', 'environment'].includes(k)).slice(0, isList ? 24 : 6)
                         : ['email', 'first_name', 'status']
                       ).map((col) => (
                         <th key={col} className="px-6 py-3 font-medium capitalize">{col.replace(/_/g, ' ')}</th>
@@ -369,7 +369,7 @@ export function AudienceDetailPage() {
                     {(members?.members ?? []).map((row) => (
                       <tr key={String(row.id)} className="border-b border-slate-50 hover:bg-violet-50/30">
                         {(members?.members[0]
-                          ? Object.keys(members.members[0]).filter((k) => !['id', 'tenant_id', 'environment'].includes(k)).slice(0, 6)
+                          ? Object.keys(members.members[0]).filter((k) => !['id', 'tenant_id', 'environment'].includes(k)).slice(0, isList ? 24 : 6)
                           : []
                         ).map((col) => (
                           <td key={col} className="px-6 py-3 text-slate-700">

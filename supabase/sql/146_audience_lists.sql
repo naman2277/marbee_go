@@ -17,7 +17,9 @@
 -- customers.read to see); RPCs audience_list_create / audience_list_add / audience_list_finish (need
 -- customers.write). audiences.creation_mode gains 'list'. audience_compile (from 143) and
 -- audience__materialize (from 142) are redefined with one list branch each, otherwise unchanged.
--- Limits: 50,000 rows a list, 1,000 values a call, 512 characters a value.
+-- Sheet columns the user ticks ("keep in audience", at most 20) are kept per row as attrs and shown in the
+-- member preview (both ways); they are list data, not profile fields.
+-- Limits: 50,000 rows a list, 1,000 values a call, 512 characters a value, 500 per kept column value.
 -- An import does NOT give consent: sends still need consent per channel.
 -- =============================================================================
 
@@ -43,6 +45,7 @@ CREATE TABLE IF NOT EXISTS public.audience_lists (
   update_profiles BOOLEAN NOT NULL DEFAULT FALSE,
   profiles_created INT NOT NULL DEFAULT 0,
   profiles_updated INT NOT NULL DEFAULT 0,
+  attr_columns TEXT[] NOT NULL DEFAULT '{}' CHECK (cardinality(attr_columns) <= 20),
   created_by UUID,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK (NOT match OR id_kind IN ('email', 'mobile', 'customer_id'))
@@ -56,6 +59,7 @@ CREATE TABLE IF NOT EXISTS public.audience_list_members (
   identifier TEXT NOT NULL CHECK (length(identifier) BETWEEN 1 AND 512),
   customer_id UUID REFERENCES public.customers(id) ON DELETE SET NULL,
   profile JSONB CHECK (profile IS NULL OR length(profile::text) <= 4096),  -- mapped fields until applied, then cleared
+  attrs JSONB CHECK (attrs IS NULL OR length(attrs::text) <= 12288),       -- kept sheet columns
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (audience_id, identifier)
 );
@@ -64,6 +68,8 @@ ALTER TABLE public.audience_lists ADD COLUMN IF NOT EXISTS update_profiles BOOLE
 ALTER TABLE public.audience_lists ADD COLUMN IF NOT EXISTS profiles_created INT NOT NULL DEFAULT 0;
 ALTER TABLE public.audience_lists ADD COLUMN IF NOT EXISTS profiles_updated INT NOT NULL DEFAULT 0;
 ALTER TABLE public.audience_list_members ADD COLUMN IF NOT EXISTS profile JSONB;
+ALTER TABLE public.audience_list_members ADD COLUMN IF NOT EXISTS attrs JSONB;
+ALTER TABLE public.audience_lists ADD COLUMN IF NOT EXISTS attr_columns TEXT[] NOT NULL DEFAULT '{}';
 CREATE INDEX IF NOT EXISTS idx_audience_list_members_customer ON public.audience_list_members (audience_id, customer_id) WHERE customer_id IS NOT NULL;
 
 ALTER TABLE public.audience_lists ENABLE ROW LEVEL SECURITY;
@@ -211,11 +217,14 @@ END $$;
 -- (email / mobile lists); p_update_profiles: update matched profiles with the mapped columns.
 -- ---------------------------------------------------------------------------
 DROP FUNCTION IF EXISTS public.audience_list_create(uuid, text, text, text, text, boolean, text);
+DROP FUNCTION IF EXISTS public.audience_list_create(uuid, text, text, text, text, boolean, text, boolean, boolean);
 DROP FUNCTION IF EXISTS public.audience_list_add(uuid, text[]);
+DROP FUNCTION IF EXISTS public.audience_list_add(uuid, text[], jsonb);
 CREATE OR REPLACE FUNCTION public.audience_list_create(
   p_tenant_id UUID, p_environment TEXT, p_name TEXT, p_description TEXT,
   p_id_kind TEXT, p_match BOOLEAN, p_file_name TEXT DEFAULT NULL,
-  p_create_profiles BOOLEAN DEFAULT FALSE, p_update_profiles BOOLEAN DEFAULT FALSE)
+  p_create_profiles BOOLEAN DEFAULT FALSE, p_update_profiles BOOLEAN DEFAULT FALSE,
+  p_attr_columns TEXT[] DEFAULT NULL)
 RETURNS UUID LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE v_id UUID; v_name TEXT := btrim(COALESCE(p_name, '')); v_slug TEXT;
 BEGIN
@@ -232,6 +241,10 @@ BEGIN
      OR (COALESCE(p_match, FALSE) AND p_id_kind NOT IN ('email', 'mobile', 'customer_id')) THEN
     RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Matching works on email, mobile or customer ID';
   END IF;
+  IF cardinality(COALESCE(p_attr_columns, '{}')) > 20
+     OR EXISTS (SELECT 1 FROM unnest(p_attr_columns) c WHERE c IS NULL OR length(btrim(c)) NOT BETWEEN 1 AND 80) THEN
+    RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Keep at most 20 columns, each named in up to 80 characters';
+  END IF;
   v_slug := left(COALESCE(NULLIF(trim(both '-' FROM regexp_replace(lower(v_name), '[^a-z0-9]+', '-', 'g')), ''), 'list'), 48)
             || '-' || substr(md5(gen_random_uuid()::text), 1, 6);
   INSERT INTO public.audiences (tenant_id, environment, name, slug, description, schema_slug, creation_mode, member_count, status)
@@ -240,19 +253,22 @@ BEGIN
   RETURNING id INTO v_id;
   UPDATE public.audiences SET cohort_type = 'static' WHERE id = v_id;
   INSERT INTO public.audience_lists (audience_id, tenant_id, environment, id_kind, match, file_name, created_by,
-                                     create_profiles, update_profiles)
+                                     create_profiles, update_profiles, attr_columns)
   VALUES (v_id, p_tenant_id, p_environment, p_id_kind, COALESCE(p_match, FALSE), left(p_file_name, 200), auth.uid(),
           COALESCE(p_match, FALSE) AND COALESCE(p_create_profiles, FALSE) AND p_id_kind IN ('email', 'mobile'),
-          COALESCE(p_match, FALSE) AND COALESCE(p_update_profiles, FALSE));
+          COALESCE(p_match, FALSE) AND COALESCE(p_update_profiles, FALSE),
+          COALESCE((SELECT array_agg(DISTINCT btrim(c)) FROM unnest(p_attr_columns) c), '{}'));
   RETURN v_id;
 END $$;
 
 -- ---------------------------------------------------------------------------
 -- App RPC: add up to 1,000 values to a list. Invalid values are counted, not stored; repeats are skipped.
 -- p_profiles (matched lists only): an array as long as p_values with each row's mapped fields (or null).
+-- p_attrs: an array as long as p_values with each row's kept sheet columns (or null); only the list's
+-- attr_columns are kept, values up to 500 characters.
 -- Returns {added, duplicates, invalid, total}.
 -- ---------------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION public.audience_list_add(p_audience_id UUID, p_values TEXT[], p_profiles JSONB DEFAULT NULL)
+CREATE OR REPLACE FUNCTION public.audience_list_add(p_audience_id UUID, p_values TEXT[], p_profiles JSONB DEFAULT NULL, p_attrs JSONB DEFAULT NULL)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE l RECORD; v_sent INT := COALESCE(cardinality(p_values), 0); v_valid INT; v_added INT; v_total INT;
 BEGIN
@@ -266,6 +282,9 @@ BEGIN
   IF p_profiles IS NOT NULL AND (jsonb_typeof(p_profiles) <> 'array' OR jsonb_array_length(p_profiles) <> v_sent) THEN
     RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Profiles must match the values one to one';
   END IF;
+  IF p_attrs IS NOT NULL AND (jsonb_typeof(p_attrs) <> 'array' OR jsonb_array_length(p_attrs) <> v_sent) THEN
+    RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Columns must match the values one to one';
+  END IF;
   SELECT count(*) FILTER (WHERE v IS NOT NULL),
          count(DISTINCT v) FILTER (WHERE v IS NOT NULL AND NOT EXISTS (
            SELECT 1 FROM public.audience_list_members m WHERE m.audience_id = p_audience_id AND m.identifier = v))
@@ -274,9 +293,13 @@ BEGIN
   IF v_total + v_added > 50000 THEN
     RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'A list can have at most 50,000 rows';
   END IF;
-  INSERT INTO public.audience_list_members (audience_id, tenant_id, environment, identifier, profile)
+  INSERT INTO public.audience_list_members (audience_id, tenant_id, environment, identifier, profile, attrs)
   SELECT DISTINCT ON (v) p_audience_id, l.tenant_id, l.environment, v,
-         CASE WHEN l.match AND (l.update_profiles OR l.create_profiles) THEN public.audience__list_profile(p_profiles -> (o::int - 1)) END
+         CASE WHEN l.match AND (l.update_profiles OR l.create_profiles) THEN public.audience__list_profile(p_profiles -> (o::int - 1)) END,
+         (SELECT NULLIF(jsonb_object_agg(e.key, left(e.value #>> '{}', 500)), '{}'::jsonb)
+            FROM jsonb_each(CASE WHEN jsonb_typeof(p_attrs -> (o::int - 1)) = 'object' THEN p_attrs -> (o::int - 1) END) e
+           WHERE e.key = ANY (l.attr_columns) AND jsonb_typeof(e.value) IN ('string', 'number', 'boolean')
+             AND btrim(e.value #>> '{}') <> '')
   FROM (SELECT public.audience__list_norm(l.id_kind, x) AS v, o FROM unnest(p_values) WITH ORDINALITY AS u(x, o)) n
   WHERE v IS NOT NULL
   ORDER BY v, o
@@ -453,23 +476,23 @@ BEGIN
     'public.audience__list_match(uuid)',
     'public.audience__list_profile(jsonb)',
     'public.audience__list_apply_profiles(uuid)',
-    'public.audience_list_create(uuid, text, text, text, text, boolean, text, boolean, boolean)',
-    'public.audience_list_add(uuid, text[], jsonb)',
+    'public.audience_list_create(uuid, text, text, text, text, boolean, text, boolean, boolean, text[])',
+    'public.audience_list_add(uuid, text[], jsonb, jsonb)',
     'public.audience_list_finish(uuid)'
   ] LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', f);
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM anon', f);
   END LOOP;
-  GRANT EXECUTE ON FUNCTION public.audience_list_create(uuid, text, text, text, text, boolean, text, boolean, boolean) TO authenticated;
-  GRANT EXECUTE ON FUNCTION public.audience_list_add(uuid, text[], jsonb) TO authenticated;
+  GRANT EXECUTE ON FUNCTION public.audience_list_create(uuid, text, text, text, text, boolean, text, boolean, boolean, text[]) TO authenticated;
+  GRANT EXECUTE ON FUNCTION public.audience_list_add(uuid, text[], jsonb, jsonb) TO authenticated;
   GRANT EXECUTE ON FUNCTION public.audience_list_finish(uuid) TO authenticated;
 END $g$;
 
 -- =============================================================================
 -- ROLLBACK (run by hand if needed; list audiences keep their name but lose their members):
 -- DROP FUNCTION IF EXISTS public.audience_list_finish(uuid);
--- DROP FUNCTION IF EXISTS public.audience_list_add(uuid, text[], jsonb);
--- DROP FUNCTION IF EXISTS public.audience_list_create(uuid, text, text, text, text, boolean, text, boolean, boolean);
+-- DROP FUNCTION IF EXISTS public.audience_list_add(uuid, text[], jsonb, jsonb);
+-- DROP FUNCTION IF EXISTS public.audience_list_create(uuid, text, text, text, text, boolean, text, boolean, boolean, text[]);
 -- DROP FUNCTION IF EXISTS public.audience__list_apply_profiles(uuid);
 -- DROP FUNCTION IF EXISTS public.audience__list_profile(jsonb);
 -- (Customer profiles created or updated by imports stay; they are ordinary customers.)

@@ -18,7 +18,7 @@ export const KEEP_KINDS: { key: ListIdKind; label: string }[] = [
   { key: 'other', label: 'Other ID' },
 ];
 
-export const LIST_LIMITS = { maxRows: 50_000, maxBytes: 10 * 1024 * 1024, batch: 1_000, maxValue: 512 } as const;
+export const LIST_LIMITS = { maxRows: 50_000, maxBytes: 10 * 1024 * 1024, batch: 1_000, maxValue: 512, maxKeptColumns: 20 } as const;
 
 export type ParsedList = { headers: string[]; rows: string[][] };
 
@@ -136,10 +136,13 @@ export function buildImportRows(
   list: ParsedList,
   idColumn: number,
   mapping?: Record<number, ProfileField>,
-): { values: string[]; profiles: Record<string, string>[] | null } {
+  keepColumns: number[] = [],
+): { values: string[]; profiles: Record<string, string>[] | null; attrs: Record<string, string>[] | null } {
   const seen = new Set<string>();
   const values: string[] = [];
   const profiles: Record<string, string>[] = [];
+  const attrs: Record<string, string>[] = [];
+  const keep = keepColumns.filter((i) => i !== idColumn && i < list.headers.length).slice(0, LIST_LIMITS.maxKeptColumns);
   const cols = Object.entries(mapping ?? {}).map(([i, f]) => [Number(i), f] as const);
   for (const r of list.rows) {
     const v = String(r[idColumn] ?? '').trim();
@@ -152,8 +155,14 @@ export function buildImportRows(
       if (c) prof[f] = c.slice(0, 200);
     }
     profiles.push(prof);
+    const a: Record<string, string> = {};
+    for (const i of keep) {
+      const c = String(r[i] ?? '').trim();
+      if (c) a[list.headers[i]] = c.slice(0, 500);
+    }
+    attrs.push(a);
   }
-  return { values, profiles: cols.length ? profiles : null };
+  return { values, profiles: cols.length ? profiles : null, attrs: keep.length ? attrs : null };
 }
 
 /** A one-column CSV for download (values quoted when needed). */
@@ -213,6 +222,9 @@ export async function importAudienceList(input: {
   values: string[];
   /** Matched lists: each value's mapped profile fields (same order as values). */
   profiles?: Record<string, string>[] | null;
+  /** Sheet columns kept in the audience (shown in the member preview) and each value's cells for them. */
+  attrColumns?: string[];
+  attrs?: Record<string, string>[] | null;
   createProfiles?: boolean;
   updateProfiles?: boolean;
   onProgress?: (sent: number, total: number) => void;
@@ -228,15 +240,18 @@ export async function importAudienceList(input: {
     p_file_name: input.fileName.slice(0, 200),
     p_create_profiles: input.match && Boolean(input.createProfiles),
     p_update_profiles: input.match && Boolean(input.updateProfiles),
+    p_attr_columns: input.attrColumns?.length ? input.attrColumns : null,
   });
   if (error || !audienceId) throw new Error(error?.message ?? 'Could not create the audience');
   let sent = 0;
   const profileParts = input.match && input.profiles ? chunk(input.profiles, LIST_LIMITS.batch) : null;
+  const attrParts = input.attrColumns?.length && input.attrs ? chunk(input.attrs, LIST_LIMITS.batch) : null;
   for (const [i, part] of chunk(input.values, LIST_LIMITS.batch).entries()) {
     const { error: e } = await supabase.rpc('audience_list_add', {
       p_audience_id: audienceId,
       p_values: part,
       p_profiles: profileParts ? profileParts[i] : null,
+      p_attrs: attrParts ? attrParts[i] : null,
     });
     if (e) throw new Error(e.message);
     sent += part.length;

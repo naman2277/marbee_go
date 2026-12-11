@@ -965,20 +965,52 @@ export async function fetchSavedAudienceMembers(
   const isCustomer = ['customer', 'customers'].includes(audience.schema_slug);
   if (!isCustomer) return null;
   if (audience.creation_mode === 'list') {
-    const { data: lst } = await supabase.from('audience_lists').select('match, id_kind').eq('audience_id', audience.id).maybeSingle();
-    if (lst && !lst.match) {
-      const { data, error } = await supabase
+    // Lists: members in import order with the sheet columns kept for them (sql/146 attrs).
+    const { data: lst } = await supabase
+      .from('audience_lists')
+      .select('match, id_kind, attr_columns')
+      .eq('audience_id', audience.id)
+      .maybeSingle();
+    if (lst) {
+      const cols = ((lst.attr_columns as string[] | null) ?? []).slice(0, 20);
+      let q = supabase
         .from('audience_list_members')
-        .select('identifier, created_at')
+        .select('identifier, attrs, customer_id, created_at')
         .eq('audience_id', audience.id)
         .order('created_at')
         .limit(limit);
+      if (lst.match) q = q.not('customer_id', 'is', null);
+      const { data, error } = await q;
       if (error) return { members: [], total: audience.member_count };
-      const kind = String(lst.id_kind).replace('_', ' ');
-      return {
-        members: (data ?? []).map((r, i) => ({ id: `${i}`, [kind]: r.identifier, added: new Date(r.created_at).toLocaleDateString() })),
-        total: audience.member_count,
-      };
+      const rows = (data ?? []) as { identifier: string; attrs: Record<string, string> | null; customer_id: string | null; created_at: string }[];
+      const attrCells = (r: (typeof rows)[number]) =>
+        Object.fromEntries(cols.map((c) => [c, r.attrs?.[c] ?? '—']));
+      if (!lst.match) {
+        const kind = String(lst.id_kind).replace('_', ' ');
+        return {
+          members: rows.map((r, i) => ({ id: `${i}`, [kind]: r.identifier, ...attrCells(r), added: new Date(r.created_at).toLocaleDateString() })),
+          total: audience.member_count,
+        };
+      }
+      const ids = [...new Set(rows.map((r) => r.customer_id!).filter(Boolean))];
+      const { data: custs } = ids.length
+        ? await supabase.from('customers').select('id, first_name, last_name, email, mobile').in('id', ids)
+        : { data: [] as { id: string; first_name: string | null; last_name: string | null; email: string | null; mobile: string | null }[] };
+      const byId = new Map((custs ?? []).map((c) => [c.id, c]));
+      const seen = new Set<string>();
+      const members = rows
+        .filter((r) => r.customer_id && !seen.has(r.customer_id) && seen.add(r.customer_id))
+        .map((r) => {
+          const c = byId.get(r.customer_id!);
+          return {
+            id: r.customer_id,
+            name: [c?.first_name, c?.last_name].filter(Boolean).join(' ') || '—',
+            email: c?.email ?? '—',
+            mobile: c?.mobile ?? '—',
+            ...attrCells(r),
+          };
+        });
+      return { members, total: audience.member_count };
     }
   } else if (!audience.last_refreshed_at) {
     return null;

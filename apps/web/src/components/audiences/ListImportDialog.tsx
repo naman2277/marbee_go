@@ -49,6 +49,7 @@ export function ListImportDialog({
   const [mapping, setMapping] = useState<Record<number, ProfileField>>({});
   const [createProfiles, setCreateProfiles] = useState(true);
   const [updateProfiles, setUpdateProfiles] = useState(true);
+  const [keepCols, setKeepCols] = useState<number[]>([]);
   const [progress, setProgress] = useState({ sent: 0, total: 0 });
   const [outcome, setOutcome] = useState<{ audienceId: string; result: ListImportResult } | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -87,9 +88,14 @@ export function ListImportDialog({
     if (list) setMapping(detectProfileMapping(list, column, kind));
   }, [list, column, kind]);
 
+  // Keep every other sheet column in the audience by default (up to 20); the user can untick.
+  useEffect(() => {
+    if (list) setKeepCols(list.headers.map((_, i) => i).filter((i) => i !== column).slice(0, LIST_LIMITS.maxKeptColumns));
+  }, [list, column]);
+
   const built = useMemo(
-    () => (list ? buildImportRows(list, column, match ? mapping : undefined) : { values: [], profiles: null }),
-    [list, column, match, mapping],
+    () => (list ? buildImportRows(list, column, match ? mapping : undefined, keepCols) : { values: [], profiles: null, attrs: null }),
+    [list, column, match, mapping, keepCols],
   );
   const values = built.values;
   const canCreate = match && (kind === 'email' || kind === 'mobile');
@@ -131,6 +137,8 @@ export function ListImportDialog({
         fileName: file.name,
         values,
         profiles: built.profiles,
+        attrColumns: keepCols.filter((i) => i !== column).map((i) => list!.headers[i]),
+        attrs: built.attrs,
         createProfiles: canCreate && createProfiles,
         updateProfiles: updateProfiles && mappedCount > 0,
         onProgress: (sent, total) => setProgress({ sent, total }),
@@ -339,6 +347,42 @@ export function ListImportDialog({
                         {canCreate ? ' — they join this audience as new customers' : ' — only for email or mobile lists'}
                       </span>
                     </label>
+                  </div>
+                </div>
+              )}
+
+              {list.headers.length > 1 && (
+                <div className="space-y-2 rounded-xl border border-slate-200 p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-semibold text-slate-900">Add columns to the audience</p>
+                      <p className="mt-0.5 text-xs text-slate-500">Ticked columns are kept with each member and shown in the member preview (up to 20).</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="shrink-0 text-xs font-semibold text-brand-700 hover:underline"
+                      onClick={() => {
+                        const all = list.headers.map((_, i) => i).filter((i) => i !== column);
+                        setKeepCols(keepCols.length ? [] : all.slice(0, LIST_LIMITS.maxKeptColumns));
+                      }}
+                    >
+                      {keepCols.length ? 'Clear all' : 'Select all'}
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                    {list.headers.map((h, i) =>
+                      i === column ? null : (
+                        <label key={i} className="inline-flex items-center gap-1.5 text-xs text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={keepCols.includes(i)}
+                            disabled={!keepCols.includes(i) && keepCols.length >= LIST_LIMITS.maxKeptColumns}
+                            onChange={(e) => setKeepCols((k) => (e.target.checked ? [...k, i] : k.filter((x) => x !== i)))}
+                          />
+                          <span className="max-w-[160px] truncate" title={h}>{h}</span>
+                        </label>
+                      ),
+                    )}
                   </div>
                 </div>
               )}

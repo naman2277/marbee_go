@@ -107,10 +107,10 @@ const rejects = async (p) => { try { await p; return false; } catch { return tru
 
 // ---------------------------------------------------------------- lists
 const call = async (uid, sql, params) => (await as('authenticated', uid, sql, params)).rows[0];
-const create = (uid, name, kind, match, tenant = A, createP = false, updateP = false) =>
-  call(uid, 'SELECT public.audience_list_create($1, $2, $3, $4, $5, $6, $7, $8, $9) AS id', [tenant, 'production', name, null, kind, match, 'list.csv', createP, updateP]).then((r) => r.id);
-const add = (uid, id, vals, profiles = null) =>
-  call(uid, 'SELECT public.audience_list_add($1, $2, $3::jsonb) AS r', [id, vals, profiles ? JSON.stringify(profiles) : null]).then((r) => r.r);
+const create = (uid, name, kind, match, tenant = A, createP = false, updateP = false, cols = null) =>
+  call(uid, 'SELECT public.audience_list_create($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS id', [tenant, 'production', name, null, kind, match, 'list.csv', createP, updateP, cols]).then((r) => r.id);
+const add = (uid, id, vals, profiles = null, attrs = null) =>
+  call(uid, 'SELECT public.audience_list_add($1, $2, $3::jsonb, $4::jsonb) AS r', [id, vals, profiles ? JSON.stringify(profiles) : null, attrs ? JSON.stringify(attrs) : null]).then((r) => r.r);
 const finish = (uid, id) => call(uid, 'SELECT public.audience_list_finish($1) AS r', [id]).then((r) => r.r);
 
 const L1 = await create(UA, 'Expo visitors', 'email', true);
@@ -171,6 +171,16 @@ await add(UA, L7, ['tok-9'], [{ first_name: 'X' }]);
 ok((await finish(UA, L7)).created === 0 && (await q1("SELECT count(*)::int AS n FROM customers WHERE first_name = 'X'")).n === 0, 'kept lists never touch profiles');
 const before = (await q1("SELECT count(*)::int AS n FROM customers WHERE tenant_id = $1", [B])).n;
 ok(before === 1, "imports never create customers in another workspace");
+
+// kept sheet columns
+const L8 = await create(UA, 'With columns', 'email', true, A, false, false, ['Plan', 'Spend']);
+await add(UA, L8, ['asha@test.in', 'b2@test.in'], null, [{ Plan: 'Gold', Spend: 1200, Secret: 'x', Empty: '' }, { Plan: 'y'.repeat(600) }]);
+const at = (await db.query('SELECT identifier, attrs FROM audience_list_members WHERE audience_id = $1 ORDER BY identifier', [L8])).rows;
+ok(JSON.stringify(at[0].attrs) === JSON.stringify({ Plan: 'Gold', Spend: '1200' }) && at[1].attrs.Plan.length === 500,
+  'only the ticked columns are kept (others dropped, long values cut to 500)');
+ok(await rejects(add(UA, L8, ['a@b.in', 'c@d.in'], null, [{}])), 'columns must line up with values');
+ok(await rejects(create(UA, 'too many', 'email', true, A, false, false, Array.from({ length: 21 }, (_, i) => `c${i}`))), 'at most 20 kept columns');
+ok((await finish(UA, L8)).matched === 1 && (await q1('SELECT count(*)::int AS n FROM audience_list_members WHERE audience_id = $1 AND attrs IS NOT NULL', [L8])).n === 2, 'kept columns stay after the import');
 
 // guards
 ok(await rejects(create(UA, 'x', 'push_token', true)), 'matching only on email / mobile / customer ID');
