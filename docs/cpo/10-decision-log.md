@@ -1004,6 +1004,11 @@ cleaner UI with a strong backend."
   - it uses the workspace's AI key, or Marbee's key charged to AI credits;
   - it is limited to 20 calls per user per 10 minutes.
   This closes SEC-24 for this function. The model answers in builder rows rather than IR, so the existing Build audience screens can open and edit what it makes. Catalog names are checked first, then the engine checks and counts the rows. The model only gets workspace field, event and audience names, never customer data. Verified on dev 2026-12-11. On follow-ups the model returns only the rules to remove and the rules to add, and the server merges them. Rules are removed only when the request uses a removal word.
+- Increment 6, Recommended audiences (tier 1), is built as `144`. 22 ready recipes for online stores:
+  - filled in with the workspace's own purchase, cart, view and refund events;
+  - counted together on the server, with the ₹ those customers have spent;
+  - shown highest ₹ first, with Dismiss and one-click Create.
+  Recipes that need missing data say so. The weekly AI ranking (tier 2) is deferred until real purchase data exists. PGlite: 26/26 checks pass.
 
 > **Numbering note (2026-12-11):** two decisions were numbered D-045 on parallel branches: S1 (SSRF fixes, Webhook and Export, above) and Real-Time Messaging (below). Both keep their number because code and commits cite them; read "D-045 (RTM)" for the entry below. The next free number is D-055 (D-054 is the audience builder, proposed).
 

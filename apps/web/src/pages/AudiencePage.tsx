@@ -21,18 +21,17 @@ import { SelectCheckbox } from '@/components/bulk/SelectCheckbox';
 import { AudienceDiyBuilder } from '@/components/audiences/AudienceDiyBuilder';
 import { AudienceAiPanel } from '@/components/audiences/AudienceAiPanel';
 import { AudienceCohortCard } from '@/components/audiences/AudienceCohortCard';
-import { AudienceRecommendedTab } from '@/components/audiences/AudienceRecommendedTab';
+import { AudienceRecommendedTab, type RecommendedPick } from '@/components/audiences/AudienceRecommendedTab';
+import { setRecommendationState } from '@/lib/audience-recommend';
 import { fetchSchemasWithFields } from '@/lib/fetch-schemas';
 import { useAudienceScheduler } from '@/components/audiences/useAudienceScheduler';
 import { useListBulkDelete } from '@/hooks/useListBulkDelete';
 import { useModuleDeleteAccess } from '@/hooks/useModuleDeleteAccess';
 import { useAuth } from '@/contexts/AuthContext';
 import {
-  AUDIENCE_TEMPLATES,
   createAudience,
   deleteAudience,
   fetchAudiences,
-  filterRootFromRules,
   refreshAudience,
   slugifyAudienceName,
 } from '@/lib/audiences';
@@ -217,19 +216,20 @@ export function AudiencePage() {
     setShowRefreshSuccessDialog(true);
   };
 
-  const createFromTemplate = async (template: (typeof AUDIENCE_TEMPLATES)[0]) => {
-    setCreatingTemplate(template.name);
+  const createFromTemplate = async (pick: RecommendedPick) => {
+    setCreatingTemplate(pick.name);
     try {
       const created = await createAudience({
         tenant_id: tenantId,
         environment,
-        name: template.name,
-        slug: slugifyAudienceName(template.name),
-        description: template.description,
-        schema_slug: template.schema_slug,
-        filter_json: filterRootFromRules(template.rules),
+        name: pick.name,
+        slug: slugifyAudienceName(pick.name),
+        description: pick.description,
+        schema_slug: 'customer',
+        filter_json: pick.filter,
         creation_mode: 'template',
       });
+      await setRecommendationState(tenantId, environment, pick.key, 'created', created.id).catch(() => undefined);
       // first count from the server engine (falls back to the browser if unavailable)
       await refreshAudience(created, tenantId, environment, 'manual').catch(() => undefined);
       refetch();
