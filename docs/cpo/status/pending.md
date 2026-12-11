@@ -23,3 +23,4 @@ remove it here when it lands in the decision log or a PR.
 | 16 | **RTM: undo the dev test link** | Subscriber `a032f968…` was linked to a test customer for the 2026-12-10 test. | Optional: `update web_push_subscribers set customer_id = null where id = 'a032f968-7b03-4fe2-ab5b-dcc49fe449a8';` | CEO | Optional |
 
 **Launch readiness (Web Push), 2026-11-27:** engine verified on dev. **Blockers before the first customer:** #1 SDK domain, #3 production rollout, #8 broadcast; plus #2 if the first brand is on Shopify. **Should do before launch:** #9, #10.
+| 17 | **Audience engine: run sql/140 on dev** (D-054) | The server audience engine (counts, members, reachability) is built and tested on PGlite; nothing uses it until it is on dev. | Founder runs `node scripts/db/apply.mjs apply --target dev --yes` (or pastes `140_audience_engine_core.sql` in the SQL Editor), then CTO checks counts against real audiences. | CEO runs, CTO verifies | Open |
