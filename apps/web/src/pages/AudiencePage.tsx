@@ -17,7 +17,6 @@ import {
 import { Button } from '@/components/ui';
 import { BulkActionBar } from '@/components/bulk/BulkActionBar';
 import { BulkDeleteDialog } from '@/components/bulk/BulkDeleteDialog';
-import { SelectCheckbox } from '@/components/bulk/SelectCheckbox';
 import { AudienceDiyBuilder } from '@/components/audiences/AudienceDiyBuilder';
 import { AudienceAiPanel } from '@/components/audiences/AudienceAiPanel';
 import { AudienceCohortCard } from '@/components/audiences/AudienceCohortCard';
@@ -426,18 +425,11 @@ export function AudiencePage() {
 
               <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
                 {filteredAudiences.map((a) => (
-                  <div key={a.id} className="relative">
-                    {canDelete && (
-                      <div className="absolute left-3 top-3 z-10">
-                        <SelectCheckbox
-                          checked={bulk.selection.isSelected(a.id)}
-                          onChange={() => bulk.selection.toggle(a.id)}
-                          aria-label={`Select ${a.name}`}
-                        />
-                      </div>
-                    )}
+                  <div key={a.id}>
                     <AudienceCohortCard
                       audience={a}
+                      selected={bulk.selection.isSelected(a.id)}
+                      onToggleSelect={canDelete ? () => bulk.selection.toggle(a.id) : undefined}
                       refreshing={refreshingId === a.id}
                       deleting={deletingId === a.id}
                       onRefresh={() => handleRefresh(a.id)}
