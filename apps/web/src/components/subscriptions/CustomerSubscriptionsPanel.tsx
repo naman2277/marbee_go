@@ -1,83 +1,137 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
-import { Bell } from 'lucide-react';
-import { Badge } from '@/components/ui';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Bell, Plus, UserMinus } from 'lucide-react';
+import { Badge, Button } from '@/components/ui';
+import { useAuth } from '@/contexts/AuthContext';
 import {
   channelLabel,
   fetchCustomerSubscriptions,
+  fetchInformationServices,
   formatRelativeTime,
+  sourceLabel,
+  subscribeCustomers,
+  unsubscribeSubscriptions,
 } from '@/lib/subscriptions';
 
+const VARIANT = { active: 'success', pending: 'warning', expired: 'error', unsubscribed: 'default' } as const;
+
 export function CustomerSubscriptionsPanel({ customerId }: { customerId: string }) {
+  const { tenantId, environment } = useAuth();
+  const queryClient = useQueryClient();
+  const [adding, setAdding] = useState('');
+  const [error, setError] = useState<string | null>(null);
+
   const { data: subscriptions, isLoading } = useQuery({
     queryKey: ['customer-subscriptions', customerId],
     queryFn: () => fetchCustomerSubscriptions(customerId),
   });
+  const { data: services } = useQuery({
+    queryKey: ['information-services-plain', tenantId, environment],
+    queryFn: () => fetchInformationServices(tenantId, environment),
+    enabled: Boolean(tenantId),
+  });
 
-  if (isLoading) {
-    return <p className="text-sm text-slate-500">Loading subscriptions…</p>;
-  }
+  const refresh = () => {
+    setError(null);
+    queryClient.invalidateQueries({ queryKey: ['customer-subscriptions', customerId] });
+    queryClient.invalidateQueries({ queryKey: ['services-overview'] });
+  };
+  const subscribe = useMutation({
+    mutationFn: (serviceId: string) => {
+      const svc = services!.find((s) => s.id === serviceId)!;
+      return subscribeCustomers({ service: svc, customerIds: [customerId] });
+    },
+    onSuccess: () => { setAdding(''); refresh(); },
+    onError: (e: Error) => setError(e.message),
+  });
+  const unsubscribe = useMutation({
+    mutationFn: (sub: { id: string; serviceId: string }) => {
+      const svc = services?.find((s) => s.id === sub.serviceId);
+      if (!svc) throw new Error('Service not found');
+      return unsubscribeSubscriptions({ service: svc, subscriptionIds: [sub.id] });
+    },
+    onSuccess: refresh,
+    onError: (e: Error) => setError(e.message),
+  });
 
-  if (!subscriptions?.length) {
-    return (
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h3 className="mb-2 font-semibold text-slate-900">Information services</h3>
-        <p className="text-sm text-slate-500">This profile is not subscribed to any information services.</p>
-        <Link to="/subscriptions" className="mt-3 inline-block text-sm font-medium text-blue-600 hover:underline">
-          Manage services
-        </Link>
-      </div>
-    );
-  }
+  const live = new Set((subscriptions ?? []).filter((s) => s.status === 'active' || s.status === 'pending').map((s) => s.service_id));
+  const addable = (services ?? []).filter((s) => s.status === 'active' && !live.has(s.id));
 
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="mb-4 flex items-center justify-between">
         <h3 className="font-semibold text-slate-900">Information services</h3>
-        <Link to="/subscriptions" className="text-xs font-medium text-blue-600 hover:underline">
-          All services
-        </Link>
+        <Link to="/subscriptions" className="text-xs font-medium text-blue-600 hover:underline">All services</Link>
       </div>
-      <div className="space-y-3">
-        {subscriptions.map((sub) => {
-          const service = sub.information_services;
-          const variant =
-            sub.status === 'active' ? 'success' :
-            sub.status === 'pending' ? 'warning' :
-            sub.status === 'expired' ? 'error' : 'default';
 
-          return (
-            <div key={sub.id} className="flex items-start justify-between rounded-lg border border-slate-100 p-3">
-              <div className="flex gap-3">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
-                  <Bell className="h-4 w-4" />
+      {isLoading ? (
+        <p className="text-sm text-slate-500">Loading subscriptions…</p>
+      ) : !subscriptions?.length ? (
+        <p className="text-sm text-slate-500">This profile is not subscribed to any information services.</p>
+      ) : (
+        <div className="space-y-3">
+          {subscriptions.map((sub) => {
+            const service = sub.information_services;
+            const canUnsub = sub.status === 'active' || sub.status === 'pending';
+            return (
+              <div key={sub.id} className="flex items-start justify-between gap-3 rounded-lg border border-slate-100 p-3">
+                <div className="flex gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
+                    <Bell className="h-4 w-4" />
+                  </div>
+                  <div>
+                    {service ? (
+                      <Link to={`/subscriptions/${service.id}`} className="text-sm font-medium text-blue-600 hover:underline">{service.name}</Link>
+                    ) : (
+                      <p className="text-sm font-medium text-slate-900">Unknown service</p>
+                    )}
+                    <p className="text-xs text-slate-500">
+                      {service ? channelLabel(service.channel) : ''}{sub.source ? ` · ${sourceLabel(sub.source)}` : ''}
+                    </p>
+                    <p className="mt-1 text-[10px] text-slate-400">
+                      Subscribed {formatRelativeTime(sub.subscribed_at)}
+                      {sub.expires_at && ` · Expires ${new Date(sub.expires_at).toLocaleDateString()}`}
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  {service ? (
-                    <Link
-                      to={`/subscriptions/${service.id}`}
-                      className="text-sm font-medium text-blue-600 hover:underline"
+                <div className="flex shrink-0 items-center gap-2">
+                  <Badge variant={VARIANT[sub.status]}>{sub.status}</Badge>
+                  {canUnsub && (
+                    <button
+                      type="button"
+                      title="Unsubscribe"
+                      disabled={unsubscribe.isPending}
+                      onClick={() => unsubscribe.mutate({ id: sub.id, serviceId: sub.service_id })}
+                      className="rounded-md p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
                     >
-                      {service.name}
-                    </Link>
-                  ) : (
-                    <p className="text-sm font-medium text-slate-900">Unknown service</p>
+                      <UserMinus className="h-3.5 w-3.5" />
+                    </button>
                   )}
-                  <p className="text-xs text-slate-500">
-                    {service ? channelLabel(service.channel) : ''}
-                    {sub.source ? ` · ${sub.source}` : ''}
-                  </p>
-                  <p className="mt-1 text-[10px] text-slate-400">
-                    Subscribed {formatRelativeTime(sub.subscribed_at)}
-                    {sub.expires_at && ` · Expires ${new Date(sub.expires_at).toLocaleDateString()}`}
-                  </p>
                 </div>
               </div>
-              <Badge variant={variant}>{sub.status}</Badge>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
+
+      {addable.length > 0 && (
+        <div className="mt-4 flex items-center gap-2 border-t border-slate-100 pt-4">
+          <select
+            value={adding}
+            onChange={(e) => setAdding(e.target.value)}
+            className="min-w-0 flex-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm"
+            aria-label="Service to subscribe to"
+          >
+            <option value="">Subscribe to a service…</option>
+            {addable.map((s) => <option key={s.id} value={s.id}>{s.name} · {channelLabel(s.channel)}</option>)}
+          </select>
+          <Button size="sm" disabled={!adding || subscribe.isPending} onClick={() => subscribe.mutate(adding)}>
+            <Plus className="mr-1 h-3.5 w-3.5" />Add
+          </Button>
+        </div>
+      )}
+      {error && <p className="mt-2 text-xs text-red-600">{error}</p>}
     </div>
   );
 }

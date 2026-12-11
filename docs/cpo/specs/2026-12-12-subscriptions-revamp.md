@@ -92,3 +92,16 @@ Counting is in SQL with indexes; members/history paged; bulk subscribe is one st
 
 ## 12 FINAL DECISION
 **APPROVE WITH CONDITIONS** (CTO) — conditions: no change to frozen Web Push code; public preference centre & unsubscribe link **deferred** until Email send (SES) is live; founder runs SQL 150 on dev and validates before merge. Effort ≈ 3–4 working days (estimate). Priority P1 (consent correctness feeds the go-live guardrails).
+
+## Build notes (2026-12-12)
+- Founder approved the plan 2026-12-12 ("Approve, build it").
+- Built: `supabase/sql/150_subscription_engine.sql` + `supabase/tests/sql/150_subscription_engine.test.mjs` (in `test:sql:chain`);
+  `lib/subscriptions.ts` on RPCs, pure helpers in `lib/subscriptions-model.ts` (`apps/web/tests/subscriptions.test.ts`);
+  list page (server overview, Reachable + Net 30d, delete confirmation, grid/table remembered), detail page (server-paged
+  members with search/status/reachability, bulk unsubscribe + confirm, add by profiles / pasted list / audience, paged
+  history, daily join/leave chart, sources and unreachable reasons), Customer 360 panel (subscribe/unsubscribe).
+- Removed: the injected fake web-push service and invented subscriber emails; the old per-customer subscribe loop;
+  `SubscriberPickerModal` (replaced by `AddSubscribersModal`).
+- `customers.global_consent` is **not** used by reachability, matching the audience engine's reach rule (its meaning is
+  ambiguous after sql/22 — defaults FALSE). Global (channel-less) exclusions **are** honoured.
+- `components/subscriptions/ServiceCard.tsx` was already unused before this change; left in place.

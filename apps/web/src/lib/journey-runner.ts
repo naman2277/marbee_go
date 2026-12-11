@@ -387,8 +387,6 @@ async function executeAudienceAction(
       if (service) {
         await subscribeCustomers({
           service,
-          tenantId: ctx.tenantId,
-          environment: ctx.environment,
           customerIds: [ctx.customerId],
           source: 'workflow',
         });

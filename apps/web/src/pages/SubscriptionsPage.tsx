@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { ConfirmDialog } from '@/components/audiences/ConfirmDialog';
 import {
   ArrowUpRight,
   BarChart3,
@@ -19,7 +20,6 @@ import {
   Trash2,
   UserCheck,
   Users,
-  Zap,
 } from 'lucide-react';
 import { Badge, Button, EmptyState } from '@/components/ui';
 import { CreateServiceModal } from '@/components/subscriptions/CreateServiceModal';
@@ -28,9 +28,11 @@ import {
   channelLabel,
   createInformationService,
   deleteInformationService,
-  fetchInformationServices,
+  fetchServicesOverview,
+  netChange,
+  reachablePct,
   validityLabel,
-  type InformationService,
+  type ServiceOverview,
   type ServiceChannel,
 } from '@/lib/subscriptions';
 import { cn } from '@/lib/utils';
@@ -54,7 +56,7 @@ const CHANNEL_COLORS: Record<ServiceChannel, { bg: string; text: string; ring: s
 };
 
 export function SubscriptionsPage() {
-  const { tenantId, environment } = useAuth();
+  const { tenantId, environment, hasPermission } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -64,21 +66,29 @@ export function SubscriptionsPage() {
   const tab: WorkspaceTab = tabParam === 'services' || tabParam === 'analytics' ? tabParam : 'overview';
   const setTab = (t: WorkspaceTab) => setSearchParams(t === 'overview' ? {} : { tab: t }, { replace: true });
 
-  const { data: services, isLoading } = useQuery({
-    queryKey: ['information-services', tenantId, environment],
-    queryFn: () => fetchInformationServices(tenantId, environment),
+  const canWrite = hasPermission('customers.write');
+  const { data: services, isLoading, error } = useQuery({
+    queryKey: ['services-overview', tenantId, environment],
+    queryFn: () => fetchServicesOverview(tenantId, environment),
+    enabled: Boolean(tenantId),
   });
 
   const createMutation = useMutation({
     mutationFn: (input: Parameters<typeof createInformationService>[0]) => createInformationService(input),
     onSuccess: (service) => {
-      queryClient.invalidateQueries({ queryKey: ['information-services'] });
+      queryClient.invalidateQueries({ queryKey: ['services-overview'] });
       setCreateOpen(false);
       navigate(`/subscriptions/${service.id}`);
     },
   });
 
-  const totalSubscribers = services?.reduce((s, svc) => s + svc.subscriber_count, 0) ?? 0;
+  const totalSubscribers = services?.reduce((s, svc) => s + svc.active, 0) ?? 0;
+  const totals = {
+    reachable: services?.reduce((s, svc) => s + svc.reachable, 0) ?? 0,
+    joined: services?.reduce((s, svc) => s + svc.joined_30d, 0) ?? 0,
+    left: services?.reduce((s, svc) => s + svc.left_30d, 0) ?? 0,
+    pending: services?.reduce((s, svc) => s + svc.pending, 0) ?? 0,
+  };
   const activeServices = services?.filter((s) => s.status === 'active').length ?? 0;
   const channelBreakdown = useMemo(() => {
     if (!services) return [];
@@ -86,7 +96,7 @@ export function SubscriptionsPage() {
     for (const svc of services) {
       const entry = map.get(svc.channel) ?? { count: 0, subscribers: 0 };
       entry.count++;
-      entry.subscribers += svc.subscriber_count;
+      entry.subscribers += svc.active;
       map.set(svc.channel, entry);
     }
     return Array.from(map.entries()).sort((a, b) => b[1].subscribers - a[1].subscribers);
@@ -108,10 +118,12 @@ export function SubscriptionsPage() {
               <h1 className="text-2xl font-bold text-gray-900">Subscriptions</h1>
               <p className="text-sm text-gray-500 mt-1">Manage information services, opt-in/opt-out preferences, and subscriber lists</p>
             </div>
-            <Button onClick={() => setCreateOpen(true)}>
-              <Plus className="mr-1.5 h-4 w-4" />
-              New service
-            </Button>
+            {canWrite && (
+              <Button onClick={() => setCreateOpen(true)}>
+                <Plus className="mr-1.5 h-4 w-4" />
+                New service
+              </Button>
+            )}
           </div>
 
           {/* Tabs */}
@@ -142,10 +154,14 @@ export function SubscriptionsPage() {
             <div className="flex items-center justify-center py-20">
               <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600" />
             </div>
+          ) : error ? (
+            <EmptyState title="Couldn't load subscriptions" description={(error as Error).message} />
           ) : tab === 'overview' ? (
             <OverviewTab
               services={services ?? []}
               totalSubscribers={totalSubscribers}
+              totals={totals}
+              canWrite={canWrite}
               activeServices={activeServices}
               channelBreakdown={channelBreakdown}
               onNavigateService={(id) => navigate(`/subscriptions/${id}`)}
@@ -156,6 +172,7 @@ export function SubscriptionsPage() {
               services={services ?? []}
               tenantId={tenantId}
               environment={environment}
+              canWrite={canWrite}
               onNavigateService={(id) => navigate(`/subscriptions/${id}`)}
               onCreateService={() => setCreateOpen(true)}
             />
@@ -180,13 +197,17 @@ export function SubscriptionsPage() {
 function OverviewTab({
   services,
   totalSubscribers,
+  totals,
+  canWrite,
   activeServices,
   channelBreakdown,
   onNavigateService,
   onCreateService,
 }: {
-  services: InformationService[];
+  services: ServiceOverview[];
   totalSubscribers: number;
+  totals: { reachable: number; joined: number; left: number; pending: number };
+  canWrite: boolean;
   activeServices: number;
   channelBreakdown: [ServiceChannel, { count: number; subscribers: number }][];
   onNavigateService: (id: string) => void;
@@ -197,27 +218,27 @@ function OverviewTab({
       <EmptyState
         title="No information services"
         description="Create a service to manage subscriptions, opt-in/opt-out preferences, and subscriber history across all channels."
-        action={
+        action={canWrite ? (
           <Button onClick={onCreateService}>
             <Plus className="mr-1.5 h-4 w-4" />
             Create your first service
           </Button>
-        }
+        ) : undefined}
       />
     );
   }
 
-  const topServices = [...services].sort((a, b) => b.subscriber_count - a.subscriber_count).slice(0, 5);
-  const doubleOptInCount = services.filter((s) => s.confirmation_mode === 'double_opt_in').length;
+  const topServices = [...services].sort((a, b) => b.active - a.active).slice(0, 5);
+  const net = netChange(totals.joined, totals.left);
 
   return (
     <div className="space-y-6">
       {/* Stat cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatTile label="Total subscribers" value={totalSubscribers.toLocaleString()} icon={Users} color="indigo" />
-        <StatTile label="Active services" value={String(activeServices)} sub={`of ${services.length} total`} icon={Bell} color="emerald" />
-        <StatTile label="Channels in use" value={String(channelBreakdown.length)} sub={channelBreakdown.map(([c]) => channelLabel(c)).join(', ')} icon={Zap} color="violet" />
-        <StatTile label="Double opt-in" value={String(doubleOptInCount)} sub={`${services.length ? Math.round((doubleOptInCount / services.length) * 100) : 0}% of services`} icon={UserCheck} color="amber" />
+        <StatTile label="Active subscriptions" value={totalSubscribers.toLocaleString()} sub={totals.pending ? `${totals.pending.toLocaleString()} pending confirmation` : 'across all services'} icon={Users} color="indigo" />
+        <StatTile label="Reachable" value={totals.reachable.toLocaleString()} sub={`${reachablePct(totals.reachable, totalSubscribers)}% have consent + contact`} icon={UserCheck} color="emerald" />
+        <StatTile label="Net change (30d)" value={net.label} sub={`+${totals.joined.toLocaleString()} joined · −${totals.left.toLocaleString()} left`} icon={net.tone === 'down' ? TrendingDown : TrendingUp} color={net.tone === 'down' ? 'amber' : 'violet'} />
+        <StatTile label="Active services" value={String(activeServices)} sub={`of ${services.length} · ${channelBreakdown.map(([c]) => channelLabel(c)).join(', ')}`} icon={Bell} color="blue" />
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
@@ -274,7 +295,7 @@ function OverviewTab({
                     <p className="text-xs text-gray-500">{channelLabel(svc.channel)} · {validityLabel(svc)}</p>
                   </div>
                   <div className="text-right">
-                    <p className="text-sm font-bold tabular-nums text-gray-900">{svc.subscriber_count.toLocaleString()}</p>
+                    <p className="text-sm font-bold tabular-nums text-gray-900">{svc.active.toLocaleString()}</p>
                     <p className="text-[10px] text-gray-400">subscribers</p>
                   </div>
                   <ArrowUpRight className="h-4 w-4 text-gray-300" />
@@ -289,33 +310,35 @@ function OverviewTab({
       <div className="bg-white rounded-xl border border-gray-200 p-5">
         <h3 className="text-sm font-semibold text-gray-900 mb-3">Quick actions</h3>
         <div className="grid gap-3 sm:grid-cols-3">
-          <button onClick={onCreateService} className="flex items-center gap-3 p-3 rounded-lg border border-dashed border-gray-200 hover:border-indigo-300 hover:bg-indigo-50/30 transition-colors text-left">
-            <div className="w-9 h-9 rounded-lg bg-indigo-50 flex items-center justify-center">
-              <Plus className="h-4 w-4 text-indigo-600" />
-            </div>
-            <div>
-              <p className="text-sm font-medium text-gray-800">Create service</p>
-              <p className="text-xs text-gray-500">New information service</p>
-            </div>
-          </button>
-          <button onClick={() => {}} className="flex items-center gap-3 p-3 rounded-lg border border-dashed border-gray-200 hover:border-emerald-300 hover:bg-emerald-50/30 transition-colors text-left">
+          {canWrite && (
+            <button onClick={onCreateService} className="flex items-center gap-3 p-3 rounded-lg border border-dashed border-gray-200 hover:border-indigo-300 hover:bg-indigo-50/30 transition-colors text-left">
+              <div className="w-9 h-9 rounded-lg bg-indigo-50 flex items-center justify-center">
+                <Plus className="h-4 w-4 text-indigo-600" />
+              </div>
+              <div>
+                <p className="text-sm font-medium text-gray-800">Create service</p>
+                <p className="text-xs text-gray-500">New newsletter, alert or list</p>
+              </div>
+            </button>
+          )}
+          <Link to="/customers/audiences" className="flex items-center gap-3 p-3 rounded-lg border border-dashed border-gray-200 hover:border-emerald-300 hover:bg-emerald-50/30 transition-colors text-left">
             <div className="w-9 h-9 rounded-lg bg-emerald-50 flex items-center justify-center">
               <Users className="h-4 w-4 text-emerald-600" />
             </div>
             <div>
-              <p className="text-sm font-medium text-gray-800">Import subscribers</p>
-              <p className="text-xs text-gray-500">Bulk import from CSV</p>
+              <p className="text-sm font-medium text-gray-800">Build an audience</p>
+              <p className="text-xs text-gray-500">Then add it to a service in one click</p>
             </div>
-          </button>
-          <button onClick={() => {}} className="flex items-center gap-3 p-3 rounded-lg border border-dashed border-gray-200 hover:border-violet-300 hover:bg-violet-50/30 transition-colors text-left">
+          </Link>
+          <Link to="/campaigns/web-push" className="flex items-center gap-3 p-3 rounded-lg border border-dashed border-gray-200 hover:border-violet-300 hover:bg-violet-50/30 transition-colors text-left">
             <div className="w-9 h-9 rounded-lg bg-violet-50 flex items-center justify-center">
               <Globe className="h-4 w-4 text-violet-600" />
             </div>
             <div>
-              <p className="text-sm font-medium text-gray-800">Preference page</p>
-              <p className="text-xs text-gray-500">Public opt-in/out page</p>
+              <p className="text-sm font-medium text-gray-800">Website push subscribers</p>
+              <p className="text-xs text-gray-500">Browsers that allowed notifications live in Web Push</p>
             </div>
-          </button>
+          </Link>
         </div>
       </div>
     </div>
@@ -328,12 +351,14 @@ function ServicesTab({
   services,
   tenantId,
   environment,
+  canWrite,
   onNavigateService,
   onCreateService,
 }: {
-  services: InformationService[];
+  services: ServiceOverview[];
   tenantId: string;
   environment: string;
+  canWrite: boolean;
   onNavigateService: (id: string) => void;
   onCreateService: () => void;
 }) {
@@ -341,18 +366,21 @@ function ServicesTab({
   const [search, setSearch] = useState('');
   const [channelFilter, setChannelFilter] = useState<ServiceChannel | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'archived'>('all');
-  const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [viewMode, setViewMode] = useState<'grid' | 'table'>(() => (localStorage.getItem('marbee.subscriptions.view') === 'table' ? 'table' : 'grid'));
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
-  const [, setDeletingId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<ServiceOverview | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const chooseView = (v: 'grid' | 'table') => { setViewMode(v); localStorage.setItem('marbee.subscriptions.view', v); };
+  const setDeletingId = (id: string) => setDeleting(services.find((s) => s.id === id) ?? null);
 
   const deleteMutation = useMutation({
-    mutationFn: ({ service }: { service: InformationService }) =>
+    mutationFn: ({ service }: { service: ServiceOverview }) =>
       deleteInformationService(service, tenantId, environment),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['information-services'] });
-      setDeletingId(null);
+      queryClient.invalidateQueries({ queryKey: ['services-overview'] });
+      setDeleting(null);
     },
-    onError: () => setDeletingId(null),
+    onError: (e: Error) => { setDeleting(null); setDeleteError(e.message); },
   });
 
   const filtered = useMemo(() => {
@@ -376,7 +404,7 @@ function ServicesTab({
       <EmptyState
         title="No information services"
         description="Create your first service to start managing subscriptions."
-        action={<Button onClick={onCreateService}><Plus className="mr-1.5 h-4 w-4" />Create service</Button>}
+        action={canWrite && <Button onClick={onCreateService}><Plus className="mr-1.5 h-4 w-4" />Create service</Button>}
       />
     );
   }
@@ -415,8 +443,8 @@ function ServicesTab({
           </select>
         </div>
         <div className="ml-auto flex items-center gap-1 bg-gray-100 rounded-lg p-0.5">
-          <button onClick={() => setViewMode('grid')} className={cn('px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors', viewMode === 'grid' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500')}>Grid</button>
-          <button onClick={() => setViewMode('table')} className={cn('px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors', viewMode === 'table' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500')}>Table</button>
+          <button onClick={() => chooseView('grid')} className={cn('px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors', viewMode === 'grid' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500')}>Grid</button>
+          <button onClick={() => chooseView('table')} className={cn('px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors', viewMode === 'table' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500')}>Table</button>
         </div>
       </div>
 
@@ -456,12 +484,14 @@ function ServicesTab({
                             <button onClick={() => { setMenuOpenId(null); onNavigateService(svc.id); }} className="w-full flex items-center gap-2 px-3 py-2 text-xs text-gray-700 hover:bg-gray-50">
                               <Settings2 className="h-3.5 w-3.5" /> Manage
                             </button>
-                            <button
-                              onClick={() => { setMenuOpenId(null); setDeletingId(svc.id); deleteMutation.mutate({ service: svc }); }}
-                              className="w-full flex items-center gap-2 px-3 py-2 text-xs text-red-600 hover:bg-red-50"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" /> Delete
-                            </button>
+                            {canWrite && (
+                              <button
+                                onClick={() => { setMenuOpenId(null); setDeletingId(svc.id); }}
+                                className="w-full flex items-center gap-2 px-3 py-2 text-xs text-red-600 hover:bg-red-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" /> Delete
+                              </button>
+                            )}
                           </div>
                         </>
                       )}
@@ -474,8 +504,12 @@ function ServicesTab({
 
                   <div className="flex items-end justify-between">
                     <div>
-                      <p className="text-2xl font-bold tabular-nums text-gray-900">{svc.subscriber_count.toLocaleString()}</p>
+                      <p className="text-2xl font-bold tabular-nums text-gray-900">{svc.active.toLocaleString()}</p>
                       <p className="text-[10px] font-medium uppercase tracking-wider text-gray-400 mt-0.5">subscribers</p>
+                      <p className="text-[11px] text-gray-500 mt-1.5" title="Subscribed, consented to this channel, has contact details and not excluded">
+                        <span className="font-semibold text-emerald-600">{svc.reachable.toLocaleString()}</span> reachable ({reachablePct(svc.reachable, svc.active)}%)
+                        {(svc.joined_30d || svc.left_30d) ? <> · <span className={netChange(svc.joined_30d, svc.left_30d).tone === 'down' ? 'text-red-600' : 'text-gray-700'}>{netChange(svc.joined_30d, svc.left_30d).label}</span> 30d</> : null}
+                      </p>
                     </div>
                     <div className="flex gap-1.5">
                       <Badge variant={svc.status === 'active' ? 'success' : 'default'}>{svc.status}</Badge>
@@ -502,6 +536,8 @@ function ServicesTab({
                 <th className="px-5 py-3">Service</th>
                 <th className="px-5 py-3">Channel</th>
                 <th className="px-5 py-3">Subscribers</th>
+                <th className="px-5 py-3">Reachable</th>
+                <th className="px-5 py-3">Net 30d</th>
                 <th className="px-5 py-3">Confirmation</th>
                 <th className="px-5 py-3">Validity</th>
                 <th className="px-5 py-3">Status</th>
@@ -528,7 +564,12 @@ function ServicesTab({
                         <span className="text-gray-700">{channelLabel(svc.channel)}</span>
                       </div>
                     </td>
-                    <td className="px-5 py-3.5 font-bold tabular-nums text-gray-900">{svc.subscriber_count.toLocaleString()}</td>
+                    <td className="px-5 py-3.5 font-bold tabular-nums text-gray-900">
+                      {svc.active.toLocaleString()}
+                      {svc.pending > 0 && <span className="ml-1 text-xs font-normal text-amber-600">+{svc.pending.toLocaleString()} pending</span>}
+                    </td>
+                    <td className="px-5 py-3.5 tabular-nums text-gray-700">{svc.reachable.toLocaleString()} <span className="text-xs text-gray-400">({reachablePct(svc.reachable, svc.active)}%)</span></td>
+                    <td className={cn('px-5 py-3.5 tabular-nums', netChange(svc.joined_30d, svc.left_30d).tone === 'down' ? 'text-red-600' : 'text-gray-700')}>{netChange(svc.joined_30d, svc.left_30d).label}</td>
                     <td className="px-5 py-3.5 text-gray-600 capitalize">{svc.confirmation_mode.replace('_', ' ')}</td>
                     <td className="px-5 py-3.5 text-gray-600">{validityLabel(svc)}</td>
                     <td className="px-5 py-3.5">
@@ -546,13 +587,23 @@ function ServicesTab({
           </table>
         </div>
       )}
+
+      {deleteError && <p className="text-sm text-red-600">{deleteError}</p>}
+      <ConfirmDialog
+        open={Boolean(deleting)}
+        title="Delete information service?"
+        message={`"${deleting?.name ?? ''}" and all its ${deleting?.active.toLocaleString() ?? 0} subscriptions and history will be permanently removed. Profiles are not deleted.`}
+        loading={deleteMutation.isPending}
+        onCancel={() => setDeleting(null)}
+        onConfirm={() => { setDeleteError(null); if (deleting) deleteMutation.mutate({ service: deleting }); }}
+      />
     </div>
   );
 }
 
 /* ─── Analytics Tab ────────────────────────────────────────────── */
 
-function AnalyticsTab({ services, totalSubscribers }: { services: InformationService[]; totalSubscribers: number }) {
+function AnalyticsTab({ services, totalSubscribers }: { services: ServiceOverview[]; totalSubscribers: number }) {
   const activeServices = services.filter((s) => s.status === 'active').length;
   const archivedServices = services.filter((s) => s.status === 'archived').length;
   const doubleOptIn = services.filter((s) => s.confirmation_mode === 'double_opt_in').length;
@@ -560,8 +611,8 @@ function AnalyticsTab({ services, totalSubscribers }: { services: InformationSer
   const noConfirm = services.filter((s) => s.confirmation_mode === 'none').length;
 
   const avgSubscribers = services.length > 0 ? Math.round(totalSubscribers / services.length) : 0;
-  const maxSvc = services.reduce<InformationService | null>((best, s) => (!best || s.subscriber_count > best.subscriber_count ? s : best), null);
-  const minSvc = services.filter((s) => s.status === 'active').reduce<InformationService | null>((worst, s) => (!worst || s.subscriber_count < worst.subscriber_count ? s : worst), null);
+  const maxSvc = services.reduce<ServiceOverview | null>((best, s) => (!best || s.active > best.active ? s : best), null);
+  const minSvc = services.filter((s) => s.status === 'active').reduce<ServiceOverview | null>((worst, s) => (!worst || s.active < worst.active ? s : worst), null);
 
   return (
     <div className="space-y-6">
@@ -569,8 +620,8 @@ function AnalyticsTab({ services, totalSubscribers }: { services: InformationSer
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatTile label="Total subscribers" value={totalSubscribers.toLocaleString()} icon={Users} color="indigo" />
         <StatTile label="Avg per service" value={avgSubscribers.toLocaleString()} icon={BarChart3} color="blue" />
-        <StatTile label="Highest" value={maxSvc ? maxSvc.subscriber_count.toLocaleString() : '—'} sub={maxSvc?.name} icon={TrendingUp} color="emerald" />
-        <StatTile label="Lowest (active)" value={minSvc ? minSvc.subscriber_count.toLocaleString() : '—'} sub={minSvc?.name} icon={TrendingDown} color="amber" />
+        <StatTile label="Highest" value={maxSvc ? maxSvc.active.toLocaleString() : '—'} sub={maxSvc?.name} icon={TrendingUp} color="emerald" />
+        <StatTile label="Lowest (active)" value={minSvc ? minSvc.active.toLocaleString() : '—'} sub={minSvc?.name} icon={TrendingDown} color="amber" />
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
@@ -600,10 +651,10 @@ function AnalyticsTab({ services, totalSubscribers }: { services: InformationSer
           <h3 className="text-sm font-semibold text-gray-900">All services ranked by subscribers</h3>
         </div>
         <div className="divide-y divide-gray-50">
-          {[...services].sort((a, b) => b.subscriber_count - a.subscriber_count).map((svc, i) => {
+          {[...services].sort((a, b) => b.active - a.active).map((svc, i) => {
             const Icon = CHANNEL_ICONS[svc.channel];
             const colors = CHANNEL_COLORS[svc.channel];
-            const pct = totalSubscribers > 0 ? (svc.subscriber_count / totalSubscribers * 100) : 0;
+            const pct = totalSubscribers > 0 ? (svc.active / totalSubscribers * 100) : 0;
             return (
               <div key={svc.id} className="flex items-center gap-4 px-5 py-3">
                 <span className="text-xs font-bold text-gray-300 w-5 text-center">{i + 1}</span>
@@ -617,7 +668,7 @@ function AnalyticsTab({ services, totalSubscribers }: { services: InformationSer
                   </div>
                 </div>
                 <div className="text-right">
-                  <p className="text-sm font-bold tabular-nums text-gray-900">{svc.subscriber_count.toLocaleString()}</p>
+                  <p className="text-sm font-bold tabular-nums text-gray-900">{svc.active.toLocaleString()}</p>
                   <p className="text-[10px] text-gray-400">{pct.toFixed(1)}%</p>
                 </div>
               </div>
