@@ -19,6 +19,7 @@ import { Badge, Button, Card } from '@/components/ui';
 import { AudienceDiyBuilder } from '@/components/audiences/AudienceDiyBuilder';
 import { AudienceRefreshPanel } from '@/components/audiences/AudienceRefreshPanel';
 import { AudienceGrowthInsights } from '@/components/audiences/AudienceGrowthInsights';
+import { AudienceMembersTable } from '@/components/audiences/AudienceMembersTable';
 import { ConfirmDialog } from '@/components/audiences/ConfirmDialog';
 import { AuditTrailPanel } from '@/components/audit/AuditTrailPanel';
 import { useAudienceLiveRefresh } from '@/components/audiences/useAudienceScheduler';
@@ -111,8 +112,8 @@ export function AudienceDetailPage() {
   const { data: listInfo } = useQuery({
     queryKey: ['audience-list-info', id],
     queryFn: async () => {
-      const { data } = await supabase.from('audience_lists').select('match, id_kind, file_name, profiles_created, profiles_updated').eq('audience_id', id!).maybeSingle();
-      return data as { match: boolean; id_kind: string; file_name: string | null; profiles_created: number; profiles_updated: number } | null;
+      const { data } = await supabase.from('audience_lists').select('match, id_kind, file_name, profiles_created, profiles_updated, attr_columns').eq('audience_id', id!).maybeSingle();
+      return data as { match: boolean; id_kind: string; file_name: string | null; profiles_created: number; profiles_updated: number; attr_columns: string[] | null } | null;
     },
     enabled: Boolean(id && audience?.creation_mode === 'list'),
   });
@@ -151,6 +152,10 @@ export function AudienceDetailPage() {
   if (!audience) return <p className="p-8 text-center text-slate-500">Cohort not found</p>;
 
   const isList = audience.creation_mode === 'list';
+  // Customer audiences the server keeps members for get the full members table (filters, sort, columns).
+  const serverMembers =
+    ['customer', 'customers'].includes(audience.schema_slug) &&
+    (isList ? listInfo?.match === true : Boolean(audience.last_refreshed_at));
   const queryText = isList ? '' : formatFilterRoot(audience.filter_json, filterFields);
   const lastLog = logs?.[0];
   const delta = lastLog?.previous_count != null ? lastLog.member_count - lastLog.previous_count : null;
@@ -343,52 +348,61 @@ export function AudienceDetailPage() {
               </Card>
             )}
 
-            <Card className="overflow-hidden">
-              <div className="border-b border-slate-100 bg-slate-50/50 px-6 py-4">
-                <h3 className="flex items-center gap-2 font-semibold text-slate-900">
-                  <Users className="h-4 w-4 text-violet-600" />
-                  Cohort members
-                  <span className="ml-2 rounded-full bg-violet-100 px-2 py-0.5 text-xs font-bold text-violet-700">
-                    {members?.total ?? 0}
-                  </span>
-                </h3>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-100 text-left text-slate-500">
-                      {(members?.members[0]
-                        ? Object.keys(members.members[0]).filter((k) => !['id', 'tenant_id', 'environment'].includes(k)).slice(0, isList ? 24 : 6)
-                        : ['email', 'first_name', 'status']
-                      ).map((col) => (
-                        <th key={col} className="px-6 py-3 font-medium capitalize">{col.replace(/_/g, ' ')}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(members?.members ?? []).map((row) => (
-                      <tr key={String(row.id)} className="border-b border-slate-50 hover:bg-violet-50/30">
+            {serverMembers ? (
+              <AudienceMembersTable
+                audienceId={audience.id}
+                isList={isList}
+                sheetColumns={listInfo?.attr_columns ?? []}
+                total={audience.member_count}
+              />
+            ) : (
+              <Card className="overflow-hidden">
+                <div className="border-b border-slate-100 bg-slate-50/50 px-6 py-4">
+                  <h3 className="flex items-center gap-2 font-semibold text-slate-900">
+                    <Users className="h-4 w-4 text-violet-600" />
+                    Cohort members
+                    <span className="ml-2 rounded-full bg-violet-100 px-2 py-0.5 text-xs font-bold text-violet-700">
+                      {members?.total ?? 0}
+                    </span>
+                  </h3>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-100 text-left text-slate-500">
                         {(members?.members[0]
                           ? Object.keys(members.members[0]).filter((k) => !['id', 'tenant_id', 'environment'].includes(k)).slice(0, isList ? 24 : 6)
-                          : []
+                          : ['email', 'first_name', 'status']
                         ).map((col) => (
-                          <td key={col} className="px-6 py-3 text-slate-700">
-                            {String(row[col] ?? '—')}
-                          </td>
+                          <th key={col} className="px-6 py-3 font-medium capitalize">{col.replace(/_/g, ' ')}</th>
                         ))}
                       </tr>
-                    ))}
-                    {!members?.members?.length && (
-                      <tr>
-                        <td colSpan={6} className="px-6 py-16 text-center text-slate-500">
-                          No members match this cohort
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </Card>
+                    </thead>
+                    <tbody>
+                      {(members?.members ?? []).map((row) => (
+                        <tr key={String(row.id)} className="border-b border-slate-50 hover:bg-violet-50/30">
+                          {(members?.members[0]
+                            ? Object.keys(members.members[0]).filter((k) => !['id', 'tenant_id', 'environment'].includes(k)).slice(0, isList ? 24 : 6)
+                            : []
+                          ).map((col) => (
+                            <td key={col} className="px-6 py-3 text-slate-700">
+                              {String(row[col] ?? '—')}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                      {!members?.members?.length && (
+                        <tr>
+                          <td colSpan={6} className="px-6 py-16 text-center text-slate-500">
+                            No members match this cohort
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+              )}
           </>
         )}
 

@@ -165,7 +165,7 @@ export function ListImportDialog({
   };
 
   const kindLabel = kinds.find((k) => k.key === kind)?.label ?? '';
-  const preview = list?.rows.slice(0, 4) ?? [];
+  const preview = list?.rows.slice(0, 5) ?? [];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" onMouseDown={() => step !== 'importing' && onClose()}>
@@ -173,7 +173,7 @@ export function ListImportDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="list-import-title"
-        className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-2xl bg-white shadow-xl"
+        className="flex max-h-[92vh] w-full max-w-5xl flex-col rounded-2xl bg-white shadow-xl"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4 border-b border-slate-100 px-6 py-4">
@@ -307,7 +307,7 @@ export function ListImportDialog({
                     <p className="text-sm font-semibold text-slate-900">Customer profiles</p>
                     <p className="mt-0.5 text-xs text-slate-500">Map other columns to profile fields. Empty cells never overwrite a profile; consent is never changed.</p>
                   </div>
-                  <div className="grid gap-2 sm:grid-cols-2">
+                  <div className="grid gap-x-6 gap-y-2 sm:grid-cols-2 lg:grid-cols-3">
                     {list.headers.map((h, i) =>
                       i === column ? null : (
                         <label key={i} className="flex items-center gap-2 text-xs">
