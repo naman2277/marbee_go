@@ -11,8 +11,12 @@ import {
   slugifyAudienceName,
   updateAudience,
   refreshAudience,
+  formatAudienceCount,
+  fetchAudienceActivityOptions,
+  isServerRefreshed,
   type SimpleAudienceRule,
 } from '@/lib/audiences';
+import { AudienceServerSummary } from './AudienceServerSummary';
 import { createFilterRoot, type FilterRoot } from '@/lib/schema-filters';
 import { fetchSchemasWithFields } from '@/lib/fetch-schemas';
 import { fetchSchemaRows } from '@/lib/schema-records';
@@ -71,6 +75,15 @@ export function AudienceDiyBuilder({
     queryKey: ['audience-schema-rows', schema?.table_name, tenantId, environment],
     queryFn: () => fetchSchemaRows(schema!.table_name!, tenantId, environment),
     enabled: Boolean(schema?.table_name),
+  });
+
+  // Activity rows (events, other audiences, reachability) run on the server engine: customer schemas only.
+  const activityEnabled = Boolean(schema) && isServerRefreshed({ schema_slug: schemaSlug });
+  const { data: activityOptions } = useQuery({
+    queryKey: ['audience-activity-options', tenantId, environment, audienceId ?? ''],
+    queryFn: () => fetchAudienceActivityOptions(tenantId, environment, audienceId),
+    enabled: activityEnabled,
+    staleTime: 5 * 60_000,
   });
 
   const filterFields = useMemo(
@@ -187,6 +200,7 @@ export function AudienceDiyBuilder({
                 quickSearch={quickSearch}
                 onQuickSearchChange={setQuickSearch}
                 sampleRow={rows?.[0]}
+                activity={activityEnabled ? (activityOptions ?? { events: [], audiences: [] }) : undefined}
               />
             </div>
           )}
@@ -217,10 +231,13 @@ export function AudienceDiyBuilder({
             <h4 className="font-semibold text-violet-900">Live preview</h4>
             <span className="flex items-center gap-1 rounded-full bg-white px-3 py-1 text-sm font-bold text-violet-700 shadow-sm">
               <Users className="h-4 w-4" />
-              {previewLoading ? '…' : (preview?.total ?? 0)}
+              {previewLoading
+                ? '…'
+                : formatAudienceCount(preview?.total ?? 0, preview?.server?.ok ? preview.server.exact : true)}
             </span>
           </div>
           <p className="mt-1 text-xs text-violet-700">Members matching rules on {schema?.name ?? schemaSlug}</p>
+          {!previewLoading && <AudienceServerSummary server={preview?.server} />}
 
           <ul className="mt-4 max-h-[420px] space-y-2 overflow-y-auto">
             {(preview?.members ?? []).slice(0, 20).map((row) => (

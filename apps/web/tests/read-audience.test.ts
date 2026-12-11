@@ -46,10 +46,24 @@ test('helpers', () => {
   assert.deepEqual(filterFieldsUsed(filterRootOf(root(cond('a', 'equals', 'x'), { type: 'group', id: 'g', logic: 'or', children: [cond('b', 'gt', '1')] }))!), ['a', 'b']);
 });
 
-/** Minimal PostgREST stand-in: eq / in / order / range / limit over fixtures. */
-function fakeDb(tables: Record<string, Row[]>) {
+/** Minimal PostgREST stand-in: eq / in / order / range / limit over fixtures; rpc via `rpcFn` (default: not installed). */
+type RpcFn = (name: string, args: Row) => { data: unknown[] | null; error: { message: string } | null };
+function fakeDb(tables: Record<string, Row[]>, rpcFn?: RpcFn) {
   const seen: Array<{ table: string; eq: Record<string, unknown> }> = [];
+  const rpcCalls: Array<{ name: string; args: Row; range: [number, number] | null }> = [];
   const client = {
+    rpc(name: string, args: Row) {
+      const call = { name, args, range: null as [number, number] | null };
+      rpcCalls.push(call);
+      const q = {
+        range: (a: number, b: number) => { call.range = [a, b]; return q; },
+        then: (res: (v: unknown) => void) => {
+          const out = rpcFn ? rpcFn(name, args) : { data: null, error: { message: 'Could not find the function' } };
+          res(out.data && call.range ? { ...out, data: out.data.slice(call.range[0], call.range[1] + 1) } : out);
+        },
+      };
+      return q;
+    },
     from(table: string) {
       const eq: Record<string, unknown> = {};
       let ins: [string, unknown[]] | null = null;
@@ -74,7 +88,7 @@ function fakeDb(tables: Record<string, Row[]>) {
       return q;
     },
   };
-  return { client, seen };
+  return { client, seen, rpcCalls };
 }
 
 const T = 't1', E = 'production';
@@ -130,4 +144,30 @@ test('refusals and lookups fail the step clearly', async () => {
   await assert.rejects(runReadAudience(ctx(db), { id: 'n', config: { audience_id: 'Theirs' } }, resolveTable), /was not found in this workspace/);
   await assert.rejects(runReadAudience(ctx(db), { id: 'n', config: { audience_id: 'Twin' } }, resolveTable), /more than one audience/);
   assert.ok(getExecutor('source_audience'));
+});
+
+test('customer audiences: the server engine\'s member list (any rule kind), paged, in order; fallback on error', async () => {
+  const aud = { id: '33333333-3333-4333-8333-333333333333', tenant_id: T, environment: E, name: 'Behaviour', schema_slug: 'customers',
+    cohort_type: 'dynamic', filter_json: root(cond('events_7d_count', 'gt', '0')) };
+  const memberIds = people.slice(0, 1500).map((p) => p.id).reverse();
+  const db = fakeDb({ audiences: [aud], customers: [...people, other] },
+    (name, args) => (name === 'audience_members_for' && args.p_tenant_id === T && args.p_audience_id === aud.id
+      ? { data: memberIds.slice(0, Number(args.p_limit)), error: null } : { data: null, error: { message: 'nope' } }));
+  const logs: string[] = [];
+  const r = await runReadAudience(ctx(db, logs), { id: 'n', config: { audience_id: 'Behaviour', limit: 1200 } }, resolveTable);
+  assert.equal(r.out.rows.length, 1200, 'behaviour rules are no longer refused');
+  assert.equal(r.out.rows[0].id, memberIds[0], 'server order kept');
+  assert.equal(r.out.truncated, true);
+  assert.ok(db.rpcCalls.length === 2 && db.rpcCalls[1].range?.[0] === 1000, 'paged past the 1,000-row API cap');
+  assert.equal(db.rpcCalls[0].args.p_max_age_minutes, 60, 'default max age 60 minutes');
+  assert.equal(db.rpcCalls[0].args.p_environment, E);
+  assert.ok(logs.some((l) => /audience engine/.test(l)));
+
+  const zero = await runReadAudience(ctx(db), { id: 'n', config: { audience_id: 'Behaviour', max_age_minutes: 0, limit: 5 } }, resolveTable);
+  assert.equal(zero.out.rows.length, 5);
+  assert.equal(db.rpcCalls.at(-1)?.args.p_max_age_minutes, 0, 'max age 0 = refresh first');
+
+  const off = fakeDb({ audiences: [aud], customers: people.slice(0, 3) });
+  await assert.rejects(runReadAudience(ctx(off), { id: 'n', config: { audience_id: 'Behaviour' } }, resolveTable), /calculated fields/,
+    'engine not installed → the old evaluation and its refusals');
 });

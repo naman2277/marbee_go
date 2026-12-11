@@ -22,10 +22,11 @@ import { validateCohortIR } from '@/lib/cohorts/validate';
 import {
   createAudience,
   evaluateAudienceMembers,
-  filterRootFromRules,
+  formatAudienceCount,
   slugifyAudienceName,
 } from '@/lib/audiences';
-import type { SimpleAudienceRule } from '@/lib/audiences';
+import { buildAudienceWithAi, irToFilterRoot, type ServerAiAudience } from '@/lib/audience-ai';
+import { AudienceServerSummary } from './AudienceServerSummary';
 import { fetchSchemasWithFields } from '@/lib/fetch-schemas';
 import { fetchSchemaRows } from '@/lib/schema-records';
 import { cn } from '@/lib/utils';
@@ -36,39 +37,24 @@ type Props = {
   onSaved?: (id: string) => void;
 };
 
-/** Convert cohort IR property conditions to SimpleAudienceRule[] for saving. */
-function irToAudienceRules(ir: CohortIR): SimpleAudienceRule[] {
-  const conditions = collectConditions(ir.root);
-  const rules: SimpleAudienceRule[] = [];
-  for (const c of conditions) {
-    if (c.kind === 'property') {
-      rules.push({
-        field: c.property,
-        operator: c.operator as SimpleAudienceRule['operator'],
-        value: String(c.value ?? ''),
-        join: rules.length > 0 ? 'and' : undefined,
-      });
-    } else if (c.kind === 'event') {
-      rules.push({
-        field: `event:${c.event}`,
-        operator: c.performed === 'did_not' ? 'equals' : 'not_equals',
-        value: String(c.value ?? 1),
-        join: rules.length > 0 ? 'and' : undefined,
-      });
-    } else if (c.kind === 'metric') {
-      rules.push({
-        field: c.metric,
-        operator: c.operator as SimpleAudienceRule['operator'],
-        value: String(c.value ?? 0),
-        join: rules.length > 0 ? 'and' : undefined,
-      });
-    }
-  }
-  if (!rules.length) {
-    rules.push({ field: 'status', operator: 'equals', value: 'active' });
-  }
-  return rules;
+/** The plan the server's AI built (rows already checked by the engine). */
+function serverPlan(d: ServerAiAudience): AgentPlan {
+  return {
+    understood: d.understood || `Built ${d.rowCount} rule${d.rowCount === 1 ? '' : 's'} from your description.`,
+    ir: createCohortIR('user', 'customer'),
+    explanation: d.description || d.lines.join(' · '),
+    confidence: d.unresolved.length ? 0.6 : 0.9,
+    assumptions: [],
+    clarifications: [],
+    unresolved: d.unresolved.map((term) => ({ term, kind: 'property' as const, suggestions: [] })),
+    suggestedName: d.name,
+    source: 'edge',
+    validation: { valid: true, issues: [], errors: [], warnings: [], cost: 'low', estimatedSeconds: 0 } as unknown as AgentPlan['validation'],
+    lines: d.lines,
+  };
 }
+
+const sourceLabel = (s: AgentPlan['source']) => (s === 'local' ? 'Basic understanding' : 'Marbee AI');
 
 export function AudienceAiPanel({ tenantId, environment, onSaved }: Props) {
   const [messages, setMessages] = useState<AgentMessage[]>([]);
@@ -77,6 +63,9 @@ export function AudienceAiPanel({ tenantId, environment, onSaved }: Props) {
   const [ir, setIr] = useState<CohortIR>(createCohortIR('user', 'customer'));
   const [plan, setPlan] = useState<AgentPlan | null>(null);
   const [discoveries, setDiscoveries] = useState<DiscoverySuggestion[]>([]);
+  /** Rows from the server's AI; when set they are the audience (the local IR is not used). */
+  const [serverAudience, setServerAudience] = useState<ServerAiAudience | null>(null);
+  const [aiNotice, setAiNotice] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -113,12 +102,16 @@ export function AudienceAiPanel({ tenantId, environment, onSaved }: Props) {
     scrollRef.current?.scrollTo(0, scrollRef.current.scrollHeight);
   }, [messages, loading]);
 
-  // Derive audience rules from IR for preview
-  const rules = useMemo(() => (plan ? irToAudienceRules(plan.ir) : []), [plan]);
-  const filterRoot = useMemo(() => (rules.length ? filterRootFromRules(rules) : null), [rules]);
+  // The rows to preview and save: the server's, else the local agent's IR turned into builder rows.
+  const localRows = useMemo(() => (plan && !serverAudience ? irToFilterRoot(plan.ir) : null), [plan, serverAudience]);
+  const filterRoot = useMemo(() => {
+    const f = serverAudience?.filter ?? localRows?.filter ?? null;
+    return f && f.children.length ? f : null;
+  }, [serverAudience, localRows]);
+  const serverAi = ['customer', 'customers'].includes(catalog.schemaSlug || schema?.slug || 'customer');
 
   const { data: preview } = useQuery({
-    queryKey: ['ai-audience-preview', plan?.ir, tenantId],
+    queryKey: ['ai-audience-preview', filterRoot, tenantId],
     queryFn: () =>
       evaluateAudienceMembers({
         tenantId,
@@ -137,6 +130,31 @@ export function AudienceAiPanel({ tenantId, environment, onSaved }: Props) {
     setMessages((prev) => [...prev, agentMessage('user', text)]);
     setLoading(true);
     try {
+      // 1. Marbee AI on the server (customer audiences): build, or change the server's rows.
+      if (serverAi && (serverAudience || isEmptyIR(ir))) {
+        const res = await buildAudienceWithAi({ tenantId, environment, prompt: text, current: serverAudience?.filter ?? null });
+        if (res.ok) {
+          const next = serverPlan(res.data);
+          setAiNotice(null);
+          if (res.data.rowCount) {
+            setServerAudience(res.data);
+            setPlan(next);
+          }
+          const reply = res.data.rowCount
+            ? next.understood
+            : `I couldn't build rules for that${res.data.unresolved.length ? ` (no match for ${res.data.unresolved.join(', ')})` : ''}. Try naming a field, an event or a channel.`;
+          setMessages((prev) => [...prev, agentMessage('agent', reply, res.data.rowCount ? next : undefined)]);
+          return;
+        }
+        if (serverAudience) {
+          const msg = agentMessage('agent', 'Marbee AI is not available right now, so I could not change these rules.');
+          msg.error = res.error;
+          setMessages((prev) => [...prev, msg]);
+          return;
+        }
+        setAiNotice(res.error);
+      }
+      // 2. Basic understanding in the browser (keyword matching against your fields).
       if (isEmptyIR(ir)) {
         const result = await buildCohortFromPrompt(text, catalog);
         setIr(result.ir);
@@ -164,7 +182,7 @@ export function AudienceAiPanel({ tenantId, environment, onSaved }: Props) {
     } finally {
       setLoading(false);
     }
-  }, [input, loading, ir, catalog, plan]);
+  }, [input, loading, ir, catalog, plan, serverAi, serverAudience, tenantId, environment]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -179,6 +197,7 @@ export function AudienceAiPanel({ tenantId, environment, onSaved }: Props) {
   const handleDiscovery = useCallback(
     async (d: DiscoverySuggestion) => {
       setMessages((prev) => [...prev, agentMessage('user', d.name)]);
+      setServerAudience(null);
       setIr(d.ir);
       const fakePlan: AgentPlan = {
         understood: d.understood,
@@ -204,6 +223,8 @@ export function AudienceAiPanel({ tenantId, environment, onSaved }: Props) {
     setMessages([]);
     setIr(createCohortIR('user', 'customer'));
     setPlan(null);
+    setServerAudience(null);
+    setAiNotice(null);
     setDiscoveries(discoverCohorts(catalog));
   }, [catalog]);
 
@@ -229,8 +250,8 @@ export function AudienceAiPanel({ tenantId, environment, onSaved }: Props) {
   });
 
   const suggestions = useMemo(
-    () => (plan ? suggestAdditionalConditions(plan.ir, catalog, 3) : []),
-    [plan, catalog],
+    () => (plan && !serverAudience ? suggestAdditionalConditions(plan.ir, catalog, 3) : []),
+    [plan, serverAudience, catalog],
   );
 
   const confidenceColor = (c: number) =>
@@ -253,7 +274,10 @@ export function AudienceAiPanel({ tenantId, environment, onSaved }: Props) {
                 <h3 className="text-base font-bold">AI Cohort Agent</h3>
                 <p className="text-xs text-indigo-200">
                   {plan
-                    ? `${countConditions(plan.ir.root)} rule${countConditions(plan.ir.root) !== 1 ? 's' : ''} · ${plan.source === 'edge' ? 'Edge AI' : plan.source === 'openai' ? 'OpenAI' : 'Grounded NLP'}`
+                    ? (() => {
+                        const n = plan.lines?.length ?? countConditions(plan.ir.root);
+                        return `${n} rule${n !== 1 ? 's' : ''} · ${sourceLabel(plan.source)}`;
+                      })()
                     : 'Describe your audience in plain English'}
                 </p>
               </div>
@@ -331,7 +355,7 @@ export function AudienceAiPanel({ tenantId, environment, onSaved }: Props) {
                           {confidenceLabel(msg.plan.confidence)} · {Math.round(msg.plan.confidence * 100)}%
                         </span>
                         <span className="text-[10px] text-slate-400">
-                          via {msg.plan.source === 'edge' ? 'Edge Function' : msg.plan.source === 'openai' ? 'OpenAI' : 'Grounded NLP'}
+                          via {sourceLabel(msg.plan.source)}
                         </span>
                       </div>
 
@@ -342,7 +366,13 @@ export function AudienceAiPanel({ tenantId, environment, onSaved }: Props) {
 
                       {/* Rules summary */}
                       <div className="space-y-1">
-                        {collectConditions(msg.plan.ir.root).map((c) => (
+                        {msg.plan.lines?.map((line, i) => (
+                          <div key={i} className="flex items-center gap-1.5 text-[11px]">
+                            <CheckCircle2 className="w-3 h-3 text-emerald-500 flex-shrink-0" />
+                            <span className="text-slate-700">{line}</span>
+                          </div>
+                        ))}
+                        {!msg.plan.lines && collectConditions(msg.plan.ir.root).map((c) => (
                           <div key={c.id} className="flex items-center gap-1.5 text-[11px]">
                             <CheckCircle2 className="w-3 h-3 text-emerald-500 flex-shrink-0" />
                             <span className="text-slate-700">
@@ -432,6 +462,12 @@ export function AudienceAiPanel({ tenantId, environment, onSaved }: Props) {
               </div>
             ))}
 
+            {aiNotice && plan?.source === 'local' && (
+              <p className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                Marbee AI is not available ({aiNotice}). Using basic understanding of your words instead.
+              </p>
+            )}
+
             {/* Loading indicator */}
             {loading && (
               <div className="flex gap-2.5">
@@ -506,10 +542,11 @@ export function AudienceAiPanel({ tenantId, environment, onSaved }: Props) {
               {plan && (
                 <span className="flex items-center gap-1 rounded-full bg-white px-3 py-1 text-sm font-bold text-fuchsia-700 shadow-sm">
                   <Users className="h-4 w-4" />
-                  {preview?.total ?? 0}
+                  {formatAudienceCount(preview?.total ?? 0, preview?.server?.ok ? preview.server.exact : true)}
                 </span>
               )}
             </div>
+            {plan && preview && <AudienceServerSummary server={preview.server} />}
             {!plan ? (
               <p className="mt-8 py-12 text-center text-sm text-fuchsia-700">
                 Describe your audience or pick a recipe to see matching members
@@ -519,6 +556,11 @@ export function AudienceAiPanel({ tenantId, environment, onSaved }: Props) {
                 <div className="mt-3 rounded-xl bg-white/80 border border-fuchsia-100 p-3">
                   <p className="text-xs font-semibold text-slate-800">{plan.suggestedName}</p>
                   <p className="text-[10px] text-slate-500 mt-0.5">{plan.explanation}</p>
+                  {Boolean(localRows?.skipped.length) && (
+                    <p className="text-[10px] text-amber-700 mt-1">
+                      Not included when saved: {localRows!.skipped.join(', ')}
+                    </p>
+                  )}
                 </div>
                 <ul className="mt-3 max-h-[280px] space-y-1.5 overflow-y-auto">
                   {(preview?.members ?? []).map((row) => (
@@ -541,8 +583,8 @@ export function AudienceAiPanel({ tenantId, environment, onSaved }: Props) {
             )}
           </div>
 
-          {/* Save */}
-          {plan && (
+          {/* Save (only when there are rules to save) */}
+          {plan && filterRoot && (
             <Button
               className="w-full bg-indigo-600 hover:bg-indigo-500"
               onClick={() => saveMutation.mutate()}

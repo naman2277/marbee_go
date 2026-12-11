@@ -133,6 +133,9 @@ function VisualExprEditor({
     );
   }
 
+  // Engine rules are edited by their own row (SchemaFilterEditor), never here.
+  if (value.kind === 'rule') return null;
+
   const def = FUNCTION_MAP.get(value.name);
 
   return (

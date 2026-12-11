@@ -1,4 +1,5 @@
 import {
+  describeRowRule,
   evaluateExpr,
   exprUsesFunction,
   formatExpr,
@@ -454,6 +455,7 @@ function formatGroupInternal(group: FilterGroup, fields: SchemaFilterField[]): s
 }
 
 function formatConditionBody(condition: FilterCondition, fields: SchemaFilterField[]): string {
+  if (condition.left.kind === 'rule') return describeRowRule(condition.left.rule);
   const leftType = inferExprType(condition.left, fields);
   const op = operatorLabel(condition.operator, leftType);
   const left = formatExpr(condition.left, fields);

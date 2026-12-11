@@ -4,7 +4,9 @@
 //   • Static audiences: the latest saved member list (cohort_snapshots), the same list the audience screen shows.
 //   • Rule-based audiences: their rules are evaluated here, over every record (not the browser's 5,000-row sample),
 //     with the app's own rule evaluator (apps/web/src/lib/schema-filters.ts), so a run picks who the screen picks.
-// Refused, never half-run (phase B, a server audience engine, will cover them):
+// Customer audiences go through the server audience engine first (sql/142, audience_members_for), which runs
+// every rule kind. The rest of this file is the fallback (other schemas, or the engine not installed).
+// Refused, never half-run, in that fallback:
 //   • behaviour rules (events, counts, retention…) and rules the plain-filter form cannot express;
 //   • rules on calculated fields the browser adds (events in the last 7 days, reachability, linked deliveries…);
 //   • quick search, which also searches those calculated fields.
@@ -87,6 +89,9 @@ export function audiencePlan(a: AudienceRow, plainColumns: Set<string>):
     return { kind: 'refused', reason: `it has behaviour rules (${[...new Set(behaviour)].join(', ')}), which cannot run in a workflow yet. Make it static (snapshot) to use it` };
   }
   const root = filterRootOf(a.filter_json) ?? { type: 'group', id: 'root', logic: 'and', children: [] } as FilterRoot;
+  if (JSON.stringify(root).includes('"kind":"rule"')) {
+    return { kind: 'refused', reason: 'it has activity rules (events, other audiences, reachability), which need the audience engine (database script 143)' };
+  }
   const active = countActiveFilterRules(root);
   if (a.ir_json && kinds.length !== active) {
     return { kind: 'refused', reason: `${kinds.length - active > 0 ? kinds.length - active : 'some'} of its rules use a form a workflow cannot run yet (for example "between" or "is one of", or an incomplete rule). Make it static (snapshot) to use it` };
@@ -135,6 +140,45 @@ export async function runReadAudience(
     if (!out.length) await ctx.log('warn', endPath ? `Audience "${aud.name}" has no members: the workflow ends here on this path.` : `Audience "${aud.name}" has no members, so the steps after this one get nobody.`, node.id);
     return { out: { rows: out, truncated }, recordsIn: scanned || out.length, recordsOut: out.length, recordsFailed: 0, checkpoint: { audience_id: aud.id, ...(endPath ? { end_path: true } : {}) } };
   };
+
+  // 2a. Customer audiences: the server engine's member list (sql/142, audience_members_for) —
+  //     every rule kind, every profile, refreshed first when older than max_age_minutes. Falls
+  //     back to the evaluation below when the engine is not installed or can't run these rules.
+  if (table === 'customers') {
+    const ageCfg = raTxt(c.max_age_minutes) === '' ? NaN : Number(c.max_age_minutes);
+    const maxAge = Number.isFinite(ageCfg) && ageCfg >= 0 ? Math.trunc(ageCfg) : 60;
+    const ids: string[] = [];
+    let serverOk = true;
+    for (let from = 0; ids.length <= wanted; from += RA_PAGE) {
+      const { data, error: mErr } = await ctx.supabase
+        .rpc('audience_members_for', {
+          p_tenant_id: ctx.tenantId, p_environment: ctx.environment, p_audience_id: aud.id,
+          p_max_age_minutes: maxAge, p_limit: wanted + 1,
+        })
+        .range(from, from + RA_PAGE - 1);
+      if (mErr) {
+        serverOk = false;
+        await ctx.log('debug', `Audience engine unavailable for "${aud.name}" (${mErr.message}); evaluating the rules here`, node.id);
+        break;
+      }
+      const page = ((data ?? []) as unknown[]).map(raTxt).filter((x) => RA_UUID.test(x));
+      ids.push(...page);
+      if (page.length < RA_PAGE) break;
+    }
+    if (serverOk) {
+      const take = ids.slice(0, wanted);
+      const rows: Row[] = [];
+      for (let i = 0; i < take.length; i += 200) {
+        const { data, error: rErr } = await ctx.supabase.from(table).select('*')
+          .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment).in('id', take.slice(i, i + 200));
+        if (rErr) throw new Error(`Read Audience: could not load members (${rErr.message})`);
+        rows.push(...((data ?? []) as Row[]));
+      }
+      const order = new Map(take.map((id, i) => [id, i]));
+      rows.sort((a, b) => (order.get(String(a.id)) ?? 0) - (order.get(String(b.id)) ?? 0));
+      return finish(rows, ids.length > wanted, 0, aud.cohort_type === 'static' ? 'static list' : 'audience engine');
+    }
+  }
 
   // 2. Columns the table really has: one row's keys + the schema's declared fields.
   const { data: sample } = await ctx.supabase.from(table).select('*').eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment).limit(1);

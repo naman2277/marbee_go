@@ -38,13 +38,17 @@ export type Audience = {
   schema_slug: string;
   filter_json: FilterRoot;
   quick_search: string | null;
-  creation_mode: 'diy' | 'ai' | 'template';
+  creation_mode: 'diy' | 'ai' | 'template' | 'agent' | 'list';
   ai_prompt: string | null;
   member_count: number;
   status: string;
   auto_refresh: boolean;
   refresh_cron: string | null;
   last_refreshed_at: string | null;
+  /** Server refresh (sql/142): when the server last rebuilt the member list (not set by browser refreshes) */
+  members_refreshed_at?: string | null;
+  /** Server refresh (sql/142): last error, if the last attempt failed */
+  refresh_error?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -55,8 +59,11 @@ export type AudienceRefreshLog = {
   member_count: number;
   previous_count: number | null;
   status: string;
-  triggered_by: 'manual' | 'scheduled' | 'auto';
+  triggered_by: 'manual' | 'scheduled' | 'auto' | 'workflow';
   message: string | null;
+  added?: number | null;
+  removed?: number | null;
+  duration_ms?: number | null;
   created_at: string;
 };
 
@@ -249,6 +256,42 @@ export const LINKED_DELIVERY_RELATION_FIELDS: SchemaFilterField[] = [
   },
 ];
 
+/** Purchase and RFM metrics (sql/141). Computed on the server only: the browser fallback cannot evaluate them. */
+const PURCHASE_GROUP = 'Purchases & RFM (server)';
+export const PURCHASE_METRIC_FIELDS: SchemaFilterField[] = (
+  [
+    ['orders_count', 'Orders (all time)', 'number'],
+    ['revenue_total', 'Revenue (all time)', 'number'],
+    ['average_order_value', 'Average order value', 'number'],
+    ['first_purchase_at', 'First purchase date', 'date'],
+    ['last_purchase_at', 'Last purchase date', 'date'],
+    ['days_since_last_purchase', 'Days since last purchase', 'number'],
+    ['rfm_segment', 'RFM segment', 'enum'],
+    ['lifecycle_stage', 'Lifecycle stage', 'enum'],
+    ['rfm_recency_score', 'RFM recency score (1-5)', 'number'],
+    ['rfm_frequency_score', 'RFM frequency score (1-5)', 'number'],
+    ['rfm_monetary_score', 'RFM monetary score (1-5)', 'number'],
+    ['last_seen_at', 'Last seen date', 'date'],
+    ['active_days_30d', 'Active days (last 30)', 'number'],
+    ['engagement_score', 'Engagement score (0-100)', 'number'],
+  ] as const
+).map(([key, label, type]) => ({ key, label, type, group: PURCHASE_GROUP, getValue: (row) => row[key] }));
+
+const SERVER_ONLY_KEYS = new Set(PURCHASE_METRIC_FIELDS.map((f) => f.key));
+
+/** True when any rule uses a field or an activity row (sql/143) only the server engine can evaluate. */
+export function usesServerOnlyFields(root: FilterRoot | null | undefined): boolean {
+  const walk = (n: unknown): boolean => {
+    if (!n || typeof n !== 'object') return false;
+    const o = n as { left?: { field?: string; kind?: string }; right?: { field?: string }; children?: unknown[] };
+    if (o.left?.kind === 'rule') return true;
+    if (o.left?.field && SERVER_ONLY_KEYS.has(o.left.field)) return true;
+    if (o.right?.field && SERVER_ONLY_KEYS.has(o.right.field)) return true;
+    return Array.isArray(o.children) && o.children.some(walk);
+  };
+  return walk(root);
+}
+
 export function buildAudienceFilterFields(
   schema: SchemaWithFields,
   rows: Record<string, unknown>[],
@@ -281,11 +324,70 @@ export function buildAudienceFilterFields(
 
   if (isCustomerSchema) {
     const existingKeys = new Set(baseFields.map((f) => f.key));
-    const extraLinked = LINKED_DELIVERY_RELATION_FIELDS.filter((f) => !existingKeys.has(f.key));
+    const extraLinked = [...LINKED_DELIVERY_RELATION_FIELDS, ...PURCHASE_METRIC_FIELDS].filter(
+      (f) => !existingKeys.has(f.key),
+    );
     return [...baseFields, ...extraLinked];
   }
 
   return baseFields;
+}
+
+/* ------------------------------------------------------------------ *
+ * Server audience engine (sql/140, D-054). Counts every profile on the
+ * server; the browser evaluation below is only the fallback and the
+ * source of the member rows shown on screen.
+ * ------------------------------------------------------------------ */
+
+export type AudienceChannel = 'email' | 'sms' | 'whatsapp' | 'web_push';
+
+export type ServerAudiencePreview =
+  | {
+      ok: true;
+      count: number;
+      exact: boolean;
+      margin: number;
+      total_profiles: number;
+      reachable: Partial<Record<AudienceChannel, number>>;
+      sample: { id: string; first_name: string | null; last_name: string | null; email: string | null }[];
+      ms: number;
+    }
+  | { ok: false; error: { code: string; message: string; node_id?: string | null } };
+
+/** What the engine accepts: today's builder rules, or a saved audience. */
+export type AudienceDefinition =
+  | { filter: FilterRoot; schema_slug: string; quick_search?: string }
+  | { audience_id: string };
+
+/**
+ * Ask the server engine for size, reachability and a few members. Returns null when the
+ * engine is not available (sql/140 not run yet, or the call failed), so callers fall back.
+ */
+export async function previewAudienceOnServer(
+  tenantId: string,
+  environment: string,
+  definition: AudienceDefinition,
+  opts: { sampleSize?: number; includeReach?: boolean } = {},
+): Promise<ServerAudiencePreview | null> {
+  if (!tenantId) return null;
+  try {
+    const { data, error } = await supabase.rpc('audience_preview', {
+      p_tenant_id: tenantId,
+      p_environment: environment,
+      p_definition: definition,
+      p_sample_size: opts.sampleSize ?? 10,
+      p_include_reach: opts.includeReach ?? true,
+    });
+    if (error || !data) return null;
+    return data as ServerAudiencePreview;
+  } catch {
+    return null;
+  }
+}
+
+/** "1,240" for exact counts, "≈ 12,400" for estimates. */
+export function formatAudienceCount(count: number, exact = true): string {
+  return `${exact ? '' : '≈ '}${count.toLocaleString()}`;
 }
 
 export async function evaluateAudienceMembers(opts: {
@@ -299,10 +401,25 @@ export async function evaluateAudienceMembers(opts: {
   members: Record<string, unknown>[];
   total: number;
   filterFields: SchemaFilterField[];
+  /** The server engine's answer; `total` comes from it when it is ok. */
+  server?: ServerAudiencePreview | null;
 }> {
   const tableName = opts.schema.table_name;
   if (!tableName) {
     return { members: [], total: 0, filterFields: [] };
+  }
+
+  const serverPromise = previewAudienceOnServer(opts.tenantId, opts.environment, {
+    filter: opts.filterRoot,
+    schema_slug: opts.schema.slug,
+    quick_search: opts.quickSearch ?? '',
+  });
+
+  // Activity rows (sql/143) only run on the server. Without its answer the browser can't
+  // evaluate them (an EXCEPT on one would widen the audience), so nobody matches.
+  if (JSON.stringify(opts.filterRoot ?? {}).includes('"kind":"rule"')) {
+    const server = await serverPromise;
+    if (!server?.ok) return { members: [], total: 0, filterFields: [], server };
   }
 
   const rows = await fetchSchemaRows(tableName, opts.tenantId, opts.environment, 5000);
@@ -321,14 +438,16 @@ export async function evaluateAudienceMembers(opts: {
     const [eventsRes, engLogsRes, pushRes, workflowRunsRes] = await Promise.all([
       supabase
         .from('events')
-        .select('customer_id, event_name, timestamp')
+        // the column is event_type; aliased to the name the code below uses
+        .select('customer_id, event_name:event_type, timestamp')
         .eq('tenant_id', opts.tenantId)
         .eq('environment', opts.environment)
         .order('timestamp', { ascending: false })
         .limit(10000),
       supabase
         .from('engagement_log')
-        .select('customer_id, channel, event_type, timestamp, metadata')
+        // the column is event; aliased to the name the code below uses
+        .select('customer_id, channel, event_type:event, timestamp, metadata')
         .eq('tenant_id', opts.tenantId)
         .eq('environment', opts.environment)
         .order('timestamp', { ascending: false })
@@ -493,9 +612,15 @@ export async function evaluateAudienceMembers(opts: {
   if (opts.quickSearch?.trim()) {
     filtered = applyQuickSearch(filtered, opts.quickSearch, filterFields);
   }
-  const total = filtered.length;
+  const server = await serverPromise;
+  // The server counts every profile; the browser only sees up to 5,000 rows.
+  const total = server?.ok ? server.count : filtered.length;
   const limit = opts.limit ?? 500;
-  return { members: filtered.slice(0, limit), total, filterFields };
+  // Purchase / RFM fields exist only on the server: show the server's sample members then.
+  if (server?.ok && usesServerOnlyFields(opts.filterRoot)) {
+    return { members: server.sample.slice(0, limit), total, filterFields, server };
+  }
+  return { members: filtered.slice(0, limit), total, filterFields, server };
 }
 
 export async function fetchAudiences(tenantId: string, environment: string): Promise<Audience[]> {
@@ -626,24 +751,131 @@ export async function deleteAudience(id: string) {
   }
 }
 
+export type ServerAudienceRefresh =
+  | { ok: true; count: number; previous: number; added: number; removed: number; ms: number }
+  | { ok: false; error: { code: string; message: string } };
+
+/** Server-side recount + member list (sql/142). Null when the RPC is unavailable or refused. */
+export async function refreshAudienceOnServer(
+  audienceId: string,
+  triggeredBy: 'manual' | 'auto' = 'manual',
+): Promise<ServerAudienceRefresh | null> {
+  try {
+    const { data, error } = await supabase.rpc('audience_refresh', {
+      p_audience_id: audienceId,
+      p_triggered_by: triggeredBy,
+    });
+    if (error || !data) return null;
+    return data as ServerAudienceRefresh;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Every member id of a saved customer audience, from the server: refreshed first, then read
+ * from its kept member list (cohort_members, sql/142) in pages of 1,000. Null when the server
+ * can't do it (sql/142 not installed, or a schema the engine can't run).
+ */
+export async function fetchServerAudienceMemberIds(
+  audienceId: string,
+  maxIds = 100_000,
+): Promise<{ ids: string[]; total: number } | null> {
+  const refreshed = await refreshAudienceOnServer(audienceId, 'manual');
+  if (!refreshed?.ok) return null;
+  const ids: string[] = [];
+  for (let from = 0; ids.length < Math.min(refreshed.count, maxIds); from += 1000) {
+    const { data, error } = await supabase
+      .from('cohort_members')
+      .select('customer_id')
+      .eq('cohort_id', audienceId)
+      .order('customer_id', { ascending: true })
+      .range(from, from + 999);
+    if (error) return null;
+    const page = (data ?? []).map((r) => String((r as { customer_id: string }).customer_id));
+    ids.push(...page);
+    if (page.length < 1000) break;
+  }
+  return { ids: ids.slice(0, maxIds), total: refreshed.count };
+}
+
+/** Choices for the builder's activity rows: recent event names and the other customer audiences. */
+export async function fetchAudienceActivityOptions(
+  tenantId: string,
+  environment: string,
+  excludeAudienceId?: string,
+): Promise<{ events: string[]; audiences: { id: string; name: string }[] }> {
+  const [{ data: ev }, audiences] = await Promise.all([
+    supabase
+      .from('events')
+      .select('event_type')
+      .eq('tenant_id', tenantId)
+      .eq('environment', environment)
+      .order('timestamp', { ascending: false })
+      .limit(2000),
+    fetchAudiences(tenantId, environment).catch(() => [] as Audience[]),
+  ]);
+  const events = [...new Set((ev ?? []).map((r) => String((r as { event_type: string }).event_type ?? '')).filter(Boolean))].sort();
+  return {
+    events,
+    audiences: audiences
+      .filter((a) => a.id !== excludeAudienceId && isServerRefreshed(a))
+      .map((a) => ({ id: a.id, name: a.name }))
+      .sort((x, y) => x.name.localeCompare(y.name)),
+  };
+}
+
+/** Audiences the server refreshes on its own schedule (customer profiles). */
+export function isServerRefreshed(audience: Pick<Audience, 'schema_slug'>): boolean {
+  return ['customer', 'customers'].includes(audience.schema_slug || 'customer');
+}
+
 export async function refreshAudience(
   audience: Audience,
   tenantId: string,
   environment: string,
   triggeredBy: 'manual' | 'scheduled' | 'auto' = 'manual',
 ): Promise<number> {
+  const previous = audience.member_count;
+
+  // The server recounts every profile, keeps the member list in step and writes the refresh
+  // log (sql/142). The browser evaluation below is only for schemas the server can't run yet
+  // (e.g. non-customer schemas), or before sql/142 is installed.
+  const server = isServerRefreshed(audience)
+    ? await refreshAudienceOnServer(audience.id, triggeredBy === 'scheduled' ? 'auto' : triggeredBy)
+    : null;
+  if (server?.ok) {
+    void logAudit({
+      tenantId,
+      environment,
+      action: 'refresh',
+      resourceType: 'audience',
+      resourceId: audience.id,
+      resourceName: audience.name,
+      summary: `${server.count.toLocaleString()} members (${triggeredBy})`,
+      metadata: {
+        triggered_by: triggeredBy,
+        previous_count: previous,
+        member_count: server.count,
+        added: server.added,
+        removed: server.removed,
+      },
+    });
+    return server.count;
+  }
+
   const schemas = await fetchSchemasWithFields(tenantId, environment);
   const schema = schemas.find((s) => s.slug === audience.schema_slug);
   if (!schema) return audience.member_count;
-
-  const previous = audience.member_count;
-  const { total } = await evaluateAudienceMembers({
-    tenantId,
-    environment,
-    schema,
-    filterRoot: audience.filter_json,
-    quickSearch: audience.quick_search ?? '',
-  });
+  const total = (
+    await evaluateAudienceMembers({
+      tenantId,
+      environment,
+      schema,
+      filterRoot: audience.filter_json,
+      quickSearch: audience.quick_search ?? '',
+    })
+  ).total;
 
   const now = new Date().toISOString();
   await updateAudience(audience.id, {
@@ -702,65 +934,148 @@ export async function fetchAudienceRefreshLogs(
   return (data ?? []) as AudienceRefreshLog[];
 }
 
-export const AUDIENCE_TEMPLATES = [
-  {
-    name: 'Received Delivery in Last 7 Days',
-    description: 'Received any delivery or campaign message within the last 7 days',
-    schema_slug: 'customer',
-    rules: [
-      {
-        field: 'deliveries_received_7d_count',
-        operator: 'gt' as FilterOperator,
-        value: '0',
-      },
-    ],
-  },
-  {
-    name: 'Received Delivery Code XYZA',
-    description: 'Sent or received messages with delivery code XYZA',
-    schema_slug: 'customer',
-    rules: [
-      {
-        field: 'delivery_code',
-        operator: 'contains' as FilterOperator,
-        value: 'XYZA',
-      },
-    ],
-  },
-  {
-    name: 'Email Engaged (Opened in 7 Days)',
-    description: 'Has opened an email communication within the past 7 days',
-    schema_slug: 'customer',
-    rules: [
-      {
-        field: 'email_opened_7d',
-        operator: 'equals' as FilterOperator,
-        value: 'true',
-      },
-    ],
-  },
-  {
-    name: 'Active Customers in India',
-    description: 'Status is active and country code is IN',
-    schema_slug: 'customer',
-    rules: [
-      { field: 'status', operator: 'equals' as FilterOperator, value: 'active' },
-      { field: 'country', operator: 'equals' as FilterOperator, value: 'IN', join: 'and' as const },
-    ],
-  },
-  {
-    name: 'Omnichannel Reachable (Email + Phone)',
-    description: 'Has valid email and mobile numbers for omnichannel campaigns',
-    schema_slug: 'customer',
-    rules: [
-      { field: 'is_email_reachable', operator: 'equals' as FilterOperator, value: 'true' },
-      {
-        field: 'is_sms_reachable',
-        operator: 'equals' as FilterOperator,
-        value: 'true',
-        join: 'and' as const,
-      },
-    ],
-  },
-];
+
+
+/** Daily member counts per audience for the last `days` days (sql/145); empty when unavailable. */
+export async function fetchAudienceSizeTrends(
+  tenantId: string,
+  environment: string,
+  days = 30,
+): Promise<Record<string, number[]>> {
+  const { data, error } = await supabase.rpc('audience_size_trend', {
+    p_tenant_id: tenantId,
+    p_environment: environment,
+    p_days: days,
+  });
+  if (error || !Array.isArray(data)) return {};
+  const out: Record<string, number[]> = {};
+  for (const r of data as { audience_id: string; day: string; member_count: number }[]) {
+    (out[r.audience_id] ??= []).push(Number(r.member_count) || 0);
+  }
+  return out;
+}
+
+/**
+ * Members of a saved audience as the server keeps them (sql/142 refresh, sql/146 lists): the same people the
+ * count, journeys and campaigns use. Customer audiences → profile columns; lists kept without matching → their
+ * values. Returns null when the server has no member list for it (non-customer schemas, never refreshed).
+ */
+export async function fetchSavedAudienceMembers(
+  audience: Audience,
+  limit = 100,
+): Promise<{ members: Record<string, unknown>[]; total: number } | null> {
+  const isCustomer = ['customer', 'customers'].includes(audience.schema_slug);
+  if (!isCustomer) return null;
+  if (audience.creation_mode === 'list') {
+    // Lists: members in import order with the sheet columns kept for them (sql/146 attrs).
+    const { data: lst } = await supabase
+      .from('audience_lists')
+      .select('match, id_kind, attr_columns')
+      .eq('audience_id', audience.id)
+      .maybeSingle();
+    if (lst) {
+      const cols = ((lst.attr_columns as string[] | null) ?? []).slice(0, 20);
+      let q = supabase
+        .from('audience_list_members')
+        .select('identifier, attrs, customer_id, created_at')
+        .eq('audience_id', audience.id)
+        .order('created_at')
+        .limit(limit);
+      if (lst.match) q = q.not('customer_id', 'is', null);
+      const { data, error } = await q;
+      if (error) return { members: [], total: audience.member_count };
+      const rows = (data ?? []) as { identifier: string; attrs: Record<string, string> | null; customer_id: string | null; created_at: string }[];
+      const attrCells = (r: (typeof rows)[number]) =>
+        Object.fromEntries(cols.map((c) => [c, r.attrs?.[c] ?? '—']));
+      if (!lst.match) {
+        const kind = String(lst.id_kind).replace('_', ' ');
+        return {
+          members: rows.map((r, i) => ({ id: `${i}`, [kind]: r.identifier, ...attrCells(r), added: new Date(r.created_at).toLocaleDateString() })),
+          total: audience.member_count,
+        };
+      }
+      const ids = [...new Set(rows.map((r) => r.customer_id!).filter(Boolean))];
+      const { data: custs } = ids.length
+        ? await supabase.from('customers').select('id, first_name, last_name, email, mobile').in('id', ids)
+        : { data: [] as { id: string; first_name: string | null; last_name: string | null; email: string | null; mobile: string | null }[] };
+      const byId = new Map((custs ?? []).map((c) => [c.id, c]));
+      const seen = new Set<string>();
+      const members = rows
+        .filter((r) => r.customer_id && !seen.has(r.customer_id) && seen.add(r.customer_id))
+        .map((r) => {
+          const c = byId.get(r.customer_id!);
+          return {
+            id: r.customer_id,
+            name: [c?.first_name, c?.last_name].filter(Boolean).join(' ') || '—',
+            email: c?.email ?? '—',
+            mobile: c?.mobile ?? '—',
+            ...attrCells(r),
+          };
+        });
+      return { members, total: audience.member_count };
+    }
+  } else if (!audience.members_refreshed_at || (audience.last_refreshed_at ?? '') > audience.members_refreshed_at) {
+    // The server's member list is missing or older than the count (a browser refresh happened since).
+    return null;
+  }
+  const { data: ids, error } = await supabase
+    .from('cohort_members')
+    .select('customer_id')
+    .eq('cohort_id', audience.id)
+    .limit(limit);
+  if (error) return null;
+  const list = (ids ?? []).map((r) => r.customer_id as string);
+  if (!list.length) return { members: [], total: audience.member_count };
+  const { data: rows } = await supabase
+    .from('customers')
+    .select('id, first_name, last_name, email, mobile, city, country, updated_at')
+    .in('id', list);
+  const members = (rows ?? []).map((c) => ({
+    id: c.id,
+    name: [c.first_name, c.last_name].filter(Boolean).join(' ') || '—',
+    email: c.email ?? '—',
+    mobile: c.mobile ?? '—',
+    city: c.city ?? '—',
+    country: c.country ?? '—',
+    updated: c.updated_at ? new Date(c.updated_at).toLocaleDateString() : '—',
+  }));
+  return { members, total: audience.member_count };
+}
+
+export type AudienceGrowth = {
+  points: { day: string; count: number }[];
+  joined: number;
+  left: number;
+  refreshes: number;
+};
+
+/** One audience's daily sizes (sql/145, up to 90 days) and who joined / left in the last `days` days. */
+export async function fetchAudienceGrowth(
+  tenantId: string,
+  environment: string,
+  audienceId: string,
+  days = 30,
+): Promise<AudienceGrowth> {
+  const since = new Date(Date.now() - days * 86_400_000).toISOString();
+  const [trend, logs] = await Promise.all([
+    supabase.rpc('audience_size_trend', { p_tenant_id: tenantId, p_environment: environment, p_days: days }),
+    supabase
+      .from('audience_refresh_logs')
+      .select('added, removed, status')
+      .eq('audience_id', audienceId)
+      .gte('created_at', since)
+      .limit(5000),
+  ]);
+  const points = ((trend.data ?? []) as { audience_id: string; day: string; member_count: number }[])
+    .filter((r) => r.audience_id === audienceId)
+    .map((r) => ({ day: r.day, count: Number(r.member_count) || 0 }))
+    .sort((a, b) => a.day.localeCompare(b.day));
+  const ok = ((logs.data ?? []) as { added: number | null; removed: number | null; status: string }[]).filter((l) => l.status === 'completed');
+  return {
+    points,
+    joined: ok.reduce((n, l) => n + (l.added ?? 0), 0),
+    left: ok.reduce((n, l) => n + (l.removed ?? 0), 0),
+    refreshes: ok.length,
+  };
+}
 

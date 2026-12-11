@@ -918,7 +918,101 @@ server port. The worker with this step is not deployed.
 
 **Rollback.** Revert; there's no SQL.
 
-> **Numbering note (2026-12-11):** two decisions were numbered D-045 on parallel branches: S1 (SSRF fixes, Webhook and Export, above) and Real-Time Messaging (below). Both keep their number because code and commits cite them; read "D-045 (RTM)" for the entry below. The next free number is D-054.
+## D-054 · Audience builder on one server cohort engine (2026-12-11) — Proposed
+
+**Idea (CEO).** Revamp Customers → Audiences:
+- a cleaner home with **Build audience**, **Build with AI** and an **AI Recommended Audiences** tab;
+- one-click create from fully written recommended conditions;
+- the strongest cohort engine.
+
+**Verdict (CTO): APPROVE WITH CONDITIONS, P1.** Spec: `specs/2026-12-audience-builder.md`. Mockup:
+`specs/mockups/audience-builder/index.html`.
+
+**Found (verified):**
+- Customers see the old flat builder. The strong IR cohort studio only runs at `/dev/cohort-studio`.
+- Every count comes from a browser sample of 5,000 profiles.
+- "Scheduled refresh" only runs while someone has the page open.
+- The studio's AI edge function `cohort-ai` doesn't exist.
+- `audience-ai` has no caller auth and debits no credits (SEC-24).
+- Any member of a workspace can write to `cohort_members`.
+
+**Selected:**
+- An IR → SQL whitelist compiler **inside Postgres**, behind RPCs that take IR and never SQL:
+  - the tenant comes from the JWT;
+  - identifiers come from the schema-registry catalog;
+  - values are added with `%L`.
+- Rollups: `customer_activity_daily` and `customer_metrics` (RFM, lifecycle).
+- Server refresh by `pg_cron` into `cohort_members`.
+- Purchase "semantic roles", so recipes fit each brand.
+- Recommendations: a free recipe library, plus an optional weekly AI ranking paid for in credits.
+- A rewritten, authenticated `audience-ai`.
+- Read Audience (D-053 phase B), Web Push (TD-31), journeys, RTM and MCP all read this same engine.
+
+**Rejected:**
+- a separate analytics database;
+- compiling in Deno and executing the SQL text;
+- SQL written by the LLM;
+- the browser evaluator as the source of truth.
+
+**Cost (estimate):**
+- ₹0 for infrastructure.
+- AI costs about ₹0.05–0.10 per Build-with-AI request and about ₹0.2 per tenant per month for recommendations. Both
+  are debited as credits.
+
+**Effort (estimate):** increments 1–6 (the MVP) take about 15–20 days; increments 7–8 about 5–7 more. SQL range
+**140–149** is reserved.
+
+**Conditions:**
+- The engine (increments 1–3) is built before the new screens.
+- The founder runs 140–143 on dev.
+- The `audience-ai` rewrite ships with the UI, and the old function retires.
+- No recommendations are shown until the purchase roles are confirmed.
+
+**Status:** Proposed.
+
+**Founder direction (2026-12-11):** "Keep the UI the same, with the same look and feel and features. I just want a
+cleaner UI with a strong backend."
+- **C is decided:** the existing Audience screens stay as they are. They get a clean-up only (spec §4, the
+  founder-direction box), and the dev cohort studio is not promoted.
+- **A, B and D:** the CTO's recommendations apply unless the founder says otherwise:
+  - A: build increments 1–6;
+  - B: a business-type dropdown in Settings;
+  - D: recipes are free, and the AI features use credits.
+- The engine build (increment 1) has started on `claude/audience-builder`.
+
+**Progress (2026-12-11):**
+- Increment 1 (`140`): run on dev by the founder. Counts are checked in the app against real audiences.
+- The cleaner home page (part of increment 4) reads its counts from the engine.
+- Increment 2 is built as `141`:
+  - it adds the rollups, purchase roles and RFM / lifecycle metrics, which the rule builder can use as fields;
+  - PGlite: 36/36 checks pass;
+  - run on dev 2026-12-11; the purchase event was detected and the new fields count on the server.
+- `143` is merged into `141`, so 143 is free. The business-type setting moves to increment 6.
+- Increment 3 is built as `142`. It moves audience refresh to the server:
+  - a 5-minute job reads the existing schedules;
+  - Refresh keeps the member list in step and logs who joined and who left;
+  - workflows read members through the service-only `audience_members_for`;
+  - PGlite: 47/47 checks pass; run on dev 2026-12-11 and verified (refresh, the 5-minute job, Read Audience via the engine).
+  The browser scheduler remains only for non-customer schemas, which the engine cannot run yet.
+- Increment 4 builder rows are built as `143`. Build audience gets "+ Activity" rows:
+  - did / didn't do an event, how many times, and in what time window;
+  - is / isn't in another audience;
+  - reachable on a channel.
+  The server evaluates these rows; the browser never treats one as a match. PGlite: 29/29 checks pass; verified on dev 2026-12-11.
+- Increment 5 (Build with AI) is built; it needs no SQL. `audience-ai` is rewritten:
+  - only signed-in members with customer read access can call it; the workspace comes from a verified membership;
+  - it uses the workspace's AI key, or Marbee's key charged to AI credits;
+  - it is limited to 20 calls per user per 10 minutes.
+  This closes SEC-24 for this function. The model answers in builder rows rather than IR, so the existing Build audience screens can open and edit what it makes. Catalog names are checked first, then the engine checks and counts the rows. The model only gets workspace field, event and audience names, never customer data. Verified on dev 2026-12-11. On follow-ups the model returns only the rules to remove and the rules to add, and the server merges them. Rules are removed only when the request uses a removal word.
+- Increment 6, Recommended audiences (tier 1), is built as `144`. 22 ready recipes for online stores:
+  - filled in with the workspace's own purchase, cart, view and refund events;
+  - counted together on the server, with the ₹ those customers have spent;
+  - shown highest ₹ first, with Dismiss and one-click Create.
+  Recipes that need missing data say so. The weekly AI ranking (tier 2) is deferred until real purchase data exists. PGlite: 26/26 checks pass; verified on dev 2026-12-11.
+- Addendum (founder request, 2026-12-11): a 30-day growth line on each audience card (`145`, verified on dev) and one "Create audience" button with four ways to build (rules, templates & recommendations, AI, list).
+- **Build from a list (CSV / Excel) — APPROVE WITH CONDITIONS, built as `146`** (spec addendum). The file is read in the browser and never uploaded; only the chosen column goes to the server, 1,000 values a call, at most 50,000 rows. Two ways: *match to customers* (email, mobile on its last 10 digits, or customer / external ID, inside the workspace only; refresh also matches customers who arrive later) or *keep as a list* (push tokens, device IDs, other IDs; counted, no customer profiles created). Conditions: importing needs `customers.write`, reading the values needs `customers.read`, no direct writes, delete cascades, an import never grants consent. Founder refinement (same day): *match* also upserts customer profiles — mapped columns (a fixed whitelist: name, city, state, country, pincode, gender, date of birth; email / mobile only fill an empty one) update matched profiles, and people not found are created as customers (email / mobile lists only; never consent, never another workspace); mapped values are cleared from the list table once applied. *Kept* lists are shown as unable to send messages (by design: they add no customer members, so no channel can reach them); they can still be picked in journeys and campaigns. Explore members now reads the server's member list; the audience page shows 30-day growth insights. Sheet columns the user ticks (up to 20, values up to 500 characters) are kept per member as list data and shown in the member preview; they are not profile fields and need customers.read to see. PGlite: 40/40 checks pass.
+
+> **Numbering note (2026-12-11):** two decisions were numbered D-045 on parallel branches: S1 (SSRF fixes, Webhook and Export, above) and Real-Time Messaging (below). Both keep their number because code and commits cite them; read "D-045 (RTM)" for the entry below. The next free number is D-055 (D-054 is the audience builder, proposed).
 
 ### D-045 · Real-Time Messaging becomes an event-driven engine (supersedes the sql/51 data model)
 - **Date:** 2026-12-10 · **Status:** Approved by the founder 2026-12-10 (Phase 1; A–D as recommended: build Phase 1, replace the old screens, no profile creation from events, maker–checker approval with a self-approve workspace setting) · **Validation:** Validated on dev 2026-12-10: SQL 130–134 run, `rtm-events` deployed (JWT off), worker secret + Vault set, worker answered 200; a console test event (TEST_PING) was received, validated, mapped to an approved + active Web Push template, personalised and delivered to the founder's Chrome. Not yet exercised live: an external system calling the trigger API with a source key (covered by the integration test); retries / dead-letter under real provider errors.

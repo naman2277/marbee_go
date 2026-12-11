@@ -5,7 +5,7 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 
-// ---- pipeline-run-worker/step-catalog.ts -------------------------------------------------------------
+// ---- pipeline-run-worker/step-catalog.ts -----------------------------------------------------------------
 // Workflow step catalog (D-032, spec docs/cpo/specs/2026-12-05-workflow-nodes-v2.md §3).
 // Import-free so Node tests load it. The web app keeps an identical copy in
 // apps/web/src/lib/workflow-catalog.ts; tests/workflow-catalog.test.ts fails if they drift.
@@ -128,7 +128,7 @@ function workflowKindOf(
   return 'campaign';
 }
 
-// ---- pipeline-run-worker/graph.ts --------------------------------------------------------------------
+// ---- pipeline-run-worker/graph.ts --------------------------------
 // Pipeline graph parsing + planning (Phase B).
 // Ports the shape produced by apps/web `serializeWorkflowGraph` and the legacy
 // `{ steps: [...] }` seed format.
@@ -282,7 +282,7 @@ function unreachedNodes(graph: Graph, order: string[], ended: ReadonlyMap<string
   return out;
 }
 
-// ---- pipeline-run-worker/approval.ts -----------------------------------------------------------------
+// ---- pipeline-run-worker/approval.ts ---------------------------------------------------------------------
 // What a campaign approval covers (D-029 Phase B).
 //
 // content   = the Send step itself (type + config: title, body, links…).
@@ -350,7 +350,7 @@ function snapshotsEqual(a: unknown, b: unknown): boolean {
   return a !== null && a !== undefined && b !== null && b !== undefined && canonicalJson(a) === canonicalJson(b);
 }
 
-// ---- _shared/push-personalization.ts -----------------------------------------------------------------
+// ---- _shared/push-personalization.ts ---------------------------------------------------------------------
 // Web Push personalisation tokens (D-035). Pure: no imports, used by pipeline-run-worker and by the web app's tests.
 //
 //   {{first_name}}                a column of the rows that reach the Send step (saved per recipient when the
@@ -477,7 +477,7 @@ function valueText(v: unknown): string {
   return '';
 }
 
-// ---- pipeline-run-worker/campaign-send.ts ------------------------------------------------------------
+// ---- pipeline-run-worker/campaign-send.ts ----------------------------------------------------------------
 // Campaign Send steps (D-030, delivery lifecycle). Today: Web Push only.
 //
 // A Send step no longer sends. It PREPARES a delivery (SQL 105):
@@ -800,7 +800,7 @@ async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset
   };
 }
 
-// ---- _shared/net-guard.ts ------------------------------------
+// ---- _shared/net-guard.ts ----------------------------------------
 // Outbound request guard against SSRF (Phase 0 · SEC-08).
 //
 // Any edge function that fetches a URL supplied by a tenant (connector tests, outbound
@@ -923,7 +923,7 @@ async function assertPublicHttpUrl(raw: string): Promise<URL> {
   return url;
 }
 
-// ---- _shared/secret-box.ts -----------------------------------
+// ---- _shared/secret-box.ts ---------------------------------------
 // Server-side secret sealing (Phase 0 · SEC-05/SEC-07).
 //
 // Seals tenant secrets (AI provider keys, global-variable secrets) with AES-256-GCM
@@ -1005,7 +1005,7 @@ function last4(plaintext: string): string {
   return t.length <= 4 ? '' : t.slice(-4);
 }
 
-// ---- _shared/global-vars.ts ----------------------------------
+// ---- _shared/global-vars.ts --------------------------------------
 // Server-side access to tenant global variables (Phase 0 · SEC-05).
 // Values of kind `secret` / `encryption_key` are sealed with MARBEE_SECRETS_KEY
 // (secret-box.ts). Only edge functions (service role) can read the value column (sql/90).
@@ -1041,7 +1041,7 @@ async function loadVariablePlaintext(
   return { kind: String(data.kind), plaintext };
 }
 
-// ---- pipeline-run-worker/step-vars.ts ----------------------------------------------------------------
+// ---- pipeline-run-worker/step-vars.ts --------------------------------------------------------------------
 // Workspace variables in workflow steps (D-046, plan D-044 S2).
 //
 // Webhook and HTTP Request settings may use {{vars.NAME}}: a global variable from
@@ -1111,7 +1111,7 @@ async function signatureHeaders(secret: string, body: string, nowSec = Math.floo
   return { 'X-Marbee-Timestamp': String(nowSec), 'X-Marbee-Signature': `sha256=${hex}` };
 }
 
-// ---- pipeline-run-worker/audience-step.ts ------------------------------------------------------------
+// ---- pipeline-run-worker/audience-step.ts ----------------------------------------------------------------
 // Audience step (action_audience) — D-047, plan D-044 S3.
 //
 // Adds, removes or replaces the people in the stream in a STATIC audience (Customer → Audience, cohort_type
@@ -1327,7 +1327,7 @@ async function runAudienceStep(
   };
 }
 
-// ---- pipeline-run-worker/workflow-chain.ts -----------------------------------------------------------
+// ---- pipeline-run-worker/workflow-chain.ts ---------------------------------------------------------------
 // Workflow Finished trigger (trigger_workflow) — D-048, plan D-044 S4.
 //
 // When a full run of workflow A finishes, every started workflow in the same workspace whose enabled
@@ -1460,7 +1460,7 @@ function workflowTriggerRow(payload: unknown): Record<string, unknown> | null {
   return w && typeof w === 'object' ? { ...w } : null;
 }
 
-// ---- pipeline-run-worker/file-step.ts ----------------------------------------------------------------
+// ---- pipeline-run-worker/file-step.ts --------------------------------------------------------------------
 // File source (source_file) and File Arrival trigger (trigger_file): D-049, plan D-044 S5.
 //
 // Files live in the Files module: a `file_entries` row (tenant, environment, folder, name, storage_path) and the
@@ -1716,7 +1716,7 @@ async function runFileSource(ctx: Ctx, node: { id: string; config: Row }): Promi
   return { rows, truncated, name: entry.name };
 }
 
-// ---- pipeline-run-worker/offer-decide.ts -------------------------------------------------------------
+// ---- pipeline-run-worker/offer-decide.ts -----------------------------------------------------------------
 // Decision Engine step (decision_engine): D-050, plan D-044 S6.
 //
 // Picks the best offer per person with an Offers decision policy (offer_decision_policies, in the database).
@@ -2019,7 +2019,7 @@ async function runDecisionStep(ctx: Ctx, node: { id: string; config: Row }, inpu
   };
 }
 
-// ---- _shared/llm.ts ------------------------------------------
+// ---- _shared/llm.ts ----------------------------------------------
 // Provider-agnostic LLM adapter shared by chatbot-runtime and ai-gateway.
 // Mirrors the endpoints used by apps/web/src/lib/ai-crm-context.ts, but runs
 // server-side only — the API key never leaves this Edge Function.
@@ -2242,7 +2242,7 @@ function resolveProviderApiKey(provider: string, dbFallbackKey?: string | null):
   return fromDb || null;
 }
 
-// ---- _shared/ai-access.ts ------------------------------------
+// ---- _shared/ai-access.ts ----------------------------------------
 // Which AI key a workspace uses, and charging AI credits: shared by ai-gateway and pipeline-run-worker (D-052).
 // Moved here from ai-gateway unchanged in behaviour (D-018), so the app and workflows follow one set of rules:
 //   1. the workspace's own sealed key (ai_engine_providers), else
@@ -2349,7 +2349,7 @@ async function debitAiCredits(
   return r?.ok ? 'debited' : 'no_wallet';
 }
 
-// ---- pipeline-run-worker/ai-step.ts ------------------------------------------------------------------
+// ---- pipeline-run-worker/ai-step.ts ----------------------------------------------------------------------
 // AI steps: AI Generate (ai_generate), AI Classify (ai_classify) and the AI Generate presets AI Translate
 // (ai_translate) and AI Personalize (ai_personalize): D-052, plan D-044 S7.
 //
@@ -2363,6 +2363,7 @@ async function debitAiCredits(
 // only; a step stops calling after STEP_TIME_BUDGET_MS so the run can finish (the rest leave on "Failed" with a reason).
 // Logs carry counts only, never row values or AI answers.
 
+const realCallLlm = callLlm;
 
 type Row = Record<string, unknown>;
 type Ctx = {
@@ -2652,11 +2653,43 @@ async function runAiStep(
   };
 }
 
-// ---- ../../apps/web/src/lib/schema-expressions.ts -------------------------------------
+// ---- ../../apps/web/src/lib/schema-expressions.ts -----------------------------------------
 type ExprNode =
   | { kind: 'field'; field: string }
   | { kind: 'literal'; value: string }
-  | { kind: 'func'; name: string; args: ExprNode[] };
+  | { kind: 'func'; name: string; args: ExprNode[] }
+  /** An audience-engine rule carried by a builder row (sql/143). Server-only: browser evaluation never matches it. */
+  | { kind: 'rule'; rule: AudienceRowRule };
+
+/** Engine rules a builder row can carry (validated again on the server; see sql/143). */
+type AudienceRowRule =
+  | {
+      kind: 'event';
+      event: string;
+      performed: 'did' | 'did_not';
+      operator: 'count_gte';
+      value: number;
+      window: { kind: 'all_time' } | { kind: 'last'; value: number; unit: 'day' };
+    }
+  | { kind: 'cohort'; cohortId: string; member: boolean }
+  | { kind: 'reachable'; channel: 'email' | 'sms' | 'whatsapp' | 'web_push' };
+
+const CHANNEL_WORDS: Record<string, string> = { email: 'Email', sms: 'SMS', whatsapp: 'WhatsApp', web_push: 'Web push' };
+
+/** Plain words for a row rule, e.g. `Did "order_placed" at least 2 times in the last 30 days`. */
+function describeRowRule(rule: AudienceRowRule, audienceName?: (id: string) => string | undefined): string {
+  if (rule.kind === 'event') {
+    const when = rule.window.kind === 'last' ? ` in the last ${rule.window.value} days` : '';
+    if (rule.performed === 'did_not') return `Did not do "${rule.event || '…'}"${when}`;
+    const times = rule.value > 1 ? ` at least ${rule.value} times` : '';
+    return `Did "${rule.event || '…'}"${times}${when}`;
+  }
+  if (rule.kind === 'cohort') {
+    const name = audienceName?.(rule.cohortId) ?? 'another audience';
+    return `${rule.member ? 'Is in' : 'Is not in'} audience "${name}"`;
+  }
+  return `Reachable on ${CHANNEL_WORDS[rule.channel] ?? rule.channel}`;
+}
 
 type FunctionCategory = 'string' | 'date' | 'number' | 'other';
 
@@ -2970,6 +3003,7 @@ function inferExprType(node: ExprNode, fields: SchemaFilterField[]): FieldType {
     if (node.value === 'true' || node.value === 'false') return 'boolean';
     return 'string';
   }
+  if (node.kind === 'rule') return 'boolean';
   return FUNCTION_MAP.get(node.name)?.returnType ?? 'string';
 }
 
@@ -2981,6 +3015,8 @@ function formatExpr(node: ExprNode, fields: SchemaFilterField[]): string {
       return node.value.includes(' ') ? `"${node.value}"` : node.value || '""';
     case 'func':
       return `${node.name}(${node.args.map((a) => formatExpr(a, fields)).join(', ')})`;
+    case 'rule':
+      return describeRowRule(node.rule);
     default:
       return '';
   }
@@ -3097,7 +3133,7 @@ function formatExprCode(node: ExprNode): string {
   }
 }
 
-// ---- ../../apps/web/src/lib/schema-filters.ts -----------------------------------------
+// ---- ../../apps/web/src/lib/schema-filters.ts ---------------------------------------------
 type FieldType = 'string' | 'number' | 'timestamp' | 'date' | 'enum' | 'json' | 'boolean' | 'uuid';
 
 type FilterOperator =
@@ -3546,6 +3582,7 @@ function formatGroupInternal(group: FilterGroup, fields: SchemaFilterField[]): s
 }
 
 function formatConditionBody(condition: FilterCondition, fields: SchemaFilterField[]): string {
+  if (condition.left.kind === 'rule') return describeRowRule(condition.left.rule);
   const leftType = inferExprType(condition.left, fields);
   const op = operatorLabel(condition.operator, leftType);
   const left = formatExpr(condition.left, fields);
@@ -3623,14 +3660,16 @@ function applyFilterRules(
   return applyFilterRoot(rows, root, fields);
 }
 
-// ---- pipeline-run-worker/read-audience.ts ------------------------------------------------------------
+// ---- pipeline-run-worker/read-audience.ts ----------------------------------------------------------------
 // Read Audience source (source_audience): D-053, phase A.
 //
 // Starts a workflow with the members of a Marbee audience (Customer → Audience):
 //   • Static audiences: the latest saved member list (cohort_snapshots), the same list the audience screen shows.
 //   • Rule-based audiences: their rules are evaluated here, over every record (not the browser's 5,000-row sample),
 //     with the app's own rule evaluator (apps/web/src/lib/schema-filters.ts), so a run picks who the screen picks.
-// Refused, never half-run (phase B, a server audience engine, will cover them):
+// Customer audiences go through the server audience engine first (sql/142, audience_members_for), which runs
+// every rule kind. The rest of this file is the fallback (other schemas, or the engine not installed).
+// Refused, never half-run, in that fallback:
 //   • behaviour rules (events, counts, retention…) and rules the plain-filter form cannot express;
 //   • rules on calculated fields the browser adds (events in the last 7 days, reachability, linked deliveries…);
 //   • quick search, which also searches those calculated fields.
@@ -3708,6 +3747,9 @@ function audiencePlan(a: AudienceRow, plainColumns: Set<string>):
     return { kind: 'refused', reason: `it has behaviour rules (${[...new Set(behaviour)].join(', ')}), which cannot run in a workflow yet. Make it static (snapshot) to use it` };
   }
   const root = filterRootOf(a.filter_json) ?? { type: 'group', id: 'root', logic: 'and', children: [] } as FilterRoot;
+  if (JSON.stringify(root).includes('"kind":"rule"')) {
+    return { kind: 'refused', reason: 'it has activity rules (events, other audiences, reachability), which need the audience engine (database script 143)' };
+  }
   const active = countActiveFilterRules(root);
   if (a.ir_json && kinds.length !== active) {
     return { kind: 'refused', reason: `${kinds.length - active > 0 ? kinds.length - active : 'some'} of its rules use a form a workflow cannot run yet (for example "between" or "is one of", or an incomplete rule). Make it static (snapshot) to use it` };
@@ -3756,6 +3798,45 @@ async function runReadAudience(
     if (!out.length) await ctx.log('warn', endPath ? `Audience "${aud.name}" has no members: the workflow ends here on this path.` : `Audience "${aud.name}" has no members, so the steps after this one get nobody.`, node.id);
     return { out: { rows: out, truncated }, recordsIn: scanned || out.length, recordsOut: out.length, recordsFailed: 0, checkpoint: { audience_id: aud.id, ...(endPath ? { end_path: true } : {}) } };
   };
+
+  // 2a. Customer audiences: the server engine's member list (sql/142, audience_members_for) —
+  //     every rule kind, every profile, refreshed first when older than max_age_minutes. Falls
+  //     back to the evaluation below when the engine is not installed or can't run these rules.
+  if (table === 'customers') {
+    const ageCfg = raTxt(c.max_age_minutes) === '' ? NaN : Number(c.max_age_minutes);
+    const maxAge = Number.isFinite(ageCfg) && ageCfg >= 0 ? Math.trunc(ageCfg) : 60;
+    const ids: string[] = [];
+    let serverOk = true;
+    for (let from = 0; ids.length <= wanted; from += RA_PAGE) {
+      const { data, error: mErr } = await ctx.supabase
+        .rpc('audience_members_for', {
+          p_tenant_id: ctx.tenantId, p_environment: ctx.environment, p_audience_id: aud.id,
+          p_max_age_minutes: maxAge, p_limit: wanted + 1,
+        })
+        .range(from, from + RA_PAGE - 1);
+      if (mErr) {
+        serverOk = false;
+        await ctx.log('debug', `Audience engine unavailable for "${aud.name}" (${mErr.message}); evaluating the rules here`, node.id);
+        break;
+      }
+      const page = ((data ?? []) as unknown[]).map(raTxt).filter((x) => RA_UUID.test(x));
+      ids.push(...page);
+      if (page.length < RA_PAGE) break;
+    }
+    if (serverOk) {
+      const take = ids.slice(0, wanted);
+      const rows: Row[] = [];
+      for (let i = 0; i < take.length; i += 200) {
+        const { data, error: rErr } = await ctx.supabase.from(table).select('*')
+          .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment).in('id', take.slice(i, i + 200));
+        if (rErr) throw new Error(`Read Audience: could not load members (${rErr.message})`);
+        rows.push(...((data ?? []) as Row[]));
+      }
+      const order = new Map(take.map((id, i) => [id, i]));
+      rows.sort((a, b) => (order.get(String(a.id)) ?? 0) - (order.get(String(b.id)) ?? 0));
+      return finish(rows, ids.length > wanted, 0, aud.cohort_type === 'static' ? 'static list' : 'audience engine');
+    }
+  }
 
   // 2. Columns the table really has: one row's keys + the schema's declared fields.
   const { data: sample } = await ctx.supabase.from(table).select('*').eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment).limit(1);
@@ -3814,7 +3895,7 @@ async function runReadAudience(
   return finish(kept, !exhausted && kept.length >= wanted, scanned, 'rules');
 }
 
-// ---- pipeline-run-worker/read-schema.ts --------------------------------------------------------------
+// ---- pipeline-run-worker/read-schema.ts ------------------------------------------------------------------
 // Read Schema ("Query") step — the pure parts, import-free so Node tests can load them.
 //
 // The builder's Read Schema inspector saves:
@@ -4028,7 +4109,7 @@ function routeFilterRow(
   return null;
 }
 
-// ---- pipeline-run-worker/row-steps.ts ----------------------------------------------------------------
+// ---- pipeline-run-worker/row-steps.ts --------------------------------------------------------------------
 // Row steps that need no database (D-041): Select Fields, Format, Union, Intersection, Exclusion,
 // Eligibility, Score and Batch. Import-free so Node tests load it. The web app keeps an identical
 // copy in apps/web/src/lib/row-steps.ts for the builder preview; tests/row-steps.test.ts fails if
@@ -4594,7 +4675,7 @@ function refusedUrlReason(raw: string): string {
   return '';
 }
 
-// ---- pipeline-run-worker/executors.ts ----------------------------------------------------------------
+// ---- pipeline-run-worker/executors.ts --------------------------------------------------------------------
 // Node executors for the Phase B vertical slice.
 //
 // An executor is (ctx, node, input) => Promise<ExecResult>. Input and output are
@@ -5888,7 +5969,7 @@ function inferType(values: unknown[]): string {
 
 export { EMPTY };
 
-// ---- pipeline-run-worker/cron.ts ---------------------------------------------------------------------
+// ---- pipeline-run-worker/cron.ts ---------------------------------
 // Compact standard 5-field cron support (minute hour day-of-month month day-of-week).
 // Per field: "*", "a", "a-b", "a-b/n", "star/n", "a,b,c". Evaluated in UTC or in an IANA timezone
 // (D-043: the schedule's timezone is honoured, e.g. 09:00 Asia/Kolkata fires at 03:30 UTC).
@@ -6115,7 +6196,7 @@ function cronDescribe(expr: string, tz = 'UTC'): string {
   return expr;
 }
 
-// ---- pipeline-run-worker/index.ts --------------------------------------------------------------------
+// ---- pipeline-run-worker/index.ts --------------------------------
 // Pipeline run worker (Phase B) — turns a queued data_job_run into a real
 // execution: validate -> topological plan -> per-node executors -> node runs,
 // structured logs, checkpoints, final status + stats.

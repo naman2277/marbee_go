@@ -1,96 +1,144 @@
+// audience-ai — Build with AI for audiences (D-054 increment 5; closes SEC-24 for this function).
+//
+// POST JSON, signed-in user JWT required (deploy with JWT verification ON):
+//   { tenant_id, environment?, prompt, current? }   current = the builder rows being refined (optional)
+// → { name, description, understood, filter, lines, unresolved, preview, source, model, metered }
+//
+// Rules:
+//   • the caller must be a member of tenant_id with customers.read (checked by the database as the caller);
+//   • the catalog (field keys and types, event names, other audiences) is built here; no customer data is sent
+//     to the model;
+//   • the model answers in a small row language; audience-ai-core keeps only catalog names, then the engine
+//     (audience_preview, run as the caller) checks and counts it. One retry with the engine's error;
+//   • the workspace's own AI key, else Marbee's platform key charged to AI credits (ai-access.ts);
+//   • at most 20 calls per user per 10 minutes.
+
 import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
-import { corsHeaders, errorResponse, jsonResponse } from '../_shared/supabase.ts';
+import { corsHeaders, errorResponse, getServiceClient, jsonResponse } from '../_shared/supabase.ts';
+import { AuthError, authenticateUser, requireTenantMember, type AuthedUser } from '../_shared/auth.ts';
+import { rateLimited } from '../_shared/ingest-auth.ts';
+import { callLlm } from '../_shared/llm.ts';
+import { AiAccessError, debitAiCredits, resolveAiAccess } from '../_shared/ai-access.ts';
+import {
+  coerceAiAnswer, MAX_PROMPT_CHARS, mergeRefinement, parseModelJson, SYSTEM_PROMPT, userMessage,
+  type AiCatalog, type BuilderGroup,
+} from '../_shared/audience-ai-core.ts';
 
-const OPERATORS = [
-  'contains', 'not_contains', 'equals', 'not_equals', 'starts_with', 'ends_with',
-  'gt', 'gte', 'lt', 'lte', 'is_empty', 'is_not_empty',
-];
+const ENVIRONMENTS = ['production', 'staging', 'development'];
+type Json = Record<string, unknown>;
 
-type AiRule = {
-  field: string;
-  operator: string;
-  value: string;
-  join?: string;
-};
+async function loadCatalog(user: AuthedUser, tenantId: string, environment: string): Promise<AiCatalog> {
+  // audience_field_catalog also enforces customers.read for the caller.
+  const { data: fields, error } = await user.db.rpc('audience_field_catalog', { p_tenant_id: tenantId, p_environment: environment });
+  if (error) {
+    if (error.code === '42501') throw new AuthError(403, 'You need permission to view customers in this workspace');
+    console.error('audience-ai: field catalog failed', error.message);
+    throw new AuthError(500, 'Could not read the audience fields');
+  }
+  const [{ data: ev }, { data: auds }] = await Promise.all([
+    user.db.from('events').select('event_type').eq('tenant_id', tenantId).eq('environment', environment)
+      .order('timestamp', { ascending: false }).limit(2000),
+    user.db.from('audiences').select('id, name, schema_slug').eq('tenant_id', tenantId).eq('environment', environment)
+      .order('updated_at', { ascending: false }).limit(200),
+  ]);
+  return {
+    fields: ((fields ?? []) as { key: string; dtype: string }[]).map((f) => ({ key: f.key, dtype: f.dtype })),
+    events: [...new Set((ev ?? []).map((r) => String((r as { event_type?: unknown }).event_type ?? '')).filter(Boolean))].sort(),
+    audiences: ((auds ?? []) as { id: string; name: string; schema_slug: string | null }[])
+      .filter((a) => ['customer', 'customers'].includes(a.schema_slug || 'customer'))
+      .map((a) => ({ id: a.id, name: String(a.name ?? '') })),
+  };
+}
 
-type AiPayload = {
-  name: string;
-  description: string;
-  schema_slug: string;
-  explanation: string;
-  rules: AiRule[];
-};
+function currentFilter(v: unknown): BuilderGroup | null {
+  if (!v || typeof v !== 'object') return null;
+  const g = v as BuilderGroup;
+  if (g.type !== 'group' || !Array.isArray(g.children)) return null;
+  return JSON.stringify(g).length > 30_000 ? null : g;
+}
 
-serve(async (req) => {
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders() });
+async function build(user: AuthedUser, p: Json) {
+  const tenantId = await requireTenantMember(user, p.tenant_id);
+  const environment = typeof p.environment === 'string' ? p.environment : 'production';
+  if (!ENVIRONMENTS.includes(environment)) throw new AuthError(400, 'Invalid environment');
+  const prompt = typeof p.prompt === 'string' ? p.prompt.trim().slice(0, MAX_PROMPT_CHARS) : '';
+  if (!prompt) throw new AuthError(400, 'Describe the audience you want');
+  if (rateLimited(`audience-ai:${user.userId}`, 20, 10 * 60_000)) throw new AuthError(429, 'Too many AI requests — wait a few minutes');
+
+  const catalog = await loadCatalog(user, tenantId, environment);
+  const current = currentFilter(p.current);
+
+  const svc = getServiceClient();
+  let access;
+  try {
+    access = await resolveAiAccess(svc, tenantId, environment, null, '');
+  } catch (e) {
+    if (e instanceof AiAccessError) throw new AuthError(e.status, e.message);
+    throw e;
+  }
+  let metered: 'debited' | 'no_wallet' | 'not_metered' = 'not_metered';
+  if (access.source === 'platform') {
+    try {
+      metered = await debitAiCredits(svc, tenantId, 1, `audience-ai:${crypto.randomUUID()}`, { user_id: user.userId, model: access.model, feature: 'audience_ai' });
+    } catch (e) {
+      if (e instanceof AiAccessError) throw new AuthError(e.status, e.message);
+      throw e;
+    }
   }
 
-  try {
-    const body = await req.json();
-    const prompt = String(body.prompt ?? '');
-    const schemaSlug = String(body.schema_slug ?? 'customer');
-    const fieldNames = (body.field_names as string[]) ?? [];
-
-    if (!prompt.trim()) return errorResponse('prompt is required', 400);
-
-    const apiKey = Deno.env.get('OPENAI_API_KEY');
-    if (!apiKey) {
-      return errorResponse('OPENAI_API_KEY not configured', 503);
+  let engineError: string | null = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let text: string;
+    try {
+      const r = await callLlm({
+        provider: access.provider, model: access.model, apiKey: access.apiKey, baseUrl: access.baseUrl,
+        systemPrompt: SYSTEM_PROMPT, userMessage: userMessage(catalog, prompt, current, engineError),
+        temperature: 0.2, maxTokens: 1200, timeoutMs: 40_000,
+      }, 1);
+      text = r.text;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'LLM call failed';
+      console.error('audience-ai: provider call failed', access.provider, msg.slice(0, 300));
+      if (/401|403|invalid.*key|unauthori/i.test(msg)) throw new AuthError(502, `The ${access.provider} key was rejected by the provider`);
+      throw new AuthError(502, 'The AI request failed — try again');
     }
 
-    const system = `You are a marketing audience segmentation expert for Marbee CDP.
-Given a user prompt, design a cohort using schema field filters.
-
-Rules:
-- Return ONLY valid JSON.
-- schema_slug: "${schemaSlug}"
-- rules[].field must be from: ${fieldNames.join(', ') || 'status, email, country, consent_email, mobile, city'}
-- rules[].operator must be one of: ${OPERATORS.join(', ')}
-- Use join "and" or "or" on rules after the first.
-- For boolean fields use value "true" or "false".
-- For is_empty/is_not_empty use value "".
-
-JSON:
-{
-  "name": "Cohort name (max 48 chars)",
-  "description": "One sentence",
-  "schema_slug": "${schemaSlug}",
-  "explanation": "Brief reasoning",
-  "rules": [{ "field": "status", "operator": "equals", "value": "active" }]
-}`;
-
-    const res = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'gpt-4o-mini',
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: `Create audience cohort: "${prompt}"` },
-        ],
-        response_format: { type: 'json_object' },
-        temperature: 0.2,
-      }),
+    const parsed = parseModelJson(text);
+    const answer = coerceAiAnswer(current ? mergeRefinement(parsed, current, prompt) : parsed, catalog, prompt);
+    if (!answer.rowCount) {
+      return { ...answer, preview: null, source: access.source, model: access.model, metered };
+    }
+    // The engine checks and counts it, as the caller (customers.read, RLS, guardrails).
+    const { data: preview, error } = await user.db.rpc('audience_preview', {
+      p_tenant_id: tenantId, p_environment: environment,
+      p_definition: { filter: answer.filter, schema_slug: 'customer' }, p_sample_size: 0, p_include_reach: true,
     });
-
-    if (!res.ok) {
-      const err = await res.text();
-      return errorResponse(`OpenAI error: ${err.slice(0, 200)}`, 502);
+    if (error) {
+      console.error('audience-ai: preview failed', error.message);
+      throw new AuthError(500, 'Could not check the audience');
     }
+    const pv = preview as { ok?: boolean; error?: { message?: string } } | null;
+    if (pv?.ok) return { ...answer, preview: pv, source: access.source, model: access.model, metered };
+    engineError = pv?.error?.message ?? 'The audience could not be checked';
+  }
+  throw new AuthError(422, `The AI's audience could not be used: ${engineError}`);
+}
 
-    const data = await res.json();
-    const content = data.choices?.[0]?.message?.content;
-    if (!content) return errorResponse('Empty AI response', 502);
-
-    const parsed = JSON.parse(content) as AiPayload;
-    if (!parsed.rules?.length) return errorResponse('No rules generated', 422);
-
-    return jsonResponse(parsed);
+serve(async (req) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders() });
+  if (req.method !== 'POST') return errorResponse('Method not allowed', 405);
+  try {
+    const user = await authenticateUser(req);
+    let body: Json;
+    try {
+      body = await req.json();
+    } catch {
+      return errorResponse('Invalid JSON body', 400);
+    }
+    return jsonResponse(await build(user, body));
   } catch (e) {
-    return errorResponse(e instanceof Error ? e.message : 'Internal error', 500);
+    if (e instanceof AuthError) return errorResponse(e.message, e.status);
+    console.error('audience-ai: unexpected error', e instanceof Error ? e.message : e);
+    return errorResponse('Internal error', 500);
   }
 });
