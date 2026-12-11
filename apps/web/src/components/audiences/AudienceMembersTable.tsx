@@ -58,9 +58,19 @@ export function AudienceMembersTable({ audienceId, isList, sheetColumns = [], to
     }
   });
 
-  // Sheet columns arrive after the list info loads: show them by default the first time.
+  // Sheet columns arrive after the list info loads: re-read the saved choice with them (so saved sheet
+  // columns survive a reload), or show them all by default when nothing is saved yet.
   useEffect(() => {
-    if (!sheetColumns.length || localStorage.getItem(prefKey(audienceId))) return;
+    if (!sheetColumns.length) return;
+    const saved = localStorage.getItem(prefKey(audienceId));
+    if (saved) {
+      try {
+        setColumns(cleanColumns(JSON.parse(saved), sheetColumns));
+      } catch {
+        /* keep current */
+      }
+      return;
+    }
     setColumns((c) => [...new Set([...c, ...sheetColumns.map((s) => `sheet:${s}`)])]);
   }, [sheetColumns, audienceId]);
 

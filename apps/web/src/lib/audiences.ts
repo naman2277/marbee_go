@@ -45,6 +45,8 @@ export type Audience = {
   auto_refresh: boolean;
   refresh_cron: string | null;
   last_refreshed_at: string | null;
+  /** Server refresh (sql/142): when the server last rebuilt the member list (not set by browser refreshes) */
+  members_refreshed_at?: string | null;
   /** Server refresh (sql/142): last error, if the last attempt failed */
   refresh_error?: string | null;
   created_at: string;
@@ -1012,7 +1014,8 @@ export async function fetchSavedAudienceMembers(
         });
       return { members, total: audience.member_count };
     }
-  } else if (!audience.last_refreshed_at) {
+  } else if (!audience.members_refreshed_at || (audience.last_refreshed_at ?? '') > audience.members_refreshed_at) {
+    // The server's member list is missing or older than the count (a browser refresh happened since).
     return null;
   }
   const { data: ids, error } = await supabase

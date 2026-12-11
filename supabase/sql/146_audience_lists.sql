@@ -146,7 +146,11 @@ BEGIN
         mobile     = COALESCE(c.mobile, m.profile ->> 'mobile'),
         email      = CASE WHEN c.email IS NULL AND m.profile ? 'email' AND NOT EXISTS (
                        SELECT 1 FROM public.customers o WHERE o.tenant_id = c.tenant_id AND o.environment = c.environment
-                         AND o.email = m.profile ->> 'email') THEN m.profile ->> 'email' ELSE c.email END
+                         AND o.email = m.profile ->> 'email')
+                       -- only an email no other row of this list carries (two rows could otherwise claim it at once)
+                       AND (SELECT count(*) FROM public.audience_list_members m2
+                            WHERE m2.audience_id = p_audience_id AND m2.profile ->> 'email' = m.profile ->> 'email') = 1
+                     THEN m.profile ->> 'email' ELSE c.email END
       FROM public.audience_list_members m
       WHERE m.audience_id = p_audience_id AND m.customer_id = c.id AND m.profile IS NOT NULL
         AND c.tenant_id = l.tenant_id AND c.environment = l.environment
@@ -191,7 +195,7 @@ BEGIN
     FROM public.customers c
     WHERE m.audience_id = p_audience_id AND m.customer_id IS NULL
       AND c.tenant_id = l.tenant_id AND c.environment = l.environment AND c.deleted_at IS NULL AND c.status <> 'merged'
-      AND lower(c.email) = m.identifier;
+      AND c.email = m.identifier;  -- emails are stored lower-case (sql/92)
   ELSIF l.id_kind = 'mobile' THEN
     UPDATE public.audience_list_members m SET customer_id = c.id
     FROM public.customers c
@@ -272,7 +276,7 @@ CREATE OR REPLACE FUNCTION public.audience_list_add(p_audience_id UUID, p_values
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE l RECORD; v_sent INT := COALESCE(cardinality(p_values), 0); v_valid INT; v_added INT; v_total INT;
 BEGIN
-  SELECT * INTO l FROM public.audience_lists WHERE audience_id = p_audience_id;
+  SELECT * INTO l FROM public.audience_lists WHERE audience_id = p_audience_id FOR UPDATE;  -- one import step at a time
   IF NOT FOUND OR NOT public.user_has_permission(l.tenant_id, 'customers.write') THEN
     RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'You need permission to edit customers in this workspace';
   END IF;
@@ -319,7 +323,7 @@ CREATE OR REPLACE FUNCTION public.audience_list_finish(p_audience_id UUID)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE l RECORD; res JSONB; v_rows INT; v_matched INT; v_unmatched JSONB := '[]'::jsonb;
 BEGIN
-  SELECT * INTO l FROM public.audience_lists WHERE audience_id = p_audience_id;
+  SELECT * INTO l FROM public.audience_lists WHERE audience_id = p_audience_id FOR UPDATE;  -- one import step at a time
   IF NOT FOUND OR NOT public.user_has_permission(l.tenant_id, 'customers.write') THEN
     RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'You need permission to edit customers in this workspace';
   END IF;
@@ -482,6 +486,7 @@ BEGIN
   ] LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', f);
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM anon', f);
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM authenticated', f);  -- helpers stay internal; the three RPCs are granted back below
   END LOOP;
   GRANT EXECUTE ON FUNCTION public.audience_list_create(uuid, text, text, text, text, boolean, text, boolean, boolean, text[]) TO authenticated;
   GRANT EXECUTE ON FUNCTION public.audience_list_add(uuid, text[], jsonb, jsonb) TO authenticated;

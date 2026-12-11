@@ -84,7 +84,8 @@ export function toParsedList(matrix: unknown[][]): ParsedList {
   const width = Math.max(...rows.map((r) => r.length));
   const used = new Map<string, number>();
   const headers = Array.from({ length: width }, (_, i) => {
-    const base = (rows[0][i] ?? '').trim() || `Column ${i + 1}`;
+    // Header names are kept as column names on the server: at most 80 characters.
+    const base = ((rows[0][i] ?? '').trim() || `Column ${i + 1}`).slice(0, 72).trim();
     const n = (used.get(base) ?? 0) + 1;
     used.set(base, n);
     return n > 1 ? `${base} (${n})` : base;
@@ -243,6 +244,7 @@ export async function importAudienceList(input: {
     p_attr_columns: input.attrColumns?.length ? input.attrColumns : null,
   });
   if (error || !audienceId) throw new Error(error?.message ?? 'Could not create the audience');
+  try {
   let sent = 0;
   const profileParts = input.match && input.profiles ? chunk(input.profiles, LIST_LIMITS.batch) : null;
   const attrParts = input.attrColumns?.length && input.attrs ? chunk(input.attrs, LIST_LIMITS.batch) : null;
@@ -260,4 +262,9 @@ export async function importAudienceList(input: {
   const { data, error: fe } = await supabase.rpc('audience_list_finish', { p_audience_id: audienceId });
   if (fe) throw new Error(fe.message);
   return { audienceId: audienceId as string, result: data as ListImportResult };
+  } catch (e) {
+    // Don't leave a half-imported audience behind (its list rows go with it); a retry starts clean.
+    await supabase.from('audiences').delete().eq('id', audienceId);
+    throw e;
+  }
 }

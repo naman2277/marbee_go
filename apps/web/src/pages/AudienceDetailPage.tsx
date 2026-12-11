@@ -155,7 +155,9 @@ export function AudienceDetailPage() {
   // Customer audiences the server keeps members for get the full members table (filters, sort, columns).
   const serverMembers =
     ['customer', 'customers'].includes(audience.schema_slug) &&
-    (isList ? listInfo?.match === true : Boolean(audience.last_refreshed_at));
+    (isList
+      ? listInfo?.match === true
+      : Boolean(audience.members_refreshed_at) && (audience.last_refreshed_at ?? '') <= (audience.members_refreshed_at ?? ''));
   const queryText = isList ? '' : formatFilterRoot(audience.filter_json, filterFields);
   const lastLog = logs?.[0];
   const delta = lastLog?.previous_count != null ? lastLog.member_count - lastLog.previous_count : null;
