@@ -26,7 +26,7 @@ const OPERATOR_WORDS: Record<string, string> = {
 };
 
 function fieldWords(field: string): string {
-  return field.replace(/_/g, ' ').replace(/\b7d\b/, '(7 days)').replace(/\b30d\b/, '(30 days)');
+  return field.replace(/^is_/, '').replace(/_/g, ' ').replace(/\b7d\b/, '(7 days)').replace(/\b30d\b/, '(30 days)');
 }
 
 /** The template's rules as plain sentences: "Country is IN", "and Status is active". */
