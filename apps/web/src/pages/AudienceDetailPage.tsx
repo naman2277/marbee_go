@@ -244,6 +244,11 @@ export function AudienceDetailPage() {
                 Updated {formatRelativeTime(audience.last_refreshed_at)}
               </p>
             )}
+            {audience.refresh_error && (
+              <p className="text-[10px] text-red-600 font-medium" title={audience.refresh_error}>
+                Last refresh failed
+              </p>
+            )}
           </div>
         </div>
 

@@ -45,6 +45,8 @@ export type Audience = {
   auto_refresh: boolean;
   refresh_cron: string | null;
   last_refreshed_at: string | null;
+  /** Server refresh (sql/142): last error, if the last attempt failed */
+  refresh_error?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -55,8 +57,11 @@ export type AudienceRefreshLog = {
   member_count: number;
   previous_count: number | null;
   status: string;
-  triggered_by: 'manual' | 'scheduled' | 'auto';
+  triggered_by: 'manual' | 'scheduled' | 'auto' | 'workflow';
   message: string | null;
+  added?: number | null;
+  removed?: number | null;
+  duration_ms?: number | null;
   created_at: string;
 };
 
@@ -736,36 +741,78 @@ export async function deleteAudience(id: string) {
   }
 }
 
+export type ServerAudienceRefresh =
+  | { ok: true; count: number; previous: number; added: number; removed: number; ms: number }
+  | { ok: false; error: { code: string; message: string } };
+
+/** Server-side recount + member list (sql/142). Null when the RPC is unavailable or refused. */
+export async function refreshAudienceOnServer(
+  audienceId: string,
+  triggeredBy: 'manual' | 'auto' = 'manual',
+): Promise<ServerAudienceRefresh | null> {
+  try {
+    const { data, error } = await supabase.rpc('audience_refresh', {
+      p_audience_id: audienceId,
+      p_triggered_by: triggeredBy,
+    });
+    if (error || !data) return null;
+    return data as ServerAudienceRefresh;
+  } catch {
+    return null;
+  }
+}
+
+/** Audiences the server refreshes on its own schedule (customer profiles). */
+export function isServerRefreshed(audience: Pick<Audience, 'schema_slug'>): boolean {
+  return ['customer', 'customers'].includes(audience.schema_slug || 'customer');
+}
+
 export async function refreshAudience(
   audience: Audience,
   tenantId: string,
   environment: string,
   triggeredBy: 'manual' | 'scheduled' | 'auto' = 'manual',
 ): Promise<number> {
+  const previous = audience.member_count;
+
+  // The server recounts every profile, keeps the member list in step and writes the refresh
+  // log (sql/142). The browser evaluation below is only for schemas the server can't run yet
+  // (e.g. non-customer schemas), or before sql/142 is installed.
+  const server = isServerRefreshed(audience)
+    ? await refreshAudienceOnServer(audience.id, triggeredBy === 'scheduled' ? 'auto' : triggeredBy)
+    : null;
+  if (server?.ok) {
+    void logAudit({
+      tenantId,
+      environment,
+      action: 'refresh',
+      resourceType: 'audience',
+      resourceId: audience.id,
+      resourceName: audience.name,
+      summary: `${server.count.toLocaleString()} members (${triggeredBy})`,
+      metadata: {
+        triggered_by: triggeredBy,
+        previous_count: previous,
+        member_count: server.count,
+        added: server.added,
+        removed: server.removed,
+      },
+    });
+    return server.count;
+  }
+
   const schemas = await fetchSchemasWithFields(tenantId, environment);
   const schema = schemas.find((s) => s.slug === audience.schema_slug);
   if (!schema) return audience.member_count;
-
-  const previous = audience.member_count;
-  // Server engine first (every profile, no sample); the browser evaluation only when the
-  // engine is unavailable or refuses these rules (e.g. a non-customer schema).
-  const server = await previewAudienceOnServer(
-    tenantId,
-    environment,
-    { filter: audience.filter_json, schema_slug: audience.schema_slug, quick_search: audience.quick_search ?? '' },
-    { sampleSize: 0, includeReach: false },
-  );
-  const total = server?.ok
-    ? server.count
-    : (
-        await evaluateAudienceMembers({
-          tenantId,
-          environment,
-          schema,
-          filterRoot: audience.filter_json,
-          quickSearch: audience.quick_search ?? '',
-        })
-      ).total;
+  const total = (
+    await evaluateAudienceMembers({
+      tenantId,
+      environment,
+      schema,
+      filterRoot: audience.filter_json,
+      quickSearch: audience.quick_search ?? '',
+    })
+  ).total;
 
   const now = new Date().toISOString();
   await updateAudience(audience.id, {

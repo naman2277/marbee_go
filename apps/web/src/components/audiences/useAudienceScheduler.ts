@@ -4,13 +4,18 @@ import {
   fetchAudiences,
   refreshAudience,
   isRefreshDue,
+  isServerRefreshed,
   refreshPollIntervalMs,
   type Audience,
 } from '@/lib/audiences';
 
 const DEFAULT_TICK_MS = 60_000;
 
-/** While Audience pages are mounted, run due scheduled refreshes every minute */
+/**
+ * Scheduled refreshes run on the server (sql/142, every 5 minutes) for audiences on customer
+ * profiles. This browser fallback only covers the schemas the server can't run yet, and only
+ * while an Audience page is open.
+ */
 export function useAudienceScheduler(tenantId: string, environment: string, enabled = true) {
   const queryClient = useQueryClient();
   const runningRef = useRef(false);
@@ -23,7 +28,7 @@ export function useAudienceScheduler(tenantId: string, environment: string, enab
       runningRef.current = true;
       try {
         const audiences = await fetchAudiences(tenantId, environment);
-        const due = audiences.filter((a) => a.auto_refresh && isRefreshDue(a));
+        const due = audiences.filter((a) => a.auto_refresh && !isServerRefreshed(a) && isRefreshDue(a));
         for (const audience of due) {
           await refreshAudience(audience, tenantId, environment, 'scheduled');
         }
@@ -44,6 +49,10 @@ export function useAudienceScheduler(tenantId: string, environment: string, enab
   }, [tenantId, environment, enabled, queryClient]);
 }
 
+/**
+ * Keeps an open audience fresh. Server-refreshed audiences are only re-read (the server job
+ * does the work); the others are recounted in the browser when due.
+ */
 export function useAudienceLiveRefresh(
   audience: Audience | null | undefined,
   tenantId: string,
@@ -56,6 +65,11 @@ export function useAudienceLiveRefresh(
 
   useEffect(() => {
     if (!audience?.auto_refresh || !tenantId) return;
+
+    if (isServerRefreshed(audience)) {
+      const id = window.setInterval(() => onRefreshedRef.current?.(), DEFAULT_TICK_MS);
+      return () => window.clearInterval(id);
+    }
 
     const intervalMs = Math.min(refreshPollIntervalMs(audience), DEFAULT_TICK_MS);
 

@@ -986,8 +986,14 @@ cleaner UI with a strong backend."
 - Increment 2 is built as `141`:
   - it adds the rollups, purchase roles and RFM / lifecycle metrics, which the rule builder can use as fields;
   - PGlite: 36/36 checks pass;
-  - not yet run on dev.
+  - run on dev 2026-12-11; the purchase event was detected and the new fields count on the server.
 - `143` is merged into `141`, so 143 is free. The business-type setting moves to increment 6.
+- Increment 3 is built as `142`. It moves audience refresh to the server:
+  - a 5-minute job reads the existing schedules;
+  - Refresh keeps the member list in step and logs who joined and who left;
+  - workflows read members through the service-only `audience_members_for`;
+  - PGlite: 47/47 checks pass; not yet run on dev.
+  The browser scheduler remains only for non-customer schemas, which the engine cannot run yet.
 
 > **Numbering note (2026-12-11):** two decisions were numbered D-045 on parallel branches: S1 (SSRF fixes, Webhook and Export, above) and Real-Time Messaging (below). Both keep their number because code and commits cite them; read "D-045 (RTM)" for the entry below. The next free number is D-055 (D-054 is the audience builder, proposed).
 
