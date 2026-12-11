@@ -55,8 +55,17 @@ function bundle(name) {
       const m = line.match(IMPORT_RE);
       if (m) {
         const [, typeKw, specs, from] = m;
-        if (from.startsWith('.')) visit(resolve(dirname(file), from), false);
-        else addExternal(from, specs, Boolean(typeKw));
+        if (from.startsWith('.')) {
+          visit(resolve(dirname(file), from), false);
+          // Inlined modules share one scope, so a renamed import (`a as b`) needs an alias,
+          // or `b` is undefined at runtime (the worker crashed on boot with realCallLlm).
+          for (const raw of specs.split(',').map((s) => s.trim()).filter(Boolean)) {
+            const am = raw.match(/^(type\s+)?([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)$/);
+            if (!am) continue;
+            const [, specType, orig, alias] = am;
+            body.push(typeKw || specType ? `type ${alias} = ${orig};` : `const ${alias} = ${orig};`);
+          }
+        } else addExternal(from, specs, Boolean(typeKw));
         continue;
       }
       if (/^import\s/.test(line)) throw new Error(`Unsupported import form in ${file}: ${line}`);

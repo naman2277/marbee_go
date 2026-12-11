@@ -2363,6 +2363,7 @@ async function debitAiCredits(
 // only; a step stops calling after STEP_TIME_BUDGET_MS so the run can finish (the rest leave on "Failed" with a reason).
 // Logs carry counts only, never row values or AI answers.
 
+const realCallLlm = callLlm;
 
 type Row = Record<string, unknown>;
 type Ctx = {
