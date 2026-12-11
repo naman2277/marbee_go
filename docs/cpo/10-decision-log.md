@@ -1003,7 +1003,7 @@ cleaner UI with a strong backend."
   - only signed-in members with customer read access can call it; the workspace comes from a verified membership;
   - it uses the workspace's AI key, or Marbee's key charged to AI credits;
   - it is limited to 20 calls per user per 10 minutes.
-  This closes SEC-24 for this function. The model answers in builder rows rather than IR, so the existing Build audience screens can open and edit what it makes. Catalog names are checked first, then the engine checks and counts the rows. The model only gets workspace field, event and audience names, never customer data.
+  This closes SEC-24 for this function. The model answers in builder rows rather than IR, so the existing Build audience screens can open and edit what it makes. Catalog names are checked first, then the engine checks and counts the rows. The model only gets workspace field, event and audience names, never customer data. Verified on dev 2026-12-11. On follow-ups the model returns only the rules to remove and the rules to add, and the server merges them. Rules are removed only when the request uses a removal word.
 
 > **Numbering note (2026-12-11):** two decisions were numbered D-045 on parallel branches: S1 (SSRF fixes, Webhook and Export, above) and Real-Time Messaging (below). Both keep their number because code and commits cite them; read "D-045 (RTM)" for the entry below. The next free number is D-055 (D-054 is the audience builder, proposed).
 
