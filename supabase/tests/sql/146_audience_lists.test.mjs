@@ -107,9 +107,10 @@ const rejects = async (p) => { try { await p; return false; } catch { return tru
 
 // ---------------------------------------------------------------- lists
 const call = async (uid, sql, params) => (await as('authenticated', uid, sql, params)).rows[0];
-const create = (uid, name, kind, match, tenant = A) =>
-  call(uid, 'SELECT public.audience_list_create($1, $2, $3, $4, $5, $6, $7) AS id', [tenant, 'production', name, null, kind, match, 'list.csv']).then((r) => r.id);
-const add = (uid, id, vals) => call(uid, 'SELECT public.audience_list_add($1, $2) AS r', [id, vals]).then((r) => r.r);
+const create = (uid, name, kind, match, tenant = A, createP = false, updateP = false) =>
+  call(uid, 'SELECT public.audience_list_create($1, $2, $3, $4, $5, $6, $7, $8, $9) AS id', [tenant, 'production', name, null, kind, match, 'list.csv', createP, updateP]).then((r) => r.id);
+const add = (uid, id, vals, profiles = null) =>
+  call(uid, 'SELECT public.audience_list_add($1, $2, $3::jsonb) AS r', [id, vals, profiles ? JSON.stringify(profiles) : null]).then((r) => r.r);
 const finish = (uid, id) => call(uid, 'SELECT public.audience_list_finish($1) AS r', [id]).then((r) => r.r);
 
 const L1 = await create(UA, 'Expo visitors', 'email', true);
@@ -144,6 +145,32 @@ ok((await q1('SELECT member_count FROM audiences WHERE id = $1', [L4])).member_c
 await db.exec(`INSERT INTO customers (id, tenant_id, email, status) VALUES ('ffffffff-0000-0000-0000-000000000001','${A}','nobody@test.in','active')`);
 await as('authenticated', UA, 'SELECT public.audience_refresh($1)', [L1]);
 ok((await q1('SELECT member_count FROM audiences WHERE id = $1', [L1])).member_count === 2, 'refresh matches customers who arrived later');
+
+// profiles: update matched, create the ones not found, never consent, cleared after
+const L5 = await create(UA, 'Expo with names', 'email', true, A, true, true);
+await add(UA, L5, ['asha@test.in', 'new1@test.in', 'new1@test.in', 'bad'], [
+  { first_name: 'Asha K', city: 'Nashik', mobile: '9811111111', consent_email: true, status: 'deleted' },
+  { first_name: 'Neel', last_name: 'R', dob: '1999-02-30', email: 'x@y.in' },
+  { first_name: 'Dup' },
+  { first_name: 'Bad' }]);
+const f5 = await finish(UA, L5);
+ok(f5.matched === 2 && f5.created === 1 && f5.updated === 1 && f5.count === 2, 'one profile updated, one created, both members');
+const asha = await q1('SELECT first_name, city, mobile, consent_email FROM customers WHERE id = $1', [C(1)]);
+ok(asha.first_name === 'Asha K' && asha.city === 'Nashik' && asha.mobile === '9800000001' && asha.consent_email === true,
+  'matched profile: mapped fields updated, existing mobile kept, consent untouched');
+const neel = await q1("SELECT first_name, last_name, dob, consent_email, status FROM customers WHERE email = 'new1@test.in' AND tenant_id = $1", [A]);
+ok(neel && neel.first_name === 'Neel' && neel.dob === null && neel.consent_email === false && neel.status === 'active',
+  'new profile created from the row (invalid date dropped, first row wins, no consent)');
+ok((await q1("SELECT count(*)::int AS n FROM audience_list_members WHERE audience_id = $1 AND profile IS NOT NULL", [L5])).n === 0, 'mapped fields are not kept after the import');
+ok(await rejects(add(UA, L5, ['a@b.in', 'c@d.in'], [{}])), 'profiles must line up with values');
+const L6 = await create(UA, 'Ids no create', 'customer_id', true, A, true, false);
+await add(UA, L6, ['no-such-id']);
+ok((await finish(UA, L6)).created === 0, 'customer-ID lists never create profiles');
+const L7 = await create(UA, 'Kept with fields', 'push_token', false, A, true, true);
+await add(UA, L7, ['tok-9'], [{ first_name: 'X' }]);
+ok((await finish(UA, L7)).created === 0 && (await q1("SELECT count(*)::int AS n FROM customers WHERE first_name = 'X'")).n === 0, 'kept lists never touch profiles');
+const before = (await q1("SELECT count(*)::int AS n FROM customers WHERE tenant_id = $1", [B])).n;
+ok(before === 1, "imports never create customers in another workspace");
 
 // guards
 ok(await rejects(create(UA, 'x', 'push_token', true)), 'matching only on email / mobile / customer ID');

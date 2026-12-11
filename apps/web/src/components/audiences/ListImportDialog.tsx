@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Link2, List, Loader2, Upload, X } from 'lucide-react';
+import { AlertTriangle, Ban, CheckCircle2, Download, FileSpreadsheet, Link2, List, Loader2, Upload, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import {
   KEEP_KINDS,
   LIST_LIMITS,
   MATCH_KINDS,
-  columnValues,
+  PROFILE_FIELDS,
+  buildImportRows,
+  detectProfileMapping,
   defaultListName,
   detectColumns,
   importAudienceList,
@@ -15,6 +17,7 @@ import {
   type ListIdKind,
   type ListImportResult,
   type ParsedList,
+  type ProfileField,
 } from '@/lib/audience-list';
 
 type Step = 'file' | 'map' | 'importing' | 'done';
@@ -43,6 +46,9 @@ export function ListImportDialog({
   const [kind, setKind] = useState<ListIdKind>('email');
   const [column, setColumn] = useState(0);
   const [name, setName] = useState('');
+  const [mapping, setMapping] = useState<Record<number, ProfileField>>({});
+  const [createProfiles, setCreateProfiles] = useState(true);
+  const [updateProfiles, setUpdateProfiles] = useState(true);
   const [progress, setProgress] = useState({ sent: 0, total: 0 });
   const [outcome, setOutcome] = useState<{ audienceId: string; result: ListImportResult } | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -76,7 +82,18 @@ export function ListImportDialog({
     setColumn(detected[k] ?? 0);
   }, [list, match, detected]);
 
-  const values = useMemo(() => (list ? columnValues(list, column) : []), [list, column]);
+  // Map the other columns to profile fields whenever the identifier column changes.
+  useEffect(() => {
+    if (list) setMapping(detectProfileMapping(list, column, kind));
+  }, [list, column, kind]);
+
+  const built = useMemo(
+    () => (list ? buildImportRows(list, column, match ? mapping : undefined) : { values: [], profiles: null }),
+    [list, column, match, mapping],
+  );
+  const values = built.values;
+  const canCreate = match && (kind === 'email' || kind === 'mobile');
+  const mappedCount = Object.keys(mapping).length;
   const tooMany = values.length > LIST_LIMITS.maxRows;
 
   if (!open) return null;
@@ -113,6 +130,9 @@ export function ListImportDialog({
         match,
         fileName: file.name,
         values,
+        profiles: built.profiles,
+        createProfiles: canCreate && createProfiles,
+        updateProfiles: updateProfiles && mappedCount > 0,
         onProgress: (sent, total) => setProgress({ sent, total }),
       });
       setOutcome(out);
@@ -201,8 +221,8 @@ export function ListImportDialog({
             <>
               <div className="grid gap-3 sm:grid-cols-2">
                 {[
-                  { m: true, icon: Link2, title: 'Match to customers', body: 'Find these people among your customers by email, mobile or customer ID. Use the audience anywhere.' },
-                  { m: false, icon: List, title: 'Keep as a list', body: 'No matching. Save the list as it is, e.g. push tokens or device IDs. No customer profiles are created.' },
+                  { m: true, icon: Link2, title: 'Match to customers', body: 'Match by email, mobile or customer ID; update their profiles and create the ones not found. Use it anywhere.' },
+                  { m: false, icon: List, title: 'Keep as a list', body: 'No matching, no profiles. Saved as it is (e.g. push tokens, device IDs). Cannot be used to send messages.' },
                 ].map((o) => (
                   <button
                     key={String(o.m)}
@@ -273,6 +293,66 @@ export function ListImportDialog({
                 </table>
               </div>
 
+              {match && (
+                <div className="space-y-3 rounded-xl border border-slate-200 p-4">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900">Customer profiles</p>
+                    <p className="mt-0.5 text-xs text-slate-500">Map other columns to profile fields. Empty cells never overwrite a profile; consent is never changed.</p>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {list.headers.map((h, i) =>
+                      i === column ? null : (
+                        <label key={i} className="flex items-center gap-2 text-xs">
+                          <span className="w-28 shrink-0 truncate font-medium text-slate-700" title={h}>{h}</span>
+                          <select
+                            value={mapping[i] ?? ''}
+                            onChange={(e) => {
+                              const f = e.target.value as ProfileField | '';
+                              setMapping((m) => {
+                                const next = { ...m };
+                                for (const [k, v] of Object.entries(next)) if (f && v === f) delete next[Number(k)];
+                                if (f) next[i] = f;
+                                else delete next[i];
+                                return next;
+                              });
+                            }}
+                            className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs focus:border-brand-400 focus:outline-none"
+                          >
+                            <option value="">Don't import</option>
+                            {PROFILE_FIELDS.filter((f) => f.key !== kind).map((f) => (
+                              <option key={f.key} value={f.key}>{f.label}</option>
+                            ))}
+                          </select>
+                        </label>
+                      ),
+                    )}
+                  </div>
+                  <div className="space-y-1.5 border-t border-slate-100 pt-3">
+                    <label className={cn('flex items-start gap-2 text-xs', !mappedCount && 'opacity-50')}>
+                      <input type="checkbox" className="mt-0.5" checked={updateProfiles && mappedCount > 0} disabled={!mappedCount} onChange={(e) => setUpdateProfiles(e.target.checked)} />
+                      <span><span className="font-medium text-slate-800">Update existing profiles</span> with the mapped columns ({mappedCount} mapped)</span>
+                    </label>
+                    <label className={cn('flex items-start gap-2 text-xs', !canCreate && 'opacity-50')}>
+                      <input type="checkbox" className="mt-0.5" checked={canCreate && createProfiles} disabled={!canCreate} onChange={(e) => setCreateProfiles(e.target.checked)} />
+                      <span>
+                        <span className="font-medium text-slate-800">Create profiles for people not found</span>
+                        {canCreate ? ' — they join this audience as new customers' : ' — only for email or mobile lists'}
+                      </span>
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {!match && (
+                <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+                  <Ban className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <p>
+                    <span className="font-semibold">This list can't be used to send messages.</span> It is not linked to customer profiles, so no email, SMS, WhatsApp or push will go to it.
+                    You can still pick it in journeys and campaigns (for example as an entry or exclusion list), but nobody receives communication from it. To message these people, choose Match to customers.
+                  </p>
+                </div>
+              )}
+
               <label className="block">
                 <span className="text-xs font-medium text-slate-600">Audience name</span>
                 <input
@@ -313,13 +393,17 @@ export function ListImportDialog({
                 <div className="text-sm">
                   <p className="font-semibold text-slate-900">
                     {match
-                      ? `${outcome.result.matched.toLocaleString()} of ${outcome.result.rows.toLocaleString()} matched to customers`
+                      ? `${outcome.result.matched.toLocaleString()} of ${outcome.result.rows.toLocaleString()} in the audience`
                       : `${outcome.result.rows.toLocaleString()} rows saved as a list`}
                   </p>
                   <p className="mt-0.5 text-xs text-slate-600">
                     “{name}” is ready{match ? ` with ${outcome.result.count.toLocaleString()} members` : ''}.
                     {outcome.result.invalid > 0 && ` ${outcome.result.invalid.toLocaleString()} values were not valid ${kindLabel.toLowerCase()}s and were skipped.`}
+                    {match && (outcome.result.created || outcome.result.updated)
+                      ? ` ${(outcome.result.created ?? 0).toLocaleString()} new profiles created, ${(outcome.result.updated ?? 0).toLocaleString()} profiles updated.`
+                      : ''}
                     {match && ' Customers who join later with a listed value are added on the next refresh.'}
+                    {!match && ' It cannot be used to send messages.'}
                   </p>
                 </div>
               </div>

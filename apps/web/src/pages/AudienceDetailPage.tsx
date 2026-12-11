@@ -18,14 +18,17 @@ import {
 import { Badge, Button, Card } from '@/components/ui';
 import { AudienceDiyBuilder } from '@/components/audiences/AudienceDiyBuilder';
 import { AudienceRefreshPanel } from '@/components/audiences/AudienceRefreshPanel';
+import { AudienceGrowthInsights } from '@/components/audiences/AudienceGrowthInsights';
 import { ConfirmDialog } from '@/components/audiences/ConfirmDialog';
 import { AuditTrailPanel } from '@/components/audit/AuditTrailPanel';
 import { useAudienceLiveRefresh } from '@/components/audiences/useAudienceScheduler';
 import { useAuth } from '@/contexts/AuthContext';
+import { supabase } from '@/lib/supabase';
 import {
   fetchAudience,
   refreshAudience,
   evaluateAudienceMembers,
+  fetchSavedAudienceMembers,
   fetchAudienceRefreshLogs,
   buildAudienceFilterFields,
   deleteAudience,
@@ -89,8 +92,11 @@ export function AudienceDetailPage() {
   );
 
   const { data: members, refetch: refetchMembers } = useQuery({
-    queryKey: ['audience-members', id, audience?.filter_json, audience?.member_count],
-    queryFn: () =>
+    queryKey: ['audience-members', id, audience?.filter_json, audience?.member_count, audience?.last_refreshed_at],
+    // The server's kept member list first (what counts, journeys and campaigns use); the browser evaluation
+    // only for audiences the server does not keep members for.
+    queryFn: async () =>
+      (await fetchSavedAudienceMembers(audience!, 100)) ??
       evaluateAudienceMembers({
         tenantId,
         environment,
@@ -99,7 +105,16 @@ export function AudienceDetailPage() {
         quickSearch: audience!.quick_search ?? '',
         limit: 100,
       }),
-    enabled: Boolean(audience && schema),
+    enabled: Boolean(audience && (schema || audience.creation_mode === 'list')),
+  });
+
+  const { data: listInfo } = useQuery({
+    queryKey: ['audience-list-info', id],
+    queryFn: async () => {
+      const { data } = await supabase.from('audience_lists').select('match, id_kind, file_name, profiles_created, profiles_updated').eq('audience_id', id!).maybeSingle();
+      return data as { match: boolean; id_kind: string; file_name: string | null; profiles_created: number; profiles_updated: number } | null;
+    },
+    enabled: Boolean(id && audience?.creation_mode === 'list'),
   });
 
   const { data: logs, refetch: refetchLogs } = useQuery({
@@ -135,7 +150,8 @@ export function AudienceDetailPage() {
 
   if (!audience) return <p className="p-8 text-center text-slate-500">Cohort not found</p>;
 
-  const queryText = formatFilterRoot(audience.filter_json, filterFields);
+  const isList = audience.creation_mode === 'list';
+  const queryText = isList ? '' : formatFilterRoot(audience.filter_json, filterFields);
   const lastLog = logs?.[0];
   const delta = lastLog?.previous_count != null ? lastLog.member_count - lastLog.previous_count : null;
 
@@ -152,14 +168,16 @@ export function AudienceDetailPage() {
             Back to Audience Cohorts
           </Link>
           <div className="flex items-center gap-2">
-            <Button
-              variant="secondary"
-              onClick={() => setTab('rules')}
-              className="font-bold text-xs shadow-2xs"
-            >
-              <Pencil className="mr-1.5 h-3.5 w-3.5" />
-              Edit Rules
-            </Button>
+            {!isList && (
+              <Button
+                variant="secondary"
+                onClick={() => setTab('rules')}
+                className="font-bold text-xs shadow-2xs"
+              >
+                <Pencil className="mr-1.5 h-3.5 w-3.5" />
+                Edit Rules
+              </Button>
+            )}
             <Button
               onClick={() => refreshMutation.mutate()}
               disabled={refreshMutation.isPending}
@@ -206,7 +224,7 @@ export function AudienceDetailPage() {
                   {audience.schema_slug} Schema
                 </span>
                 <span className="rounded-md bg-brand-50 px-2 py-0.5 text-xs font-bold text-brand-700">
-                  {audience.creation_mode === 'ai' ? 'AI Prompt' : audience.creation_mode === 'diy' ? 'Visual Rules' : 'Template'}
+                  {audience.creation_mode === 'ai' ? 'AI Prompt' : audience.creation_mode === 'diy' ? 'Visual Rules' : isList ? 'Imported list' : 'Template'}
                 </span>
                 {audience.auto_refresh && (
                   <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 border border-amber-200/80 px-2 py-0.5 text-xs font-bold text-amber-700">
@@ -218,6 +236,13 @@ export function AudienceDetailPage() {
             </div>
           </div>
 
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-stretch lg:min-w-0 lg:flex-1 lg:justify-end">
+          <AudienceGrowthInsights
+            tenantId={tenantId}
+            environment={environment}
+            audienceId={audience.id}
+            refreshKey={audience.last_refreshed_at}
+          />
           <div className="rounded-2xl border border-slate-100 bg-slate-50/70 p-4 min-w-[200px] text-right space-y-1">
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
               Evaluated Members
@@ -250,7 +275,22 @@ export function AudienceDetailPage() {
               </p>
             )}
           </div>
+          </div>
         </div>
+
+        {isList && listInfo && (
+          listInfo.match ? (
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/60 p-3 text-xs text-slate-700">
+              Imported from <span className="font-semibold">{listInfo.file_name ?? 'a file'}</span>, matched by {listInfo.id_kind.replace('_', ' ')}.
+              {' '}{listInfo.profiles_created.toLocaleString()} profiles created, {listInfo.profiles_updated.toLocaleString()} updated. Refresh adds customers who join later with a listed value.
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+              <span className="font-semibold">This list can't be used to send messages.</span> It holds {listInfo.id_kind.replace('_', ' ')} values from {listInfo.file_name ?? 'a file'}, not linked to customer profiles,
+              so no email, SMS, WhatsApp or push goes to it. It can still be picked in journeys and campaigns, but nobody receives communication from it.
+            </div>
+          )
+        )}
 
         {audience.ai_prompt && (
           <div className="rounded-2xl border border-purple-100 bg-purple-50/60 p-3 text-xs text-purple-950 flex items-center gap-2">
@@ -263,7 +303,7 @@ export function AudienceDetailPage() {
         <div className="flex gap-2 overflow-x-auto border-t border-slate-100 pt-4">
           {[
             { id: 'members' as const, label: 'Members Preview', icon: Users },
-            { id: 'rules' as const, label: 'Filter Rules', icon: Pencil },
+            ...(isList ? [] : [{ id: 'rules' as const, label: 'Filter Rules', icon: Pencil }]),
             { id: 'schedule' as const, label: 'Sync Schedule', icon: Zap },
             { id: 'history' as const, label: 'Refresh History', icon: History },
             { id: 'audit' as const, label: 'Audit Trail', icon: Shield },
@@ -318,7 +358,7 @@ export function AudienceDetailPage() {
                   <thead>
                     <tr className="border-b border-slate-100 text-left text-slate-500">
                       {(members?.members[0]
-                        ? Object.keys(members.members[0]).filter((k) => !['tenant_id', 'environment'].includes(k)).slice(0, 6)
+                        ? Object.keys(members.members[0]).filter((k) => !['id', 'tenant_id', 'environment'].includes(k)).slice(0, 6)
                         : ['email', 'first_name', 'status']
                       ).map((col) => (
                         <th key={col} className="px-6 py-3 font-medium capitalize">{col.replace(/_/g, ' ')}</th>
@@ -329,7 +369,7 @@ export function AudienceDetailPage() {
                     {(members?.members ?? []).map((row) => (
                       <tr key={String(row.id)} className="border-b border-slate-50 hover:bg-violet-50/30">
                         {(members?.members[0]
-                          ? Object.keys(members.members[0]).filter((k) => !['tenant_id', 'environment'].includes(k)).slice(0, 6)
+                          ? Object.keys(members.members[0]).filter((k) => !['id', 'tenant_id', 'environment'].includes(k)).slice(0, 6)
                           : []
                         ).map((col) => (
                           <td key={col} className="px-6 py-3 text-slate-700">
@@ -352,7 +392,7 @@ export function AudienceDetailPage() {
           </>
         )}
 
-        {tab === 'rules' && (
+        {tab === 'rules' && !isList && (
           <AudienceDiyBuilder
             tenantId={tenantId}
             environment={environment}

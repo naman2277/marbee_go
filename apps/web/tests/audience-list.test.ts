@@ -3,7 +3,8 @@
 // distinct values of that column. The not-found download is safe to open in Excel.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chunk, columnValues, defaultListName, detectColumns, toCsv, toParsedList } from '../src/lib/audience-list.ts';
+import { buildImportRows, chunk, columnValues, defaultListName, detectColumns, detectProfileMapping, toCsv, toParsedList } from '../src/lib/audience-list.ts';
+import { growthChange } from '../src/lib/audience-growth.ts';
 
 test('headers become unique and blank rows are dropped', () => {
   const l = toParsedList([['Email', 'Email', ''], ['a@x.in', 'b@x.in', 'z'], ['', '', ''], [null, undefined, 3]]);
@@ -32,4 +33,29 @@ test('batches and names', () => {
 
 test('the not-found CSV quotes and defuses formula-like values', () => {
   assert.equal(toCsv('Email', ['a@x.in', '=cmd()', 'x,y', '+91 98']), "Email\r\na@x.in\r\n\"'=cmd()\"\r\n\"x,y\"\r\n\"'+91 98\"");
+});
+
+test('other columns map to profile fields by header; the identifier field is not offered twice', () => {
+  const l = toParsedList([['Email', 'First Name', 'Surname', 'City', 'Phone', 'Notes'], ['a@x.in', 'A', 'K', 'Pune', '98', 'x']]);
+  assert.deepEqual(detectProfileMapping(l, 0, 'email'), { 1: 'first_name', 2: 'last_name', 3: 'city', 4: 'mobile' });
+  const m = toParsedList([['Mobile', 'E-mail'], ['98', 'a@x.in']]);
+  assert.deepEqual(detectProfileMapping(m, 0, 'mobile'), { 1: 'email' });
+});
+
+test('import rows: values and profiles line up; first row wins; empty cells left out', () => {
+  const l = toParsedList([['email', 'name', 'city'], ['a@x.in', 'A', ''], ['a@x.in', 'A2', 'Goa'], ['b@x.in', '', 'Pune'], ['', 'Nobody', 'X']]);
+  const r = buildImportRows(l, 0, { 1: 'first_name', 2: 'city' });
+  assert.deepEqual(r.values, ['a@x.in', 'b@x.in']);
+  assert.deepEqual(r.profiles, [{ first_name: 'A' }, { city: 'Pune' }]);
+  assert.equal(buildImportRows(l, 0).profiles, null);
+});
+
+test('growth change over 7 and 30 days', () => {
+  const pts = [
+    { day: '2026-11-11', count: 100 }, { day: '2026-12-01', count: 120 }, { day: '2026-12-04', count: 130 }, { day: '2026-12-11', count: 150 },
+  ];
+  assert.deepEqual(growthChange(pts, 7), { abs: 20, pct: 15 });
+  assert.deepEqual(growthChange(pts, 30), { abs: 50, pct: 50 });
+  assert.equal(growthChange(pts.slice(0, 1), 7), null);
+  assert.deepEqual(growthChange([{ day: '2026-12-01', count: 0 }, { day: '2026-12-11', count: 5 }], 30), { abs: 5, pct: null });
 });

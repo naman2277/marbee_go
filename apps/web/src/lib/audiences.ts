@@ -952,3 +952,95 @@ export async function fetchAudienceSizeTrends(
   }
   return out;
 }
+
+/**
+ * Members of a saved audience as the server keeps them (sql/142 refresh, sql/146 lists): the same people the
+ * count, journeys and campaigns use. Customer audiences → profile columns; lists kept without matching → their
+ * values. Returns null when the server has no member list for it (non-customer schemas, never refreshed).
+ */
+export async function fetchSavedAudienceMembers(
+  audience: Audience,
+  limit = 100,
+): Promise<{ members: Record<string, unknown>[]; total: number } | null> {
+  const isCustomer = ['customer', 'customers'].includes(audience.schema_slug);
+  if (!isCustomer) return null;
+  if (audience.creation_mode === 'list') {
+    const { data: lst } = await supabase.from('audience_lists').select('match, id_kind').eq('audience_id', audience.id).maybeSingle();
+    if (lst && !lst.match) {
+      const { data, error } = await supabase
+        .from('audience_list_members')
+        .select('identifier, created_at')
+        .eq('audience_id', audience.id)
+        .order('created_at')
+        .limit(limit);
+      if (error) return { members: [], total: audience.member_count };
+      const kind = String(lst.id_kind).replace('_', ' ');
+      return {
+        members: (data ?? []).map((r, i) => ({ id: `${i}`, [kind]: r.identifier, added: new Date(r.created_at).toLocaleDateString() })),
+        total: audience.member_count,
+      };
+    }
+  } else if (!audience.last_refreshed_at) {
+    return null;
+  }
+  const { data: ids, error } = await supabase
+    .from('cohort_members')
+    .select('customer_id')
+    .eq('cohort_id', audience.id)
+    .limit(limit);
+  if (error) return null;
+  const list = (ids ?? []).map((r) => r.customer_id as string);
+  if (!list.length) return { members: [], total: audience.member_count };
+  const { data: rows } = await supabase
+    .from('customers')
+    .select('id, first_name, last_name, email, mobile, city, country, updated_at')
+    .in('id', list);
+  const members = (rows ?? []).map((c) => ({
+    id: c.id,
+    name: [c.first_name, c.last_name].filter(Boolean).join(' ') || '—',
+    email: c.email ?? '—',
+    mobile: c.mobile ?? '—',
+    city: c.city ?? '—',
+    country: c.country ?? '—',
+    updated: c.updated_at ? new Date(c.updated_at).toLocaleDateString() : '—',
+  }));
+  return { members, total: audience.member_count };
+}
+
+export type AudienceGrowth = {
+  points: { day: string; count: number }[];
+  joined: number;
+  left: number;
+  refreshes: number;
+};
+
+/** One audience's daily sizes (sql/145, up to 90 days) and who joined / left in the last `days` days. */
+export async function fetchAudienceGrowth(
+  tenantId: string,
+  environment: string,
+  audienceId: string,
+  days = 30,
+): Promise<AudienceGrowth> {
+  const since = new Date(Date.now() - days * 86_400_000).toISOString();
+  const [trend, logs] = await Promise.all([
+    supabase.rpc('audience_size_trend', { p_tenant_id: tenantId, p_environment: environment, p_days: days }),
+    supabase
+      .from('audience_refresh_logs')
+      .select('added, removed, status')
+      .eq('audience_id', audienceId)
+      .gte('created_at', since)
+      .limit(5000),
+  ]);
+  const points = ((trend.data ?? []) as { audience_id: string; day: string; member_count: number }[])
+    .filter((r) => r.audience_id === audienceId)
+    .map((r) => ({ day: r.day, count: Number(r.member_count) || 0 }))
+    .sort((a, b) => a.day.localeCompare(b.day));
+  const ok = ((logs.data ?? []) as { added: number | null; removed: number | null; status: string }[]).filter((l) => l.status === 'completed');
+  return {
+    points,
+    joined: ok.reduce((n, l) => n + (l.added ?? 0), 0),
+    left: ok.reduce((n, l) => n + (l.removed ?? 0), 0),
+    refreshes: ok.length,
+  };
+}
+

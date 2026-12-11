@@ -98,6 +98,64 @@ export function chunk<T>(arr: T[], size: number): T[][] {
   return out;
 }
 
+export type ProfileField = 'first_name' | 'last_name' | 'email' | 'mobile' | 'city' | 'state' | 'country' | 'pincode' | 'gender' | 'dob';
+
+export const PROFILE_FIELDS: { key: ProfileField; label: string; re: RegExp }[] = [
+  { key: 'first_name', label: 'First name', re: /^(first.?name|fname|given.?name|name)$/i },
+  { key: 'last_name', label: 'Last name', re: /^(last.?name|lname|surname|family.?name)$/i },
+  { key: 'email', label: 'Email', re: /e-?mail/i },
+  { key: 'mobile', label: 'Mobile', re: /mobile|phone|msisdn|whatsapp/i },
+  { key: 'city', label: 'City', re: /^city|town$/i },
+  { key: 'state', label: 'State', re: /^(state|province|region)$/i },
+  { key: 'country', label: 'Country', re: /^country/i },
+  { key: 'pincode', label: 'Pincode', re: /pin.?code|zip|postal/i },
+  { key: 'gender', label: 'Gender', re: /^(gender|sex)$/i },
+  { key: 'dob', label: 'Date of birth', re: /^(dob|date.?of.?birth|birth.?date|birthday)$/i },
+];
+
+/** Map the other columns to profile fields by their header (identifier column and its own field left out). */
+export function detectProfileMapping(list: ParsedList, idColumn: number, idKind: ListIdKind): Record<number, ProfileField> {
+  const out: Record<number, ProfileField> = {};
+  const used = new Set<ProfileField>(idKind === 'email' || idKind === 'mobile' ? [idKind] : []);
+  list.headers.forEach((h, i) => {
+    if (i === idColumn) return;
+    const f = PROFILE_FIELDS.find((pf) => !used.has(pf.key) && pf.re.test(h.trim()));
+    if (f) {
+      out[i] = f.key;
+      used.add(f.key);
+    }
+  });
+  return out;
+}
+
+/**
+ * The rows to send: the identifier (trimmed, first occurrence wins) and, when a mapping is given, that row's
+ * mapped fields (empty cells left out). Values and profiles line up one to one.
+ */
+export function buildImportRows(
+  list: ParsedList,
+  idColumn: number,
+  mapping?: Record<number, ProfileField>,
+): { values: string[]; profiles: Record<string, string>[] | null } {
+  const seen = new Set<string>();
+  const values: string[] = [];
+  const profiles: Record<string, string>[] = [];
+  const cols = Object.entries(mapping ?? {}).map(([i, f]) => [Number(i), f] as const);
+  for (const r of list.rows) {
+    const v = String(r[idColumn] ?? '').trim();
+    if (!v || seen.has(v)) continue;
+    seen.add(v);
+    values.push(v);
+    const prof: Record<string, string> = {};
+    for (const [i, f] of cols) {
+      const c = String(r[i] ?? '').trim();
+      if (c) prof[f] = c.slice(0, 200);
+    }
+    profiles.push(prof);
+  }
+  return { values, profiles: cols.length ? profiles : null };
+}
+
 /** A one-column CSV for download (values quoted when needed). */
 export function toCsv(header: string, values: string[]): string {
   const q = (v: string) => (/[",\n\r]/.test(v) || /^[=+\-@]/.test(v) ? `"${v.replace(/"/g, '""').replace(/^([=+\-@])/, "'$1")}"` : v);
@@ -138,6 +196,8 @@ export type ListImportResult = {
   rows: number;
   matched: number;
   invalid: number;
+  created?: number;
+  updated?: number;
   unmatched: string[];
   error?: { code?: string; message?: string } | null;
 };
@@ -151,6 +211,10 @@ export async function importAudienceList(input: {
   match: boolean;
   fileName: string;
   values: string[];
+  /** Matched lists: each value's mapped profile fields (same order as values). */
+  profiles?: Record<string, string>[] | null;
+  createProfiles?: boolean;
+  updateProfiles?: boolean;
   onProgress?: (sent: number, total: number) => void;
 }): Promise<{ audienceId: string; result: ListImportResult }> {
   const { supabase } = await import('./supabase');
@@ -162,11 +226,18 @@ export async function importAudienceList(input: {
     p_id_kind: input.idKind,
     p_match: input.match,
     p_file_name: input.fileName.slice(0, 200),
+    p_create_profiles: input.match && Boolean(input.createProfiles),
+    p_update_profiles: input.match && Boolean(input.updateProfiles),
   });
   if (error || !audienceId) throw new Error(error?.message ?? 'Could not create the audience');
   let sent = 0;
-  for (const part of chunk(input.values, LIST_LIMITS.batch)) {
-    const { error: e } = await supabase.rpc('audience_list_add', { p_audience_id: audienceId, p_values: part });
+  const profileParts = input.match && input.profiles ? chunk(input.profiles, LIST_LIMITS.batch) : null;
+  for (const [i, part] of chunk(input.values, LIST_LIMITS.batch).entries()) {
+    const { error: e } = await supabase.rpc('audience_list_add', {
+      p_audience_id: audienceId,
+      p_values: part,
+      p_profiles: profileParts ? profileParts[i] : null,
+    });
     if (e) throw new Error(e.message);
     sent += part.length;
     input.onProgress?.(sent, input.values.length);
