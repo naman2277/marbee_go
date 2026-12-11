@@ -4,6 +4,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Columns3, ExternalLink, Filter, Plus, Search, Users, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import {
+  LINKED_FIELDS,
   MEMBER_FIELDS,
   cleanColumns,
   cleanFilters,
@@ -86,6 +87,20 @@ export function AudienceMembersTable({ audienceId, isList, sheetColumns = [], to
   const pages = Math.max(1, Math.ceil(total / PAGE));
 
   const colPop = usePopover();
+  const [colSearch, setColSearch] = useState('');
+  const columnGroups = useMemo(() => {
+    const groups: { name: string; cols: string[] }[] = [];
+    const push = (name: string, col: string) => {
+      const g = groups.find((x) => x.name === name);
+      if (g) g.cols.push(col);
+      else groups.push({ name, cols: [col] });
+    };
+    push('Profile', 'name');
+    MEMBER_FIELDS.forEach((f) => push(f.group, f.key));
+    LINKED_FIELDS.forEach((f) => push(f.group, `m:${f.key}`));
+    sheetColumns.forEach((s) => push('From the sheet', `sheet:${s}`));
+    return groups;
+  }, [sheetColumns]);
   const filterPop = usePopover();
   const [draft, setDraft] = useState<MemberFilter>({ field: 'city', op: 'contains', value: '' });
   const draftField = MEMBER_FIELDS.find((f) => f.key === draft.field)!;
@@ -95,6 +110,7 @@ export function AudienceMembersTable({ audienceId, isList, sheetColumns = [], to
   const cell = (r: MemberRow, col: string) => {
     if (col === 'name') return [r.first_name, r.last_name].filter(Boolean).join(' ') || '—';
     if (col.startsWith('sheet:')) return r.sheet?.[col.slice(6)] ?? '—';
+    if (col.startsWith('m:')) return formatCell(col, r.metrics?.[col.slice(2)]);
     return formatCell(col, r[col]);
   };
   const sortable = (col: string) => col === 'name' || MEMBER_FIELDS.some((f) => f.key === col);
@@ -192,31 +208,36 @@ export function AudienceMembersTable({ audienceId, isList, sheetColumns = [], to
               <Columns3 className="h-3.5 w-3.5" /> Columns
             </button>
             {colPop.open && (
-              <div className="absolute right-0 z-20 mt-1 max-h-96 w-64 overflow-y-auto rounded-xl border border-slate-200 bg-white p-3 shadow-lg">
-                <div className="mb-2 flex items-center justify-between">
-                  <p className="text-xs font-semibold text-slate-800">Customer profile</p>
+              <div className="absolute right-0 z-20 mt-1 w-[min(92vw,520px)] rounded-xl border border-slate-200 bg-white shadow-lg">
+                <div className="flex items-center gap-2 border-b border-slate-100 p-3">
+                  <label className="relative flex-1">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <input autoFocus value={colSearch} onChange={(e) => setColSearch(e.target.value)} placeholder="Find a column" className={cn(field, 'w-full pl-8')} />
+                  </label>
+                  <span className="text-[11px] text-slate-400">{columns.length} shown</span>
                   <button type="button" className="text-[11px] font-semibold text-brand-700 hover:underline" onClick={() => {
                     localStorage.removeItem(prefKey(audienceId));
                     setColumns([...cleanColumns(null), ...sheetColumns.map((s) => `sheet:${s}`)]);
                   }}>Reset</button>
                 </div>
-                {['name', ...MEMBER_FIELDS.map((f) => f.key)].map((c) => (
-                  <label key={c} className="flex items-center gap-2 py-0.5 text-xs text-slate-700">
-                    <input type="checkbox" checked={columns.includes(c)} onChange={(e) => saveColumns(e.target.checked ? [...columns, c] : columns.filter((x) => x !== c))} />
-                    {columnLabel(c)}
-                  </label>
-                ))}
-                {sheetColumns.length > 0 && (
-                  <>
-                    <p className="mb-1 mt-3 text-xs font-semibold text-slate-800">From the sheet</p>
-                    {sheetColumns.map((s) => `sheet:${s}`).map((c) => (
-                      <label key={c} className="flex items-center gap-2 py-0.5 text-xs text-slate-700">
-                        <input type="checkbox" checked={columns.includes(c)} onChange={(e) => saveColumns(e.target.checked ? [...columns, c] : columns.filter((x) => x !== c))} />
-                        {columnLabel(c)}
-                      </label>
+                <div className="max-h-80 space-y-3 overflow-y-auto p-3">
+                  {columnGroups
+                    .map((g) => ({ ...g, cols: g.cols.filter((c) => columnLabel(c).toLowerCase().includes(colSearch.trim().toLowerCase())) }))
+                    .filter((g) => g.cols.length)
+                    .map((g) => (
+                      <div key={g.name}>
+                        <p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">{g.name}</p>
+                        <div className="grid grid-cols-2 gap-x-4 sm:grid-cols-3">
+                          {g.cols.map((c) => (
+                            <label key={c} className="flex items-center gap-2 rounded px-1 py-1 text-xs text-slate-700 hover:bg-slate-50">
+                              <input type="checkbox" checked={columns.includes(c)} onChange={(e) => saveColumns(e.target.checked ? [...columns, c] : columns.filter((x) => x !== c))} />
+                              <span className="truncate">{columnLabel(c)}</span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
                     ))}
-                  </>
-                )}
+                </div>
               </div>
             )}
           </div>

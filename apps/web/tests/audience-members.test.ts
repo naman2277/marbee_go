@@ -32,3 +32,12 @@ test('cells', () => {
   assert.equal(formatCell('consent_email', true), 'Yes');
   assert.equal(formatCell('city', null), '—');
 });
+
+test('linked purchase columns are allowed as columns; number filters need a number', () => {
+  assert.deepEqual(cleanColumns(['name', 'm:revenue', 'm:password', 'loyalty_tier_name']), ['name', 'm:revenue', 'loyalty_tier_name']);
+  assert.deepEqual(cleanFilters([
+    { field: 'loyalty_points_balance', op: 'gte', value: '100' },
+    { field: 'loyalty_points_balance', op: 'gte', value: '1e9; drop' },
+  ]).length, 1);
+  assert.equal(formatCell('m:revenue', 1234.5), (1234.5).toLocaleString(undefined, { maximumFractionDigits: 2 }));
+});
