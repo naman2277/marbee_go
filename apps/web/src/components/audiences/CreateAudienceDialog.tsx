@@ -29,10 +29,9 @@ const WAYS: { key: CreateAudienceWay; title: string; body: string; icon: LucideI
   {
     key: 'list',
     title: 'Build from a list',
-    body: 'Upload a CSV or Excel file and match it to your customers by email, mobile or ID.',
+    body: 'Upload a CSV or Excel file. Match it to your customers, or keep it as a list.',
     icon: FileSpreadsheet,
     tile: 'bg-amber-50 text-amber-600',
-    soon: 'Coming next',
   },
 ];
 

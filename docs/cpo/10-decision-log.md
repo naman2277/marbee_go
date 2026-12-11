@@ -1008,7 +1008,9 @@ cleaner UI with a strong backend."
   - filled in with the workspace's own purchase, cart, view and refund events;
   - counted together on the server, with the ₹ those customers have spent;
   - shown highest ₹ first, with Dismiss and one-click Create.
-  Recipes that need missing data say so. The weekly AI ranking (tier 2) is deferred until real purchase data exists. PGlite: 26/26 checks pass.
+  Recipes that need missing data say so. The weekly AI ranking (tier 2) is deferred until real purchase data exists. PGlite: 26/26 checks pass; verified on dev 2026-12-11.
+- Addendum (founder request, 2026-12-11): a 30-day growth line on each audience card (`145`, verified on dev) and one "Create audience" button with four ways to build (rules, templates & recommendations, AI, list).
+- **Build from a list (CSV / Excel) — APPROVE WITH CONDITIONS, built as `146`** (spec addendum). The file is read in the browser and never uploaded; only the chosen column goes to the server, 1,000 values a call, at most 50,000 rows. Two ways: *match to customers* (email, mobile on its last 10 digits, or customer / external ID, inside the workspace only; refresh also matches customers who arrive later) or *keep as a list* (push tokens, device IDs, other IDs; counted, no customer profiles created). Conditions: importing needs `customers.write`, reading the values needs `customers.read`, no direct writes, delete cascades, an import never grants consent. Known limit: channels do not yet send to kept-list addresses that are not customers (follow-up). PGlite: 28/28 checks pass.
 
 > **Numbering note (2026-12-11):** two decisions were numbered D-045 on parallel branches: S1 (SSRF fixes, Webhook and Export, above) and Real-Time Messaging (below). Both keep their number because code and commits cite them; read "D-045 (RTM)" for the entry below. The next free number is D-055 (D-054 is the audience builder, proposed).
 

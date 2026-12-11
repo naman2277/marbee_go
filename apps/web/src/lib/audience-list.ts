@@ -1,0 +1,177 @@
+// Build an audience from a list (CSV / Excel), D-054 addendum / sql/146.
+// The file is read in the browser; only the chosen column's values are sent to the server, in batches.
+// Pure helpers first (tested in tests/audience-list.test.ts), then the RPC calls.
+
+export type ListIdKind = 'email' | 'mobile' | 'customer_id' | 'push_token' | 'device_id' | 'other';
+
+export const MATCH_KINDS: { key: ListIdKind; label: string }[] = [
+  { key: 'email', label: 'Email' },
+  { key: 'mobile', label: 'Mobile number' },
+  { key: 'customer_id', label: 'Customer ID' },
+];
+
+export const KEEP_KINDS: { key: ListIdKind; label: string }[] = [
+  { key: 'email', label: 'Email' },
+  { key: 'mobile', label: 'Mobile number' },
+  { key: 'push_token', label: 'Push token' },
+  { key: 'device_id', label: 'Device ID' },
+  { key: 'other', label: 'Other ID' },
+];
+
+export const LIST_LIMITS = { maxRows: 50_000, maxBytes: 10 * 1024 * 1024, batch: 1_000, maxValue: 512 } as const;
+
+export type ParsedList = { headers: string[]; rows: string[][] };
+
+const HEADER_HINTS: [ListIdKind, RegExp][] = [
+  ['email', /e-?mail/i],
+  ['mobile', /mobile|phone|msisdn|whatsapp|contact.?n(o|um)/i],
+  ['push_token', /token|fcm|subscription/i],
+  ['device_id', /device|idfa|gaid|advertis/i],
+  ['customer_id', /customer.?id|cust.?id|external.?id|user.?id|member.?id|^id$/i],
+];
+
+const looksLike: Record<'email' | 'mobile', (v: string) => boolean> = {
+  email: (v) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.trim()),
+  mobile: (v) => /^[+0-9 ()./-]+$/.test(v.trim()) && v.replace(/\D/g, '').length >= 7 && v.replace(/\D/g, '').length <= 15,
+};
+
+/** Guess which column holds which kind of identifier: header names first, then the values. */
+export function detectColumns(list: ParsedList): Partial<Record<ListIdKind, number>> {
+  const out: Partial<Record<ListIdKind, number>> = {};
+  list.headers.forEach((h, i) => {
+    for (const [kind, re] of HEADER_HINTS) {
+      if (out[kind] === undefined && re.test(h)) {
+        out[kind] = i;
+        break;
+      }
+    }
+  });
+  const sample = list.rows.slice(0, 50);
+  for (const kind of ['email', 'mobile'] as const) {
+    if (out[kind] !== undefined) continue;
+    for (let i = 0; i < list.headers.length; i += 1) {
+      if (Object.values(out).includes(i)) continue;
+      const vals = sample.map((r) => r[i] ?? '').filter((v) => v.trim() !== '');
+      if (vals.length && vals.filter(looksLike[kind]).length / vals.length >= 0.8) {
+        out[kind] = i;
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/** The non-empty values of one column, trimmed, first occurrence kept. */
+export function columnValues(list: ParsedList, column: number): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const r of list.rows) {
+    const v = String(r[column] ?? '').trim();
+    if (v && !seen.has(v)) {
+      seen.add(v);
+      out.push(v);
+    }
+  }
+  return out;
+}
+
+/** Turn a sheet (array of arrays) into headers + rows; blank rows dropped, headers made unique. */
+export function toParsedList(matrix: unknown[][]): ParsedList {
+  const rows = matrix
+    .map((r) => (Array.isArray(r) ? r.map((c) => (c === null || c === undefined ? '' : String(c))) : []))
+    .filter((r) => r.some((c) => c.trim() !== ''));
+  if (!rows.length) return { headers: [], rows: [] };
+  const width = Math.max(...rows.map((r) => r.length));
+  const used = new Map<string, number>();
+  const headers = Array.from({ length: width }, (_, i) => {
+    const base = (rows[0][i] ?? '').trim() || `Column ${i + 1}`;
+    const n = (used.get(base) ?? 0) + 1;
+    used.set(base, n);
+    return n > 1 ? `${base} (${n})` : base;
+  });
+  return { headers, rows: rows.slice(1) };
+}
+
+export function chunk<T>(arr: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+  return out;
+}
+
+/** A one-column CSV for download (values quoted when needed). */
+export function toCsv(header: string, values: string[]): string {
+  const q = (v: string) => (/[",\n\r]/.test(v) || /^[=+\-@]/.test(v) ? `"${v.replace(/"/g, '""').replace(/^([=+\-@])/, "'$1")}"` : v);
+  return [q(header), ...values.map(q)].join('\r\n');
+}
+
+export function defaultListName(fileName: string): string {
+  const base = fileName.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+  return (base || 'Imported list').slice(0, 120);
+}
+
+// ---------------------------------------------------------------------------
+// File reading (browser) and server calls
+// ---------------------------------------------------------------------------
+
+export async function readListFile(file: File): Promise<ParsedList> {
+  if (file.size > LIST_LIMITS.maxBytes) throw new Error('The file is larger than 10 MB.');
+  const name = file.name.toLowerCase();
+  if (name.endsWith('.csv') || name.endsWith('.txt') || file.type === 'text/csv') {
+    const Papa = (await import('papaparse')).default;
+    const text = await file.text();
+    const res = Papa.parse<string[]>(text, { skipEmptyLines: 'greedy' });
+    return toParsedList(res.data as unknown[][]);
+  }
+  if (name.endsWith('.xlsx') || name.endsWith('.xls')) {
+    const XLSX = await import('xlsx');
+    const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', dense: true });
+    const sheet = wb.Sheets[wb.SheetNames[0]];
+    if (!sheet) return { headers: [], rows: [] };
+    return toParsedList(XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: false, defval: '' }));
+  }
+  throw new Error('Upload a .csv, .xlsx or .xls file.');
+}
+
+export type ListImportResult = {
+  ok: boolean;
+  count: number;
+  rows: number;
+  matched: number;
+  invalid: number;
+  unmatched: string[];
+  error?: { code?: string; message?: string } | null;
+};
+
+export async function importAudienceList(input: {
+  tenantId: string;
+  environment: string;
+  name: string;
+  description?: string;
+  idKind: ListIdKind;
+  match: boolean;
+  fileName: string;
+  values: string[];
+  onProgress?: (sent: number, total: number) => void;
+}): Promise<{ audienceId: string; result: ListImportResult }> {
+  const { supabase } = await import('./supabase');
+  const { data: audienceId, error } = await supabase.rpc('audience_list_create', {
+    p_tenant_id: input.tenantId,
+    p_environment: input.environment,
+    p_name: input.name,
+    p_description: input.description ?? null,
+    p_id_kind: input.idKind,
+    p_match: input.match,
+    p_file_name: input.fileName.slice(0, 200),
+  });
+  if (error || !audienceId) throw new Error(error?.message ?? 'Could not create the audience');
+  let sent = 0;
+  for (const part of chunk(input.values, LIST_LIMITS.batch)) {
+    const { error: e } = await supabase.rpc('audience_list_add', { p_audience_id: audienceId, p_values: part });
+    if (e) throw new Error(e.message);
+    sent += part.length;
+    input.onProgress?.(sent, input.values.length);
+  }
+  const { data, error: fe } = await supabase.rpc('audience_list_finish', { p_audience_id: audienceId });
+  if (fe) throw new Error(fe.message);
+  return { audienceId: audienceId as string, result: data as ListImportResult };
+}

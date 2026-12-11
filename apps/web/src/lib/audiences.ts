@@ -38,7 +38,7 @@ export type Audience = {
   schema_slug: string;
   filter_json: FilterRoot;
   quick_search: string | null;
-  creation_mode: 'diy' | 'ai' | 'template';
+  creation_mode: 'diy' | 'ai' | 'template' | 'agent' | 'list';
   ai_prompt: string | null;
   member_count: number;
   status: string;

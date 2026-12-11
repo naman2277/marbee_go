@@ -20,6 +20,7 @@ import { AudienceDiyBuilder } from '@/components/audiences/AudienceDiyBuilder';
 import { AudienceAiPanel } from '@/components/audiences/AudienceAiPanel';
 import { AudienceCohortCard } from '@/components/audiences/AudienceCohortCard';
 import { CreateAudienceDialog } from '@/components/audiences/CreateAudienceDialog';
+import { ListImportDialog } from '@/components/audiences/ListImportDialog';
 import { AudienceRecommendedTab, type RecommendedPick } from '@/components/audiences/AudienceRecommendedTab';
 import { setRecommendationState } from '@/lib/audience-recommend';
 import { fetchSchemasWithFields } from '@/lib/fetch-schemas';
@@ -111,6 +112,7 @@ export function AudiencePage() {
   useAudienceScheduler(tenantId, environment, tab === 'cohorts');
 
   const [chooserOpen, setChooserOpen] = useState(false);
+  const [listOpen, setListOpen] = useState(false);
   const setTab = (t: Tab) => {
     setSearchParams(t === 'cohorts' ? {} : { tab: t }, { replace: true });
   };
@@ -307,8 +309,16 @@ export function AudiencePage() {
         onClose={() => setChooserOpen(false)}
         onPick={(way) => {
           setChooserOpen(false);
-          if (way !== 'list') setTab(way);
+          if (way === 'list') setListOpen(true);
+          else setTab(way);
         }}
+      />
+      <ListImportDialog
+        open={listOpen}
+        tenantId={tenantId}
+        environment={environment}
+        onClose={() => setListOpen(false)}
+        onImported={() => queryClient.invalidateQueries({ queryKey: ['audiences'] })}
       />
 
       {/* KPI Stat Cards */}

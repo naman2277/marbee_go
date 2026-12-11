@@ -652,9 +652,9 @@ Conditions:
 
 **Shipped on the branch (small, no new decision):**
 - *Growth graph* on each audience card: a 30-day line of daily member counts and the % change. Server: `audience_size_trend` (sql/145, runs as the caller, row-level security keeps workspaces apart, max 90 days, failed refreshes ignored). Shows "No trend yet" until two days have a refresh.
-- *Create audience* chooser: one primary button opens four ways — Build with rules · Templates & recommendations · Build with AI · Build from a list (marked "Coming next").
+- *Create audience* chooser: one primary button opens four ways — Build with rules · Templates & recommendations · Build with AI · Build from a list.
 
-**Build from a list (CSV / Excel) — plan, verdict APPROVE WITH CONDITIONS (P1, next increment):**
+**Build from a list (CSV / Excel) — verdict APPROVE WITH CONDITIONS; built as sql/146 + `ListImportDialog`.** As built: one table `audience_lists` (kind, match, counts) + `audience_list_members` (value, matched customer); RPCs `audience_list_create` / `audience_list_add` / `audience_list_finish`; no extra columns are stored (only the identifier); list audiences are not rule-editable. Plan as approved:
 - *Problem.* Marketers already hold lists (event attendees, a sales team's leads, an offline store's buyers) and want to message exactly those people.
 - *Journey.* Create audience → Build from a list → drop a CSV/XLSX (max 50k rows, 10 MB) → preview the first rows → choose:
   1. **Match to customers** — pick the column that holds email, mobile or customer ID. Marbee normalises it (lower-case email, E.164 mobile) and matches inside the workspace. Result: "8,412 of 9,000 matched · 588 not found (download)". The audience is the matched customers; it is a *static* audience (no rules, no auto-refresh), can be used in every rule, journey and campaign.
