@@ -998,7 +998,7 @@ cleaner UI with a strong backend."
   - did / didn't do an event, how many times, and in what time window;
   - is / isn't in another audience;
   - reachable on a channel.
-  The server evaluates these rows; the browser never treats one as a match. PGlite: 29/29 checks pass; not yet run on dev.
+  The server evaluates these rows; the browser never treats one as a match. PGlite: 29/29 checks pass; verified on dev 2026-12-11.
 
 > **Numbering note (2026-12-11):** two decisions were numbered D-045 on parallel branches: S1 (SSRF fixes, Webhook and Export, above) and Real-Time Messaging (below). Both keep their number because code and commits cite them; read "D-045 (RTM)" for the entry below. The next free number is D-055 (D-054 is the audience builder, proposed).
 

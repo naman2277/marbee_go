@@ -17,7 +17,7 @@ export type AudienceRowRule =
       value: number;
       window: { kind: 'all_time' } | { kind: 'last'; value: number; unit: 'day' };
     }
-  | { kind: 'cohort'; cohortId: string; member: boolean }
+  | { kind: 'cohort'; cohortId: string; member: boolean; /** Display label only; the server ignores it. */ cohortName?: string }
   | { kind: 'reachable'; channel: 'email' | 'sms' | 'whatsapp' | 'web_push' };
 
 const CHANNEL_WORDS: Record<string, string> = { email: 'Email', sms: 'SMS', whatsapp: 'WhatsApp', web_push: 'Web push' };
@@ -31,7 +31,7 @@ export function describeRowRule(rule: AudienceRowRule, audienceName?: (id: strin
     return `Did "${rule.event || '…'}"${times}${when}`;
   }
   if (rule.kind === 'cohort') {
-    const name = audienceName?.(rule.cohortId) ?? 'another audience';
+    const name = audienceName?.(rule.cohortId) ?? rule.cohortName ?? 'another audience';
     return `${rule.member ? 'Is in' : 'Is not in'} audience "${name}"`;
   }
   return `Reachable on ${CHANNEL_WORDS[rule.channel] ?? rule.channel}`;

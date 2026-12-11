@@ -46,8 +46,10 @@ function ruleForKind(kind: RowKind, prev: AudienceRowRule, options: ActivityOpti
         window: prevEvent?.window ?? { kind: 'last', value: 30, unit: 'day' },
       };
     case 'in':
-    case 'not_in':
-      return { kind: 'cohort', cohortId: prevCohort || options.audiences[0]?.id || '', member: kind === 'in' };
+    case 'not_in': {
+      const cohortId = prevCohort || options.audiences[0]?.id || '';
+      return { kind: 'cohort', cohortId, member: kind === 'in', cohortName: options.audiences.find((a) => a.id === cohortId)?.name };
+    }
     default:
       return { kind: 'reachable', channel: 'email' };
   }
@@ -148,7 +150,7 @@ export function ActivityRuleRow({
           <select
             aria-label="Audience"
             value={rule.cohortId}
-            onChange={(e) => setRule({ ...rule, cohortId: e.target.value })}
+            onChange={(e) => setRule({ ...rule, cohortId: e.target.value, cohortName: options.audiences.find((a) => a.id === e.target.value)?.name })}
             className={selectCls}
           >
             {!rule.cohortId && <option value="">Pick an audience…</option>}
