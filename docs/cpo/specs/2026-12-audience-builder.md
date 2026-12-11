@@ -509,7 +509,7 @@ All additive. SQL **140–14x** (reserved 140–149), each with a PGlite test in
 | `140_audience_engine_core.sql` | `audience_catalog`, `audience_validate`, `audience_compile` (internal), wrappers `audience_count`, `audience_sample`, `audience_condition_counts`, `audience_explain_member`, `audience_sql_preview` (returns the compiled SQL text for "Show SQL"; display only, never executed from it); global guardrails; **tightens `cohort_members`** to SELECT-only for `authenticated` (writes through definer functions). |
 | `141_audience_rollups.sql` | `customer_activity_daily`, `customer_metrics`, `audience_rollup_state`, rollup functions + `pg_cron` jobs, indexes (`(tenant_id, environment, event_type, day)`, `(tenant_id, environment, customer_id)`). Backfill runs in batches of 50k rows per call. |
 | `142_audience_lifecycle.sql` | `audiences`: `ir jsonb`, `ir_version`, `refresh_every`, `next_refresh_at`, `is_estimate`, `holdout_pct`; RPCs `audience_create`, `audience_update` (writes `cohort_versions`), `audience_refresh(id)`, `audience_snapshot(id)`; refresh cron; service-only `audience_members_for`. Legacy rules → IR on read (`irFromFilterRoot` already exists) and on first save. |
-| `143_audience_semantic_roles.sql` | `audience_semantic_roles`, role auto-detect function, `tenants.settings.business_type` helpers. |
+| `143_audience_semantic_roles.sql` | *Merged into 141 (2026-12-11): `audience_semantic_roles`, auto-detect and `audience_set_role` live there. `tenants.settings.business_type` helpers move to increment 6 (Recommended).* |
 | `144_audience_recommendations.sql` | `audience_recommendations` table + RLS, `audience_recommendation_dismiss`, cron trigger for the edge job. |
 | `145_audience_overlap.sql` | `audience_overlap(a, b)` → counts of only-A / both / only-B; save a part as a new audience. |
 
@@ -575,7 +575,7 @@ No new vendor, no new paid service.
 | # | Increment | Days (est.) | Ships |
 |---|---|---|---|
 | 1 | **Engine core.** `140` compiler + count / sample / explain, guardrails, `reachable`, new property operators; PGlite tests (correctness, hostile IR, RLS); shared pure-TS validator + unit tests. | 3–4 | Server counts in the dev studio |
-| 2 | **Rollups + RFM.** `141` + `143` roles; metric conditions; load test on dev with the 59 seed. | 2–3 | Fast behaviour rules, RFM |
+| 2 | **Rollups + RFM.** `141` (roles merged in); metrics exposed as audience fields (builder + IR `property`); load test on dev with the 59 seed. **Built 2026-12-11** (PGlite 36/36). Deferred: IR `metric` kind and serving event rules from `customer_activity_daily` (correctness first; raw `events` with `idx_events_customer` until the load test says otherwise). | 2–3 | Fast behaviour rules, RFM |
 | 3 | **Lifecycle.** `142` create / update / refresh / snapshot / versions; server refresh cron; remove the browser scheduler; Read Audience and Web Push use `audience_members_for`. | 2–3 | Real dynamic audiences |
 | 4 | **Cleaner home (same look).** The clean-up in §4's founder-direction box: header buttons, 2 tabs, real stat values, server sizes and reachability on the existing cards; extra condition types in the existing DIY builder rows. | 2–3 | What the founder asked for, part 1 |
 | 5 | **Build with AI.** Rewritten `audience-ai` (auth, credits, IR, validation) behind the existing AI panel. | 2 | Part 2 |

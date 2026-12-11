@@ -249,6 +249,41 @@ export const LINKED_DELIVERY_RELATION_FIELDS: SchemaFilterField[] = [
   },
 ];
 
+/** Purchase and RFM metrics (sql/141). Computed on the server only: the browser fallback cannot evaluate them. */
+const PURCHASE_GROUP = 'Purchases & RFM (server)';
+export const PURCHASE_METRIC_FIELDS: SchemaFilterField[] = (
+  [
+    ['orders_count', 'Orders (all time)', 'number'],
+    ['revenue_total', 'Revenue (all time)', 'number'],
+    ['average_order_value', 'Average order value', 'number'],
+    ['first_purchase_at', 'First purchase date', 'date'],
+    ['last_purchase_at', 'Last purchase date', 'date'],
+    ['days_since_last_purchase', 'Days since last purchase', 'number'],
+    ['rfm_segment', 'RFM segment', 'enum'],
+    ['lifecycle_stage', 'Lifecycle stage', 'enum'],
+    ['rfm_recency_score', 'RFM recency score (1-5)', 'number'],
+    ['rfm_frequency_score', 'RFM frequency score (1-5)', 'number'],
+    ['rfm_monetary_score', 'RFM monetary score (1-5)', 'number'],
+    ['last_seen_at', 'Last seen date', 'date'],
+    ['active_days_30d', 'Active days (last 30)', 'number'],
+    ['engagement_score', 'Engagement score (0-100)', 'number'],
+  ] as const
+).map(([key, label, type]) => ({ key, label, type, group: PURCHASE_GROUP, getValue: (row) => row[key] }));
+
+const SERVER_ONLY_KEYS = new Set(PURCHASE_METRIC_FIELDS.map((f) => f.key));
+
+/** True when any rule uses a field only the server engine can evaluate. */
+export function usesServerOnlyFields(root: FilterRoot | null | undefined): boolean {
+  const walk = (n: unknown): boolean => {
+    if (!n || typeof n !== 'object') return false;
+    const o = n as { left?: { field?: string }; right?: { field?: string }; children?: unknown[] };
+    if (o.left?.field && SERVER_ONLY_KEYS.has(o.left.field)) return true;
+    if (o.right?.field && SERVER_ONLY_KEYS.has(o.right.field)) return true;
+    return Array.isArray(o.children) && o.children.some(walk);
+  };
+  return walk(root);
+}
+
 export function buildAudienceFilterFields(
   schema: SchemaWithFields,
   rows: Record<string, unknown>[],
@@ -281,7 +316,9 @@ export function buildAudienceFilterFields(
 
   if (isCustomerSchema) {
     const existingKeys = new Set(baseFields.map((f) => f.key));
-    const extraLinked = LINKED_DELIVERY_RELATION_FIELDS.filter((f) => !existingKeys.has(f.key));
+    const extraLinked = [...LINKED_DELIVERY_RELATION_FIELDS, ...PURCHASE_METRIC_FIELDS].filter(
+      (f) => !existingKeys.has(f.key),
+    );
     return [...baseFields, ...extraLinked];
   }
 
@@ -564,6 +601,10 @@ export async function evaluateAudienceMembers(opts: {
   // The server counts every profile; the browser only sees up to 5,000 rows.
   const total = server?.ok ? server.count : filtered.length;
   const limit = opts.limit ?? 500;
+  // Purchase / RFM fields exist only on the server: show the server's sample members then.
+  if (server?.ok && usesServerOnlyFields(opts.filterRoot)) {
+    return { members: server.sample.slice(0, limit), total, filterFields, server };
+  }
   return { members: filtered.slice(0, limit), total, filterFields, server };
 }
 

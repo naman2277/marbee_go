@@ -980,6 +980,15 @@ cleaner UI with a strong backend."
   - D: recipes are free, and the AI features use credits.
 - The engine build (increment 1) has started on `claude/audience-builder`.
 
+**Progress (2026-12-11):**
+- Increment 1 (`140`): run on dev by the founder. Counts are checked in the app against real audiences.
+- The cleaner home page (part of increment 4) reads its counts from the engine.
+- Increment 2 is built as `141`:
+  - it adds the rollups, purchase roles and RFM / lifecycle metrics, which the rule builder can use as fields;
+  - PGlite: 36/36 checks pass;
+  - not yet run on dev.
+- `143` is merged into `141`, so 143 is free. The business-type setting moves to increment 6.
+
 > **Numbering note (2026-12-11):** two decisions were numbered D-045 on parallel branches: S1 (SSRF fixes, Webhook and Export, above) and Real-Time Messaging (below). Both keep their number because code and commits cite them; read "D-045 (RTM)" for the entry below. The next free number is D-055 (D-054 is the audience builder, proposed).
 
 ### D-045 · Real-Time Messaging becomes an event-driven engine (supersedes the sql/51 data model)
