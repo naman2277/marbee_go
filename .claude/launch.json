@@ -97,6 +97,12 @@
       "port": 5500
     },
     {
+      "name": "web-audience",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev", "--prefix", "apps/web", "--", "--port", "5183", "--strictPort"],
+      "port": 5183
+    },
+    {
       "name": "web-rtm",
       "runtimeExecutable": "npm",
       "runtimeArgs": [

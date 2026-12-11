@@ -23,9 +23,11 @@ import {
   createAudience,
   evaluateAudienceMembers,
   filterRootFromRules,
+  formatAudienceCount,
   slugifyAudienceName,
 } from '@/lib/audiences';
 import type { SimpleAudienceRule } from '@/lib/audiences';
+import { AudienceServerSummary } from './AudienceServerSummary';
 import { fetchSchemasWithFields } from '@/lib/fetch-schemas';
 import { fetchSchemaRows } from '@/lib/schema-records';
 import { cn } from '@/lib/utils';
@@ -506,10 +508,11 @@ export function AudienceAiPanel({ tenantId, environment, onSaved }: Props) {
               {plan && (
                 <span className="flex items-center gap-1 rounded-full bg-white px-3 py-1 text-sm font-bold text-fuchsia-700 shadow-sm">
                   <Users className="h-4 w-4" />
-                  {preview?.total ?? 0}
+                  {formatAudienceCount(preview?.total ?? 0, preview?.server?.ok ? preview.server.exact : true)}
                 </span>
               )}
             </div>
+            {plan && preview && <AudienceServerSummary server={preview.server} />}
             {!plan ? (
               <p className="mt-8 py-12 text-center text-sm text-fuchsia-700">
                 Describe your audience or pick a recipe to see matching members

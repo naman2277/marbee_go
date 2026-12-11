@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  ArrowLeft,
   CheckCircle2,
   Database,
   Plus,
@@ -20,6 +21,8 @@ import { SelectCheckbox } from '@/components/bulk/SelectCheckbox';
 import { AudienceDiyBuilder } from '@/components/audiences/AudienceDiyBuilder';
 import { AudienceAiPanel } from '@/components/audiences/AudienceAiPanel';
 import { AudienceCohortCard } from '@/components/audiences/AudienceCohortCard';
+import { AudienceRecommendedTab } from '@/components/audiences/AudienceRecommendedTab';
+import { fetchSchemasWithFields } from '@/lib/fetch-schemas';
 import { useAudienceScheduler } from '@/components/audiences/useAudienceScheduler';
 import { useListBulkDelete } from '@/hooks/useListBulkDelete';
 import { useModuleDeleteAccess } from '@/hooks/useModuleDeleteAccess';
@@ -72,12 +75,12 @@ function playSuccessPingSound() {
   }
 }
 
-type Tab = 'cohorts' | 'diy' | 'ai';
+type Tab = 'cohorts' | 'recommended' | 'diy' | 'ai';
 
-const TAB_LABELS: Record<Tab, { label: string; icon: typeof Target }> = {
-  cohorts: { label: 'All Cohorts', icon: Target },
-  diy: { label: 'DIY Rule Builder', icon: SlidersHorizontal },
-  ai: { label: 'AI Cohort Generator', icon: Sparkles },
+/** The two list tabs. Build audience (diy) and Build with AI (ai) open from the header. */
+const TAB_LABELS: Record<'cohorts' | 'recommended', { label: string; icon: typeof Target }> = {
+  cohorts: { label: 'Audiences', icon: Target },
+  recommended: { label: 'Recommended', icon: Sparkles },
 };
 
 export function AudiencePage() {
@@ -91,8 +94,7 @@ export function AudiencePage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [modeFilter, setModeFilter] = useState<'all' | 'ai' | 'diy' | 'template' | 'auto'>('all');
 
-  const [showCreateModal, setShowCreateModal] = useState(false);
-  const [templateSubModal, setTemplateSubModal] = useState(false);
+  const [creatingTemplate, setCreatingTemplate] = useState<string | null>(null);
 
   const [refreshProgress, setRefreshProgress] = useState<{
     current: number;
@@ -104,7 +106,8 @@ export function AudiencePage() {
   const [refreshedTotalCount, setRefreshedTotalCount] = useState(0);
 
   const tabParam = searchParams.get('tab');
-  const tab: Tab = tabParam === 'diy' || tabParam === 'ai' ? tabParam : 'cohorts';
+  const tab: Tab =
+    tabParam === 'diy' || tabParam === 'ai' || tabParam === 'recommended' ? tabParam : 'cohorts';
 
   useAudienceScheduler(tenantId, environment, tab === 'cohorts');
 
@@ -115,6 +118,12 @@ export function AudiencePage() {
   const { data: audiences, refetch, isLoading } = useQuery({
     queryKey: ['audiences', tenantId, environment],
     queryFn: () => fetchAudiences(tenantId, environment),
+  });
+
+  const { data: schemas } = useQuery({
+    queryKey: ['schemas-with-fields', tenantId, environment],
+    queryFn: () => fetchSchemasWithFields(tenantId, environment),
+    enabled: Boolean(tenantId),
   });
 
   const deleteMutation = useMutation({
@@ -208,21 +217,26 @@ export function AudiencePage() {
     setShowRefreshSuccessDialog(true);
   };
 
-  const useTemplate = async (template: (typeof AUDIENCE_TEMPLATES)[0]) => {
-    const created = await createAudience({
-      tenant_id: tenantId,
-      environment,
-      name: template.name,
-      slug: slugifyAudienceName(template.name),
-      description: template.description,
-      schema_slug: template.schema_slug,
-      filter_json: filterRootFromRules(template.rules),
-      creation_mode: 'template',
-    });
-    setTemplateSubModal(false);
-    setShowCreateModal(false);
-    refetch();
-    navigate(`/customers/audiences/${created.id}`);
+  const createFromTemplate = async (template: (typeof AUDIENCE_TEMPLATES)[0]) => {
+    setCreatingTemplate(template.name);
+    try {
+      const created = await createAudience({
+        tenant_id: tenantId,
+        environment,
+        name: template.name,
+        slug: slugifyAudienceName(template.name),
+        description: template.description,
+        schema_slug: template.schema_slug,
+        filter_json: filterRootFromRules(template.rules),
+        creation_mode: 'template',
+      });
+      // first count from the server engine (falls back to the browser if unavailable)
+      await refreshAudience(created, tenantId, environment, 'manual').catch(() => undefined);
+      refetch();
+      navigate(`/customers/audiences/${created.id}`);
+    } finally {
+      setCreatingTemplate(null);
+    }
   };
 
   return (
@@ -257,25 +271,29 @@ export function AudiencePage() {
       {/* Top Header */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Audience Cohorts</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Audiences</h1>
           <p className="mt-1 text-sm text-slate-500">
-            Segment customers using schema criteria, automated sync schedules, or AI generation.
+            Who you can reach, and how many. Counted on all your customer profiles.
           </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
           {tab === 'cohorts' && (audiences?.length ?? 0) > 0 && (
-            <Button variant="secondary" onClick={refreshAll} className="font-bold shadow-2xs">
+            <Button variant="secondary" onClick={refreshAll} className="shadow-2xs">
               <RefreshCw className="mr-1.5 h-4 w-4" />
-              Refresh All
+              Refresh all
             </Button>
           )}
+          <Button variant="secondary" onClick={() => setTab('ai')} className="shadow-2xs">
+            <Sparkles className="mr-1.5 h-4 w-4" />
+            Build with AI
+          </Button>
           <Button
-            onClick={() => setShowCreateModal(true)}
-            className="bg-brand-600 hover:bg-brand-700 text-white font-bold shadow-xs"
+            onClick={() => setTab('diy')}
+            className="bg-brand-600 hover:bg-brand-700 text-white shadow-xs"
           >
             <Plus className="mr-1.5 h-4 w-4" />
-            Create Cohort
+            Build audience
           </Button>
         </div>
       </div>
@@ -283,26 +301,26 @@ export function AudiencePage() {
       {/* KPI Stat Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatTile
-          label="Total Cohorts"
+          label="Audiences"
           value={String(audiences?.length ?? 0)}
           icon={Target}
-          subtext="Active segment queries"
+          subtext="Saved audiences"
         />
         <StatTile
-          label="Total Reachable Members"
+          label="Total members"
           value={totalMembers.toLocaleString()}
           icon={Users}
-          subtext="Across all cohort queries"
+          subtext="Across all audiences (people can be in several)"
         />
         <StatTile
-          label="Auto-Refresh Schedules"
+          label="Auto-refresh"
           value={String(autoCount)}
           icon={Zap}
-          subtext="Automated cron syncs"
+          subtext="Audiences on a schedule"
         />
         <StatTile
-          label="Connected Schemas"
-          value="Customer +"
+          label="Connected schemas"
+          value={schemas ? String(schemas.length) : '…'}
           icon={Database}
           subtext="Data model entities"
         />
@@ -311,7 +329,17 @@ export function AudiencePage() {
       {/* Navigation Tabs */}
       <div className="flex items-center justify-between border-b border-slate-200/90 pb-2">
         <div className="flex gap-2">
-          {(Object.keys(TAB_LABELS) as Tab[]).map((key) => {
+          {(tab === 'diy' || tab === 'ai') && (
+            <button
+              type="button"
+              onClick={() => setTab('cohorts')}
+              className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Audiences
+            </button>
+          )}
+          {tab !== 'diy' && tab !== 'ai' && (Object.keys(TAB_LABELS) as (keyof typeof TAB_LABELS)[]).map((key) => {
             const { label, icon: Icon } = TAB_LABELS[key];
             const active = tab === key;
             return (
@@ -349,7 +377,7 @@ export function AudiencePage() {
               <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
-                placeholder="Search cohorts by name or schema…"
+                placeholder="Search audiences by name or schema…"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="w-full rounded-2xl border border-slate-200 bg-white py-2 pl-10 pr-4 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-hidden focus:ring-2 focus:ring-brand-500/20"
@@ -381,32 +409,10 @@ export function AudiencePage() {
             </div>
           </div>
 
-          {/* Quick Templates Bar */}
-          <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                1-Click Ready Cohort Templates
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {AUDIENCE_TEMPLATES.map((t) => (
-                <button
-                  key={t.name}
-                  type="button"
-                  onClick={() => useTemplate(t)}
-                  className="group inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 shadow-2xs transition hover:border-brand-300 hover:bg-brand-50/50 hover:text-brand-700"
-                >
-                  <Plus className="h-3.5 w-3.5 text-slate-400 group-hover:text-brand-600 transition" />
-                  {t.name}
-                </button>
-              ))}
-            </div>
-          </div>
-
           {/* Cohort Grid */}
           {isLoading ? (
             <div className="py-20 text-center text-sm font-medium text-slate-400">
-              Loading audience cohorts…
+              Loading audiences…
             </div>
           ) : filteredAudiences.length > 0 ? (
             <div className="space-y-4">
@@ -454,11 +460,11 @@ export function AudiencePage() {
                 <Target className="h-7 w-7" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-base font-bold text-slate-900">No matching cohorts found</h3>
+                <h3 className="text-base font-bold text-slate-900">No matching audiences</h3>
                 <p className="text-xs text-slate-500 max-w-sm mx-auto">
                   {searchQuery
                     ? `No audience cohorts matched "${searchQuery}". Try clearing search or sub-filters.`
-                    : 'Create your first audience cohort with the AI assistant or visual DIY rule builder.'}
+                    : 'Build your first audience, describe it to AI, or pick one from Recommended.'}
                 </p>
               </div>
               <div className="flex items-center justify-center gap-2 pt-2">
@@ -474,6 +480,15 @@ export function AudiencePage() {
             </div>
           )}
         </div>
+      )}
+
+      {tab === 'recommended' && (
+        <AudienceRecommendedTab
+          tenantId={tenantId}
+          environment={environment}
+          onCreate={createFromTemplate}
+          creatingName={creatingTemplate}
+        />
       )}
 
       {tab === 'diy' && (
@@ -493,152 +508,6 @@ export function AudiencePage() {
         onConfirm={bulk.confirmBulkDelete}
         onCancel={() => bulk.setConfirmOpen(false)}
       />
-
-      {/* Cohort Creation Selection Modal */}
-      {showCreateModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-xs animate-in fade-in">
-          <button
-            type="button"
-            className="absolute inset-0 bg-slate-950/60"
-            aria-label="Close"
-            onClick={() => {
-              setShowCreateModal(false);
-              setTemplateSubModal(false);
-            }}
-          />
-
-          <div className="relative w-full max-w-2xl overflow-hidden rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl animate-in zoom-in-95 space-y-6">
-            <div>
-              <h2 className="text-xl font-bold text-slate-900">Choose Cohort Creation Mode</h2>
-              <p className="mt-1 text-xs text-slate-500">
-                Select how you would like to build and segment your audience cohort.
-              </p>
-            </div>
-
-            {!templateSubModal ? (
-              <div className="grid gap-3.5 sm:grid-cols-3">
-                {/* 1. AI Prompt */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowCreateModal(false);
-                    setTab('ai');
-                  }}
-                  className="group flex flex-col justify-between rounded-2xl border border-slate-200 bg-slate-50/50 p-4 text-left hover:border-purple-300 hover:bg-purple-50/40 hover:shadow-md transition duration-200"
-                >
-                  <div className="space-y-3">
-                    <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-purple-100 text-purple-600 group-hover:bg-purple-600 group-hover:text-white transition">
-                      <Sparkles className="h-5 w-5" />
-                    </div>
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900 group-hover:text-purple-900">AI Prompt</h3>
-                      <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-                        Describe target customers in natural language. AI builds precision rules.
-                      </p>
-                    </div>
-                  </div>
-                  <span className="mt-4 inline-flex items-center text-[10px] font-bold text-purple-600">
-                    Prompt Agent →
-                  </span>
-                </button>
-
-                {/* 2. DIY Rule Builder */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowCreateModal(false);
-                    setTab('diy');
-                  }}
-                  className="group flex flex-col justify-between rounded-2xl border border-slate-200 bg-slate-50/50 p-4 text-left hover:border-blue-300 hover:bg-blue-50/40 hover:shadow-md transition duration-200"
-                >
-                  <div className="space-y-3">
-                    <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-100 text-blue-600 group-hover:bg-blue-600 group-hover:text-white transition">
-                      <SlidersHorizontal className="h-5 w-5" />
-                    </div>
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900 group-hover:text-blue-900">DIY Rules</h3>
-                      <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-                        Build nested AND / OR / EXCEPT rules, relational joins, and expressions.
-                      </p>
-                    </div>
-                  </div>
-                  <span className="mt-4 inline-flex items-center text-[10px] font-bold text-blue-600">
-                    Rule Builder →
-                  </span>
-                </button>
-
-                {/* 3. Ready Templates */}
-                <button
-                  type="button"
-                  onClick={() => setTemplateSubModal(true)}
-                  className="group flex flex-col justify-between rounded-2xl border border-slate-200 bg-slate-50/50 p-4 text-left hover:border-emerald-300 hover:bg-emerald-50/40 hover:shadow-md transition duration-200"
-                >
-                  <div className="space-y-3">
-                    <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-100 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white transition">
-                      <Target className="h-5 w-5" />
-                    </div>
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900 group-hover:text-emerald-900">Templates</h3>
-                      <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-                        Start instantly from high-converting pre-built audience recipes.
-                      </p>
-                    </div>
-                  </div>
-                  <span className="mt-4 inline-flex items-center text-[10px] font-bold text-emerald-600">
-                    Browse Templates →
-                  </span>
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-700">Select a Ready Template:</span>
-                  <button
-                    type="button"
-                    onClick={() => setTemplateSubModal(false)}
-                    className="text-xs font-semibold text-brand-600 hover:underline"
-                  >
-                    ← Back to Modes
-                  </button>
-                </div>
-                <div className="max-h-[300px] overflow-y-auto space-y-2 pr-1">
-                  {AUDIENCE_TEMPLATES.map((tmpl) => (
-                    <div
-                      key={tmpl.name}
-                      className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/50 p-3 hover:border-brand-300 hover:bg-brand-50/30 transition"
-                    >
-                      <div className="space-y-0.5">
-                        <h4 className="text-xs font-bold text-slate-900">{tmpl.name}</h4>
-                        <p className="text-[11px] text-slate-500">{tmpl.description}</p>
-                      </div>
-                      <Button
-                        size="sm"
-                        onClick={() => useTemplate(tmpl)}
-                        className="bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs shrink-0"
-                      >
-                        Use Template
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="flex justify-end border-t border-slate-100 pt-4">
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  setShowCreateModal(false);
-                  setTemplateSubModal(false);
-                }}
-                className="font-bold text-xs"
-              >
-                Cancel
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* All Cohorts Refreshed Dialogue Confirmation with Ping */}
       {showRefreshSuccessDialog && (

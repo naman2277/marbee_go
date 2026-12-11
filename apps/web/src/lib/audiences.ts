@@ -288,6 +288,63 @@ export function buildAudienceFilterFields(
   return baseFields;
 }
 
+/* ------------------------------------------------------------------ *
+ * Server audience engine (sql/140, D-054). Counts every profile on the
+ * server; the browser evaluation below is only the fallback and the
+ * source of the member rows shown on screen.
+ * ------------------------------------------------------------------ */
+
+export type AudienceChannel = 'email' | 'sms' | 'whatsapp' | 'web_push';
+
+export type ServerAudiencePreview =
+  | {
+      ok: true;
+      count: number;
+      exact: boolean;
+      margin: number;
+      total_profiles: number;
+      reachable: Partial<Record<AudienceChannel, number>>;
+      sample: { id: string; first_name: string | null; last_name: string | null; email: string | null }[];
+      ms: number;
+    }
+  | { ok: false; error: { code: string; message: string; node_id?: string | null } };
+
+/** What the engine accepts: today's builder rules, or a saved audience. */
+export type AudienceDefinition =
+  | { filter: FilterRoot; schema_slug: string; quick_search?: string }
+  | { audience_id: string };
+
+/**
+ * Ask the server engine for size, reachability and a few members. Returns null when the
+ * engine is not available (sql/140 not run yet, or the call failed), so callers fall back.
+ */
+export async function previewAudienceOnServer(
+  tenantId: string,
+  environment: string,
+  definition: AudienceDefinition,
+  opts: { sampleSize?: number; includeReach?: boolean } = {},
+): Promise<ServerAudiencePreview | null> {
+  if (!tenantId) return null;
+  try {
+    const { data, error } = await supabase.rpc('audience_preview', {
+      p_tenant_id: tenantId,
+      p_environment: environment,
+      p_definition: definition,
+      p_sample_size: opts.sampleSize ?? 10,
+      p_include_reach: opts.includeReach ?? true,
+    });
+    if (error || !data) return null;
+    return data as ServerAudiencePreview;
+  } catch {
+    return null;
+  }
+}
+
+/** "1,240" for exact counts, "≈ 12,400" for estimates. */
+export function formatAudienceCount(count: number, exact = true): string {
+  return `${exact ? '' : '≈ '}${count.toLocaleString()}`;
+}
+
 export async function evaluateAudienceMembers(opts: {
   tenantId: string;
   environment: string;
@@ -299,11 +356,19 @@ export async function evaluateAudienceMembers(opts: {
   members: Record<string, unknown>[];
   total: number;
   filterFields: SchemaFilterField[];
+  /** The server engine's answer; `total` comes from it when it is ok. */
+  server?: ServerAudiencePreview | null;
 }> {
   const tableName = opts.schema.table_name;
   if (!tableName) {
     return { members: [], total: 0, filterFields: [] };
   }
+
+  const serverPromise = previewAudienceOnServer(opts.tenantId, opts.environment, {
+    filter: opts.filterRoot,
+    schema_slug: opts.schema.slug,
+    quick_search: opts.quickSearch ?? '',
+  });
 
   const rows = await fetchSchemaRows(tableName, opts.tenantId, opts.environment, 5000);
 
@@ -321,14 +386,16 @@ export async function evaluateAudienceMembers(opts: {
     const [eventsRes, engLogsRes, pushRes, workflowRunsRes] = await Promise.all([
       supabase
         .from('events')
-        .select('customer_id, event_name, timestamp')
+        // the column is event_type; aliased to the name the code below uses
+        .select('customer_id, event_name:event_type, timestamp')
         .eq('tenant_id', opts.tenantId)
         .eq('environment', opts.environment)
         .order('timestamp', { ascending: false })
         .limit(10000),
       supabase
         .from('engagement_log')
-        .select('customer_id, channel, event_type, timestamp, metadata')
+        // the column is event; aliased to the name the code below uses
+        .select('customer_id, channel, event_type:event, timestamp, metadata')
         .eq('tenant_id', opts.tenantId)
         .eq('environment', opts.environment)
         .order('timestamp', { ascending: false })
@@ -493,9 +560,11 @@ export async function evaluateAudienceMembers(opts: {
   if (opts.quickSearch?.trim()) {
     filtered = applyQuickSearch(filtered, opts.quickSearch, filterFields);
   }
-  const total = filtered.length;
+  const server = await serverPromise;
+  // The server counts every profile; the browser only sees up to 5,000 rows.
+  const total = server?.ok ? server.count : filtered.length;
   const limit = opts.limit ?? 500;
-  return { members: filtered.slice(0, limit), total, filterFields };
+  return { members: filtered.slice(0, limit), total, filterFields, server };
 }
 
 export async function fetchAudiences(tenantId: string, environment: string): Promise<Audience[]> {
@@ -637,13 +706,25 @@ export async function refreshAudience(
   if (!schema) return audience.member_count;
 
   const previous = audience.member_count;
-  const { total } = await evaluateAudienceMembers({
+  // Server engine first (every profile, no sample); the browser evaluation only when the
+  // engine is unavailable or refuses these rules (e.g. a non-customer schema).
+  const server = await previewAudienceOnServer(
     tenantId,
     environment,
-    schema,
-    filterRoot: audience.filter_json,
-    quickSearch: audience.quick_search ?? '',
-  });
+    { filter: audience.filter_json, schema_slug: audience.schema_slug, quick_search: audience.quick_search ?? '' },
+    { sampleSize: 0, includeReach: false },
+  );
+  const total = server?.ok
+    ? server.count
+    : (
+        await evaluateAudienceMembers({
+          tenantId,
+          environment,
+          schema,
+          filterRoot: audience.filter_json,
+          quickSearch: audience.quick_search ?? '',
+        })
+      ).total;
 
   const now = new Date().toISOString();
   await updateAudience(audience.id, {
