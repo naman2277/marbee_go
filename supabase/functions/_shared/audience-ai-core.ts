@@ -73,6 +73,8 @@ Row kinds (use ONLY names from the CATALOG; never invent fields, events or audie
 Operators: ${FIELD_OPERATORS.join(', ')}. For is_empty / is_not_empty use value "".
 Booleans use value "true" or "false". Dates use YYYY-MM-DD. Numbers are plain digits.
 "join" links a row to the rows before it, read left to right: "and", "or", or "except" (and not).
+When CURRENT ROWS are given, the request is a change to them: keep every current row exactly as it is unless the
+request asks to remove, replace or loosen it, and add new rows (join "and" unless the request says otherwise).
 Use at most ${MAX_ROWS} rows. Prefer fewer, precise rows. If nothing fits, return "rows": [] and explain in "unresolved".`;
 
 /** The catalog as compact text for the prompt (names and types only; no customer data). */
@@ -87,7 +89,7 @@ export function catalogText(c: AiCatalog): string {
 export function userMessage(c: AiCatalog, prompt: string, current?: BuilderGroup | null, engineError?: string | null): string {
   const parts = [`CATALOG\n${catalogText(c)}`];
   if (current && current.children.length) {
-    parts.push(`CURRENT ROWS (change these as asked and return the full new list)\n${JSON.stringify(filterToAiRows(current))}`);
+    parts.push(`CURRENT ROWS (keep them all unless the request says to remove or replace one; add what the request asks; return the full new list)\n${JSON.stringify(filterToAiRows(current))}`);
   }
   if (engineError) parts.push(`YOUR PREVIOUS ANSWER WAS REJECTED: ${engineError.slice(0, 300)}. Fix it.`);
   parts.push(`REQUEST\n${prompt.slice(0, MAX_PROMPT_CHARS)}`);
@@ -204,7 +206,7 @@ export function coerceAiAnswer(raw: unknown, c: AiCatalog, fallbackName = 'AI au
     lines.push(`${root.children.length > 1 ? `${row.join === 'except' ? 'Except' : row.join === 'or' ? 'Or' : 'And'} ` : ''}${describe(row, c)}`);
     count += 1;
   }
-  const name = s(o.name, 48) || fallbackName.slice(0, 48);
+  const name = shortName(s(o.name, 200) || fallbackName);
   return {
     name,
     description: s(o.description, 300),
@@ -214,6 +216,15 @@ export function coerceAiAnswer(raw: unknown, c: AiCatalog, fallbackName = 'AI au
     unresolved: [...new Set(unresolved)].slice(0, 10),
     rowCount: count,
   };
+}
+
+/** At most 48 characters, cut at a word boundary. */
+function shortName(n: string): string {
+  const t = n.trim();
+  if (t.length <= 48) return t;
+  const cut = t.slice(0, 48);
+  const sp = cut.lastIndexOf(' ');
+  return (sp > 20 ? cut.slice(0, sp) : cut).replace(/[\s,.;:-]+$/, '');
 }
 
 /** Builder rows → the model's row language (for "change this" requests). Unknown shapes are skipped. */

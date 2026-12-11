@@ -94,7 +94,7 @@ test('refine: rows go back to the model in its own language', () => {
     { join: 'and', group: 'or', rows: [{ join: 'and', reachable: 'email' }, { join: 'and', reachable: 'sms' }] },
   ]);
   const msg = userMessage(catalog, 'only Delhi', a.filter, 'Unknown field');
-  assert.match(msg, /CURRENT ROWS/);
+  assert.match(msg, /CURRENT ROWS \(keep them all/);
   assert.match(msg, /REJECTED: Unknown field/);
   assert.match(msg, /REQUEST\nonly Delhi/);
 });
@@ -127,4 +127,9 @@ test('basic understanding: local IR becomes builder rows (events as activity row
   assert.deepEqual(cond(filter.children[0]).left, { kind: 'field', field: 'city' });
   assert.deepEqual(cond(filter.children[1]).left, { kind: 'rule', rule: { kind: 'event', event: 'order_placed', performed: 'did', operator: 'count_gte', value: 2, window: { kind: 'last', value: 14, unit: 'day' } } });
   assert.deepEqual(skipped, ['event "cart_abandoned"']);
+});
+
+test('names are cut at a word boundary', () => {
+  const a = coerceAiAnswer({ name: 'Email ID Audience without Recent Cart Abandonment in the last month', rows: [] }, catalog);
+  assert.equal(a.name, 'Email ID Audience without Recent Cart');
 });
