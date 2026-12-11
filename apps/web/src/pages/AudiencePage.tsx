@@ -12,6 +12,8 @@ import {
   Target,
   Users,
   Zap,
+  LayoutGrid,
+  List as ListIcon,
 } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { BulkActionBar } from '@/components/bulk/BulkActionBar';
@@ -21,6 +23,7 @@ import { AudienceAiPanel } from '@/components/audiences/AudienceAiPanel';
 import { AudienceCohortCard } from '@/components/audiences/AudienceCohortCard';
 import { CreateAudienceDialog } from '@/components/audiences/CreateAudienceDialog';
 import { ListImportDialog } from '@/components/audiences/ListImportDialog';
+import { AudienceTable } from '@/components/audiences/AudienceTable';
 import { AudienceRecommendedTab, type RecommendedPick } from '@/components/audiences/AudienceRecommendedTab';
 import { setRecommendationState } from '@/lib/audience-recommend';
 import { fetchSchemasWithFields } from '@/lib/fetch-schemas';
@@ -92,7 +95,13 @@ export function AudiencePage() {
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [modeFilter, setModeFilter] = useState<'all' | 'ai' | 'diy' | 'template' | 'auto'>('all');
+  const [modeFilter, setModeFilter] = useState<'all' | 'ai' | 'diy' | 'template' | 'list' | 'auto'>('all');
+  const [view, setView] = useState<'grid' | 'list'>(() =>
+    (typeof localStorage !== 'undefined' && localStorage.getItem('marbee.audiences.view') === 'list' ? 'list' : 'grid'));
+  const changeView = (v: 'grid' | 'list') => {
+    setView(v);
+    localStorage.setItem('marbee.audiences.view', v);
+  };
 
   const [creatingTemplate, setCreatingTemplate] = useState<string | null>(null);
 
@@ -179,6 +188,7 @@ export function AudiencePage() {
   const aiCount = audiences?.filter((a) => a.creation_mode === 'ai').length ?? 0;
   const diyCount = audiences?.filter((a) => a.creation_mode === 'diy').length ?? 0;
   const templateCount = audiences?.filter((a) => a.creation_mode === 'template').length ?? 0;
+  const listCount = audiences?.filter((a) => a.creation_mode === 'list').length ?? 0;
 
   const handleSaved = (id: string) => {
     queryClient.invalidateQueries({ queryKey: ['audiences'] });
@@ -414,6 +424,7 @@ export function AudiencePage() {
                 ['ai', `AI (${aiCount})`],
                 ['diy', `Rules (${diyCount})`],
                 ['template', `Templates (${templateCount})`],
+                ...(listCount ? [['list', `Lists (${listCount})`]] : []),
                 ['auto', `Auto-Refresh (${autoCount})`],
               ].map(([k, label]) => (
                 <button
@@ -429,6 +440,21 @@ export function AudiencePage() {
                   {label}
                 </button>
               ))}
+              <div className="ml-1 inline-flex rounded-lg border border-slate-200 bg-white p-0.5" role="group" aria-label="View">
+                {([['grid', LayoutGrid, 'Grid view'], ['list', ListIcon, 'List view']] as const).map(([v, Icon, label]) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => changeView(v)}
+                    aria-pressed={view === v}
+                    title={label}
+                    aria-label={label}
+                    className={`rounded-md p-1.5 transition ${view === v ? 'bg-slate-900 text-white' : 'text-slate-500 hover:bg-slate-100'}`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -447,6 +473,27 @@ export function AudiencePage() {
                 disabled={!canDelete || bulk.deleting}
               />
 
+              {view === 'list' ? (
+                <AudienceTable
+                  audiences={filteredAudiences}
+                  trends={trends}
+                  isSelected={bulk.selection.isSelected}
+                  onToggle={canDelete ? bulk.selection.toggle : undefined}
+                  onToggleAll={() => bulk.selection.toggleAll(filteredAudiences.map((a) => a.id))}
+                  allSelected={filteredAudiences.length > 0 && filteredAudiences.every((a) => bulk.selection.isSelected(a.id))}
+                  refreshingId={refreshingId}
+                  deletingId={deletingId}
+                  onRefresh={handleRefresh}
+                  onDelete={
+                    canDelete
+                      ? (id) => {
+                          setDeletingId(id);
+                          deleteMutation.mutate(id);
+                        }
+                      : undefined
+                  }
+                />
+              ) : (
               <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
                 {filteredAudiences.map((a) => (
                   <div key={a.id}>
@@ -470,6 +517,7 @@ export function AudiencePage() {
                   </div>
                 ))}
               </div>
+              )}
             </div>
           ) : (
             <div className="rounded-3xl border border-dashed border-slate-200 bg-white p-12 text-center space-y-4 shadow-2xs">
