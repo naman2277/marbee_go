@@ -8,7 +8,10 @@
 // external URL imports are merged per URL; all supabase-js URLs are normalised to one
 // pinned version so shared modules don't import two copies.
 
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { dirname, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -96,9 +99,35 @@ function bundle(name) {
   if (dupes.length) {
     throw new Error(`${name}: duplicate top-level declarations after inlining: ${dupes.join(', ')} — rename in one module`);
   }
+  bootCheck(name, out);
   const target = resolve(OUT_DIR, `${name}.ts`);
   writeFileSync(target, out);
   console.log(`bundled ${name} → ${relative(ROOT, target).replace(/\\/g, '/')} (${included.size} module(s))`);
+}
+
+/**
+ * Load the bundle once in Node (external URL imports stubbed, Deno faked) so a name that is used but never
+ * declared fails here, not on deploy. A missing alias (`ReferenceError: realCallLlm is not defined`) took
+ * pipeline-run-worker down on 2026-12-11. Needs Node with TypeScript stripping (22.18+ / 23.6+).
+ */
+function bootCheck(name, out) {
+  const src = out
+    .replace(/^import \{([^}]*)\} from '(https:[^']+)';$/gm, (_m, specs) => specs.split(',').map((x) => x.trim())
+      .filter((x) => x && !x.startsWith('type ')).map((x) => `const ${x} = (..._a: unknown[]) => ({});`).join('\n'))
+    .replace(/^import type .*$/gm, '');
+  const dir = mkdtempSync(join(tmpdir(), 'edge-boot-'));
+  const file = join(dir, `${name}.ts`);
+  writeFileSync(file, `(globalThis as any).Deno = { env: { get: () => undefined }, serve: () => ({}) };\n${src}`);
+  const r = spawnSync(process.execPath, [file], { encoding: 'utf8', timeout: 30_000 });
+  rmSync(dir, { recursive: true, force: true });
+  if (r.status !== 0 && /ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX/.test(r.stderr ?? '')) {
+    console.warn(`${name}: load check skipped (a TypeScript form Node cannot strip, e.g. constructor parameter properties)`);
+    return;
+  }
+  if (r.status !== 0) {
+    const why = (r.stderr || r.stdout || '').split('\n').find((l) => /Error/.test(l)) ?? `exit ${r.status}`;
+    throw new Error(`${name}: the bundle does not load: ${why}`);
+  }
 }
 
 const names = process.argv.slice(2);
