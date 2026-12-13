@@ -4,14 +4,23 @@
 // in-memory row batches for the slice; the interface is deliberately the seam
 // where streaming / object-storage handles slot in later (D2 follow-on).
 //
-// Implemented: source, filter, transform_map, transform_expression, validate,
+// Implemented: source (Read Schema: filters, sort, offset, limit, dedupe, fields), filter, transform_map, transform_expression, validate,
 // target, target_export, merge_streams, branch_if, transform_split, trigger_*,
 // action_push (campaign Web Push, gated — see campaign-send.ts).
+// source_query / source_db_query fail with a clear message (no server engine yet).
 // Any other node type returns null from getExecutor() and is marked 'skipped'.
 
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import type { GNode, Graph } from './graph.ts';
 import { executeCampaignPush } from './campaign-send.ts';
+import {
+  hasConditions, matchesFilter, pickFields, safeColumn, safeSchemaKey, schemaReadable, type FilterGroup,
+} from './read-schema.ts';
+
+/** Read Schema pages through the table (PostgREST returns at most ~1000 rows per request). */
+const SOURCE_PAGE = 1000;
+/** Most records one Read Schema step will look at, filtered or not. */
+const SOURCE_SCAN_CAP = 250_000;
 
 export type Row = Record<string, unknown>;
 export type Dataset = { rows: Row[]; truncated: boolean };
@@ -74,21 +83,31 @@ function lines(v: unknown): string[] {
     .filter(Boolean);
 }
 
-async function resolveTable(ctx: ExecContext, ref: unknown): Promise<string> {
-  const key = str(ref).trim();
-  if (!key) throw new Error('No schema selected');
+/**
+ * Schema key (slug, name or table) → its table in this workspace + environment.
+ * Reads accept built-in schemas ('active') and published custom ones; writes stay published-only.
+ */
+async function resolveTable(ctx: ExecContext, ref: unknown, mode: 'read' | 'write' = 'read'): Promise<string> {
+  const raw = str(ref).trim();
+  if (!raw) throw new Error('No schema selected. Open the step and pick a schema.');
+  const key = safeSchemaKey(raw);
+  if (!key) throw new Error(`Schema "${raw}" is not a valid schema name`);
   const { data, error } = await ctx.supabase
     .from('schema_definitions')
-    .select('table_name, status, slug, name, tenant_id, environment')
+    .select('table_name, status, slug, name')
     .eq('tenant_id', ctx.tenantId)
     .eq('environment', ctx.environment)
-    .or(`slug.eq.${key},name.eq.${key},table_name.eq.${key}`)
-    .maybeSingle();
+    .or(`slug.eq."${key}",name.eq."${key}",table_name.eq."${key}"`)
+    .limit(5);
   if (error) throw new Error(`Schema lookup failed: ${error.message}`);
-  if (!data) throw new Error(`Schema "${key}" not found in this workspace`);
-  if (!data.table_name || data.status !== 'published')
-    throw new Error(`Schema "${key}" has no published table — publish it first`);
-  return data.table_name as string;
+  const list = (data ?? []) as Array<{ table_name: string | null; status: string; slug: string; name: string }>;
+  const def = list.find((d) => d.slug === key) ?? list.find((d) => d.table_name === key) ?? list[0];
+  if (!def) throw new Error(`Schema "${key}" was not found in this workspace (${ctx.environment})`);
+  const ok = mode === 'write' ? def.status === 'published' : schemaReadable(def.status);
+  if (!def.table_name || !ok) {
+    throw new Error(`Schema "${def.name || key}" has no published table yet (status: ${def.status}). Publish it first.`);
+  }
+  return def.table_name;
 }
 
 function compare(op: string, left: unknown, right: string): boolean {
@@ -264,18 +283,75 @@ const EXECUTORS: Record<string, Executor> = {
     return passthrough(input);
   },
 
+  // Read Schema ("Query"): reads the schema's records page by page and applies the step's filter
+  // tree, sort, offset, max records, dedupe and field selection — what the builder preview shows.
   source: async (ctx, node) => {
-    const table = await resolveTable(ctx, node.config.schema);
-    const { data, error } = await ctx.supabase
-      .from(table)
-      .select('*')
-      .eq('tenant_id', ctx.tenantId)
-      .eq('environment', ctx.environment)
-      .limit(ctx.rowCap);
-    if (error) throw new Error(`Read ${table} failed: ${error.message}`);
-    const rows = (data ?? []) as Row[];
-    await ctx.log('info', `Read ${rows.length} row(s) from ${table}`, node.id);
-    return { out: { rows, truncated: rows.length >= ctx.rowCap }, recordsIn: 0, recordsOut: rows.length, recordsFailed: 0 };
+    const c = node.config;
+    const table = await resolveTable(ctx, str(c.schema) || str(c.table_name));
+    const group = (c.filter_group ?? null) as FilterGroup | null;
+    const filtering = hasConditions(group);
+    const sortCol = safeColumn(c.sort_field);
+    if (str(c.sort_field) && !sortCol) throw new Error(`Sort field "${str(c.sort_field)}" is not a valid column`);
+    const ascending = str(c.sort_order) === 'asc';
+    const wanted = Math.min(Math.max(1, Number(c.limit) || ctx.rowCap), ctx.rowCap);
+    const offset = Math.max(0, Number(c.offset) || 0);
+    const dedupeOn = c.deduplicate === true ? safeColumn(c.deduplicate_field) : null;
+    const resolve = (v: string) => resolveTemplate(v, { runId: ctx.runId, startedAt: ctx.runStartedAt });
+    const now = Date.now();
+
+    const kept: Row[] = [];
+    const seen = new Set<string>();
+    let scanned = 0;
+    let skipped = 0;
+    let exhausted = false;
+    for (let from = 0; kept.length < wanted; from += SOURCE_PAGE) {
+      if (scanned >= SOURCE_SCAN_CAP) break;
+      let q = ctx.supabase.from(table).select('*').eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment);
+      if (sortCol) q = q.order(sortCol, { ascending, nullsFirst: false });
+      q = q.order('id', { ascending: true }).range(from, from + SOURCE_PAGE - 1);
+      const { data, error } = await q;
+      if (error) {
+        if (sortCol && /column/i.test(error.message)) throw new Error(`Read ${table} failed: sort field "${sortCol}" does not exist`);
+        throw new Error(`Read ${table} failed: ${error.message}`);
+      }
+      const page = (data ?? []) as Row[];
+      scanned += page.length;
+      for (const row of page) {
+        if (filtering && !matchesFilter(row, group!, now, resolve)) continue;
+        if (dedupeOn) {
+          const k = str(row[dedupeOn]);
+          if (seen.has(k)) continue;
+          seen.add(k);
+        }
+        if (skipped < offset) { skipped++; continue; }
+        kept.push(row);
+        if (kept.length >= wanted) break;
+      }
+      if (page.length < SOURCE_PAGE) { exhausted = true; break; }
+    }
+
+    const rows = pickFields(kept, c.selected_fields);
+    const truncated = !exhausted && kept.length >= wanted;
+    const parts = [`Read ${scanned.toLocaleString()} record(s) from ${table}`];
+    if (filtering) parts.push(`${kept.length.toLocaleString()} matched the filter`);
+    if (offset) parts.push(`first ${offset} skipped`);
+    if (kept.length >= wanted && wanted < ctx.rowCap) parts.push(`stopped at the max of ${wanted.toLocaleString()}`);
+    await ctx.log('info', parts.join(' · '), node.id);
+    if (!exhausted && kept.length < wanted && scanned >= SOURCE_SCAN_CAP) {
+      await ctx.log('warn', `Stopped scanning after ${SOURCE_SCAN_CAP.toLocaleString()} records: narrow the filter or raise the limit with support. Later records were not checked.`, node.id);
+    }
+    if (!rows.length) {
+      await ctx.log('warn', filtering ? 'No records matched the filter, so the steps after this one get nobody.' : `${table} has no records in ${ctx.environment}.`, node.id);
+    }
+    return { out: { rows, truncated }, recordsIn: scanned, recordsOut: rows.length, recordsFailed: 0 };
+  },
+
+  // These steps have no server engine yet. Fail clearly instead of passing on nobody.
+  source_query: async () => {
+    throw new Error('The SQL Query step cannot run on the server yet. Use Read Schema with filters instead.');
+  },
+  source_db_query: async () => {
+    throw new Error('The Database Query step cannot run on the server yet. Use Read Schema, or a connector sync into a schema, instead.');
   },
 
   filter: async (ctx, node, input) => {
@@ -591,7 +667,7 @@ const EXECUTORS: Record<string, Executor> = {
   },
 
   target: async (ctx, node, input) => {
-    const table = await resolveTable(ctx, node.config.schema);
+    const table = await resolveTable(ctx, node.config.schema, 'write');
     const matchKey = str(node.config.match_key) || 'id';
     const rows = input.rows.map((r) => ({ ...r, tenant_id: ctx.tenantId, environment: ctx.environment }));
     let written = 0;

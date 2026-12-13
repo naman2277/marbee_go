@@ -55,8 +55,10 @@ export type WorkflowNodeData = {
   /** Phase C run overlay — set only in replay / live-run canvases, never the editor */
   runState?: PipelineNodeRunState;
   runCounts?: { in: number; out: number; failed: number };
-  /** Disabled nodes are skipped at execution and pass their input straight through. */
+  /** Disabled: the step does not run, and its branch ends there (D-031). */
   disabled?: boolean;
+  /** "Pause before running": a run pauses when it reaches this step (D-031). */
+  pauseBefore?: boolean;
 };
 
 export const NODE_SCALE_DEFAULT = 1;
@@ -133,6 +135,7 @@ function normalizeWorkflowNode(node: Node<WorkflowNodeData>): Node<WorkflowNodeD
       status: node.data?.status,
       scale: node.data?.scale ?? NODE_SCALE_DEFAULT,
       disabled: node.data?.disabled ?? false,
+      ...(node.data?.pauseBefore ? { pauseBefore: true } : {}),
     },
   };
 }
