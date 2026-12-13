@@ -13,11 +13,12 @@
 1. **One primary action per view**, always `brand-600`. Secondary = outline; destructive = red, confirm dialog.
 2. **Studio pattern** for builders (journey, cohort, email, landing, form): left library · centre canvas · right properties · top bar (name, status, undo/redo, test, publish).
 3. **List pattern** for objects: PageHeader → filter bar → table/grid toggle → bulk actions → pagination.
-4. **Every view has four states:** loading (skeleton), empty (what it is + one CTA), error (what happened + retry), success.
-5. **Status language is uniform:** Draft · Scheduled · Live · Paused · Completed · Failed (same colours everywhere). Campaigns add the review and truth states In review · Approved · Can't send · Sending · Cancelled (D-029); Live/Sending only once the server has actually sent.
-6. **Progressive disclosure:** advanced settings collapsed; defaults that work.
-7. Accessible: WCAG AA contrast, keyboard reachable, visible focus, labels on icon buttons.
-8. Responsive: desktop-first app (marketers work on laptops); lists and dashboards usable at tablet width; public pages (forms, landing, preference centre) mobile-first.
+4. **Object dashboard pattern** (campaign dashboard, founder sample 2026-12-03): breadcrumb → title + status pill → mono meta line (ID, counts, dates, owner) with a compact report-summary card on the right → segmented tabs (active = slate-900) → status banner with the one primary action → KPI cards (rate in the corner, dash when not reported) → tables in white cards. Details tab = one parameters card with Save/Discard in its footer + a 320px right column (guardrails, audit history, documents). No extra left panel: the app shell already has navigation. Marbee indigo stays the brand colour.
+5. **Every view has four states:** loading (skeleton), empty (what it is + one CTA), error (what happened + retry), success.
+6. **Status language is uniform:** Draft · Scheduled · Live · Paused · Completed · Failed (same colours everywhere). Campaigns add the review and truth states In review · Approved · Can't send · Sending · Cancelled (D-029); Live/Sending only once the server has actually sent.
+7. **Progressive disclosure:** advanced settings collapsed; defaults that work.
+8. Accessible: WCAG AA contrast, keyboard reachable, visible focus, labels on icon buttons.
+9. Responsive: desktop-first app (marketers work on laptops); lists and dashboards usable at tablet width; public pages (forms, landing, preference centre) mobile-first.
 
 ## 3. Tokens (to adopt)
 
