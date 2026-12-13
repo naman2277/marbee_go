@@ -321,7 +321,7 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('action_email',       'Send Email',        'Actions', 'Send email via configured provider',                    'email',        ['campaign','transactional'], { popular: true }),
   n('action_sms',         'Send SMS',          'Actions', 'Send SMS via configured SMS gateway',                   'sms',          ['text','mobile']),
   n('action_whatsapp',    'Send WhatsApp',     'Actions', 'Send WhatsApp message via BSP',                         'whatsapp',     ['chat','template']),
-  n('action_push',        'Push Notification', 'Actions', 'Send web or mobile push notification',                  'push',         ['fcm','apns']),
+  n('action_push',        'Web Push',          'Actions', 'Send a Web Push through a configured channel or template', 'push',      ['web push','browser','template','channel']),
   n('action_webhook',     'Webhook POST',      'Actions', 'Send payload to external HTTP endpoint',                'webhook_out',  ['http','notify']),
   n('action_http',        'HTTP API',          'Actions', 'Call any REST API as an action step',                    'http_api',     ['rest','integration']),
   n('action_crm',         'CRM Update',        'Actions', 'Update records in CRM connector',                       'crm_update',   ['salesforce','hubspot']),
@@ -460,7 +460,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'action_email': return { provider: 'resend', to: '', subject: '', template_id: '', from: '', reply_to: '', track_opens: true, track_clicks: true, preheader: '', cc: '', bcc: '', communication_type: 'promotional', fallback_policy: 'use_default', suppress_duplicates: true, utm_source: '', utm_medium: 'email', utm_campaign: '', send_window_start: '', send_window_end: '', send_window_tz: 'UTC' };
     case 'action_sms': return { provider: 'twilio', to_field: 'mobile', message: '', sender_id: '' };
     case 'action_whatsapp': return { provider: 'meta', to_field: 'mobile', template_id: '', language: 'en', media_url: '' };
-    case 'action_push': return { provider: 'fcm', title: '', body: '', icon: '', url: '', token_field: 'push_token' };
+    case 'action_push': return { provider: 'web', provider_id: '', provider_name: '', content_template_id: '', template_name: '', title: '', body: '', icon: '', image: '', url: '' };
     case 'action_webhook': return { url: '', method: 'POST', payload_template: '{{row}}', headers: '{}', retry: 3 };
     case 'action_http': return { url: '', method: 'POST', auth_type: 'none', auth_credential: '', headers: '{}', query_params: '{}', body: '', body_content_type: 'json', timeout: 30, retry: 3, follow_redirects: true, response_type: 'json', success_codes: '200-299', pagination_type: 'none', pagination_cursor_path: '', pagination_limit: 100, pagination_max_pages: 100, rate_limit: 0 };
     case 'action_crm': return { connector_id: '', object: '', operation: 'upsert', match_field: 'email', field_mapping: '' };
@@ -584,7 +584,7 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'action_email': { const s = str('subject') || str('template_id') || 'Set email'; const ct = str('communication_type'); return ct === 'transactional' ? `⚡ ${s}` : s; }
     case 'action_sms': return str('message') ? 'Message set' : 'Set message';
     case 'action_whatsapp': return str('template_id') || 'Set template';
-    case 'action_push': return str('title') || 'Set notification';
+    case 'action_push': { const t = str('template_name') || str('title') || 'Set notification'; const ch = str('provider_name'); return ch ? `${t} · ${ch}` : t; }
     case 'action_webhook': case 'target_webhook': return str('url') ? 'Webhook set' : 'Set URL';
     case 'action_http': { if (!str('url')) return 'Set URL'; try { const h = new URL(String(config.url)).hostname; const pg = str('pagination_type'); return `${str('method') || 'POST'} ${h}${pg && pg !== 'none' ? ' (paginated)' : ''}`; } catch { return `${str('method') || 'POST'} API`; } }
     case 'action_crm': return str('connector_id') ? `${str('operation')} CRM` : 'Pick CRM';
@@ -1334,17 +1334,13 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
     ]},
     { kind: 'text', key: 'media_url', label: 'Media URL (optional)', placeholder: 'https://…' },
   ],
+  // Fallback only: the builder shows SendPushActivityConfigurator (channel + template pickers) for this step.
   action_push: [
-    { kind: 'select', key: 'provider', label: 'Provider', options: [
-      { value: 'fcm', label: 'Firebase (FCM)' },
-      { value: 'apns', label: 'Apple (APNs)' },
-      { value: 'web', label: 'Web Push' },
-    ]},
     { kind: 'text', key: 'title', label: 'Title', placeholder: 'New offer just for you!' },
-    { kind: 'textarea', key: 'body', label: 'Body', rows: 2, placeholder: '{{first_name}}, check out our latest deals' },
-    { kind: 'text', key: 'icon', label: 'Icon URL', placeholder: 'https://…' },
+    { kind: 'textarea', key: 'body', label: 'Body', rows: 2, placeholder: 'Up to 40% off today only.' },
     { kind: 'text', key: 'url', label: 'Click URL', placeholder: 'https://app.example.com/offers' },
-    { kind: 'column_picker', key: 'token_field', label: 'Token field', placeholder: 'push_token' },
+    { kind: 'text', key: 'icon', label: 'Icon URL', placeholder: 'https://…' },
+    { kind: 'text', key: 'image', label: 'Image URL', placeholder: 'https://…' },
   ],
   action_webhook: [
     { kind: 'text', key: 'url', label: 'Endpoint URL', placeholder: 'https://…' },
@@ -1627,7 +1623,7 @@ const REQUIRED_FIELDS: Record<string, ValidationRule[]> = {
   action_email: [{ key: 'to', label: 'Recipient field' }, { key: 'subject', label: 'Subject' }],
   action_sms: [{ key: 'to_field', label: 'Phone field' }, { key: 'message', label: 'Message' }],
   action_whatsapp: [{ key: 'to_field', label: 'Phone field' }, { key: 'template_id', label: 'Template' }],
-  action_push: [{ key: 'title', label: 'Title' }, { key: 'token_field', label: 'Token field' }],
+  action_push: [{ key: 'title', label: 'Title' }, { key: 'provider_name', label: 'Channel' }, { key: 'template_name', label: 'Template' }],
   action_webhook: [{ key: 'url', label: 'Endpoint URL' }],
   action_http: [{ key: 'url', label: 'API URL' }],
   action_crm: [{ key: 'connector_id', label: 'CRM connector' }],

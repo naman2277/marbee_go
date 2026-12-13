@@ -23,6 +23,7 @@ import { CampaignsPage } from '@/pages/CampaignsPage';
 import { WebPushCampaignsPage, WebPushCampaignReportPage } from '@/pages/campaigns/WebPushCampaignsPage';
 import { CampaignWizardPage } from '@/pages/campaigns/CampaignWizardPage';
 import { CampaignDashboardPage } from '@/pages/campaigns/CampaignDashboardPage';
+import { CampaignDeliveryPage } from '@/pages/campaigns/CampaignDeliveryPage';
 import { SchemasPage } from '@/pages/SchemasPage';
 import { SchemaDetailPage } from '@/pages/SchemaDetailPage';
 import { SchemaRegistryPage } from '@/pages/SchemaRegistryPage';
@@ -86,6 +87,7 @@ import { DevPipelinesPage } from '@/pages/dev/DevPipelinesPage';
 import { DevDecisionStudioPage } from '@/pages/dev/DevDecisionStudioPage';
 import { DevEmailDomainsPage } from '@/pages/dev/DevEmailDomainsPage';
 import { DevCampaignDashboardPage } from '@/pages/dev/DevCampaignDashboardPage';
+import { DevDeliveryLifecyclePage } from '@/pages/dev/DevDeliveryLifecyclePage';
 import { DevWorkspaceUnavailablePage } from '@/pages/dev/DevWorkspaceUnavailablePage';
 import AutomationsPage from '@/pages/data/AutomationsPage';
 import AutomationEditorPage from '@/pages/data/AutomationEditorPage';
@@ -125,6 +127,9 @@ function AppRoutes() {
       <Route path="/push/open" element={<PushOpenPage />} />
       {import.meta.env.DEV && (
         <Route path="/dev/campaign-dashboard" element={<DevCampaignDashboardPage />} />
+      )}
+      {import.meta.env.DEV && (
+        <Route path="/dev/delivery-lifecycle" element={<DevDeliveryLifecyclePage />} />
       )}
       {import.meta.env.DEV && (
         <Route path="/dev/workspace-unavailable" element={<DevWorkspaceUnavailablePage />} />
@@ -186,6 +191,7 @@ function AppRoutes() {
       <Route path="/campaigns/web-push" element={<ProtectedRoute><WebPushCampaignsPage /></ProtectedRoute>} />
       <Route path="/campaigns/web-push/:id" element={<ProtectedRoute><WebPushCampaignReportPage /></ProtectedRoute>} />
       <Route path="/campaigns/:id" element={<ProtectedRoute><CampaignDashboardPage /></ProtectedRoute>} />
+      <Route path="/campaigns/:id/deliveries/:deliveryId" element={<ProtectedRoute><CampaignDeliveryPage /></ProtectedRoute>} />
       <Route path="/campaigns/:id/legacy" element={<ProtectedRoute><JourneyEditorPage /></ProtectedRoute>} />
       <Route path="/journeys" element={<ProtectedRoute><JourneysPage /></ProtectedRoute>} />
       <Route path="/journeys/:id" element={<ProtectedRoute><JourneyEditorPage /></ProtectedRoute>} />

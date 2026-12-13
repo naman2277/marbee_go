@@ -39,6 +39,7 @@ import { executeNode, resetSeed } from '@/lib/pipeline-engine';
 import type { DataRow, PipelineContext } from '@/lib/pipeline-engine';
 import { ReadSchemaInspector } from '@/components/data/ReadSchemaInspector';
 import { SendEmailActivityConfigurator } from '@/components/channels/SendEmailActivityConfigurator';
+import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
 
 // ─── Canvas node / edge types ─────────────────────────────────────────────
 
@@ -789,6 +790,12 @@ export function DataJobDetailPage() {
     onSuccess: (run) => {
       setRunMsg('Run queued');
       queryClient.invalidateQueries({ queryKey: ['data-job-runs', id] });
+      // A campaign workflow prepares deliveries: go back to the campaign, where they appear with Send now (D-030).
+      if (parentCampaignId) {
+        queryClient.invalidateQueries({ queryKey: ['campaign-deliveries', parentCampaignId] });
+        navigate(`/campaigns/${parentCampaignId}?run=${run.id}`);
+        return;
+      }
       navigate(`/data/runs/${run.id}`);
     },
   });
@@ -3610,6 +3617,19 @@ function PipelineInspectorParams({
         tenantId={tenantId}
         environment={environment}
         onStudioOpenChange={onStudioOpenChange}
+      />
+    );
+  }
+
+  if (node.stepType === 'action_push') {
+    return (
+      <SendPushActivityConfigurator
+        activityName={node.label}
+        onActivityNameChange={(label) => updateField('label', label)}
+        config={(node.config as Record<string, unknown>) || {}}
+        onChange={(updatedConfig) => onChange({ ...node, config: updatedConfig })}
+        tenantId={tenantId ?? ''}
+        environment={environment ?? 'production'}
       />
     );
   }

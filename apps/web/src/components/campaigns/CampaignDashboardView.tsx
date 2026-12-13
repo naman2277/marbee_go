@@ -206,6 +206,7 @@ export const STATUS_BANNER_TONE: Record<CampaignStatus, BannerTone> = {
   approved: 'sky',
   blocked: 'amber',
   scheduled: 'sky',
+  awaiting_send: 'amber',
   sending: 'emerald',
   live: 'emerald',
   paused: 'amber',
@@ -299,12 +300,15 @@ export function OverviewView({
   approver,
   focusKey,
   onFocusKey,
+  deliveriesPanel,
 }: {
   journey: JourneyRow;
   status: CampaignStatus;
   exec: CampaignExecution;
   engagement: EngagementSummary;
   banner: React.ReactNode;
+  /** Prepared deliveries (D-030): Preparing → Suppressing → Ready → Send now. */
+  deliveriesPanel?: React.ReactNode;
   checklist: { items: CheckItem[]; ready: boolean };
   busyKey: string | null;
   /** Tab / builder / settings / count fixes; delivery fixes are handled here. */
@@ -366,6 +370,8 @@ export function OverviewView({
         />
       </div>
 
+      {deliveriesPanel}
+
       <DeliveriesTable
         journey={journey}
         exec={exec}
@@ -406,7 +412,7 @@ export function LaunchChecklistCard({ items, ready, onFix }: { items: CheckItem[
           <Rocket className="h-3.5 w-3.5 text-indigo-500" /> Launch checklist
         </span>
       }
-      sub={ready ? 'Every check is green. Send now and Schedule are unlocked.' : 'Send now and Schedule unlock when every check is green. Nothing is sent before that.'}
+      sub={ready ? 'Every check is green. Run now and Schedule run are unlocked.' : 'Run now and Schedule run unlock when every check is green. Nothing is sent before your Send now on a delivery.'}
       action={
         <span className="flex items-center gap-2">
           <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${ready ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
@@ -459,6 +465,7 @@ const REASON_TONE: Record<DeliveryDisplayStatus, string> = {
   blocked: 'text-orange-800',
   ready: 'text-sky-800',
   scheduled: 'text-sky-800',
+  awaiting_send: 'text-sky-800',
   in_progress: 'text-emerald-800',
   finished: 'text-slate-700',
   partial: 'text-amber-800',
@@ -525,8 +532,8 @@ function DeliveriesTable({
   return (
     <Panel
       flush
-      title="Deliveries by workflow"
-      sub={toApprove ? `${toApprove} waiting for approval. Open a row to approve it.` : 'Every Send step inside this campaign’s workflows. Open a row for approvals and actions.'}
+      title="Send steps"
+      sub={toApprove ? `${toApprove} waiting for approval. Open a row to approve it.` : 'Every Send step inside this campaign’s workflows. Open a row to approve its content.'}
       action={
         <div className="flex items-center gap-1.5">
           {exec.deliveries.length > 4 && (
@@ -774,7 +781,7 @@ function DeliveryDetail({
         </div>
       )}
 
-      <div className="grid gap-2 lg:grid-cols-2">
+      <div className="grid gap-2">
         <ApprovalStep
           n={1}
           label="Content"
@@ -787,19 +794,10 @@ function DeliveryDetail({
           onReject={() => onApproval(d, 'content', 'rejected')}
           onUndo={() => onApproval(d, 'content', 'pending')}
         />
-        <ApprovalStep
-          n={2}
-          label="Targeting"
-          hint={d.audience === null ? 'Check who receives it. Tip: count the audience first.' : `Check who receives it (${compactNumber(d.audience)} people), then approve.`}
-          state={approval.targeting}
-          locked={executed || approval.content.status !== 'approved'}
-          lockedReason={executed ? 'Already sent' : 'Approve the content first'}
-          busy={busy}
-          onApprove={() => onApproval(d, 'targeting', 'approved')}
-          onReject={() => onApproval(d, 'targeting', 'rejected')}
-          onUndo={() => onApproval(d, 'targeting', 'pending')}
-        />
       </div>
+      <p className="text-[11px] text-slate-500">
+        Who receives it is reviewed on the prepared delivery: every run of the workflow prepares one, and nothing is sent until someone presses Send now on it.
+      </p>
       {!executed && approval.content.status === 'pending' && approver && (
         <p className="text-[11px] text-slate-400">You are approving as {approver}. Every decision is recorded in Activity.</p>
       )}
@@ -936,7 +934,7 @@ export function CampaignDetailsAside({
   const meta = campaignMeta(journey);
   const fileRef = useRef<HTMLInputElement>(null);
   const guardrails: { label: string; value: string; off?: boolean }[] = [
-    { label: 'Approval gate', value: 'Content and targeting are approved per delivery by someone with publish rights. Changing a step after approval stops its send.' },
+    { label: 'Approval gate', value: 'Content is approved per Send step by someone with publish rights; changing it after approval blocks Send now. Each prepared delivery is sent only with Send now.' },
     { label: 'Exclusions', value: 'People on your exclusion lists and unsubscribed browsers are always skipped.' },
     { label: 'Daily limit (Web Push)', value: 'Workspace fair-use cap: 100,000 pushes a day unless your plan sets another.' },
     { label: 'No double sends', value: 'Each batch is recorded once per person and device, so a retry never sends twice.' },

@@ -16,7 +16,8 @@ export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
 export type ApprovalStateLike = { status: ApprovalStatus; by?: string; at?: string; stale?: boolean };
 export type ApprovalPair = { content: ApprovalStateLike; targeting: ApprovalStateLike };
 
-export type DeliveryRunStatus = 'not_run' | 'running' | 'completed' | 'failed' | 'partial' | 'not_sent';
+/** awaiting_send = a run prepared this step's delivery and it waits for Send now (D-030). */
+export type DeliveryRunStatus = 'not_run' | 'running' | 'awaiting_send' | 'completed' | 'failed' | 'partial' | 'not_sent';
 
 export type LaunchDelivery = {
   key: string;
@@ -69,8 +70,10 @@ export function approvalFor(journey: Pick<LaunchJourney, 'settings'>, key: strin
   return { content: norm(a.content), targeting: norm(a.targeting) };
 }
 
-const isApproved = (a: ApprovalPair) => a.content.status === 'approved' && a.targeting.status === 'approved';
-const isRejected = (a: ApprovalPair) => a.content.status === 'rejected' || a.targeting.status === 'rejected';
+// D-030: only the content is approved up front. Targeting approval is retired: the prepared audience is
+// reviewed on the delivery and confirmed with Send now. (approvalFor still returns targeting for old data.)
+const isApproved = (a: ApprovalPair) => a.content.status === 'approved';
+const isRejected = (a: ApprovalPair) => a.content.status === 'rejected';
 
 /** Run statuses that mean the server is executing (or will resume) a run right now. */
 export const ACTIVE_RUN_STATUSES = new Set(['queued', 'running', 'waiting', 'retrying']);
@@ -174,6 +177,7 @@ export type CampaignStatus =
   | 'approved'
   | 'blocked'
   | 'scheduled'
+  | 'awaiting_send'
   | 'sending'
   | 'live'
   | 'paused'
@@ -187,7 +191,8 @@ export const CAMPAIGN_STATUS_CONFIG: Record<CampaignStatus, { label: string; bg:
   in_review: { label: 'In review', bg: 'bg-amber-50', text: 'text-amber-700', dot: 'bg-amber-500', hint: 'Waiting for approvals' },
   approved: { label: 'Approved', bg: 'bg-sky-50', text: 'text-sky-700', dot: 'bg-sky-500', hint: 'Approved, nothing scheduled' },
   blocked: { label: "Can't send", bg: 'bg-orange-50', text: 'text-orange-700', dot: 'bg-orange-500', hint: 'A channel is not connected' },
-  scheduled: { label: 'Scheduled', bg: 'bg-sky-100', text: 'text-sky-700', dot: 'bg-sky-500', hint: 'Will send at a set time' },
+  scheduled: { label: 'Scheduled', bg: 'bg-sky-100', text: 'text-sky-700', dot: 'bg-sky-500', hint: 'Will run at a set time' },
+  awaiting_send: { label: 'Ready to send', bg: 'bg-sky-100', text: 'text-sky-800', dot: 'bg-sky-500', hint: 'Prepared; waiting for Send now' },
   sending: { label: 'Sending', bg: 'bg-emerald-100', text: 'text-emerald-700', dot: 'bg-emerald-500', hint: 'Executing on the server now' },
   live: { label: 'Live', bg: 'bg-emerald-100', text: 'text-emerald-700', dot: 'bg-emerald-500', hint: 'Has sent; more may follow' },
   paused: { label: 'Paused', bg: 'bg-amber-100', text: 'text-amber-700', dot: 'bg-amber-500', hint: 'Schedules off' },
@@ -222,6 +227,7 @@ export function deriveCampaignStatus(journey: LaunchJourney, workflows: LaunchWo
   if (meta(journey).cancelled_at) return 'cancelled';
   if (journey.status === 'paused') return 'paused';
   if (workflows.some((w) => w.lastRun && ACTIVE_RUN_STATUSES.has(w.lastRun.status)) || deliveries.some((d) => d.status === 'running')) return 'sending';
+  if (deliveries.some((d) => d.status === 'awaiting_send')) return 'awaiting_send';
   if (workflows.some((w) => w.lastRun?.status === 'failed') || deliveries.some((d) => d.status === 'failed')) return 'failed';
 
   const ended = Boolean(journey.ends_at) && new Date(journey.ends_at!).getTime() < now;
@@ -240,7 +246,7 @@ export function deriveCampaignStatus(journey: LaunchJourney, workflows: LaunchWo
   if (!approvals.every(isApproved)) return 'in_review';
   if (deliveries.some((d) => !(opts.channelReady ?? defaultReady)(d))) return 'blocked';
 
-  // Only a Send now / Schedule run sends (D-029 Phase B); start dates and workflow schedules do not.
+  // Runs prepare deliveries; only Send now on a delivery sends (D-030). Start dates alone do nothing.
   return 'approved';
 }
 
@@ -272,7 +278,12 @@ export function campaignStatusReason(
       return 'Paused: workflow schedules are off. Nothing sends until you resume.';
     case 'sending': {
       const w = workflows.find((x) => x.lastRun && ACTIVE_RUN_STATUSES.has(x.lastRun.status));
-      return `"${w?.pipeline.name ?? 'A workflow'}" is executing on the server now.`;
+      if (w) return `"${w.pipeline.name}" is running on the server now.`;
+      return 'A delivery is being prepared or sent on the server now.';
+    }
+    case 'awaiting_send': {
+      const n = deliveries.filter((d) => d.status === 'awaiting_send').length;
+      return `${n} deliver${n === 1 ? 'y is' : 'ies are'} prepared and waiting for you. Open ${n === 1 ? 'it' : 'each'}, check who gets it, then press Send now.`;
     }
     case 'failed': {
       const w = workflows.find((x) => x.lastRun?.status === 'failed');
@@ -299,16 +310,14 @@ export function campaignStatusReason(
       return next ? `Next send ${fmt(next)}.` : 'Scheduled.';
     }
     case 'approved':
-      if (start && new Date(journey.starts_at!).getTime() > (opts.now ?? Date.now())) return `Approved. The campaign starts ${start}: use Schedule to send then.`;
-      return journey.status === 'published'
-        ? 'Approved, but no send is scheduled. Use Send now or Schedule.'
-        : 'Approved and ready: Send now or Schedule.';
+      if (start && new Date(journey.starts_at!).getTime() > (opts.now ?? Date.now())) return `Content approved. The campaign starts ${start}: use Schedule run to prepare the deliveries then.`;
+      return 'Content approved. Run now (or Schedule run) prepares the deliveries; nothing is sent until you press Send now on each.';
     case 'in_review': {
       const pending = deliveries.map((d) => approvalFor(journey, d.key));
       const rejected = pending.filter(isRejected).length;
       if (rejected) return `${rejected} deliver${rejected === 1 ? 'y was' : 'ies were'} rejected. Fix it and ask for approval again.`;
-      const open = pending.reduce((s, a) => s + (a.content.status !== 'approved' ? 1 : 0) + (a.targeting.status !== 'approved' ? 1 : 0), 0);
-      return `${open} approval${open === 1 ? '' : 's'} pending before it can launch.`;
+      const open = pending.reduce((s, a) => s + (a.content.status !== 'approved' ? 1 : 0), 0);
+      return `${open} content approval${open === 1 ? '' : 's'} pending before it can launch.`;
     }
     default:
       return start || end ? `Draft, planned ${start ?? '—'} → ${end ?? '—'}. Add a workflow with a Send step.` : 'Draft: add a workflow with a Send step to start.';
@@ -323,6 +332,7 @@ export type DeliveryDisplayStatus =
   | 'blocked'
   | 'ready'
   | 'scheduled'
+  | 'awaiting_send'
   | 'in_progress'
   | 'finished'
   | 'partial'
@@ -335,6 +345,7 @@ export const DELIVERY_DISPLAY_STATUS: Record<DeliveryDisplayStatus, { label: str
   blocked: { label: "Can't send", pill: 'bg-orange-50 text-orange-700 ring-orange-200' },
   ready: { label: 'Ready', pill: 'bg-sky-50 text-sky-700 ring-sky-200' },
   scheduled: { label: 'Scheduled', pill: 'bg-sky-100 text-sky-800 ring-sky-300' },
+  awaiting_send: { label: 'Ready to send', pill: 'bg-sky-50 text-sky-800 ring-sky-300' },
   in_progress: { label: 'Sending', pill: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
   finished: { label: 'Sent', pill: 'bg-blue-50 text-blue-700 ring-blue-200' },
   partial: { label: 'Partly failed', pill: 'bg-amber-50 text-amber-700 ring-amber-200' },
@@ -352,7 +363,9 @@ export function deliveryState(
   const when = d.lastRunAt ? ` on ${fmt(d.lastRunAt)}` : '';
   switch (d.status) {
     case 'running':
-      return { key: 'in_progress', reason: 'The server is running this send now.' };
+      return { key: 'in_progress', reason: 'The server is preparing or sending this delivery now.' };
+    case 'awaiting_send':
+      return { key: 'awaiting_send', reason: 'Prepared and waiting for you: open it in Deliveries above, check who gets it, then press Send now.' };
     case 'failed':
       return { key: 'failed', reason: `The last run failed${when}${d.failed ? ` (${d.failed.toLocaleString()} errors)` : ''}.` };
     case 'partial':
@@ -363,19 +376,15 @@ export function deliveryState(
       return { key: 'not_sent', reason: `The workflow ran${when}, but the server skipped this step: ${channelReadiness(d.channel, d.source, d.config).title.toLowerCase()}. Nothing was sent.` };
   }
   if (isRejected(approval)) {
-    const what = [approval.content.status === 'rejected' && 'content', approval.targeting.status === 'rejected' && 'targeting'].filter(Boolean).join(' and ');
-    return { key: 'rejected', reason: `The ${what} was rejected. Fix it in the builder, then approve again.` };
+    return { key: 'rejected', reason: 'The content was rejected. Fix it in the builder, then approve again.' };
   }
   if (approval.content.status !== 'approved') {
-    return { key: 'to_approve', reason: approval.content.stale ? 'The message changed after it was approved. Approve the content again.' : 'Step 1: approve the content (message, sender, links).' };
-  }
-  if (approval.targeting.status !== 'approved') {
-    return { key: 'to_approve', reason: approval.targeting.stale ? 'The targeting changed after it was approved. Approve it again.' : 'Step 2: approve the targeting (who receives it).' };
+    return { key: 'to_approve', reason: approval.content.stale ? 'The message changed after it was approved. Approve the content again.' : 'Approve the content (message, sender, links).' };
   }
   const r = channelReadiness(d.channel, d.source, d.config);
   if (!r.ready) return { key: 'blocked', reason: `${r.title}. ${r.detail}` };
-  if (nextSendAt) return { key: 'scheduled', reason: `Scheduled: sends ${fmt(nextSendAt)}. Cancel the campaign to stop it.` };
-  return { key: 'ready', reason: 'Approved. It sends when you use Send now or Schedule.' };
+  if (nextSendAt) return { key: 'scheduled', reason: `Scheduled: runs ${fmt(nextSendAt)} and prepares the delivery. Nothing is sent before your Send now.` };
+  return { key: 'ready', reason: 'Content approved. Run the workflow to prepare the delivery, then review it and press Send now.' };
 }
 
 // ─── Launch checklist ──────────────────────────────────────────────────
@@ -414,8 +423,8 @@ export function launchChecklist(journey: LaunchJourney, workflows: LaunchWorkflo
     items.push({ id: 'channels', label: r.title, state: 'blocked', detail: r.detail, fix: r.fix ? { kind: 'href', href: r.fix.href, label: r.fix.label } : undefined, fixLabel: r.fix?.label });
   } else items.push({ id: 'channels', label: 'Channel connected', state: 'done', detail: 'The server can send every channel used here.' });
 
-  for (const kind of ['content', 'targeting'] as const) {
-    const label = kind === 'content' ? 'Content approved' : 'Targeting approved';
+  for (const kind of ['content'] as const) {
+    const label = 'Content approved';
     if (none) {
       items.push({ id: kind, label, state: 'todo', detail: 'Checked once a delivery exists.' });
       continue;
@@ -449,17 +458,17 @@ export function launchChecklist(journey: LaunchJourney, workflows: LaunchWorkflo
     } else items.push({ id: 'audience', label: 'Audience counted', state: 'done', detail: `${total.toLocaleString()} ${total === 1 ? 'person' : 'people'} reach the Send step.` });
   }
 
-  // Not blocking: the last step IS choosing when (Send now / Schedule), from the banner.
+  // Not blocking: the last step IS choosing when (Run now / Schedule run), from the banner.
   const nextSend = workflows.map((w) => w.nextSendAt).filter((x): x is string => Boolean(x)).sort()[0];
   items.push({
     id: 'schedule',
     label: 'When to send',
     state: 'done',
     detail: nextSend
-      ? `Scheduled: sends ${defaultFmt(nextSend)}.`
+      ? `Scheduled: runs ${defaultFmt(nextSend)}.`
       : workflows.some(scheduleOn)
-        ? 'The workflow has its own schedule, but recurring campaign sends are not supported yet: use Send now or Schedule.'
-        : 'Choose Send now or Schedule once everything above is done.',
+        ? 'The workflow runs on its own schedule. Every run prepares a delivery that waits for your Send now.'
+        : 'Choose Run now or Schedule run. Each delivery then waits for your Send now.',
   });
 
   const firstOpen = items.find((i) => i.state !== 'done') ?? null;

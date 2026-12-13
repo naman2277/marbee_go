@@ -1021,9 +1021,9 @@ export async function startCampaignSend(input: {
   for (const jobId of input.jobIds) {
     const { data, error } = await supabase.rpc('start_campaign_send', { p_job_id: jobId, p_send_at: input.sendAt ?? null });
     if (error) {
-      if (missingFunctionOrTable(error)) throw new Error('Sending needs database script 101 (campaign send gate). Ask an admin to run it.');
+      if (missingFunctionOrTable(error)) throw new Error('Running a campaign needs database scripts 101 and 105. Ask an admin to run them.');
       const done = queued + scheduled;
-      // Say plainly if some workflows already started: those messages are going out.
+      // Say plainly if some workflows already started (they prepare deliveries; nothing is sent without Send now).
       throw new Error(done ? `${done} of ${input.jobIds.length} workflows started; the next one could not: ${error.message}` : error.message);
     }
     const r = (data ?? {}) as { run_id?: string; status?: string };
@@ -1040,7 +1040,7 @@ export async function startCampaignSend(input: {
     resourceType: 'journey',
     resourceId: input.journey.id,
     resourceName: input.journey.name,
-    summary: input.sendAt ? `Scheduled campaign "${input.journey.name}" for ${input.sendAt}` : `Sent campaign "${input.journey.name}"`,
+    summary: input.sendAt ? `Scheduled a run of campaign "${input.journey.name}" for ${input.sendAt}` : `Ran campaign "${input.journey.name}" (deliveries prepared, waiting for Send now)`,
   });
   return { queued, scheduled };
 }
