@@ -111,6 +111,12 @@ export const NAV_SECTIONS = [
     ],
   },
   {
+    title: 'Monitoring',
+    items: [
+      { label: 'Jobs', path: '/monitoring/jobs', icon: 'Activity' },
+    ],
+  },
+  {
     title: 'Settings',
     items: [
       { label: 'General', path: '/settings/general', icon: 'Settings' },
