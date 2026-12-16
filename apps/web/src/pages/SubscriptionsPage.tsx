@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ConfirmDialog } from '@/components/audiences/ConfirmDialog';
 import {
+  ListChecks,
+  ShieldOff,
   ArrowUpRight,
   BarChart3,
   Bell,
@@ -23,6 +25,8 @@ import {
 } from 'lucide-react';
 import { Badge, Button, EmptyState } from '@/components/ui';
 import { CreateServiceModal } from '@/components/subscriptions/CreateServiceModal';
+import { SuppressionHubTab } from '@/components/subscriptions/SuppressionHubTab';
+import { SuppressionRulesTab } from '@/components/subscriptions/SuppressionRulesTab';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   channelLabel,
@@ -37,7 +41,8 @@ import {
 } from '@/lib/subscriptions';
 import { cn } from '@/lib/utils';
 
-type WorkspaceTab = 'overview' | 'services' | 'analytics';
+type WorkspaceTab = 'overview' | 'services' | 'analytics' | 'suppressions' | 'rules';
+const TABS: WorkspaceTab[] = ['overview', 'services', 'analytics', 'suppressions', 'rules'];
 
 const CHANNEL_ICONS: Record<ServiceChannel, typeof Mail> = {
   email: Mail,
@@ -63,7 +68,7 @@ export function SubscriptionsPage() {
   const [createOpen, setCreateOpen] = useState(false);
 
   const tabParam = searchParams.get('tab');
-  const tab: WorkspaceTab = tabParam === 'services' || tabParam === 'analytics' ? tabParam : 'overview';
+  const tab: WorkspaceTab = TABS.includes(tabParam as WorkspaceTab) ? (tabParam as WorkspaceTab) : 'overview';
   const setTab = (t: WorkspaceTab) => setSearchParams(t === 'overview' ? {} : { tab: t }, { replace: true });
 
   const canWrite = hasPermission('customers.write');
@@ -106,6 +111,8 @@ export function SubscriptionsPage() {
     { id: 'overview', label: 'Overview', icon: Layers },
     { id: 'services', label: 'Services', icon: Bell },
     { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+    { id: 'suppressions', label: 'Suppression hub', icon: ShieldOff },
+    { id: 'rules', label: 'Rules', icon: ListChecks },
   ];
 
   return (
@@ -116,7 +123,7 @@ export function SubscriptionsPage() {
           <div className="flex items-start justify-between mb-5">
             <div>
               <h1 className="text-2xl font-bold text-gray-900">Subscriptions</h1>
-              <p className="text-sm text-gray-500 mt-1">Manage information services, opt-in/opt-out preferences, and subscriber lists</p>
+              <p className="text-sm text-gray-500 mt-1">Services people opt into, who must not be messaged, and the rules every send is checked against</p>
             </div>
             {canWrite && (
               <Button onClick={() => setCreateOpen(true)}>
@@ -150,7 +157,11 @@ export function SubscriptionsPage() {
       {/* Content */}
       <div className="flex-1 overflow-y-auto">
         <div className="max-w-7xl mx-auto px-6 py-6">
-          {isLoading ? (
+          {tab === 'suppressions' ? (
+            <SuppressionHubTab />
+          ) : tab === 'rules' ? (
+            <SuppressionRulesTab />
+          ) : isLoading ? (
             <div className="flex items-center justify-center py-20">
               <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600" />
             </div>

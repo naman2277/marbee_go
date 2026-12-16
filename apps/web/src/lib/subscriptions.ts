@@ -17,6 +17,7 @@ export * from './subscriptions-model';
 
 export type DeliveryMode = 'newsletter' | 'viral';
 export type ConfirmationMode = 'none' | 'simple' | 'double_opt_in';
+export type ServicePurpose = 'marketing' | 'transactional';
 export type SubscriptionSource = 'manual' | 'import' | 'form' | 'workflow' | 'link' | 'audience' | 'api';
 export type SubscriptionEventType = 'subscribe' | 'unsubscribe' | 'confirm' | 'expire' | 'resubscribe';
 
@@ -39,6 +40,11 @@ export type InformationService = {
   validity_unit: 'days' | 'months' | null;
   subscriber_count: number;
   status: 'active' | 'archived';
+  /** D-056: transactional services bypass marketing consent + rules (legal opt-outs still apply). */
+  purpose: ServicePurpose;
+  consent_text: string | null;
+  /** Bumped by the server whenever consent_text changes. */
+  consent_version: number;
   created_at: string;
   updated_at: string;
 };
@@ -188,6 +194,8 @@ export type CreateServiceInput = {
   unlimited?: boolean;
   validityValue?: number | null;
   validityUnit?: 'days' | 'months' | null;
+  purpose?: ServicePurpose;
+  consentText?: string;
 };
 
 export async function createInformationService(input: CreateServiceInput): Promise<InformationService> {
@@ -209,6 +217,8 @@ export async function createInformationService(input: CreateServiceInput): Promi
     validity_value: input.unlimited === false ? input.validityValue ?? null : null,
     validity_unit: input.unlimited === false ? input.validityUnit ?? 'days' : null,
     status: 'active' as const,
+    purpose: input.purpose ?? 'marketing',
+    consent_text: input.consentText?.trim() || null,
   };
 
   let { data, error } = await supabase.from('information_services').insert(row).select('*').single();
@@ -258,6 +268,8 @@ export async function updateInformationService(existing: InformationService, inp
     patch.validity_unit = unlimited ? null : (input.validityUnit ?? existing.validity_unit ?? 'days');
   }
   if (input.status !== undefined) patch.status = input.status;
+  if (input.purpose !== undefined) patch.purpose = input.purpose;
+  if (input.consentText !== undefined) patch.consent_text = input.consentText.trim() || null;
   const channel = (patch.channel as ServiceChannel) ?? existing.channel;
   if (channel !== 'email') patch.delivery_mode = null;
 

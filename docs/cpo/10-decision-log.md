@@ -1033,7 +1033,7 @@ cleaner UI with a strong backend."
 - **Cost:** ₹0. **Effort:** ≈ 3–4 days (estimate). **Priority:** P1.
 - **Verdict (CTO):** APPROVE WITH CONDITIONS — founder approves the plan, runs SQL 150 on dev and validates before merge.
 
-## D-056 · Subscription & Preference Centre: one consent ledger, one eligibility check, suppression hub (2026-12-13) — Proposed
+## D-056 · Subscription & Preference Centre: one consent ledger, one eligibility check, suppression hub (2026-12-13) — Phase 1 approved by the founder 2026-12-13 ("Approve, start Phase 1"); built, dev validation pending
 - **Problem:** eligibility ("may we message this person?") is copied in 9 places that disagree; RTM reads a `customers.consent` column no script creates (consent check likely broken — confirm on dev); no consent provenance; forms/chatbots/journeys can't subscribe; no central suppression list; no tenant rules. Spec: `specs/2026-12-13-subscription-preference-centre.md` (extends D-055).
 - **Selected:** append-only `consent_ledger` (D-055 history backfilled), address-level `suppressions`, data-driven `suppression_rules`, and ONE `eligibility_check()` with fixed precedence (legal opt-out > address > purpose consent > tenant rules; transactional skips marketing-only layers) used by campaign delivery prep, RTM, Audience reachable and Subscriptions. Switch-over in shadow mode behind a per-tenant flag. SQL 151–155.
 - **Phases:** 1 core + hub + rules (P1) · 2 subscribe activities for journeys / workflow v2 (with the Campaign dashboard session) / forms / chatbot / API, quiet hours (P1) · 3 hosted preference page + RFC 8058 one-click, when SES send ships · 4 SES feedback, CPaaS opt-out adapter, inbound STOP, per provider as it goes live; DND/DLT P2.

@@ -147,3 +147,29 @@ Security: every table has RLS, with reads gated by `customers.read` and writes o
 - Workflow v2 activity coordinated with the Campaign dashboard session.
 - Legal wording reviewed by the founder.
 - Priority: **P1** for Phases 1 and 2, because consent correctness is a go-live guardrail. Phases 3 and 4 are P1 once their channel is live.
+
+## Build notes — Phase 1 (2026-12-16)
+
+*Verified* = run here. Nothing below has been run against dev or production yet.
+
+- **SQL `supabase/sql/151_preference_centre_core.sql`** (re-runnable, additive): service `purpose` + versioned `consent_text`;
+  `consent_ledger` (append-only trigger; mirrored from `service_subscription_events`, back-filled); `suppressions`; `suppression_rules`;
+  `eligibility_check_internal` (service_role) / `eligibility_check` (members, ≤1,000 ids) / `eligibility_summary`; hub, add, remove,
+  rule save/delete/reorder, `consent_log`; permission `suppressions.export`; `customer_delivery_log.reason_code` + `shadow_reason_code`.
+  Subscriptions' "Reachable" (150's overview/stats/members) now comes from the one check.
+- **Delivery prep:** `campaign_delivery_suppress` is renamed `_v1` and wrapped. Default = **shadow** (records `shadow_reason_code`,
+  sends unchanged, `deliveries.stats.shadow_would_exclude`). Enforce per tenant with `tenants.settings.eligibility_v2 = 'enforce'`.
+  ⚠ Re-running 105/111 later would overwrite the wrapper — re-run 151 after them.
+- **Precedence detail:** exclusions with source `regulatory`/`unsubscribe` are legal opt-outs (block transactional); other exclusions
+  are marketing-only. Web push needs no profile consent flag (granted browser permission is the opt-in, D-026).
+- **RTM:** `_shared/rtm-process.ts` (+ both `web-deploy` copies) now calls `eligibility_check_internal` and selects only real
+  customer columns (the old select named `consent` and `location`… `consent` does not exist, so the lookup failed → no checks ran).
+  RTM definitions' `require_consent` toggle is no longer read: marketing always needs consent. Contact-only RTM sends (no profile)
+  are not yet checked against address suppressions — Phase 2.
+- **UI:** Subscriptions → *Suppression hub* (filters, reason chips, paste-add, remove non-legal, CSV export with formula escaping,
+  `suppressions.export` gated) and *Rules* (4 kinds, order, on/off, live "who would be suppressed" preview); purpose + consent
+  wording in create/settings; consent history in Customer 360's subscriptions panel.
+- **Not in this phase:** the per-delivery breakdown card in the campaign dashboard (RPC `campaign_delivery_eligibility` is ready;
+  the dashboard belongs to the campaign-dashboard session), unsubscribe/bounce writers (Phase 2–3).
+- **Checks (verified):** `node supabase/tests/sql/151_preference_centre_core.test.mjs` — 55 PASS; `node --test apps/web/tests/*.test.ts` —
+  12 pass; `tsc -b` clean; `npm run build` clean; oxlint clean on changed files.

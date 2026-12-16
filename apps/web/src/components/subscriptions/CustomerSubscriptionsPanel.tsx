@@ -13,6 +13,8 @@ import {
   subscribeCustomers,
   unsubscribeSubscriptions,
 } from '@/lib/subscriptions';
+import { consentActionLabel, fetchConsentLog } from '@/lib/preferences';
+import type { ServiceChannel } from '@/lib/subscriptions';
 
 const VARIANT = { active: 'success', pending: 'warning', expired: 'error', unsubscribed: 'default' } as const;
 
@@ -32,9 +34,17 @@ export function CustomerSubscriptionsPanel({ customerId }: { customerId: string 
     enabled: Boolean(tenantId),
   });
 
+  const [showLog, setShowLog] = useState(false);
+  const consentLog = useQuery({
+    queryKey: ['consent-log', customerId],
+    queryFn: () => fetchConsentLog(customerId),
+    enabled: showLog,
+  });
+
   const refresh = () => {
     setError(null);
     queryClient.invalidateQueries({ queryKey: ['customer-subscriptions', customerId] });
+    queryClient.invalidateQueries({ queryKey: ['consent-log', customerId] });
     queryClient.invalidateQueries({ queryKey: ['services-overview'] });
   };
   const subscribe = useMutation({
@@ -132,6 +142,30 @@ export function CustomerSubscriptionsPanel({ customerId }: { customerId: string 
         </div>
       )}
       {error && <p className="mt-2 text-xs text-red-600">{error}</p>}
+
+      <div className="mt-4 border-t border-slate-100 pt-3">
+        <button type="button" onClick={() => setShowLog((v) => !v)} className="text-xs font-medium text-indigo-600 hover:underline">
+          {showLog ? 'Hide consent history' : 'Show consent history'}
+        </button>
+        {showLog && (
+          consentLog.isLoading ? <p className="mt-2 text-xs text-slate-400">Loading…</p>
+          : consentLog.error ? <p className="mt-2 text-xs text-red-600">{(consentLog.error as Error).message}</p>
+          : !consentLog.data?.length ? <p className="mt-2 text-xs text-slate-400">No consent changes recorded yet.</p>
+          : (
+            <ol className="mt-2 space-y-1.5">
+              {consentLog.data.map((e) => (
+                <li key={e.id} className="text-xs text-slate-600">
+                  <span className="font-medium text-slate-800">{consentActionLabel(e.action)}</span>
+                  {e.service ? ` · ${e.service}` : e.contact ? ` · ${e.contact}` : ''}
+                  {e.channel ? ` · ${e.channel === '*' ? 'All channels' : channelLabel(e.channel as ServiceChannel)}` : ''}
+                  {e.consent_version ? ` · consent v${e.consent_version}` : ''}
+                  <span className="text-slate-400"> · {sourceLabel(e.source)} · {formatRelativeTime(e.created_at)}</span>
+                </li>
+              ))}
+            </ol>
+          )
+        )}
+      </div>
     </div>
   );
 }

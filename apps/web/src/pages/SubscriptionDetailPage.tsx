@@ -25,6 +25,7 @@ import { Badge, Button, Card, CardHeader } from '@/components/ui';
 import { AuditTrailPanel } from '@/components/audit/AuditTrailPanel';
 import { ConfirmDialog } from '@/components/audiences/ConfirmDialog';
 import { AddSubscribersModal } from '@/components/subscriptions/AddSubscribersModal';
+import { PurposeAndConsentFields } from '@/components/subscriptions/CreateServiceModal';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   CONFIRMATION_MODES,
@@ -48,6 +49,7 @@ import {
   type ConfirmationMode,
   type DeliveryMode,
   type ServiceChannel,
+  type ServicePurpose,
   type SubscriptionStatus,
 } from '@/lib/subscriptions';
 import { cn } from '@/lib/utils';
@@ -569,6 +571,8 @@ function ServiceSettingsForm({
   const [validityValue, setValidityValue] = useState(service.validity_value ?? 30);
   const [validityUnit, setValidityUnit] = useState<'days' | 'months'>(service.validity_unit ?? 'days');
   const [status, setStatus] = useState(service.status);
+  const [purpose, setPurpose] = useState<ServicePurpose>(service.purpose ?? 'marketing');
+  const [consentText, setConsentText] = useState(service.consent_text ?? '');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -596,6 +600,8 @@ function ServiceSettingsForm({
         validityValue: unlimited ? null : validityValue,
         validityUnit: unlimited ? null : validityUnit,
         status,
+        purpose,
+        consentText,
       });
       setSaved(true);
       onSaved();
@@ -629,6 +635,7 @@ function ServiceSettingsForm({
             className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
           />
         </label>
+        <PurposeAndConsentFields purpose={purpose} onPurpose={setPurpose} consentText={consentText} onConsentText={setConsentText} version={service.consent_version} />
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block">
             <span className="text-sm font-medium text-slate-700">Channel</span>
