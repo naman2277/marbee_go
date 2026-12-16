@@ -213,7 +213,8 @@ export function describeCondition(c: ProfileCondition): string {
   if (c.values?.length) return `${name} ${label} ${c.values.slice(0, 3).join(', ')}${c.values.length > 3 ? ` +${c.values.length - 3}` : ''}`;
   if (c.value2) return `${name} ${label} ${c.value} and ${c.value2}`;
   if (op?.input === 'days' || label.includes('…')) return `${name} ${label.replace('…', String(c.value ?? ''))}`;
-  return c.value !== undefined && c.value !== '' ? `${name} ${label} "${c.value}"` : `${name} ${label}`;
+  if (c.value === undefined || c.value === '') return `${name} ${label}`;
+  return op?.input === 'text' ? `${name} ${label} "${c.value}"` : `${name} ${label} ${c.value}`;
 }
 
 const num = (v: unknown) => (typeof v === 'number' ? v : Number(v));

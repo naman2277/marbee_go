@@ -87,3 +87,9 @@ test('profile conditions read as plain English; legacy rules convert', () => {
   assert.deepEqual(parseValueList('Delhi, Pune\nDelhi,, '), ['Delhi', 'Pune']);
   assert.match(validateRule('profile_condition', { match: 'all', conditions: [] }, 'x') ?? '', /condition/);
 });
+
+test('numbers and dates are not quoted in rule descriptions', () => {
+  const d = describeRule({ kind: 'profile_condition', applies_to: 'all', channels: [],
+    params: { match: 'all', conditions: [{ field: 'loyalty_points_balance', op: 'gt', value: '0' }, { field: 'city', op: 'equals', value: 'Pune' }] } });
+  assert.equal(d, 'Loyalty points balance greater than 0 and City is "Pune" · all channels · marketing + transactional');
+});
