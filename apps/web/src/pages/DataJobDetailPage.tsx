@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { runFailureReasons } from '@/lib/error-log';
+import { ExecutionNoticeRows, type ExecutionNotice } from '@/components/data-jobs/ExecutionLogTable';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft, ArrowRight, Play, Pause, Square, Save, Settings2, Plus, Trash2, X, Zap,
@@ -1382,6 +1383,19 @@ export function DataJobDetailPage() {
       return logSort!.dir === 'asc' ? cmp : -cmp;
     });
   }
+  // Run-level notices shown first in the Execution Log: why the last run failed, then the workflow checks.
+  const _logNotices: ExecutionNotice[] = [
+    ...(latestRun?.status === 'failed' && !isRunActive(latestRun)
+      ? (runFailureReasons(latestRun.error_log).length ? runFailureReasons(latestRun.error_log) : ['No reason was recorded; open the run for details'])
+          .map((m) => ({ tone: 'error' as const, label: 'Last run', message: m, onClick: () => navigate(`/data/runs/${latestRun.id}`) }))
+      : []),
+    ...issues.map((iss) => ({
+      tone: iss.level === 'error' ? ('error' as const) : ('warn' as const),
+      label: 'Workflow check',
+      message: iss.message,
+      onClick: iss.nodeId ? () => { setSelectedNode(iss.nodeId!); setInspectorOpen(true); } : undefined,
+    })),
+  ].filter((n) => !_logLq || n.message.toLowerCase().includes(_logLq) || n.label.toLowerCase().includes(_logLq));
   const _LOG_PAGE_SIZE = 20;
   const _logTotalPages = Math.max(1, Math.ceil(_filteredLog.length / _LOG_PAGE_SIZE));
   const _logP = Math.min(logPage, _logTotalPages - 1);
@@ -2940,6 +2954,7 @@ export function DataJobDetailPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100 bg-white">
+                    {_logP === 0 && <ExecutionNoticeRows notices={_logNotices} colSpan={8} />}
                     {_pageLog.map((log, i) => (
                       <tr key={_logP * _LOG_PAGE_SIZE + i} className="hover:bg-indigo-50/40 cursor-pointer transition-colors" onClick={() => { setSelectedNode(log.nodeId); setSelectedNodes(new Set([log.nodeId])); setInspectorOpen(true); setInspectorTab('output'); }}>
                         <td className="px-4 py-1.5 text-gray-400 font-mono text-[11px]">{_logP * _LOG_PAGE_SIZE + i + 1}</td>

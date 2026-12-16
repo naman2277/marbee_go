@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { runFailureReasons } from '@/lib/error-log';
+import { ExecutionLogTable } from '@/components/data-jobs/ExecutionLogTable';
 import { useQuery } from '@tanstack/react-query';
 import { AlertCircle, ArrowLeft, Download, Radio, XCircle } from 'lucide-react';
 import { Card } from '@/components/ui';
@@ -180,48 +181,34 @@ export function RunDetailPage() {
         <Card className="p-6 text-sm text-slate-500">This run has no stored graph snapshot.</Card>
       )}
 
-      {/* node summary */}
-      {(data?.nodeRuns.length ?? 0) > 0 && (
-        <Card className="overflow-hidden p-0">
-          <div className="border-b border-slate-100 px-4 py-2.5">
-            <h3 className="text-sm font-semibold text-slate-900">Nodes</h3>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="bg-slate-50 text-left text-[11px] uppercase tracking-wide text-slate-400">
-                <tr>
-                  <th className="px-4 py-2 font-medium">Node</th>
-                  <th className="px-4 py-2 font-medium">State</th>
-                  <th className="px-4 py-2 text-right font-medium">In → Out</th>
-                  <th className="px-4 py-2 text-right font-medium">Failed</th>
-                  <th className="px-4 py-2 text-right font-medium">Attempt</th>
-                </tr>
-              </thead>
-              <tbody>
-                {[...(data?.nodeRuns ?? [])]
-                  .sort((a, b) => (a.started_at ?? '').localeCompare(b.started_at ?? ''))
-                  .map((n) => (
-                    <tr
-                      key={n.id}
-                      onClick={() => setFocusNode(n.node_id)}
-                      className={cn('cursor-pointer border-t border-slate-50 hover:bg-slate-50', focusNode === n.node_id && 'bg-brand-50')}
-                    >
-                      <td className="px-4 py-2 font-medium text-slate-800">{n.node_label ?? n.node_id}</td>
-                      <td className="px-4 py-2"><StatusPill status={n.state} /></td>
-                      <td className="px-4 py-2 text-right font-mono text-xs tabular-nums text-slate-600">
-                        {formatNumber(n.records_in)} → {formatNumber(n.records_out)}
-                      </td>
-                      <td className="px-4 py-2 text-right font-mono text-xs tabular-nums">
-                        {n.records_failed > 0 ? <span className="text-red-600">{formatNumber(n.records_failed)}</span> : '—'}
-                      </td>
-                      <td className="px-4 py-2 text-right font-mono text-xs tabular-nums text-slate-500">{n.attempt}</td>
-                    </tr>
-                  ))}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-      )}
+      {/* execution log (same table as the workflow editor's Execution Log) */}
+      <Card className="overflow-hidden p-0">
+        <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5">
+          <h3 className="text-sm font-semibold text-slate-900">Execution Log</h3>
+          <span className="text-[11px] text-slate-500">{data?.nodeRuns.length ?? 0} steps</span>
+        </div>
+        <div className="overflow-x-auto">
+          <ExecutionLogTable
+            notices={run.status === 'failed' ? (failureReasons.length ? failureReasons : ['No reason was recorded for this run']).map((m) => ({ tone: 'error' as const, label: 'Run', message: m })) : []}
+            rows={[...(data?.nodeRuns ?? [])]
+              .sort((x, y) => (x.started_at ?? '').localeCompare(y.started_at ?? ''))
+              .map((n) => ({
+                key: n.id,
+                nodeId: n.node_id,
+                title: n.node_label ?? n.node_id,
+                status: n.state,
+                ms: n.started_at && n.completed_at ? new Date(n.completed_at).getTime() - new Date(n.started_at).getTime() : null,
+                rowsIn: n.records_in,
+                rowsOut: n.records_out,
+                rowsError: n.records_failed,
+                summary: n.error ? (typeof n.error === 'string' ? n.error : String((n.error as { message?: unknown }).message ?? JSON.stringify(n.error))) : n.attempt > 1 ? `Attempt ${n.attempt}` : '',
+              }))}
+            onRowClick={(r) => setFocusNode(r.nodeId ?? null)}
+            activeNodeId={focusNode}
+            emptyText="No steps ran in this run."
+          />
+        </div>
+      </Card>
 
       {/* preview sample (D8) */}
       {artifacts.data
