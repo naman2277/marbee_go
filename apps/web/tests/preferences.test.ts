@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { csvCell, describeRule, hubRowsToCsv, parseDomains, suppressionReasonLabel, validateRule, type HubRow } from '../src/lib/preferences-model.ts';
+import {
+  cleanCondition, csvCell, describeRule, fieldLabel, hubRowsToCsv, operatorsFor, parseDomains, parseValueList, ruleKindLabel,
+  suppressionReasonLabel, toConditionParams, validateCondition, validateRule, type HubRow, type RuleField,
+} from '../src/lib/preferences-model.ts';
 
 test('csvCell neutralises spreadsheet formulas and quotes', () => {
   assert.equal(csvCell('=HYPERLINK("x")'), `"'=HYPERLINK(""x"")"`);
@@ -40,4 +43,47 @@ test('describeRule and reason labels read as plain English', () => {
     '3+ messages in the last 7 days · Email · marketing only');
   assert.equal(suppressionReasonLabel('inbound_stop'), 'Replied STOP');
   assert.equal(suppressionReasonLabel('weird_code'), 'weird code');
+});
+
+const FIELDS: RuleField[] = [
+  { field: 'city', kind: 'text' }, { field: 'ltv', kind: 'number' }, { field: 'dob', kind: 'date' },
+  { field: 'created_at', kind: 'datetime' }, { field: 'consent_sms', kind: 'boolean' },
+];
+
+test('operators follow the field type', () => {
+  assert.ok(operatorsFor('text').some((o) => o.value === 'contains'));
+  assert.ok(!operatorsFor('text').some((o) => o.value === 'gt'));
+  assert.ok(operatorsFor('number').some((o) => o.value === 'between'));
+  assert.ok(operatorsFor('datetime').some((o) => o.value === 'within_last_days'));
+  assert.deepEqual(operatorsFor('boolean').map((o) => o.value), ['is_true', 'is_false', 'is_empty', 'not_empty']);
+});
+
+test('validateCondition checks values per operator', () => {
+  assert.equal(validateCondition({ field: 'city', op: 'equals', value: 'Pune' }, FIELDS), null);
+  assert.match(validateCondition({ field: 'city', op: 'equals', value: ' ' }, FIELDS) ?? '', /value/);
+  assert.match(validateCondition({ field: 'city', op: 'gt', value: '1' }, FIELDS) ?? '', /condition/);
+  assert.match(validateCondition({ field: 'nope', op: 'equals', value: 'x' }, FIELDS) ?? '', /field/);
+  assert.match(validateCondition({ field: 'ltv', op: 'gt', value: 'lots' }, FIELDS) ?? '', /number/);
+  assert.match(validateCondition({ field: 'ltv', op: 'between', value: '9', value2: '1' }, FIELDS) ?? '', /range/);
+  assert.equal(validateCondition({ field: 'dob', op: 'between', value: '2000-01-01', value2: '2001-01-01' }, FIELDS), null);
+  assert.match(validateCondition({ field: 'created_at', op: 'within_last_days', value: '0' }, FIELDS) ?? '', /Days/);
+  assert.match(validateCondition({ field: 'ltv', op: 'in', values: ['1', 'x'] }, FIELDS) ?? '', /number/);
+  assert.equal(validateCondition({ field: 'consent_sms', op: 'is_false' }, FIELDS), null);
+});
+
+test('cleanCondition keeps only what the operator needs', () => {
+  assert.deepEqual(cleanCondition({ field: 'city', op: 'in', value: 'x', values: ['a', 'b'] }, FIELDS), { field: 'city', op: 'in', values: ['a', 'b'] });
+  assert.deepEqual(cleanCondition({ field: 'city', op: 'is_empty', value: 'x' }, FIELDS), { field: 'city', op: 'is_empty' });
+  assert.deepEqual(cleanCondition({ field: 'ltv', op: 'between', value: ' 1', value2: '5 ' }, FIELDS), { field: 'ltv', op: 'between', value: '1', value2: '5' });
+});
+
+test('profile conditions read as plain English; legacy rules convert', () => {
+  const d = describeRule({ kind: 'profile_condition', applies_to: 'marketing', channels: [],
+    params: { match: 'any', conditions: [{ field: 'city', op: 'in', values: ['Delhi', 'Pune'] }, { field: 'created_at', op: 'within_last_days', value: '7' }] } });
+  assert.equal(d, 'City is one of Delhi, Pune or Created at in the last 7 days · all channels · marketing only');
+  assert.deepEqual(toConditionParams('field_equals', { field: 'city', value: 'QA' }), { match: 'all', conditions: [{ field: 'city', op: 'equals', value: 'QA' }] });
+  assert.equal(ruleKindLabel('field_equals'), 'Profile field equals');
+  assert.equal(fieldLabel('mobile_country_code'), 'Mobile country code');
+  assert.deepEqual(parseValueList('Delhi, Pune\nDelhi,, '), ['Delhi', 'Pune']);
+  assert.match(validateRule('profile_condition', { match: 'all', conditions: [] }, 'x') ?? '', /condition/);
 });

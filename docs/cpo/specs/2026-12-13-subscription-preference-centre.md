@@ -173,3 +173,13 @@ Security: every table has RLS, with reads gated by `customers.read` and writes o
   the dashboard belongs to the campaign-dashboard session), unsubscribe/bounce writers (Phase 2–3).
 - **Checks (verified):** `node supabase/tests/sql/151_preference_centre_core.test.mjs` — 55 PASS; `node --test apps/web/tests/*.test.ts` —
   12 pass; `tsc -b` clean; `npm run build` clean; oxlint clean on changed files.
+
+### Rule builder widened (2026-12-16, founder request)
+- "Profile field equals" (7 fixed fields, one operator) is replaced by **Profile conditions**: any customers column except
+  id / tenant_id / environment (custom fields published on the profile schema are real columns, so they appear
+  automatically, via `suppression_rule_fields()`), typed operators (text: is / is not / is one of / contains / starts / ends /
+  empty; number: = ≠ > ≥ < ≤ between / one of; date: on / before / after / between / in the last / next N days / more than N
+  days ago; yes-no), up to 10 conditions joined by all / any.
+- One predicate builder in SQL (`pref__rule_predicate`) is used by both save (validation) and the eligibility check; field
+  names go through `%I` after matching a real column, values are cast-checked and go through `%L`. A rule whose field was
+  later dropped is skipped, not fatal. Old `field_equals` rules keep running and convert on edit.

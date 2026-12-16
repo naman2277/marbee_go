@@ -144,6 +144,54 @@ await call(UA, 'SELECT public.suppression_rule_save($1, $2, $3, $4, $5, $6::json
 ok((await check('email', 'marketing'))[C(7)].eligible, 'disabled rule is ignored');
 ok(await rejects(as('authenticated', UB, 'SELECT public.suppression_rule_delete($1)', [RQ])), 'another workspace cannot delete the rule');
 
+// ---------------------------------------------------------------- profile-condition rules (any field, typed operators, all/any)
+await db.exec(`ALTER TABLE customers ADD COLUMN IF NOT EXISTS ltv numeric;
+  UPDATE customers SET ltv = 50 WHERE id = '${C(1)}'; UPDATE customers SET ltv = 500 WHERE id = '${C(4)}';`);
+const fields = Object.fromEntries((await as('authenticated', UR, 'SELECT field, kind FROM public.suppression_rule_fields()')).rows.map((x) => [x.field, x.kind]));
+ok(fields.city === 'text' && fields.ltv === 'number' && fields.dob === 'date' && fields.created_at === 'datetime'
+  && fields.consent_sms === 'boolean' && fields.location === 'json', 'field list covers every column (custom ltv included) with its type');
+ok(!fields.tenant_id && !fields.id && !fields.environment, 'field list hides internal keys');
+const pc = (conditions, match = 'all') => ({ match, conditions });
+const badPc = [
+  [pc([{ field: 'tenant_id', op: 'equals', value: 'x' }]), 'internal column'],
+  [pc([{ field: 'city) OR (true', op: 'equals', value: 'x' }]), 'injection-shaped field'],
+  [pc([{ field: 'city', op: 'gt', value: '3' }]), 'number operator on a text field'],
+  [pc([{ field: 'dob', op: 'before', value: 'not-a-date' }]), 'bad date'],
+  [pc([{ field: 'ltv', op: 'gt', value: 'lots' }]), 'bad number'],
+  [pc([{ field: 'ltv', op: 'between', value: '9', value2: '1' }]), 'reversed range'],
+  [pc([{ field: 'city', op: 'equals' }]), 'missing value'],
+  [pc([]), 'no conditions'],
+  [pc(Array.from({ length: 11 }, () => ({ field: 'city', op: 'is_empty' }))), 'more than 10 conditions'],
+  [pc([{ field: 'city', op: 'is_empty' }], 'xor'), 'unknown match mode'],
+  [pc([{ field: 'created_at', op: 'within_last_days', value: '0' }]), 'zero days'],
+];
+let allRefused = true;
+for (const [params, why] of badPc) if (!(await rejects(save(UA, 'Bad', 'profile_condition', params)))) { allRefused = false; console.log('  not refused:', why); }
+ok(allRefused, 'profile_condition refuses bad fields, operators, values and shapes');
+const elig = async (params) => {
+  const id = await save(UA, 'T', 'profile_condition', params);
+  const r = await check('email', 'marketing');
+  await call(UA, 'SELECT public.suppression_rule_delete($1) AS r', [id]);
+  return [C(1), C(4), C(7)].filter((x) => r[x].reason_code === 'rule').map((x) => x.slice(-1)).join('');
+};
+ok(await elig(pc([{ field: 'city', op: 'in', values: ['DELHI', ' qa '] }])) === '47', 'is one of (case-insensitive)');
+ok(await elig(pc([{ field: 'city', op: 'not_equals', value: 'pune' }, { field: 'ltv', op: 'gt', value: '100' }])) === '4', 'match all: not equals AND number greater than (custom field)');
+ok(await elig(pc([{ field: 'city', op: 'equals', value: 'qa' }, { field: 'ltv', op: 'lt', value: '100' }], 'any')) === '17', 'match any');
+ok(await elig(pc([{ field: 'ltv', op: 'between', value: '10', value2: '100' }])) === '1', 'number between');
+ok(await elig(pc([{ field: 'dob', op: 'is_empty' }])) === '147', 'is empty');
+ok(await elig(pc([{ field: 'created_at', op: 'within_last_days', value: '1' }])) === '147'
+  && await elig(pc([{ field: 'created_at', op: 'more_than_days_ago', value: '1' }])) === '', 'relative dates');
+ok(await elig(pc([{ field: 'consent_sms', op: 'is_false' }])) === '47', 'yes/no field');
+ok(await elig(pc([{ field: 'email', op: 'contains', value: 'CORP' }])) === '4'
+  && await elig(pc([{ field: 'first_name', op: 'starts_with', value: 'te' }])) === '7'
+  && await elig(pc([{ field: 'city', op: 'not_in', values: ['pune'] }])) === '47', 'contains / starts with / not one of');
+ok(await elig(pc([{ field: 'city', op: 'equals', value: "x'); DELETE FROM customers; --" }])) === ''
+  && (await q1(`SELECT count(*)::int AS n FROM customers WHERE id = '${C(4)}'`)).n === 1, 'quotes in values are data, not SQL');
+const RL = await save(UA, 'Gone field', 'profile_condition', pc([{ field: 'ltv', op: 'gt', value: '1' }]));
+await db.exec('ALTER TABLE customers DROP COLUMN ltv');
+ok((await check('email', 'marketing'))[C(4)].eligible, 'a rule whose field was dropped is skipped, not fatal');
+await call(UA, 'SELECT public.suppression_rule_delete($1) AS r', [RL]);
+
 // ---------------------------------------------------------------- service subscription gate
 e = await (async () => { const r = await as('authenticated', UA, 'SELECT customer_id, reason_code FROM public.eligibility_check($1, $2, $3, $4, $5, $6::uuid[])', [A, 'production', 'email', 'marketing', SA, [C(1)]]); return r.rows[0]; })();
 ok(e.reason_code === 'not_subscribed', 'naming a marketing service requires an active subscription');

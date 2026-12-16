@@ -4,7 +4,7 @@
 --   * information_services: purpose (marketing / transactional) + versioned consent text
 --   * consent_ledger: append-only record of every opt-in / opt-out (service history mirrored + back-filled)
 --   * suppressions: address-level "never message" list (email / phone / domain / token), legal entries locked
---   * suppression_rules: tenant rules stored as data (recent bounce, frequency cap, domain block, field equals)
+--   * suppression_rules: tenant rules stored as data (recent bounce, frequency cap, domain block, profile conditions)
 --   * eligibility_check_internal / eligibility_check: THE one eligibility decision, fixed precedence:
 --       1 suppressed (legal opt-out or list) / profile inactive / hard opt-out exclusion  → blocks every purpose
 --       2 no usable address on the channel                                                → blocks every purpose
@@ -188,7 +188,7 @@ CREATE TABLE IF NOT EXISTS public.suppression_rules (
   tenant_id UUID NOT NULL REFERENCES public.tenants(id) ON DELETE CASCADE,
   environment TEXT NOT NULL DEFAULT 'production',
   name TEXT NOT NULL CHECK (length(btrim(name)) BETWEEN 1 AND 120),
-  kind TEXT NOT NULL CHECK (kind IN ('recent_bounce', 'frequency_cap', 'domain_block', 'field_equals')),
+  kind TEXT NOT NULL CHECK (kind IN ('recent_bounce', 'frequency_cap', 'domain_block', 'field_equals', 'profile_condition')),
   params JSONB NOT NULL DEFAULT '{}'::jsonb,
   applies_to TEXT NOT NULL DEFAULT 'marketing' CHECK (applies_to IN ('marketing', 'all')),
   channels TEXT[] NOT NULL DEFAULT '{}',
@@ -199,6 +199,10 @@ CREATE TABLE IF NOT EXISTS public.suppression_rules (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_suppression_rules_tenant ON public.suppression_rules (tenant_id, environment, position);
+-- Re-runs on a table created by an earlier draft pick up the profile_condition kind.
+ALTER TABLE public.suppression_rules DROP CONSTRAINT IF EXISTS suppression_rules_kind_check;
+ALTER TABLE public.suppression_rules ADD CONSTRAINT suppression_rules_kind_check
+  CHECK (kind IN ('recent_bounce', 'frequency_cap', 'domain_block', 'field_equals', 'profile_condition'));
 ALTER TABLE public.suppression_rules ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS suppression_rules_read ON public.suppression_rules;
 CREATE POLICY suppression_rules_read ON public.suppression_rules FOR SELECT
@@ -240,6 +244,145 @@ RETURNS TEXT LANGUAGE sql IMMUTABLE AS $$
     ELSE p_code END
 $$;
 
+-- ---------------------------------------------------------------------------
+-- Profile-condition rules. Any profile column can be tested except the internal keys; custom fields
+-- published on the profile schema are real customers columns, so they appear automatically.
+-- pref__field_kind: the column's value family (text / number / date / datetime / boolean / json), NULL if not allowed.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.pref__field_kind(p_field TEXT)
+RETURNS TEXT LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
+  SELECT CASE
+           WHEN t LIKE '%[]' THEN 'text'
+           WHEN t IN ('smallint', 'integer', 'bigint', 'real', 'double precision') OR t LIKE 'numeric%' THEN 'number'
+           WHEN t = 'date' THEN 'date'
+           WHEN t LIKE 'timestamp%' THEN 'datetime'
+           WHEN t = 'boolean' THEN 'boolean'
+           WHEN t IN ('json', 'jsonb') THEN 'json'
+           ELSE 'text' END
+    FROM (SELECT format_type(a.atttypid, a.atttypmod) AS t
+            FROM pg_attribute a
+           WHERE a.attrelid = 'public.customers'::regclass AND a.attname = p_field
+             AND a.attnum > 0 AND NOT a.attisdropped
+             AND p_field NOT IN ('id', 'tenant_id', 'environment')) x;
+$$;
+
+-- Fields the rule editor offers (members only; column names are not tenant data).
+CREATE OR REPLACE FUNCTION public.suppression_rule_fields()
+RETURNS TABLE (field TEXT, kind TEXT) LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+  SELECT a.attname::text, public.pref__field_kind(a.attname::text)
+    FROM pg_attribute a
+   WHERE auth.uid() IS NOT NULL AND a.attrelid = 'public.customers'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+     AND a.attname NOT IN ('id', 'tenant_id', 'environment')
+   ORDER BY a.attnum;
+$$;
+
+-- Builds the SQL test for a field_equals / profile_condition rule, against alias c (customers) and $3 (check time).
+-- NULL when the params are invalid: save refuses, the check skips the rule. The field must be a real allowed
+-- column and goes through %I; every value is cast-checked here and goes through %L, so params cannot inject SQL.
+-- profile_condition params: { match: all|any, conditions: [{ field, op, value?, value2?, values? }] } (1–10).
+CREATE OR REPLACE FUNCTION public.pref__rule_predicate(p_kind TEXT, p_params JSONB)
+RETURNS TEXT LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
+DECLARE
+  v_conds JSONB; v_match TEXT; c JSONB; v_field TEXT; v_op TEXT; v_kind TEXT; v_col TEXT; v_txt TEXT;
+  v_val TEXT; v_val2 TEXT; v_vals TEXT[]; v_empty TEXT; v_p TEXT; v_parts TEXT[] := '{}'; v_n INT;
+BEGIN
+  IF p_kind = 'field_equals' THEN
+    v_conds := jsonb_build_array(jsonb_build_object('field', p_params ->> 'field', 'op', 'equals', 'value', p_params ->> 'value'));
+    v_match := 'all';
+  ELSIF p_kind = 'profile_condition' THEN
+    v_conds := p_params -> 'conditions'; v_match := COALESCE(p_params ->> 'match', 'all');
+  ELSE
+    RETURN NULL;
+  END IF;
+  IF jsonb_typeof(v_conds) IS DISTINCT FROM 'array' OR jsonb_array_length(v_conds) NOT BETWEEN 1 AND 10
+     OR v_match NOT IN ('all', 'any') THEN
+    RETURN NULL;
+  END IF;
+  FOR c IN SELECT x FROM jsonb_array_elements(v_conds) x LOOP
+    IF jsonb_typeof(c) IS DISTINCT FROM 'object' THEN RETURN NULL; END IF;
+    v_field := c ->> 'field'; v_op := c ->> 'op';
+    v_kind := public.pref__field_kind(v_field);
+    IF v_kind IS NULL OR v_op IS NULL THEN RETURN NULL; END IF;
+    v_col := format('c.%I', v_field);
+    v_txt := format('lower(btrim(%s::text))', v_col);
+    v_val := NULLIF(btrim(c ->> 'value'), ''); v_val2 := NULLIF(btrim(c ->> 'value2'), '');
+    v_vals := NULL;
+    IF jsonb_typeof(c -> 'values') = 'array' THEN
+      SELECT array_agg(DISTINCT lower(btrim(x))) INTO v_vals FROM jsonb_array_elements_text(c -> 'values') x WHERE btrim(x) <> '';
+      IF v_vals IS NULL OR cardinality(v_vals) > 500 OR EXISTS (SELECT 1 FROM unnest(v_vals) x WHERE length(x) > 500) THEN RETURN NULL; END IF;
+    END IF;
+    IF length(v_val) > 500 OR length(v_val2) > 500 THEN RETURN NULL; END IF;
+    v_empty := CASE v_kind
+      WHEN 'text' THEN format('(%s IS NULL OR btrim(%s::text) = '''')', v_col, v_col)
+      WHEN 'json' THEN format('(%s IS NULL OR %s::text IN (''{}'', ''[]'', ''null'', ''""''))', v_col, v_col)
+      ELSE format('(%s IS NULL)', v_col) END;
+    v_p := NULL;
+    IF v_op = 'is_empty' THEN v_p := v_empty;
+    ELSIF v_op = 'not_empty' THEN v_p := format('NOT %s', v_empty);
+    ELSIF v_kind IN ('text', 'json') THEN
+      v_p := CASE
+        WHEN v_op IN ('in', 'not_in') AND v_vals IS NULL THEN NULL
+        WHEN v_op = 'in' THEN format('%s = ANY(%L::text[])', v_txt, v_vals)
+        WHEN v_op = 'not_in' THEN format('NOT COALESCE(%s = ANY(%L::text[]), FALSE)', v_txt, v_vals)
+        WHEN v_val IS NULL THEN NULL
+        WHEN v_op = 'equals' THEN format('%s = %L', v_txt, lower(v_val))
+        WHEN v_op = 'not_equals' THEN format('%s IS DISTINCT FROM %L', v_txt, lower(v_val))
+        WHEN v_op = 'contains' THEN format('strpos(%s, %L) > 0', v_txt, lower(v_val))
+        WHEN v_op = 'not_contains' THEN format('NOT COALESCE(strpos(%s, %L) > 0, FALSE)', v_txt, lower(v_val))
+        WHEN v_op = 'starts_with' THEN format('left(%s, %s) = %L', v_txt, length(v_val), lower(v_val))
+        WHEN v_op = 'ends_with' THEN format('right(%s, %s) = %L', v_txt, length(v_val), lower(v_val))
+        ELSE NULL END;
+    ELSIF v_kind = 'number' THEN
+      IF v_op IN ('in', 'not_in') THEN
+        IF v_vals IS NULL THEN RETURN NULL; END IF;
+        PERFORM v_vals::numeric[];
+        v_p := format(CASE v_op WHEN 'in' THEN '%s::numeric = ANY(%L::numeric[])' ELSE 'NOT COALESCE(%s::numeric = ANY(%L::numeric[]), FALSE)' END, v_col, v_vals);
+      ELSIF v_val IS NOT NULL THEN
+        PERFORM v_val::numeric;
+        v_p := CASE v_op
+          WHEN 'equals' THEN format('%s::numeric = %L::numeric', v_col, v_val)
+          WHEN 'not_equals' THEN format('%s::numeric IS DISTINCT FROM %L::numeric', v_col, v_val)
+          WHEN 'gt' THEN format('%s::numeric > %L::numeric', v_col, v_val)
+          WHEN 'gte' THEN format('%s::numeric >= %L::numeric', v_col, v_val)
+          WHEN 'lt' THEN format('%s::numeric < %L::numeric', v_col, v_val)
+          WHEN 'lte' THEN format('%s::numeric <= %L::numeric', v_col, v_val)
+          WHEN 'between' THEN CASE WHEN v_val2 IS NOT NULL AND v_val::numeric <= v_val2::numeric
+            THEN format('%s::numeric BETWEEN %L::numeric AND %L::numeric', v_col, v_val, v_val2) END
+          ELSE NULL END;
+      END IF;
+    ELSIF v_kind IN ('date', 'datetime') THEN
+      IF v_op IN ('within_last_days', 'more_than_days_ago', 'within_next_days') THEN
+        v_n := v_val::int;
+        IF v_n IS NULL OR v_n NOT BETWEEN 1 AND 36500 THEN RETURN NULL; END IF;
+        v_p := CASE
+          WHEN v_kind = 'date' AND v_op = 'within_last_days' THEN format('%s BETWEEN $3::date - %s AND $3::date', v_col, v_n)
+          WHEN v_kind = 'date' AND v_op = 'within_next_days' THEN format('%s BETWEEN $3::date AND $3::date + %s', v_col, v_n)
+          WHEN v_kind = 'date' THEN format('%s < $3::date - %s', v_col, v_n)
+          WHEN v_op = 'within_last_days' THEN format('%s::timestamptz BETWEEN $3 - make_interval(days => %s) AND $3', v_col, v_n)
+          WHEN v_op = 'within_next_days' THEN format('%s::timestamptz BETWEEN $3 AND $3 + make_interval(days => %s)', v_col, v_n)
+          ELSE format('%s::timestamptz < $3 - make_interval(days => %s)', v_col, v_n) END;
+      ELSIF v_val IS NOT NULL THEN
+        PERFORM v_val::date;
+        v_p := CASE v_op
+          WHEN 'equals' THEN format('%s::date = %L::date', v_col, v_val)
+          WHEN 'not_equals' THEN format('%s::date IS DISTINCT FROM %L::date', v_col, v_val)
+          WHEN 'before' THEN format('%s::date < %L::date', v_col, v_val)
+          WHEN 'after' THEN format('%s::date > %L::date', v_col, v_val)
+          WHEN 'between' THEN CASE WHEN v_val2 IS NOT NULL AND v_val::date <= v_val2::date
+            THEN format('%s::date BETWEEN %L::date AND %L::date', v_col, v_val, v_val2) END
+          ELSE NULL END;
+      END IF;
+    ELSIF v_kind = 'boolean' THEN
+      v_p := CASE v_op WHEN 'is_true' THEN format('%s IS TRUE', v_col) WHEN 'is_false' THEN format('%s IS FALSE', v_col) ELSE NULL END;
+    END IF;
+    IF v_p IS NULL THEN RETURN NULL; END IF;
+    v_parts := v_parts || ('(' || v_p || ')');
+  END LOOP;
+  RETURN '(' || array_to_string(v_parts, CASE v_match WHEN 'all' THEN ' AND ' ELSE ' OR ' END) || ')';
+EXCEPTION WHEN data_exception THEN
+  RETURN NULL;
+END $$;
+
 CREATE OR REPLACE FUNCTION public.eligibility_check_internal(
   p_tenant_id UUID, p_environment TEXT, p_channel TEXT, p_purpose TEXT, p_service_id UUID,
   p_customer_ids UUID[], p_at TIMESTAMPTZ DEFAULT NULL)
@@ -249,7 +392,7 @@ DECLARE
   v_at TIMESTAMPTZ := COALESCE(p_at, now());
   v_today DATE := (COALESCE(p_at, now()))::date;
   r public.suppression_rules;
-  v_n INT; v_days INT; v_field TEXT; v_domains TEXT[];
+  v_n INT; v_days INT; v_field TEXT; v_domains TEXT[]; v_pred TEXT;
 BEGIN
   IF p_tenant_id IS NULL OR p_environment NOT IN ('production', 'staging', 'development') THEN
     RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Tenant and environment are required';
@@ -364,12 +507,14 @@ BEGIN
       UPDATE elig_tmp t SET reason = 'rule', layer = 'rule', rule_id = r.id, detail = r.name
        WHERE t.reason IS NULL AND t.domain <> '' AND EXISTS (SELECT 1 FROM unnest(v_domains) d
          WHERE d IS NOT NULL AND (t.domain = d OR t.domain LIKE '%.' || d));
-    ELSIF r.kind = 'field_equals' THEN
-      v_field := r.params ->> 'field';
-      UPDATE elig_tmp t SET reason = 'rule', layer = 'rule', rule_id = r.id, detail = r.name
-        FROM public.customers c
-       WHERE t.reason IS NULL AND c.id = t.customer_id
-         AND lower(btrim(to_jsonb(c) ->> v_field)) = lower(btrim(r.params ->> 'value'));
+    ELSIF r.kind IN ('field_equals', 'profile_condition') THEN
+      -- A rule whose field was dropped since it was saved builds no predicate and is skipped, not fatal.
+      v_pred := public.pref__rule_predicate(r.kind, r.params);
+      IF v_pred IS NOT NULL THEN
+        EXECUTE format('UPDATE elig_tmp t SET reason = ''rule'', layer = ''rule'', rule_id = $1, detail = $2
+           FROM public.customers c WHERE t.reason IS NULL AND c.id = t.customer_id AND %s', v_pred)
+          USING r.id, r.name, v_at;
+      END IF;
     END IF;
   END LOOP;
 
@@ -674,7 +819,7 @@ CREATE OR REPLACE FUNCTION public.suppression_rule_save(
   p_tenant_id UUID, p_environment TEXT, p_id UUID, p_name TEXT, p_kind TEXT, p_params JSONB,
   p_applies_to TEXT DEFAULT 'marketing', p_channels TEXT[] DEFAULT '{}', p_enabled BOOLEAN DEFAULT TRUE)
 RETURNS UUID LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-DECLARE v_id UUID; v_params JSONB; v_n INT; v_d INT; v_field TEXT; v_doms JSONB; v_bad BOOLEAN := FALSE;
+DECLARE v_id UUID; v_params JSONB; v_n INT; v_d INT; v_field TEXT; v_doms JSONB; v_conds JSONB; v_bad BOOLEAN := FALSE;
 BEGIN
   IF auth.uid() IS NULL OR NOT public.user_has_permission(p_tenant_id, 'customers.write') THEN
     RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'Permission denied: customers.write';
@@ -709,6 +854,15 @@ BEGIN
                OR NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'customers' AND column_name = v_field)
                OR length(COALESCE(p_params ->> 'value', '')) NOT BETWEEN 1 AND 200;
       v_params := jsonb_build_object('field', v_field, 'value', p_params ->> 'value');
+    ELSIF p_kind = 'profile_condition' THEN
+      SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('field', x ->> 'field', 'op', x ->> 'op',
+               'value', x ->> 'value', 'value2', x ->> 'value2', 'values', CASE WHEN jsonb_typeof(x -> 'values') = 'array' THEN x -> 'values' END)))
+        INTO v_conds
+        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p_params -> 'conditions') = 'array' THEN p_params -> 'conditions' ELSE '[]'::jsonb END) x
+       WHERE jsonb_typeof(x) = 'object';
+      v_params := jsonb_build_object('match', COALESCE(p_params ->> 'match', 'all'), 'conditions', COALESCE(v_conds, '[]'::jsonb));
+      v_bad := public.pref__rule_predicate(p_kind, v_params) IS NULL
+               OR jsonb_array_length(COALESCE(v_conds, '[]'::jsonb)) <> jsonb_array_length(COALESCE(p_params -> 'conditions', '[]'::jsonb));
     ELSE
       v_bad := TRUE;
     END IF;
@@ -860,6 +1014,7 @@ BEGIN
     'public.sub__reachable(public.information_services, uuid[])',
     'public.consent_ledger_from_service_event()', 'public.consent_ledger_append_only()',
     'public.information_services_consent_version()',
+    'public.pref__field_kind(text)', 'public.pref__rule_predicate(text, jsonb)',
     'public.campaign_delivery_suppress(uuid)'] LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', f);
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM anon', f);
@@ -879,7 +1034,7 @@ BEGIN
     'public.suppression_rule_save(uuid, text, uuid, text, text, jsonb, text, text[], boolean)',
     'public.suppression_rule_delete(uuid)', 'public.suppression_rule_reorder(uuid, text, uuid[])',
     'public.consent_log(uuid, integer)', 'public.campaign_delivery_eligibility(uuid[])',
-    'public.eligibility_reason_label(text)', 'public.pref__norm(text, text)', 'public.pref__mask(text, text)'] LOOP
+    'public.eligibility_reason_label(text)', 'public.suppression_rule_fields()', 'public.pref__norm(text, text)', 'public.pref__mask(text, text)'] LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', f);
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM anon', f);
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO authenticated', f);
@@ -899,6 +1054,7 @@ $g$;
 -- DROP FUNCTION public.campaign_delivery_suppress(uuid);
 -- ALTER FUNCTION public.campaign_delivery_suppress_v1(uuid) RENAME TO campaign_delivery_suppress;
 --   (then re-run its GRANT/REVOKE lines from 105/111)
+-- DROP FUNCTION IF EXISTS public.suppression_rule_fields(), public.pref__rule_predicate(text, jsonb), public.pref__field_kind(text);
 -- DROP FUNCTION IF EXISTS public.campaign_delivery_eligibility(uuid[]), public.consent_log(uuid, integer),
 --   public.suppression_rule_reorder(uuid, text, uuid[]), public.suppression_rule_delete(uuid),
 --   public.suppression_rule_save(uuid, text, uuid, text, text, jsonb, text, text[], boolean), public.suppression_remove(uuid),

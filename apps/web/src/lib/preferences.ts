@@ -4,7 +4,7 @@
 import { supabase } from './supabase';
 import { logAudit } from './audit';
 import type {
-  AddSuppressionResult, AddressType, ConsentLogEntry, HubPage, HubRow, RuleAppliesTo, RuleKind, SuppressionChannel, SuppressionRule,
+  RuleField, AddSuppressionResult, AddressType, ConsentLogEntry, HubPage, HubRow, RuleAppliesTo, RuleKind, SuppressionChannel, SuppressionRule,
 } from './preferences-model';
 
 export * from './preferences-model';
@@ -61,6 +61,13 @@ export async function fetchSuppressionRules(tenantId: string, environment: strin
     .eq('tenant_id', tenantId).eq('environment', environment).order('position').order('created_at');
   fail(error);
   return (data ?? []) as SuppressionRule[];
+}
+
+/** Profile fields a rule can test (every customers column but the internal keys; custom fields included). */
+export async function fetchRuleFields(): Promise<RuleField[]> {
+  const { data, error } = await supabase.rpc('suppression_rule_fields');
+  fail(error);
+  return (data ?? []) as RuleField[];
 }
 
 export async function saveSuppressionRule(input: {

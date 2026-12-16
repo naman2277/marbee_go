@@ -1,16 +1,20 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { Badge, Button, EmptyState } from '@/components/ui';
 import { ConfirmDialog } from '@/components/audiences/ConfirmDialog';
 import { useAuth } from '@/contexts/AuthContext';
 import {
-  RULE_KINDS, SUPPRESSION_CHANNELS, deleteSuppressionRule, describeRule, fetchEligibilitySummary, fetchSuppressionRules,
-  parseDomains, reorderSuppressionRules, saveSuppressionRule, suppressionReasonLabel, validateRule,
-  type RuleAppliesTo, type RuleKind, type SuppressionRule,
+  RULE_KINDS, SUPPRESSION_CHANNELS, cleanCondition, deleteSuppressionRule, describeRule, fetchEligibilitySummary, fetchRuleFields,
+  fetchSuppressionRules, fieldLabel, operatorsFor, parseDomains, parseValueList, reorderSuppressionRules, ruleKindLabel,
+  saveSuppressionRule, suppressionReasonLabel, toConditionParams, validateCondition, validateRule,
+  type FieldKind, type ProfileCondition, type RuleAppliesTo, type RuleField, type RuleKind, type SuppressionRule,
 } from '@/lib/preferences';
 
-const PROFILE_FIELDS = ['city', 'state', 'country', 'pincode', 'gender', 'title', 'mobile_country_code'];
+const KIND_GROUPS: { kind: FieldKind[]; label: string }[] = [
+  { kind: ['text'], label: 'Text' }, { kind: ['number'], label: 'Number' }, { kind: ['date', 'datetime'], label: 'Date' },
+  { kind: ['boolean'], label: 'Yes / no' }, { kind: ['json'], label: 'Other' },
+];
 const LIVE_CHANNELS = SUPPRESSION_CHANNELS.filter((c) => c.value !== '*');
 
 /** Suppression rules stored as data and applied server-side, in order, after legal opt-outs and consent (D-056). */
@@ -88,7 +92,7 @@ export function SuppressionRulesTab() {
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className="truncate font-medium text-gray-900">{r.name}</span>
-                    <Badge variant="default">{RULE_KINDS.find((k) => k.value === r.kind)?.label ?? r.kind}</Badge>
+                    <Badge variant="default">{ruleKindLabel(r.kind)}</Badge>
                     {ruleCounts[r.id] ? <span className="text-xs text-amber-600">{ruleCounts[r.id].toLocaleString()} suppressed now</span> : null}
                   </div>
                   <p className="truncate text-xs text-gray-500">{describeRule(r)}</p>
@@ -162,21 +166,27 @@ export function SuppressionRulesTab() {
 function RuleEditor({ rule, onClose, onSaved }: { rule: SuppressionRule | null; onClose: () => void; onSaved: () => void }) {
   const { tenantId, environment } = useAuth();
   const [name, setName] = useState(rule?.name ?? '');
-  const [kind, setKind] = useState<RuleKind>(rule?.kind ?? 'frequency_cap');
-  const [params, setParams] = useState<Record<string, unknown>>(rule?.params ?? RULE_KINDS[0].defaults);
+  const legacy = rule?.kind === 'field_equals';
+  const [kind, setKind] = useState<RuleKind>(legacy ? 'profile_condition' : (rule?.kind ?? 'frequency_cap'));
+  const [params, setParams] = useState<Record<string, unknown>>(rule ? (legacy ? toConditionParams(rule.kind, rule.params) : rule.params) : RULE_KINDS[0].defaults);
+  const fieldsQuery = useQuery({ queryKey: ['suppression-rule-fields'], queryFn: fetchRuleFields, staleTime: 5 * 60_000 });
+  const fields = fieldsQuery.data ?? [];
   const [domainsText, setDomainsText] = useState(rule && Array.isArray(rule.params.domains) ? (rule.params.domains as string[]).join('\n') : '');
   const [appliesTo, setAppliesTo] = useState<RuleAppliesTo>(rule?.applies_to ?? 'marketing');
   const [channels, setChannels] = useState<string[]>(rule?.channels ?? []);
   const [err, setErr] = useState<string | null>(null);
 
-  const finalParams = kind === 'domain_block' ? { domains: parseDomains(domainsText) } : params;
+  const finalParams = kind === 'domain_block' ? { domains: parseDomains(domainsText) }
+    : kind === 'profile_condition' ? { match: params.match === 'any' ? 'any' : 'all', conditions: ((params.conditions ?? []) as ProfileCondition[]).map((c) => cleanCondition(c, fields)) }
+    : params;
   const save = useMutation({
     mutationFn: () => saveSuppressionRule({ tenantId, environment, id: rule?.id, name, kind, params: finalParams, appliesTo, channels, enabled: rule?.enabled ?? true }),
     onSuccess: onSaved,
     onError: (e) => setErr((e as Error).message),
   });
   const submit = () => {
-    const v = validateRule(kind, finalParams, name);
+    const v = validateRule(kind, finalParams, name)
+      ?? (kind === 'profile_condition' ? ((finalParams.conditions ?? []) as ProfileCondition[]).map((c) => validateCondition(c, fields)).find(Boolean) ?? null : null);
     if (v) { setErr(v); return; }
     setErr(null);
     save.mutate();
@@ -187,7 +197,7 @@ function RuleEditor({ rule, onClose, onSaved }: { rule: SuppressionRule | null; 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <button type="button" className="absolute inset-0 bg-slate-900/50" aria-label="Close" onClick={onClose} />
-      <div className="relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white shadow-2xl">
+      <div className="relative max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
           <h2 className="text-lg font-bold text-slate-900">{rule ? 'Edit rule' : 'New suppression rule'}</h2>
           <button type="button" onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"><X className="h-5 w-5" /></button>
@@ -224,13 +234,15 @@ function RuleEditor({ rule, onClose, onSaved }: { rule: SuppressionRule | null; 
           {kind === 'domain_block' && (
             <label className="block"><span className="text-slate-700">Domains (one per line)</span><textarea rows={4} value={domainsText} onChange={(e) => setDomainsText(e.target.value)} className={`${input} font-mono text-xs`} placeholder={'competitor.com\nmailinator.com'} /></label>
           )}
-          {kind === 'field_equals' && (
-            <div className="grid grid-cols-2 gap-2">
-              <label className="block"><span className="text-slate-700">Profile field</span>
-                <select value={String(params.field ?? 'city')} onChange={(e) => set('field', e.target.value)} className={input}>{PROFILE_FIELDS.map((f) => <option key={f} value={f}>{f}</option>)}</select>
-              </label>
-              <label className="block"><span className="text-slate-700">Equals</span><input value={String(params.value ?? '')} onChange={(e) => set('value', e.target.value)} maxLength={200} className={input} /></label>
-            </div>
+          {kind === 'profile_condition' && (
+            fieldsQuery.isLoading ? <p className="text-slate-400">Loading profile fields…</p>
+              : fieldsQuery.error ? <p className="text-red-600">{(fieldsQuery.error as Error).message}</p>
+              : <ConditionsEditor
+                  fields={fields}
+                  match={params.match === 'any' ? 'any' : 'all'}
+                  conditions={(params.conditions ?? []) as ProfileCondition[]}
+                  onChange={(match, conditions) => setParams({ match, conditions })}
+                />
           )}
 
           <div>
@@ -257,4 +269,105 @@ function RuleEditor({ rule, onClose, onSaved }: { rule: SuppressionRule | null; 
       </div>
     </div>
   );
+}
+
+/** Profile conditions: any field (custom fields included), typed operators, match all / any. Max 10 conditions. */
+function ConditionsEditor({ fields, match, conditions, onChange }: {
+  fields: RuleField[]; match: 'all' | 'any'; conditions: ProfileCondition[];
+  onChange: (match: 'all' | 'any', conditions: ProfileCondition[]) => void;
+}) {
+  // Stable row keys so removing a row never shifts another row's typed text.
+  const nextKey = useRef(0);
+  const [keys, setKeys] = useState<number[]>(() => conditions.map(() => nextKey.current++));
+  const kindOf = (field: string) => fields.find((f) => f.field === field)?.kind;
+  const update = (i: number, c: ProfileCondition) => onChange(match, conditions.map((x, j) => (j === i ? c : x)));
+  const add = () => {
+    setKeys((k) => [...k, nextKey.current++]);
+    onChange(match, [...conditions, { field: fields[0]?.field ?? 'city', op: operatorsFor(fields[0]?.kind)[0].value, value: '' }]);
+  };
+  const removeAt = (i: number) => {
+    setKeys((k) => k.filter((_, j) => j !== i));
+    onChange(match, conditions.filter((_, j) => j !== i));
+  };
+  const sel = 'w-full rounded-lg border border-slate-200 px-2 py-2 text-sm';
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-2 text-slate-700">
+        <span className="font-medium">Skip profiles that match</span>
+        <select value={match} onChange={(e) => onChange(e.target.value === 'any' ? 'any' : 'all', conditions)} className="rounded-lg border border-slate-200 px-2 py-1 text-sm" aria-label="Match mode">
+          <option value="all">all</option><option value="any">any</option>
+        </select>
+        <span>of these conditions</span>
+      </div>
+      {conditions.map((c, i) => {
+        const kind = kindOf(c.field);
+        const ops = operatorsFor(kind);
+        const input = ops.find((o) => o.value === c.op)?.input ?? 'none';
+        return (
+          <div key={keys[i] ?? i} className="flex items-start gap-2 rounded-lg bg-slate-50 p-2">
+            {i > 0 && <span className="mt-2 w-8 shrink-0 text-xs font-semibold uppercase text-slate-400">{match === 'any' ? 'or' : 'and'}</span>}
+            {i === 0 && conditions.length > 1 && <span className="w-8 shrink-0" />}
+            <div className="grid flex-1 grid-cols-1 gap-2 sm:grid-cols-3">
+              <select value={c.field} aria-label="Profile field" className={sel}
+                onChange={(e) => {
+                  const nk = kindOf(e.target.value);
+                  const keepOp = operatorsFor(nk).some((o) => o.value === c.op) && nk === kind;
+                  update(i, keepOp ? { ...c, field: e.target.value } : { field: e.target.value, op: operatorsFor(nk)[0].value, value: '' });
+                }}>
+                {!kind && <option value={c.field}>{fieldLabel(c.field)} (removed)</option>}
+                {KIND_GROUPS.map((g) => {
+                  const list = fields.filter((f) => g.kind.includes(f.kind));
+                  return list.length ? (
+                    <optgroup key={g.label} label={g.label}>
+                      {list.map((f) => <option key={f.field} value={f.field}>{fieldLabel(f.field)}</option>)}
+                    </optgroup>
+                  ) : null;
+                })}
+              </select>
+              <select value={c.op} aria-label="Condition" className={sel} onChange={(e) => update(i, { field: c.field, op: e.target.value, value: c.value, values: c.values })}>
+                {ops.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+              <ConditionValue key={`${c.field}:${input}`} input={input} condition={c} onChange={(next) => update(i, next)} />
+            </div>
+            <button type="button" title="Remove condition" disabled={conditions.length === 1} onClick={() => removeAt(i)}
+              className="mt-1.5 rounded p-1 text-slate-400 hover:bg-white hover:text-red-600 disabled:opacity-30"><X className="h-4 w-4" /></button>
+          </div>
+        );
+      })}
+      {conditions.length < 10 && (
+        <button type="button" onClick={add} className="flex items-center gap-1 text-sm font-medium text-indigo-600 hover:text-indigo-700">
+          <Plus className="h-4 w-4" />Add condition
+        </button>
+      )}
+      <p className="text-xs text-slate-400">Text matches ignore upper/lower case. Custom profile fields appear here once published.</p>
+    </div>
+  );
+}
+
+function ConditionValue({ input, condition: c, onChange }: { input: string; condition: ProfileCondition; onChange: (c: ProfileCondition) => void }) {
+  const [listText, setListText] = useState((c.values ?? []).join(', '));
+  const box = 'w-full rounded-lg border border-slate-200 px-2 py-2 text-sm';
+  switch (input) {
+    case 'none': return <span />;
+    case 'list':
+      return <input value={listText} aria-label="Values" placeholder="Delhi, Mumbai, Pune" className={box}
+        onChange={(e) => { setListText(e.target.value); onChange({ ...c, values: parseValueList(e.target.value) }); }} />;
+    case 'number_range':
+    case 'date_range': {
+      const t = input === 'date_range' ? 'date' : 'number';
+      return (
+        <div className="flex items-center gap-1">
+          <input type={t} value={c.value ?? ''} aria-label="From" className={box} onChange={(e) => onChange({ ...c, value: e.target.value })} />
+          <span className="text-slate-400">–</span>
+          <input type={t} value={c.value2 ?? ''} aria-label="To" className={box} onChange={(e) => onChange({ ...c, value2: e.target.value })} />
+        </div>
+      );
+    }
+    case 'days':
+      return <input type="number" min={1} value={c.value ?? ''} aria-label="Days" placeholder="Days" className={box} onChange={(e) => onChange({ ...c, value: e.target.value })} />;
+    default:
+      return <input type={input === 'number' ? 'number' : input === 'date' ? 'date' : 'text'} value={c.value ?? ''} maxLength={500} aria-label="Value" className={box}
+        onChange={(e) => onChange({ ...c, value: e.target.value })} />;
+  }
 }
