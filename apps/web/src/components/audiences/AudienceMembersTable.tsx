@@ -80,7 +80,8 @@ export function AudienceMembersTable({ audienceId, isList, sheetColumns = [], to
     const t = setTimeout(() => setDebounced(search), 300);
     return () => clearTimeout(t);
   }, [search]);
-  useEffect(() => setPage(0), [debounced, filters, sort]);
+  const memberKey = memberIds?.join(',');
+  useEffect(() => setPage(0), [debounced, filters, sort, memberKey]);
 
   const saveColumns = (next: string[]) => {
     const clean = cleanColumns(next, sheetColumns);
@@ -90,7 +91,7 @@ export function AudienceMembersTable({ audienceId, isList, sheetColumns = [], to
 
   const activeFilters = useMemo(() => cleanFilters(filters), [filters]);
   const { data, isFetching, error } = useQuery({
-    queryKey: ['audience-member-page', audienceId, isList, debounced, activeFilters, sort, page, memberIds?.join(',')],
+    queryKey: ['audience-member-page', audienceId, isList, debounced, activeFilters, sort, page, memberKey],
     queryFn: () =>
       fetchAudienceMemberPage({ audienceId, isList, search: debounced, filters: activeFilters, sort, page, pageSize: PAGE, memberIds }),
     placeholderData: keepPreviousData,
