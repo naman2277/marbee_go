@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import { runFailureReasons } from '@/lib/error-log';
 import { useQuery } from '@tanstack/react-query';
-import { AlertCircle, ArrowLeft, Download, Radio } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Download, Radio, XCircle } from 'lucide-react';
 import { Card } from '@/components/ui';
 import { supabase } from '@/lib/supabase';
 import { cn, formatNumber } from '@/lib/utils';
@@ -96,6 +97,7 @@ export function RunDetailPage() {
     );
   }
 
+  const failureReasons = runFailureReasons(run.error_log, 5);
   const errorEntries = Array.isArray(run.error_log) ? (run.error_log as Array<Record<string, unknown>>) : [];
   const stats = (run.stats ?? {}) as { duration_ms?: number; nodes?: number };
 
@@ -150,6 +152,22 @@ export function RunDetailPage() {
           </span>
         )}
       </div>
+
+      {run.status === 'failed' && (
+        <div role="alert" className="flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          <XCircle className="mt-0.5 h-4 w-4 flex-shrink-0" />
+          <div>
+            <p className="font-semibold">Why this run failed</p>
+            {failureReasons.length ? (
+              <ul className="mt-0.5 list-disc space-y-0.5 pl-4">
+                {failureReasons.map((r) => <li key={r}>{r}</li>)}
+              </ul>
+            ) : (
+              <p className="mt-0.5 text-red-700">No reason was recorded for the run. The step logs below show where it stopped.</p>
+            )}
+          </div>
+        </div>
+      )}
 
       {ctx.data?.graph ? (
         <RunCanvas
