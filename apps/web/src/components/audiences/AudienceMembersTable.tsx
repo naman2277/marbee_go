@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Columns3, ExternalLink, Filter, Plus, Search, Users, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { ResizeHandle, useColumnWidths } from './ResizableColumns';
 import {
   LINKED_FIELDS,
   MEMBER_FIELDS,
@@ -81,6 +82,9 @@ export function AudienceMembersTable({ audienceId, isList, sheetColumns = [], to
     return () => clearTimeout(t);
   }, [search]);
   const memberKey = memberIds?.join(',');
+  const cols = useColumnWidths(`marbee.audienceMembers.widths.${audienceId}`);
+  const PROFILE_W = 130;
+  const tableWidth = columns.reduce((n, c) => n + cols.widthOf(c), PROFILE_W);
   useEffect(() => setPage(0), [debounced, filters, sort, memberKey]);
 
   const saveColumns = (next: string[]) => {
@@ -282,15 +286,20 @@ export function AudienceMembersTable({ audienceId, isList, sheetColumns = [], to
       )}
 
       <div className="overflow-x-auto">
-        <table className={cn('w-full text-sm', isFetching && 'opacity-70')}>
+        <table className={cn('min-w-full table-fixed text-sm', isFetching && 'opacity-70')} style={{ width: tableWidth }}>
+          <colgroup>
+            {columns.map((c) => <col key={c} style={{ width: cols.widthOf(c) }} />)}
+            <col style={{ width: PROFILE_W }} />
+          </colgroup>
           <thead>
             <tr className="border-b border-slate-100 text-left text-xs text-slate-500">
               {columns.map((c) => (
-                <th key={c} className="whitespace-nowrap px-5 py-2.5 font-medium">
-                  <button type="button" disabled={!sortable(c)} onClick={() => toggleSort(c)} className={cn('inline-flex items-center gap-1', sortable(c) && 'hover:text-slate-900')}>
-                    {columnLabel(c)}
+                <th key={c} className="relative whitespace-nowrap px-5 py-2.5 font-medium">
+                  <button type="button" disabled={!sortable(c)} onClick={() => toggleSort(c)} title={columnLabel(c)} className={cn('inline-flex max-w-full items-center gap-1', sortable(c) && 'hover:text-slate-900')}>
+                    <span className="truncate">{columnLabel(c)}</span>
                     {sort.field === c && (sort.dir === 'asc' ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />)}
                   </button>
+                  <ResizeHandle label={columnLabel(c)} onPointerDown={(e) => cols.startResize(c, e)} onDoubleClick={() => cols.reset(c)} />
                 </th>
               ))}
               <th className="whitespace-nowrap px-5 py-2.5 text-right font-medium">Profile</th>
@@ -300,7 +309,7 @@ export function AudienceMembersTable({ audienceId, isList, sheetColumns = [], to
             {rows.map((r) => (
               <tr key={r.id} className="border-b border-slate-50 hover:bg-brand-50/30">
                 {columns.map((c) => (
-                  <td key={c} className="max-w-[260px] truncate whitespace-nowrap px-5 py-2.5 text-slate-700" title={String(cell(r, c))}>{cell(r, c)}</td>
+                  <td key={c} className="truncate whitespace-nowrap px-5 py-2.5 text-slate-700" title={String(cell(r, c))}>{cell(r, c)}</td>
                 ))}
                 <td className="whitespace-nowrap px-5 py-2.5 text-right">
                   <Link to={`/customers/${r.id}`} className="inline-flex items-center gap-1 text-xs font-semibold text-brand-700 hover:underline">
