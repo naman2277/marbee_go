@@ -20,6 +20,8 @@ import { AudienceDiyBuilder } from '@/components/audiences/AudienceDiyBuilder';
 import { AudienceRefreshPanel } from '@/components/audiences/AudienceRefreshPanel';
 import { AudienceGrowthInsights } from '@/components/audiences/AudienceGrowthInsights';
 import { AudienceMembersTable } from '@/components/audiences/AudienceMembersTable';
+import { MAX_BROWSER_MEMBERS } from '@/lib/audience-members';
+import { ResizeHandle, useColumnWidths } from '@/components/audiences/ResizableColumns';
 import { ConfirmDialog } from '@/components/audiences/ConfirmDialog';
 import { AuditTrailPanel } from '@/components/audit/AuditTrailPanel';
 import { useAudienceLiveRefresh } from '@/components/audiences/useAudienceScheduler';
@@ -48,6 +50,7 @@ export function AudienceDetailPage() {
   const navigate = useNavigate();
   const { tenantId, environment } = useAuth();
   const queryClient = useQueryClient();
+  const simpleWidths = useColumnWidths(id ? `marbee.audienceMembers.widths.simple.${id}` : null);
   const tabParam = searchParams.get('tab');
   const tab: DetailTab =
     tabParam === 'rules' || tabParam === 'schedule' || tabParam === 'history' || tabParam === 'audit'
@@ -104,7 +107,7 @@ export function AudienceDetailPage() {
         schema: schema!,
         filterRoot: audience!.filter_json,
         quickSearch: audience!.quick_search ?? '',
-        limit: 100,
+        limit: MAX_BROWSER_MEMBERS,
       }),
     enabled: Boolean(audience && (schema || audience.creation_mode === 'list')),
   });
@@ -158,6 +161,14 @@ export function AudienceDetailPage() {
     (isList
       ? listInfo?.match === true
       : Boolean(audience.members_refreshed_at) && (audience.last_refreshed_at ?? '') <= (audience.members_refreshed_at ?? ''));
+  // Customer audiences the server can't run: the browser's members, shown in the same table.
+  const browserMemberIds =
+    !serverMembers && !isList && ['customer', 'customers'].includes(audience.schema_slug) && members
+      ? members.members.map((m) => String(m.id ?? '')).filter(Boolean)
+      : null;
+  const simpleCols = members?.members[0]
+    ? Object.keys(members.members[0]).filter((k) => !['id', 'tenant_id', 'environment'].includes(k)).slice(0, isList ? 24 : 6)
+    : ['email', 'first_name', 'status'];
   const queryText = isList ? '' : formatFilterRoot(audience.filter_json, filterFields);
   const lastLog = logs?.[0];
   const delta = lastLog?.previous_count != null ? lastLog.member_count - lastLog.previous_count : null;
@@ -357,6 +368,14 @@ export function AudienceDetailPage() {
                 sheetColumns={listInfo?.attr_columns ?? []}
                 total={audience.member_count}
               />
+            ) : browserMemberIds ? (
+              // The server can't run these rules yet: same table, over the members the browser worked out.
+              <AudienceMembersTable
+                audienceId={audience.id}
+                isList={false}
+                total={members?.total ?? browserMemberIds.length}
+                memberIds={browserMemberIds}
+              />
             ) : (
               <Card className="overflow-hidden">
                 <div className="border-b border-slate-100 bg-slate-50/50 px-6 py-4">
@@ -369,25 +388,25 @@ export function AudienceDetailPage() {
                   </h3>
                 </div>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
+                  <table className="min-w-full table-fixed text-sm" style={{ width: simpleCols.reduce((n, c) => n + simpleWidths.widthOf(c), 0) }}>
+                    <colgroup>
+                      {simpleCols.map((c) => <col key={c} style={{ width: simpleWidths.widthOf(c) }} />)}
+                    </colgroup>
                     <thead>
                       <tr className="border-b border-slate-100 text-left text-slate-500">
-                        {(members?.members[0]
-                          ? Object.keys(members.members[0]).filter((k) => !['id', 'tenant_id', 'environment'].includes(k)).slice(0, isList ? 24 : 6)
-                          : ['email', 'first_name', 'status']
-                        ).map((col) => (
-                          <th key={col} className="px-6 py-3 font-medium capitalize">{col.replace(/_/g, ' ')}</th>
+                        {simpleCols.map((col) => (
+                          <th key={col} className="relative truncate whitespace-nowrap px-6 py-3 font-medium capitalize" title={col.replace(/_/g, ' ')}>
+                            {col.replace(/_/g, ' ')}
+                            <ResizeHandle label={col} onPointerDown={(e) => simpleWidths.startResize(col, e)} onDoubleClick={() => simpleWidths.reset(col)} />
+                          </th>
                         ))}
                       </tr>
                     </thead>
                     <tbody>
                       {(members?.members ?? []).map((row) => (
                         <tr key={String(row.id)} className="border-b border-slate-50 hover:bg-violet-50/30">
-                          {(members?.members[0]
-                            ? Object.keys(members.members[0]).filter((k) => !['id', 'tenant_id', 'environment'].includes(k)).slice(0, isList ? 24 : 6)
-                            : []
-                          ).map((col) => (
-                            <td key={col} className="px-6 py-3 text-slate-700">
+                          {(members?.members[0] ? simpleCols : []).map((col) => (
+                            <td key={col} className="truncate whitespace-nowrap px-6 py-3 text-slate-700" title={String(row[col] ?? '')}>
                               {String(row[col] ?? '—')}
                             </td>
                           ))}
