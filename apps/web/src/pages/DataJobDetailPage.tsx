@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
+import { runFailureReasons } from '@/lib/error-log';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft, ArrowRight, Play, Pause, Square, Save, Settings2, Plus, Trash2, X, Zap,
@@ -1648,6 +1649,19 @@ export function DataJobDetailPage() {
             {deletingWorkflow ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
           </button>
         </div>
+
+        {/* ─── Last run failed: say why ─────────────────────────────── */}
+        {latestRun?.status === 'failed' && !isRunActive(latestRun) && (() => {
+          const reasons = runFailureReasons(latestRun.error_log);
+          return (
+            <div role="alert" className="flex flex-shrink-0 items-center gap-2 border-b border-red-200 bg-red-50 px-4 py-1.5 text-xs text-red-800">
+              <XCircle className="h-3.5 w-3.5 flex-shrink-0" />
+              <span className="font-semibold">Last run failed:</span>
+              <span className="truncate">{reasons.length ? reasons.join(' · ') : 'no reason was recorded — open the run for its step logs'}</span>
+              <Link to={`/data/runs/${latestRun.id}`} className="ml-auto flex-shrink-0 font-semibold hover:underline">View run</Link>
+            </div>
+          );
+        })()}
 
         {/* ─── Validation strip ───────────────────────────────────── */}
         {issues.length > 0 && (
