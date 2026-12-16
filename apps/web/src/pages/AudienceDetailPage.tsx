@@ -20,6 +20,7 @@ import { AudienceDiyBuilder } from '@/components/audiences/AudienceDiyBuilder';
 import { AudienceRefreshPanel } from '@/components/audiences/AudienceRefreshPanel';
 import { AudienceGrowthInsights } from '@/components/audiences/AudienceGrowthInsights';
 import { AudienceMembersTable } from '@/components/audiences/AudienceMembersTable';
+import { MAX_BROWSER_MEMBERS } from '@/lib/audience-members';
 import { ConfirmDialog } from '@/components/audiences/ConfirmDialog';
 import { AuditTrailPanel } from '@/components/audit/AuditTrailPanel';
 import { useAudienceLiveRefresh } from '@/components/audiences/useAudienceScheduler';
@@ -104,7 +105,7 @@ export function AudienceDetailPage() {
         schema: schema!,
         filterRoot: audience!.filter_json,
         quickSearch: audience!.quick_search ?? '',
-        limit: 100,
+        limit: MAX_BROWSER_MEMBERS,
       }),
     enabled: Boolean(audience && (schema || audience.creation_mode === 'list')),
   });
@@ -158,6 +159,11 @@ export function AudienceDetailPage() {
     (isList
       ? listInfo?.match === true
       : Boolean(audience.members_refreshed_at) && (audience.last_refreshed_at ?? '') <= (audience.members_refreshed_at ?? ''));
+  // Customer audiences the server can't run: the browser's members, shown in the same table.
+  const browserMemberIds =
+    !serverMembers && !isList && ['customer', 'customers'].includes(audience.schema_slug) && members
+      ? members.members.map((m) => String(m.id ?? '')).filter(Boolean)
+      : null;
   const queryText = isList ? '' : formatFilterRoot(audience.filter_json, filterFields);
   const lastLog = logs?.[0];
   const delta = lastLog?.previous_count != null ? lastLog.member_count - lastLog.previous_count : null;
@@ -356,6 +362,14 @@ export function AudienceDetailPage() {
                 isList={isList}
                 sheetColumns={listInfo?.attr_columns ?? []}
                 total={audience.member_count}
+              />
+            ) : browserMemberIds ? (
+              // The server can't run these rules yet: same table, over the members the browser worked out.
+              <AudienceMembersTable
+                audienceId={audience.id}
+                isList={false}
+                total={members?.total ?? browserMemberIds.length}
+                memberIds={browserMemberIds}
               />
             ) : (
               <Card className="overflow-hidden">

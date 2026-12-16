@@ -133,6 +133,9 @@ export function formatCell(col: string, v: unknown): string {
 
 export type MemberRow = Record<string, unknown> & { id: string; sheet?: Record<string, string> | null; metrics?: Record<string, unknown> | null };
 
+/** Browser-evaluated members sent to the table at most (keeps the request URL small). */
+export const MAX_BROWSER_MEMBERS = 200;
+
 export async function fetchAudienceMemberPage(opts: {
   audienceId: string;
   isList: boolean;
@@ -141,17 +144,24 @@ export async function fetchAudienceMemberPage(opts: {
   sort: MemberSort;
   page: number;
   pageSize: number;
+  /** Members worked out in the browser (audiences the server can't run yet); otherwise the server's list. */
+  memberIds?: string[];
 }): Promise<{ rows: MemberRow[]; total: number }> {
   const { supabase } = await import('./supabase');
   const cols = ['id', ...MEMBER_FIELDS.map((f) => f.key)].join(', ');
   const embed =
     `, customer_metrics(${LINKED_FIELDS.map((f) => f.key).join(', ')})` +
     (opts.isList ? ', audience_list_members(attrs, audience_id)' : '');
-  // Members = the server's member list (inner join); RLS keeps it to the caller's workspace.
-  let q = supabase
-    .from('customers')
-    .select(`${cols}, cohort_members!inner(cohort_id)${embed}`, { count: 'exact' })
-    .eq('cohort_members.cohort_id', opts.audienceId);
+  // Members = the server's member list (inner join), or the browser-evaluated ids; RLS keeps both to the
+  // caller's workspace.
+  const ids = opts.memberIds?.filter((v) => /^[0-9a-f-]{36}$/i.test(v)).slice(0, MAX_BROWSER_MEMBERS);
+  if (opts.memberIds && !ids?.length) return { rows: [], total: 0 };
+  let q = ids
+    ? supabase.from('customers').select(`${cols}${embed}`, { count: 'exact' }).in('id', ids)
+    : supabase
+        .from('customers')
+        .select(`${cols}, cohort_members!inner(cohort_id)${embed}`, { count: 'exact' })
+        .eq('cohort_members.cohort_id', opts.audienceId);
   if (opts.isList) q = q.eq('audience_list_members.audience_id', opts.audienceId);
 
   const s = safeSearch(opts.search);

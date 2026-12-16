@@ -39,11 +39,13 @@ const field =
   'rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs focus:border-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-100';
 
 /** Members of a saved customer audience: search, filters, sort, configurable columns, paging, profile links. */
-export function AudienceMembersTable({ audienceId, isList, sheetColumns = [], total: knownTotal }: {
+export function AudienceMembersTable({ audienceId, isList, sheetColumns = [], total: knownTotal, memberIds }: {
   audienceId: string;
   isList: boolean;
   sheetColumns?: string[];
   total: number;
+  /** Set when the server can't run this audience yet: the members the browser worked out. */
+  memberIds?: string[];
 }) {
   const [search, setSearch] = useState('');
   const [debounced, setDebounced] = useState('');
@@ -88,8 +90,9 @@ export function AudienceMembersTable({ audienceId, isList, sheetColumns = [], to
 
   const activeFilters = useMemo(() => cleanFilters(filters), [filters]);
   const { data, isFetching, error } = useQuery({
-    queryKey: ['audience-member-page', audienceId, isList, debounced, activeFilters, sort, page],
-    queryFn: () => fetchAudienceMemberPage({ audienceId, isList, search: debounced, filters: activeFilters, sort, page, pageSize: PAGE }),
+    queryKey: ['audience-member-page', audienceId, isList, debounced, activeFilters, sort, page, memberIds?.join(',')],
+    queryFn: () =>
+      fetchAudienceMemberPage({ audienceId, isList, search: debounced, filters: activeFilters, sort, page, pageSize: PAGE, memberIds }),
     placeholderData: keepPreviousData,
   });
   const rows = data?.rows ?? [];
@@ -137,6 +140,11 @@ export function AudienceMembersTable({ audienceId, isList, sheetColumns = [], to
           <Users className="h-4 w-4 text-brand-600" />
           Cohort members
           <span className="rounded-full bg-brand-50 px-2 py-0.5 text-xs font-bold text-brand-700">{total.toLocaleString()}</span>
+          {memberIds && (
+            <span className="text-[11px] font-normal text-slate-400" title="The server can't run this audience's rules yet, so the members were worked out in your browser.">
+              {knownTotal > memberIds.length ? `· first ${memberIds.length.toLocaleString()} of ${knownTotal.toLocaleString()}, worked out in the browser` : '· worked out in the browser'}
+            </span>
+          )}
         </h3>
         <div className="flex flex-wrap items-center gap-2">
           <label className="relative">
