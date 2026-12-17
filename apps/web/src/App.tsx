@@ -61,6 +61,8 @@ import { SubscriptionsPage } from '@/pages/SubscriptionsPage';
 import { SubscriptionDetailPage } from '@/pages/SubscriptionDetailPage';
 import { DataOverviewPage } from '@/pages/DataOverviewPage';
 import { JobCenterPage } from '@/pages/JobCenterPage';
+import { MonitoringJobsPage } from '@/pages/MonitoringJobsPage';
+import { MonitoringJobDetailPage } from '@/pages/MonitoringJobDetailPage';
 import { RunDetailPage } from '@/pages/RunDetailPage';
 import { SchedulesPage } from '@/pages/SchedulesPage';
 import { LineagePage } from '@/pages/LineagePage';
@@ -230,6 +232,9 @@ function AppRoutes() {
       <Route path="/data/connectors/:id" element={<ProtectedRoute><ConnectorDetailPage /></ProtectedRoute>} />
       <Route path="/data/connectors/:id/monitor" element={<ProtectedRoute><SyncMonitorPage /></ProtectedRoute>} />
       <Route path="/data/runs" element={<ProtectedRoute><JobCenterPage /></ProtectedRoute>} />
+      <Route path="/monitoring" element={<Navigate to="/monitoring/jobs" replace />} />
+      <Route path="/monitoring/jobs" element={<ProtectedRoute><MonitoringJobsPage /></ProtectedRoute>} />
+      <Route path="/monitoring/jobs/:id" element={<ProtectedRoute><MonitoringJobDetailPage /></ProtectedRoute>} />
       <Route path="/data/runs/:runId" element={<ProtectedRoute><RunDetailPage /></ProtectedRoute>} />
       <Route path="/data/jobs" element={<ProtectedRoute><DataJobsPage /></ProtectedRoute>} />
       <Route path="/data/jobs/:id" element={<ProtectedRoute><DataJobDetailPage /></ProtectedRoute>} />

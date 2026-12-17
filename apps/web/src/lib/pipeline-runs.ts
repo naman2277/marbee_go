@@ -182,9 +182,12 @@ export function useStartPipelineRun() {
         .eq('version_number', versionNumber)
         .maybeSingle();
 
+      // Who started it (shown in Monitoring › Jobs).
+      const { data: sess } = await supabase.auth.getSession();
       const { data: run, error: runErr } = await supabase
         .from('data_job_runs')
         .insert({
+          triggered_by: sess.session?.user.id ?? null,
           job_id: input.jobId,
           tenant_id: input.tenantId,
           environment: input.environment,
