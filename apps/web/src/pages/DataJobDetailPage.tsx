@@ -190,6 +190,8 @@ function ensureBlinkStyles() {
     .pipe-blink-running { animation: blink-running 0.8s ease-in-out infinite; }
     @keyframes blink-green-loop { 0%,100%{box-shadow:0 0 0 0 rgba(16,185,129,0.2)} 50%{box-shadow:0 0 16px 6px rgba(16,185,129,0.75)} }
     .pipe-blink-green-loop { animation: blink-green-loop 1.2s ease-in-out infinite; }
+    @keyframes blink-amber-loop { 0%,100%{box-shadow:0 0 0 0 rgba(245,158,11,0.25)} 50%{box-shadow:0 0 18px 6px rgba(245,158,11,0.8)} }
+    .pipe-blink-amber-loop { animation: blink-amber-loop 1.1s ease-in-out infinite; border-radius: 0.75rem; }
   `;
   document.head.appendChild(style);
 }
@@ -1821,9 +1823,18 @@ export function DataJobDetailPage() {
                   // Links that carry removed / excluded rows (e.g. Deduplicate → duplicates) are drawn red and dashed.
                   const isExclusion = edge.fromHandle === 'duplicates' || edge.fromHandle === 'excluded' || edge.fromHandle === 'suppressed' || edge.fromHandle === 'no_match' || edge.fromHandle === 'failed' || edge.fromHandle === 'unmatched' || edge.fromHandle === 'no_offer';
 
+                  // Rows the source sent down this link (named outputs use the worker's branch_counts).
+                  const srcOut = fromNode.lastOutput as Record<string, unknown> | undefined;
+                  const branchRows = edge.fromHandle && srcOut?.branch_counts
+                    ? (srcOut.branch_counts as Record<string, number>)[edge.fromHandle]
+                    : undefined;
+                  // A link counts as taken once its source finished and rows went down it, even if the next
+                  // step has not run yet (it may be the step a paused run is waiting at).
+                  const carried = srcDone && !fromFailed && (branchRows != null ? branchRows > 0 : bothExec || (latestRun?.status === 'paused' && Number(srcOut?.rows_out ?? 0) > 0));
+
                   let stroke = '#cbd5e1', marker = 'url(#pa)', sw = 2;
                   if (isExclusion) { stroke = srcDone ? '#ef4444' : '#fca5a5'; marker = 'url(#pa-fail)'; sw = srcDone ? 2.5 : 2; }
-                  else if (bothExec && !fromFailed) { stroke = '#22c55e'; marker = 'url(#pa-ok)'; sw = 2.5; }
+                  else if ((bothExec || carried) && !fromFailed) { stroke = '#22c55e'; marker = 'url(#pa-ok)'; sw = 2.5; }
                   else if (bothExec && fromFailed) { stroke = '#ef4444'; marker = 'url(#pa-fail)'; sw = 2.5; }
                   if (isHovered) { stroke = '#f59e0b'; sw = 3; }
 
@@ -1852,14 +1863,15 @@ export function DataJobDetailPage() {
                         const isMetadataOnly = fromNode.stepType.startsWith('trigger_') || fromNode.stepType === 'flow_wait' || fromNode.stepType === 'flow_end';
                         // Named outputs only count once the worker reported them (an older run has no branch_counts).
                         const knownBranch = !edge.fromHandle || !(out?.branch_counts) ? !isExclusion : (out.branch_counts as Record<string, number>)[edge.fromHandle] != null;
-                        if ((bothExec || (srcDone && isExclusion)) && knownBranch && rows != null && !(isMetadataOnly && rows <= 1)) {
+                        if ((bothExec || (srcDone && (isExclusion || branchRows != null))) && knownBranch && rows != null && !(isMetadataOnly && rows <= 1)) {
                           const label = rows >= 1000 ? `${(rows / 1000).toFixed(1)}k` : String(rows);
                           const red = fromFailed || isExclusion;
+                          const none = !red && rows === 0;
                           const tw = Math.max(50, label.length * 7 + 26);
                           return (
                             <g className="select-none pointer-events-none">
-                              <rect x={midX - tw / 2} y={midY - 12} width={tw} height="18" rx="9" fill={red ? '#fef2f2' : '#f0fdf4'} stroke={red ? '#fca5a5' : '#86efac'} strokeWidth="1" />
-                              <text x={midX} y={midY + 1} textAnchor="middle" fill={red ? '#dc2626' : '#16a34a'} fontSize="9" fontWeight="600">{label}</text>
+                              <rect x={midX - tw / 2} y={midY - 12} width={tw} height="18" rx="9" fill={red ? '#fef2f2' : none ? '#f8fafc' : '#f0fdf4'} stroke={red ? '#fca5a5' : none ? '#cbd5e1' : '#86efac'} strokeWidth="1" />
+                              <text x={midX} y={midY + 1} textAnchor="middle" fill={red ? '#dc2626' : none ? '#64748b' : '#16a34a'} fontSize="9" fontWeight="600">{label}</text>
                             </g>
                           );
                         }
@@ -1960,12 +1972,22 @@ export function DataJobDetailPage() {
                 const runStats = (latestRun?.stats ?? {}) as { current_node_id?: string };
                 const isServerCurrent = !hasTriggerStep && (latestRun?.status === 'running' || runPhase(latestRun) === 'stopping') && runStats.current_node_id === node.id;
                 const isServerPaused = !hasTriggerStep && latestRun?.status === 'paused' && latestRun.paused_node_id === node.id;
+                // Other "pauses here" steps that rows have already reached while the run is paused: they hold too.
+                const isHoldingPause = !isServerPaused && !hasTriggerStep && latestRun?.status === 'paused' && Boolean(node.pauseBefore)
+                  && edges.some((e) => e.toId === node.id && (() => {
+                    const src = displayNodes.find((x) => x.id === e.fromId);
+                    if (!src || !isNodeDone(src)) return false;
+                    const out = src.lastOutput as { rows_out?: number; branch_counts?: Record<string, number> } | undefined;
+                    const n = e.fromHandle && out?.branch_counts ? out.branch_counts[e.fromHandle] : out?.rows_out;
+                    return Number(n ?? 0) > 0;
+                  })());
 
                 return (
                   <div key={node.id}
                     className={cn('absolute select-none group rounded-xl', node.disabled && 'opacity-50',
                       isServerCurrent && 'ring-4 ring-emerald-400/70 animate-pulse',
-                      isServerPaused && 'ring-4 ring-amber-400')}
+                      isServerPaused && 'ring-4 ring-amber-400 pipe-blink-amber-loop',
+                      isHoldingPause && 'ring-2 ring-amber-300 pipe-blink-amber-loop')}
                     style={{ left: node.x, top: node.y, width: NODE_W, height: nodeH(node) }}
                     title={nodeTooltip}
                     onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSelectedNode(node.id); setStepMenu({ nodeId: node.id, x: e.clientX, y: e.clientY }); }}
