@@ -66,13 +66,13 @@ export async function processMessage(supabase: SupabaseClient, messageId: string
     const recipient = (msg.recipient ?? {}) as Json;
     let customer: Json | null = null;
     if (recipient.customer_id) {
-      const { data } = await supabase.from('customers').select('id, email, mobile, first_name, last_name, consent, location, status')
+      const { data } = await supabase.from('customers').select('id, email, mobile, first_name, last_name, status')
         .eq('tenant_id', msg.tenant_id).eq('environment', msg.environment)
         .eq('id', recipient.customer_id).is('deleted_at', null).maybeSingle();
       customer = data;
     }
     if (!customer && (recipient.email || recipient.phone)) {
-      let q = supabase.from('customers').select('id, email, mobile, first_name, last_name, consent, location, status')
+      let q = supabase.from('customers').select('id, email, mobile, first_name, last_name, status')
         .eq('tenant_id', msg.tenant_id).eq('environment', msg.environment).is('deleted_at', null);
       // TD-17: stored emails are lower-case (sql/92), so look up the same way.
       q = recipient.email ? q.eq('email', String(recipient.email).trim().toLowerCase()) : q.eq('mobile', recipient.phone);
@@ -132,34 +132,22 @@ export async function processMessage(supabase: SupabaseClient, messageId: string
     const guard = (def.guardrails ?? {}) as Json;
     const isTransactional = def.is_transactional !== false;
 
-    // 5a. suppression / exclusion
+    // 5a/5b. One eligibility check (D-056, sql/151): legal opt-outs and suppressions always block; marketing
+    // definitions also need channel consent, no exclusion and must pass the workspace's suppression rules.
     if (customer?.id) {
-      const today = new Date().toISOString().slice(0, 10);
-      const { data: excl } = await supabase.from('exclusions').select('id, source')
-        .eq('tenant_id', msg.tenant_id).eq('customer_id', customer.id)
-        .or(`channel.eq.${channel},channel.is.null`)
-        .lte('start_date', today)
-        .or(`end_date.is.null,end_date.gte.${today}`)
-        .limit(1).maybeSingle();
-      if (excl) {
-        const hardOptOut = ['regulatory', 'unsubscribe'].includes(String(excl.source));
-        if (hardOptOut || !isTransactional) {
-          trace('suppressed', `On the exclusion list (${excl.source ?? 'manual'})`);
-          await bumpUsage(supabase, msg, def.id, channel, 'suppressed');
-          await finish({ status: 'suppressed', reason_code: 'excluded', channel, definition_id: def.id, resolved_customer_id: customer.id });
-          return;
-        }
-        trace('matched', 'Marketing exclusion bypassed — definition is transactional');
-      }
-    }
-
-    // 5b. consent (non-transactional only)
-    if (!isTransactional && guard.require_consent && customer) {
-      const consent = (customer.consent ?? {}) as Json;
-      if (!consent[channel] && !consent.marketing) {
-        trace('suppressed', 'No channel consent on the customer profile');
+      const { data: elig, error: eligErr } = await supabase.rpc('eligibility_check_internal', {
+        p_tenant_id: msg.tenant_id, p_environment: msg.environment, p_channel: channel,
+        p_purpose: isTransactional ? 'transactional' : 'marketing', p_service_id: null,
+        p_customer_ids: [customer.id], p_at: null,
+      });
+      if (eligErr) throw new Error(`eligibility check failed: ${eligErr.message}`);
+      const row = (Array.isArray(elig) ? elig[0] : null) as Json | null;
+      if (row && row.eligible === false) {
+        const code = String(row.reason_code ?? 'suppressed');
+        trace('suppressed', `Not eligible: ${code}${row.detail ? ` (${row.detail})` : ''}`);
         await bumpUsage(supabase, msg, def.id, channel, 'suppressed');
-        await finish({ status: 'suppressed', reason_code: 'no_consent', channel, definition_id: def.id, resolved_customer_id: customer.id });
+        await finish({ status: 'suppressed', reason_code: code === 'no_consent' ? 'no_consent' : code === 'excluded' || code === 'opted_out' ? 'excluded' : code,
+          channel, definition_id: def.id, resolved_customer_id: customer.id });
         return;
       }
     }

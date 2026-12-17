@@ -12,7 +12,8 @@ export type AuditAction =
   | 'sync'
   | 'release'
   | 'archive'
-  | 'restore';
+  | 'restore'
+  | 'export';
 
 export type AuditResourceType =
   | 'audience'
@@ -31,6 +32,8 @@ export type AuditResourceType =
   | 'customer'
   | 'information_service'
   | 'service_subscription'
+  | 'suppression_list'
+  | 'suppression_rule'
   | 'journey'
   | 'settings'
   | 'tenant_member'
