@@ -213,6 +213,8 @@ serve(async (req) => {
     return json({ status: 'failed', errors });
   }
 
+  for (const w of plan.warnings) await log('warn', w);
+
   // Resume after Pause (sql/106): continue from the step the run paused at, with what earlier steps produced.
   const pausedAt = run.paused_node_id ? String(run.paused_node_id) : '';
   const statePath = `${run.tenant_id}/${runId}/pause-state.json`;   // derived here, never read from the row

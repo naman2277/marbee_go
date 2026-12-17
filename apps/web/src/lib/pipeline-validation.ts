@@ -208,6 +208,9 @@ export function validatePipeline(
   const active = nodes.filter((n) => !n.data.disabled);
   const hasSource = active.some((n) => type(n).startsWith('source') || type(n).startsWith('trigger'));
   if (!hasSource) issues.push({ level: 'error', message: 'Add at least one enabled trigger or source node' });
+  // Same check as the server (pipeline-run-worker/graph.ts): a warning, the run still goes ahead.
+  if (hasSource && !active.some((n) => type(n).startsWith('target') || type(n).startsWith('action_')))
+    issues.push({ level: 'warn', message: 'No destination or Send step: rows are read and processed but not sent or saved anywhere' });
 
   // Removed / merged steps (D-032): an enabled one blocks Start, and the server refuses it too.
   for (const n of active) {
