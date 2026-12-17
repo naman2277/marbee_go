@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { runFailureReasons } from '@/lib/error-log';
-import { ExecutionNoticeRows, type ExecutionNotice } from '@/components/data-jobs/ExecutionLogTable';
+import { ExecutionNoticeRows, IssueBadges, type ExecutionNotice } from '@/components/data-jobs/ExecutionLogTable';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft, ArrowRight, Play, Pause, Square, Save, Settings2, Plus, Trash2, X, Zap,
@@ -1395,7 +1395,9 @@ export function DataJobDetailPage() {
       message: iss.message,
       onClick: iss.nodeId ? () => { setSelectedNode(iss.nodeId!); setInspectorOpen(true); } : undefined,
     })),
-  ].filter((n) => !_logLq || n.message.toLowerCase().includes(_logLq) || n.label.toLowerCase().includes(_logLq));
+  ];
+  const _issueNotices = _logNotices;
+  const _logNoticesShown = _logNotices.filter((n) => !_logLq || n.message.toLowerCase().includes(_logLq) || n.label.toLowerCase().includes(_logLq));
   const _LOG_PAGE_SIZE = 20;
   const _logTotalPages = Math.max(1, Math.ceil(_filteredLog.length / _LOG_PAGE_SIZE));
   const _logP = Math.min(logPage, _logTotalPages - 1);
@@ -1663,31 +1665,6 @@ export function DataJobDetailPage() {
             {deletingWorkflow ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
           </button>
         </div>
-
-        {/* ─── Last run failed: say why ─────────────────────────────── */}
-        {latestRun?.status === 'failed' && !isRunActive(latestRun) && (() => {
-          const reasons = runFailureReasons(latestRun.error_log);
-          return (
-            <div role="alert" className="flex flex-shrink-0 items-center gap-2 border-b border-red-200 bg-red-50 px-4 py-1.5 text-xs text-red-800">
-              <XCircle className="h-3.5 w-3.5 flex-shrink-0" />
-              <span className="font-semibold">Last run failed:</span>
-              <span className="truncate">{reasons.length ? reasons.join(' · ') : 'no reason was recorded — open the run for its step logs'}</span>
-              <Link to={`/data/runs/${latestRun.id}`} className="ml-auto flex-shrink-0 font-semibold hover:underline">View run</Link>
-            </div>
-          );
-        })()}
-
-        {/* ─── Validation strip ───────────────────────────────────── */}
-        {issues.length > 0 && (
-          <div className={cn('px-4 py-1.5 text-xs flex items-center gap-2 flex-shrink-0', errors > 0 ? 'bg-red-50 text-red-800 border-b border-red-200' : 'bg-amber-50 text-amber-800 border-b border-amber-200')}>
-            <AlertTriangle className="w-3.5 h-3.5" />
-            {issues.slice(0, 3).map((iss, i) => (
-              <button key={i} onClick={() => iss.nodeId && (() => { setSelectedNode(iss.nodeId!); setInspectorOpen(true); })()}
-                className="hover:underline">{iss.message}</button>
-            ))}
-            {issues.length > 3 && <span className="text-gray-500">+{issues.length - 3} more</span>}
-          </div>
-        )}
 
         <div className="flex-1 flex overflow-hidden relative">
           {/* ─── Node palette (left) ──────────────────────────────── */}
@@ -2916,6 +2893,7 @@ export function DataJobDetailPage() {
             </div>
 
             <div className="flex items-center gap-3">
+              <IssueBadges notices={_issueNotices} />
               <span className="flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
                 <Activity className="w-3 h-3 text-emerald-600" />
                 Total Executions: {runHistory.length}
@@ -2954,7 +2932,7 @@ export function DataJobDetailPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100 bg-white">
-                    {_logP === 0 && <ExecutionNoticeRows notices={_logNotices} colSpan={8} />}
+                    {_logP === 0 && <ExecutionNoticeRows notices={_logNoticesShown} colSpan={8} />}
                     {_pageLog.map((log, i) => (
                       <tr key={_logP * _LOG_PAGE_SIZE + i} className="hover:bg-indigo-50/40 cursor-pointer transition-colors" onClick={() => { setSelectedNode(log.nodeId); setSelectedNodes(new Set([log.nodeId])); setInspectorOpen(true); setInspectorTab('output'); }}>
                         <td className="px-4 py-1.5 text-gray-400 font-mono text-[11px]">{_logP * _LOG_PAGE_SIZE + i + 1}</td>
