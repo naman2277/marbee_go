@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
-import { Columns3, FolderPlus, Plus, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Columns3, FolderPlus, Plus, Settings2, Trash2, X } from 'lucide-react';
 import { MAX_FILTER_PATHS, filterStepPaths, hasConditions, routeFilterRow, type FilterCondition, type FilterGroup } from '@/lib/filter-rules';
 
 /**
@@ -66,17 +67,105 @@ function mapTree(g: Group, fn: (c: Cond | Group) => Cond | Group | null): Group 
 
 const sel = 'h-8 rounded-md border border-gray-200 bg-white px-2 text-xs text-gray-800 focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20';
 
-export function FilterConfig({
-  config,
-  onPatch,
-  columns,
-  sampleRows,
-}: {
+type FilterProps = {
   config: Record<string, unknown>;
   onPatch: (patch: Record<string, unknown>) => void;
   columns: string[];
   sampleRows: Record<string, unknown>[];
-}) {
+};
+
+function countRules(g: Group | undefined): number {
+  return (g?.conditions ?? []).reduce((n, c) => n + (isGroup(c) ? countRules(c as Group) : (c as Cond).field ? 1 : 0), 0);
+}
+
+/**
+ * Filter step in the side panel: a short summary of the paths and a Configure paths button that opens
+ * the full editor in a large modal (paths on the left, rules on the right, one line per rule).
+ */
+export function FilterConfig(props: FilterProps) {
+  const { config, onPatch, columns } = props;
+  const [open, setOpen] = useState(false);
+  const paths = useMemo(() => filterStepPaths(config), [config]);
+  const emitNoMatch = config.emit_no_match !== false;
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open]);
+
+  return (
+    <div className="space-y-3">
+      <div className="rounded-xl border border-gray-200 bg-white">
+        <div className="flex items-center justify-between border-b border-gray-100 px-3 py-2">
+          <span className="text-xs font-semibold text-gray-800">Paths</span>
+          <span className="text-[11px] text-gray-400">{paths.length} of {MAX_FILTER_PATHS}</span>
+        </div>
+        <ul className="divide-y divide-gray-100">
+          {paths.map((p, i) => {
+            const n = countRules(p.group as Group);
+            return (
+              <li key={p.id} className="flex items-center gap-2 px-3 py-2 text-xs">
+                <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+                <span className="min-w-0 flex-1 truncate font-medium text-gray-800">{i === 0 ? String(config.match_label || 'Match') : p.label}</span>
+                <span className={n ? 'text-gray-500' : 'text-amber-600'}>{n ? `${n} rule${n > 1 ? 's' : ''}` : 'no rules'}</span>
+              </li>
+            );
+          })}
+          <li className="flex items-center gap-2 px-3 py-2 text-xs">
+            <span className={`h-2 w-2 shrink-0 rounded-full ${emitNoMatch ? 'bg-red-400' : 'bg-gray-300'}`} />
+            <span className="flex-1 text-gray-600">No match</span>
+            <span className="text-gray-500">{emitNoMatch ? 'own output' : 'dropped'}</span>
+          </li>
+        </ul>
+        <div className="border-t border-gray-100 p-3">
+          <button
+            type="button"
+            onClick={() => setOpen(true)}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700"
+          >
+            <Settings2 className="h-3.5 w-3.5" /> Configure paths
+          </button>
+          <p className="mt-2 text-[11px] text-gray-500">
+            {columns.length
+              ? `${columns.length} column${columns.length > 1 ? 's' : ''} available from the steps before this one.`
+              : 'No columns found yet: pick a schema in the step before, or run the workflow once.'}
+          </p>
+        </div>
+      </div>
+
+      {open && createPortal(
+        <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-slate-900/40 p-4" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          <div role="dialog" aria-modal="true" aria-label="Configure filter paths" className="flex h-[85vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+            <div className="flex items-center gap-2 border-b border-gray-200 px-5 py-3">
+              <Settings2 className="h-4 w-4 text-indigo-600" />
+              <h2 className="text-sm font-semibold text-gray-900">Configure filter paths</h2>
+              <span className="text-xs text-gray-400">Changes save as you edit</span>
+              <button type="button" onClick={() => setOpen(false)} className="ml-auto rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700" aria-label="Close">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-hidden">
+              <FilterEditor {...props} wide onPatch={onPatch} />
+            </div>
+            <div className="flex justify-end border-t border-gray-200 px-5 py-3">
+              <button type="button" onClick={() => setOpen(false)} className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700">Done</button>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
+    </div>
+  );
+}
+
+function FilterEditor({
+  config,
+  onPatch,
+  columns,
+  sampleRows,
+  wide = false,
+}: FilterProps & { wide?: boolean }) {
   const paths = useMemo(() => filterStepPaths(config), [config]);
   const [active, setActive] = useState(0);
   const idx = Math.min(active, paths.length - 1);
@@ -142,10 +231,11 @@ export function FilterConfig({
   }, [anyRules, paths, sampleRows]);
 
   return (
-    <div className="space-y-3">
+    <div className={wide ? 'grid h-full grid-cols-[280px_minmax(0,1fr)]' : 'space-y-3'}>
+      <div className={wide ? 'space-y-3 overflow-y-auto border-r border-gray-200 bg-gray-50/60 p-4' : 'contents'}>
       {/* Path tabs: each one is its own output on the canvas */}
       <div>
-        <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Filter paths">
+        <div className={wide ? 'flex flex-col gap-1' : 'flex flex-wrap items-center gap-1'} role="tablist" aria-label="Filter paths">
           {paths.map((p, i) => (
             <button
               key={p.id}
@@ -153,11 +243,12 @@ export function FilterConfig({
               role="tab"
               aria-selected={i === idx}
               onClick={() => setActive(i)}
-              className={`inline-flex max-w-[140px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold ${i === idx ? 'bg-indigo-600 text-white shadow-sm' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
+              className={`inline-flex ${wide ? 'w-full' : 'max-w-[140px]'} items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold ${i === idx ? 'bg-indigo-600 text-white shadow-sm' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
               title={p.label}
             >
               <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${i === idx ? 'bg-white' : 'bg-emerald-500'}`} />
               <span className="truncate">{p.label}</span>
+              {wide && <span className={`ml-auto text-[10px] font-medium ${i === idx ? 'text-indigo-100' : 'text-gray-400'}`}>{countRules(p.group as Group) || 'no'} rules</span>}
             </button>
           ))}
           {paths.length < MAX_FILTER_PATHS && (
@@ -173,7 +264,10 @@ export function FilterConfig({
         </p>
       </div>
 
-      <section className="rounded-xl border border-gray-200 bg-white p-3">
+      {wide && NoMatchAndPreview()}
+      </div>
+      <section className={wide ? 'overflow-y-auto p-5' : 'rounded-xl border border-gray-200 bg-white p-3'}>
+        {wide && <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-gray-400">Rules for this path</p>}
         <div className="mb-3 flex items-center gap-2">
           <input
             value={idx === 0 ? String(config.match_label ?? '') : path.label}
@@ -189,8 +283,16 @@ export function FilterConfig({
             </button>
           )}
         </div>
-        <GroupEditor group={root} depth={0} cols={cols} types={types} onUpdate={update} onRemove={remove} onAdd={addTo} />
+        <GroupEditor group={root} depth={0} cols={cols} types={types} wide={wide} onUpdate={update} onRemove={remove} onAdd={addTo} />
+        {!cols.length && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-[11px] text-amber-800">No columns found yet: pick a schema in the step before, or run the workflow once. You can still type a column name.</p>}
       </section>
+      {!wide && NoMatchAndPreview()}
+    </div>
+  );
+
+  function NoMatchAndPreview() {
+    return (
+      <>
 
       <section className="rounded-xl border border-gray-200 bg-gray-50/60 px-3 py-2.5 text-[11px]">
         {!anyRules ? (
@@ -228,13 +330,15 @@ export function FilterConfig({
         </span>
         <input type="checkbox" checked={emitNoMatch} onChange={(e) => onPatch({ emit_no_match: e.target.checked })} className="mt-0.5 h-4 w-4 shrink-0 accent-indigo-600" />
       </label>
-    </div>
-  );
+      </>
+    );
+  }
 }
 
 function GroupEditor({
-  group, depth, cols, types, onUpdate, onRemove, onAdd,
+  group, depth, cols, types, wide = false, onUpdate, onRemove, onAdd,
 }: {
+  wide?: boolean;
   group: Group;
   depth: number;
   cols: string[];
@@ -276,9 +380,9 @@ function GroupEditor({
           <div key={(c as Cond).id ?? i}>
             {i > 0 && <p className="mb-1.5 pl-1 text-[10px] font-bold uppercase tracking-wider text-gray-400">{logic === 'and' ? 'and' : 'or'}</p>}
             {isGroup(c) ? (
-              <GroupEditor group={c} depth={depth + 1} cols={cols} types={types} onUpdate={onUpdate} onRemove={onRemove} onAdd={onAdd} />
+              <GroupEditor group={c} depth={depth + 1} cols={cols} types={types} wide={wide} onUpdate={onUpdate} onRemove={onRemove} onAdd={onAdd} />
             ) : (
-              <RuleEditor rule={c as Cond} cols={cols} types={types} onUpdate={(p) => onUpdate((c as Cond).id!, p)} onRemove={() => onRemove((c as Cond).id!)} />
+              <RuleEditor rule={c as Cond} cols={cols} types={types} wide={wide} onUpdate={(p) => onUpdate((c as Cond).id!, p)} onRemove={() => onRemove((c as Cond).id!)} />
             )}
           </div>
         ))}
@@ -304,8 +408,9 @@ function GroupEditor({
 }
 
 function RuleEditor({
-  rule, cols, types, onUpdate, onRemove,
+  rule, cols, types, wide = false, onUpdate, onRemove,
 }: {
+  wide?: boolean;
   rule: Cond;
   cols: string[];
   types: Record<string, FieldType>;
@@ -377,46 +482,67 @@ function RuleEditor({
     );
   };
 
+  const fieldEl = fieldOptions.length ? (
+    <select
+      value={field}
+      onChange={(e) => {
+        const t = types[e.target.value] ?? 'string';
+        onUpdate({ field: e.target.value, operator: OPS[t][0][0], value: OPS[t][0][0] === 'in_last' ? '30 days' : '', valueType: 'static' });
+      }}
+      className={`${sel} min-w-0 ${wide ? 'w-56 shrink-0' : 'flex-1'} font-mono ${field ? '' : 'text-gray-400'}`}
+      aria-label="Column"
+    >
+      <option value="">Column…</option>
+      {fieldOptions.map((c) => <option key={c} value={c}>{c}{types[c] && types[c] !== 'string' ? `  · ${types[c]}` : ''}</option>)}
+    </select>
+  ) : (
+    <input value={field} onChange={(e) => onUpdate({ field: e.target.value.trim() })} placeholder="column_name" className={`${sel} min-w-0 ${wide ? 'w-56 shrink-0' : 'flex-1'} font-mono`} aria-label="Column" />
+  );
+  const opEl = (
+    <select value={opKnown ? op : ''} onChange={(e) => onUpdate({ operator: e.target.value, value: NO_VALUE.has(e.target.value) ? '' : e.target.value === 'in_last' || e.target.value === 'in_next' ? '30 days' : op === 'in_last' || op === 'in_next' ? '' : value })} className={`${sel} ${wide ? 'w-40' : 'w-[132px]'} shrink-0`} aria-label="Operator">
+      {!opKnown && <option value="">{op}</option>}
+      {ops.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+    </select>
+  );
+  const removeEl = (
+    <button type="button" onClick={onRemove} className="shrink-0 rounded p-1 text-gray-300 hover:bg-red-50 hover:text-red-600" aria-label="Remove rule">
+      <X className="h-3.5 w-3.5" />
+    </button>
+  );
+  const toggleEl = !NO_VALUE.has(op) && !['in_last', 'in_next', 'between', 'in', 'not_in'].includes(op) ? (
+    <button
+      type="button"
+      onClick={() => onUpdate({ valueType: byColumn ? 'static' : 'field', value: '' })}
+      className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-medium ${byColumn ? 'border-indigo-200 bg-indigo-50 text-indigo-700' : 'border-gray-200 text-gray-500 hover:text-gray-800'}`}
+      title={byColumn ? 'Compare with a typed value instead' : 'Compare with another column of the same row'}
+    >
+      <Columns3 className="h-3.5 w-3.5" /> {byColumn ? 'Column' : 'Value'}
+    </button>
+  ) : null;
+
+  if (wide) {
+    return (
+      <div className="group/rule flex items-center gap-2 rounded-lg border border-gray-200 bg-white p-2">
+        {fieldEl}
+        {opEl}
+        {NO_VALUE.has(op) ? <div className="flex-1" /> : valueInput()}
+        {toggleEl}
+        {removeEl}
+      </div>
+    );
+  }
+
   return (
     <div className="group/rule rounded-lg border border-gray-200 bg-white p-2">
       <div className="flex items-center gap-1.5">
-        {fieldOptions.length ? (
-          <select
-            value={field}
-            onChange={(e) => {
-              const t = types[e.target.value] ?? 'string';
-              onUpdate({ field: e.target.value, operator: OPS[t][0][0], value: OPS[t][0][0] === 'in_last' ? '30 days' : '', valueType: 'static' });
-            }}
-            className={`${sel} min-w-0 flex-1 font-mono ${field ? '' : 'text-gray-400'}`}
-            aria-label="Column"
-          >
-            <option value="">Column…</option>
-            {fieldOptions.map((c) => <option key={c} value={c}>{c}{types[c] && types[c] !== 'string' ? `  · ${types[c]}` : ''}</option>)}
-          </select>
-        ) : (
-          <input value={field} onChange={(e) => onUpdate({ field: e.target.value.trim() })} placeholder="column_name" className={`${sel} min-w-0 flex-1 font-mono`} aria-label="Column" />
-        )}
-        <select value={opKnown ? op : ''} onChange={(e) => onUpdate({ operator: e.target.value, value: NO_VALUE.has(e.target.value) ? '' : e.target.value === 'in_last' || e.target.value === 'in_next' ? '30 days' : op === 'in_last' || op === 'in_next' ? '' : value })} className={`${sel} w-[132px]`} aria-label="Operator">
-          {!opKnown && <option value="">{op}</option>}
-          {ops.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-        </select>
-        <button type="button" onClick={onRemove} className="rounded p-1 text-gray-300 hover:bg-red-50 hover:text-red-600" aria-label="Remove rule">
-          <X className="h-3.5 w-3.5" />
-        </button>
+        {fieldEl}
+        {opEl}
+        {removeEl}
       </div>
       {!NO_VALUE.has(op) && (
         <div className="mt-1.5 flex items-center gap-1.5">
           {valueInput()}
-          {!['in_last', 'in_next', 'between', 'in', 'not_in'].includes(op) && (
-            <button
-              type="button"
-              onClick={() => onUpdate({ valueType: byColumn ? 'static' : 'field', value: '' })}
-              className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-medium ${byColumn ? 'border-indigo-200 bg-indigo-50 text-indigo-700' : 'border-gray-200 text-gray-500 hover:text-gray-800'}`}
-              title={byColumn ? 'Compare with a typed value instead' : 'Compare with another column of the same row'}
-            >
-              <Columns3 className="h-3.5 w-3.5" /> {byColumn ? 'Column' : 'Value'}
-            </button>
-          )}
+          {toggleEl}
         </div>
       )}
     </div>
