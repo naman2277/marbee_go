@@ -15,6 +15,7 @@ import {
 import type { Node, Edge } from 'reactflow';
 import { supabase } from '@/lib/supabase';
 import { fetchStepSamples } from '@/lib/step-samples';
+import { fetchSchemasWithFields } from '@/lib/fetch-schemas';
 import { workflowSamplePath } from '@/lib/storage-paths';
 import { useAuth } from '@/contexts/AuthContext';
 import {
@@ -467,11 +468,12 @@ export function DataJobDetailPage() {
     enabled: Boolean(tenantId),
     staleTime: 5 * 60_000,
     queryFn: async (): Promise<Record<string, string[]>> => {
-      const { data } = await supabase.from('schema_definitions').select('slug, schema_fields(name, sort_order)')
-        .eq('tenant_id', tenantId as string).eq('environment', environment);
+      // fetchSchemasWithFields falls back to two queries when the embedded select is ambiguous (seen on dev).
+      const defs = await fetchSchemasWithFields(tenantId as string, environment);
       const out: Record<string, string[]> = {};
-      for (const d of (data ?? []) as { slug: string; schema_fields: { name: string; sort_order: number | null }[] | null }[]) {
-        out[d.slug] = [...(d.schema_fields ?? [])].sort((a, b) => (a.sort_order ?? 999) - (b.sort_order ?? 999)).map((f) => f.name);
+      for (const d of defs) {
+        out[d.slug] = [...(d.schema_fields ?? [])].sort((a, b) => Number(a.sort_order ?? 999) - Number(b.sort_order ?? 999)).map((f) => f.name);
+        if (d.table_name && !out[d.table_name]) out[d.table_name] = out[d.slug];
       }
       return out;
     },

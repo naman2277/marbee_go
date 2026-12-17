@@ -6,6 +6,7 @@ import {
   ChevronsRight, ChevronsLeft,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { fetchSchemasWithFields } from '@/lib/fetch-schemas';
 import { useAuth } from '@/contexts/AuthContext';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -278,12 +279,11 @@ export function ReadSchemaInspector({ node, onChange }: Props) {
 
     (async () => {
       // Fetch schema definitions with their fields
-      const { data: defs, error: defsError } = await supabase
-        .from('schema_definitions')
-        .select('id, name, slug, table_name, schema_fields(name, field_type, is_pii, sort_order)')
-        .eq('tenant_id', tenantId)
-        .eq('environment', environment)
-        .order('name');
+      // Falls back to two queries when the embedded select is ambiguous (seen on dev).
+      type Def = { id: string; name: string; slug: string; table_name: string | null; schema_fields: unknown };
+      const { defs, defsError } = await fetchSchemasWithFields(tenantId, environment)
+        .then((d) => ({ defs: d as unknown as Def[], defsError: null as unknown }))
+        .catch((e: unknown) => ({ defs: null as Def[] | null, defsError: e }));
 
       if (cancelled) return;
 
