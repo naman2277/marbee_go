@@ -82,11 +82,14 @@ export type Plan = {
   bySource: Map<string, GEdge[]>;
   byTarget: Map<string, GEdge[]>;
   errors: string[];
+  /** Checks that are worth telling the user but do not stop the run (logged as warnings). */
+  warnings: string[];
 };
 
 /** Topological plan + the validation checks that block a run. */
 export function buildPlan(g: Graph): Plan {
   const errors: string[] = [];
+  const warnings: string[] = [];
   const byId = new Map(g.nodes.map((n) => [n.id, n]));
   const indeg = new Map<string, number>();
   const bySource = new Map<string, GEdge[]>();
@@ -117,13 +120,15 @@ export function buildPlan(g: Graph): Plan {
   if (g.nodes.length && !g.nodes.some((n) => n.type.startsWith('source') || n.type.startsWith('trigger')))
     errors.push('Add at least one trigger or source node');
   if (g.nodes.length && !g.nodes.some((n) => n.type.startsWith('target') || n.type.startsWith('action_')))
-    errors.push('Add at least one destination or Send step');
+    // A workflow without a Send / destination step still runs (e.g. reading and filtering to check counts);
+    // its rows just go nowhere, so it is a warning, not a reason to refuse the run.
+    warnings.push('No destination or Send step: rows are read and processed but not sent or saved anywhere');
   // D-032: removed and merged steps have no engine code any more; refuse them instead of skipping them.
   errors.push(...retiredStepErrors(g.nodes));
   // D-041: steps with no server code yet are refused too, never silently passed through.
   errors.push(...notOnServerErrors(g.nodes));
 
-  return { order, bySource, byTarget, errors };
+  return { order, bySource, byTarget, errors, warnings };
 }
 
 /**

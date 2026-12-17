@@ -247,9 +247,8 @@ export function validateWorkflow(nodes: Node<WorkflowNodeData>[], edges: Edge[])
   const messages: string[] = [];
   if (!nodes.length) messages.push('Workflow has no nodes');
   const hasSource = nodes.some((n) => n.data.stepType.startsWith('source') || n.data.stepType.startsWith('trigger'));
-  const hasTarget = nodes.some((n) => n.data.stepType.startsWith('target'));
   if (nodes.length && !hasSource) messages.push('Add at least one trigger or source node');
-  if (nodes.length && !hasTarget) messages.push('Add at least one destination node');
+  // No destination / Send step is a warning on the server (the run still goes ahead), so it is not listed here.
   const orphan = nodes.filter(
     (n) => !edges.some((e) => e.target === n.id) && !edges.some((e) => e.source === n.id) && nodes.length > 1,
   );

@@ -37,3 +37,16 @@ test('pauseBefore is read from the saved graph', () => {
   assert.equal(g.nodes.find((n) => n.id === 'read')?.pauseBefore, false);
   assert.equal(unreachedNodes(g, buildPlan(g).order).size, 0);
 });
+
+test('no destination or Send step is a warning, not a reason to refuse the run', () => {
+  const g = parseGraph({
+    nodes: [
+      { id: 'read', type: 'dataJobStep', data: { stepType: 'source', label: 'Read', config: {} } },
+      { id: 'end', type: 'dataJobStep', data: { stepType: 'flow_end', label: 'End', config: {} } },
+    ],
+    edges: [{ id: 'e', source: 'read', target: 'end' }],
+  });
+  const plan = buildPlan(g);
+  assert.ok(!plan.errors.some((e) => e.includes('destination')));
+  assert.ok(plan.warnings.some((w) => w.includes('No destination or Send step')));
+});
