@@ -461,6 +461,44 @@ export function DataJobDetailPage() {
   useEffect(() => { void loadServerSamples(); }, [loadServerSamples, latestRun?.id, latestRun?.status]);
   // Rows reaching a step from the last run. A step before it that has not run yet (just added) has none;
   // then the nearest earlier step with rows is used, so the Send step preview still shows real people.
+  // Field names of each schema (by slug), so steps after a Read Schema know their columns before any run.
+  const { data: schemaFieldNames } = useQuery({
+    queryKey: ['schema-field-names', tenantId, environment],
+    enabled: Boolean(tenantId),
+    staleTime: 5 * 60_000,
+    queryFn: async (): Promise<Record<string, string[]>> => {
+      const { data } = await supabase.from('schema_definitions').select('slug, schema_fields(name, sort_order)')
+        .eq('tenant_id', tenantId as string).eq('environment', environment);
+      const out: Record<string, string[]> = {};
+      for (const d of (data ?? []) as { slug: string; schema_fields: { name: string; sort_order: number | null }[] | null }[]) {
+        out[d.slug] = [...(d.schema_fields ?? [])].sort((a, b) => (a.sort_order ?? 999) - (b.sort_order ?? 999)).map((f) => f.name);
+      }
+      return out;
+    },
+  });
+  /** Columns from the nearest Read Schema step(s) upstream: its ticked fields, else all of its schema's fields. */
+  const upstreamSchemaColumns = (stepId: string): string[] => {
+    const seen = new Set<string>([stepId]);
+    const cols = new Set<string>();
+    let frontier = edges.filter((e) => e.toId === stepId).map((e) => e.fromId);
+    while (frontier.length && !cols.size) {
+      const next: string[] = [];
+      for (const id of frontier) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const n = nodes.find((x) => x.id === id);
+        if (n?.stepType === 'source') {
+          const picked = Array.isArray(n.config.selected_fields) ? (n.config.selected_fields as unknown[]).filter((k): k is string => typeof k === 'string') : [];
+          (picked.length ? picked : schemaFieldNames?.[String(n.config.schema ?? '')] ?? []).forEach((k) => cols.add(k));
+        } else {
+          next.push(...edges.filter((e) => e.toId === id).map((e) => e.fromId));
+        }
+      }
+      frontier = next;
+    }
+    return [...cols];
+  };
+
   const rowsReaching = (stepId: string): DataRow[] => {
     const seen = new Set<string>([stepId]);
     let frontier = edges.filter((e) => e.toId === stepId);
@@ -2763,6 +2801,8 @@ export function DataJobDetailPage() {
                             }
                             // Still nothing: the columns of the rows that last reached this step (walks back past steps without data).
                             if (!cols.size) Object.keys(rowsReaching(selectedNodeData.id)[0] ?? {}).forEach((k) => cols.add(k));
+                            // Not run yet: the fields of the Read Schema step(s) before it (all fields when none are ticked).
+                            if (!cols.size) upstreamSchemaColumns(selectedNodeData.id).forEach((k) => cols.add(k));
                             return cols.size > 0 ? Array.from(cols).filter((c) => !c.startsWith('_')) : undefined;
                           })()}
                         />
