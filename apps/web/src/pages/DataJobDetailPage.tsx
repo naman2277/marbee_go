@@ -445,6 +445,9 @@ export function DataJobDetailPage() {
   const latestRun = latestRunQ.data ?? null;
   const runControls = usePipelineRunControls(id);
   const serverRunActive = isRunActive(latestRun);
+  // Trigger workflows (file, form, webhook…) show the server run too while one is going or paused, so a run
+  // that a file started and that waits at a "Pauses here" step is visible, with Resume / Stop.
+  const showServerRun = !hasTriggerStep || serverRunActive;
   // Deliveries the latest run prepared: until they are sent the workflow shows "Waiting for Send now", not Finished.
   const runDeliveriesQ = useRunDeliveryStatuses(!hasTriggerStep ? latestRun?.id : undefined);
   const refetchRunDeliveries = runDeliveriesQ.refetch;
@@ -538,10 +541,10 @@ export function DataJobDetailPage() {
 
   // Step states of the latest server run, painted on the canvas like the old in-browser run:
   // running steps blink, finished steps and the links between them turn green, failed ones red.
-  const serverRunLiveQ = usePipelineRunLive(!hasTriggerStep ? latestRun?.id : undefined);
+  const serverRunLiveQ = usePipelineRunLive(showServerRun ? latestRun?.id : undefined);
   const serverNodeRuns = useMemo(
-    () => (!hasTriggerStep && latestRun && serverRunLiveQ.data?.run?.id === latestRun.id ? serverRunLiveQ.data.nodeByNodeId : null),
-    [hasTriggerStep, latestRun, serverRunLiveQ.data],
+    () => (showServerRun && latestRun && serverRunLiveQ.data?.run?.id === latestRun.id ? serverRunLiveQ.data.nodeByNodeId : null),
+    [showServerRun, latestRun, serverRunLiveQ.data],
   );
   // Refresh step states whenever the run row itself changes (it is polled while active).
   const refetchServerRunLive = serverRunLiveQ.refetch;
@@ -1627,6 +1630,33 @@ export function DataJobDetailPage() {
                 <Square className="w-3.5 h-3.5 fill-current" />
                 <span>Stop</span>
               </button>
+
+              {/* A run the trigger started that is going or paused (e.g. at a "Pauses here" step). */}
+              {serverRunActive && latestRun && (() => {
+                const phase = runPhase(latestRun);
+                const at = latestRun.paused_node_id ? nodes.find((n) => n.id === latestRun.paused_node_id)?.label : null;
+                const busy = runControls.pause.isPending || runControls.resume.isPending || runControls.stop.isPending;
+                return (
+                  <div className="ml-1 flex items-center gap-1.5 border-l border-slate-700 pl-2">
+                    <span className={cn('whitespace-nowrap text-[11px] font-semibold', phase === 'paused' ? 'text-amber-300' : 'text-emerald-300')}>
+                      {phase === 'paused' ? `Run paused${at ? ` before ${at}` : ''}` : phase === 'queued' ? 'Run queued' : phase === 'stopping' ? 'Run stopping…' : 'Run in progress'}
+                    </span>
+                    {phase === 'paused' && (
+                      <button type="button" disabled={busy} onClick={() => control(runControls.resume)}
+                        className="flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-blue-500 disabled:opacity-50">
+                        <Play className="h-3 w-3 fill-current" /> Resume run
+                      </button>
+                    )}
+                    {phase !== 'stopping' && (
+                      <button type="button" disabled={busy}
+                        onClick={() => { if (phase === 'paused' || window.confirm('Stop this run? The step that is running finishes, then nothing else runs.')) control(runControls.stop); }}
+                        className="flex items-center gap-1 rounded-lg bg-slate-700 px-2.5 py-1.5 text-xs font-bold text-slate-100 hover:bg-rose-600 disabled:opacity-50">
+                        <Square className="h-3 w-3 fill-current" /> Stop run
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           ) : (
             <WorkflowRunControls
@@ -1983,10 +2013,10 @@ export function DataJobDetailPage() {
 
                 // Live server run (D-031): the step running now, and the step a paused run waits before.
                 const runStats = (latestRun?.stats ?? {}) as { current_node_id?: string };
-                const isServerCurrent = !hasTriggerStep && (latestRun?.status === 'running' || runPhase(latestRun) === 'stopping') && runStats.current_node_id === node.id;
-                const isServerPaused = !hasTriggerStep && latestRun?.status === 'paused' && latestRun.paused_node_id === node.id;
+                const isServerCurrent = showServerRun && (latestRun?.status === 'running' || runPhase(latestRun) === 'stopping') && runStats.current_node_id === node.id;
+                const isServerPaused = showServerRun && latestRun?.status === 'paused' && latestRun.paused_node_id === node.id;
                 // Other "pauses here" steps that rows have already reached while the run is paused: they hold too.
-                const isHoldingPause = !isServerPaused && !hasTriggerStep && latestRun?.status === 'paused' && Boolean(node.pauseBefore)
+                const isHoldingPause = !isServerPaused && showServerRun && latestRun?.status === 'paused' && Boolean(node.pauseBefore)
                   && edges.some((e) => e.toId === node.id && (() => {
                     const src = displayNodes.find((x) => x.id === e.fromId);
                     if (!src || !isNodeDone(src)) return false;
