@@ -5223,11 +5223,23 @@ const EXECUTORS: Record<string, Executor> = {
     }
     return passthrough(input);
   },
-  // File Arrival (D-049): one row describing the file that arrived; started by hand it passes through.
-  trigger_file: async (ctx, _n, input) => {
-    const row = fileTriggerRow(ctx.triggerPayload);
-    if (row) return { out: { rows: [row], truncated: false }, recordsIn: 1, recordsOut: 1, recordsFailed: 0 };
-    return passthrough(input);
+  // File Arrival (D-049, D-057): the rows of the file that arrived (CSV / JSON / JSONL, same reader and caps as
+  // the File step). output: 'file_info' keeps the old single row describing the file instead.
+  // Started by hand: the newest matching file in the watch folder, or the input passes through if there is none.
+  trigger_file: async (ctx, node, input) => {
+    const info = fileTriggerRow(ctx.triggerPayload);
+    if (str(node.config.output) === 'file_info') {
+      if (info) return { out: { rows: [info], truncated: false }, recordsIn: 1, recordsOut: 1, recordsFailed: 0 };
+      return passthrough(input);
+    }
+    try {
+      const r = await runFileSource(ctx, { id: node.id, config: { ...node.config, file_source: 'trigger', path: '' } });
+      return { out: { rows: r.rows, truncated: r.truncated }, recordsIn: r.rows.length, recordsOut: r.rows.length, recordsFailed: 0 };
+    } catch (e) {
+      if (info) throw e; // a file started this run: reading it must work
+      await ctx.log('warn', `File Arrival: ${(e as Error).message}; the step passed its input on`, node.id);
+      return passthrough(input);
+    }
   },
   // File (D-049): rows of a CSV / JSON / JSONL file from Files (this workspace only).
   source_file: async (ctx, node) => {

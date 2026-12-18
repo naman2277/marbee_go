@@ -149,11 +149,24 @@ test('Testing without a file uses the newest matching file in the File Arrival f
   await assert.rejects(runSource({ file_source: 'trigger' }).result, /Add a File Arrival trigger/);
 });
 
-test('File Arrival step outputs facts about the file (never its storage path); both steps run on the server', async () => {
+test('File Arrival outputs the rows of the file that arrived; file_info keeps the old single row', async () => {
+  const db = filesDb(entries, objects);
+  const logs: string[] = [];
+  const mk = (payload?: Row, graphNodes: Row[] = []) => ({
+    supabase: db.client, tenantId: 't1', environment: 'production', runId: 'r', runStartedAt: 's', rowCap: 1000,
+    triggerPayload: payload, graph: { nodes: graphNodes, edges: [] }, log: async (_l: string, m: string) => { logs.push(m); },
+  } as unknown as ExecContext);
+  const step = (config: Row) => ({ id: 't', type: 'trigger_file', label: 'File Arrival', config } as GNode);
+  const rows = await getExecutor('trigger_file')!(mk({ _file: { file_id: 'f-new', name: 'customers.csv' } }), step({}), { rows: [], truncated: false });
+  assert.deepEqual(rows.out.rows, [{ email: 'ann@x.com', city: 'Pune' }, { email: 'bob@x.com', city: 'Goa' }]);
+  await assert.rejects(getExecutor('trigger_file')!(mk({ _file: { file_id: 'f-planted' } }), step({}), { rows: [], truncated: false }), /not stored under this workspace/);
+  const passed = await getExecutor('trigger_file')!(mk(), step({ watch_folder: 'nowhere' }), { rows: [{ a: 1 }], truncated: false });
+  assert.deepEqual(passed.out.rows, [{ a: 1 }], 'started by hand with no file: input passes on');
+
   const payload = { _file: { file_id: 'f1', name: 'a.csv', folder: '/in', size: 3, storage_path: 't1/f1/a.csv' } };
   assert.equal('storage_path' in (fileTriggerRow(payload) ?? {}), false);
   const ctx = { triggerPayload: payload } as unknown as ExecContext;
-  const r = await getExecutor('trigger_file')!(ctx, { id: 't', type: 'trigger_file', label: 't', config: {} } as GNode, { rows: [], truncated: false });
+  const r = await getExecutor('trigger_file')!(ctx, { id: 't', type: 'trigger_file', label: 't', config: { output: 'file_info' } } as GNode, { rows: [], truncated: false });
   assert.equal(r.out.rows[0].file_name, 'a.csv');
   assert.equal(NOT_ON_SERVER_YET.includes('trigger_file'), false);
   assert.equal(NOT_ON_SERVER_YET.includes('source_file'), false);

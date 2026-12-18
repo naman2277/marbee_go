@@ -101,6 +101,7 @@ export function FileArrivalConfig({ config, onPatch, tenantId, environment }: Pr
         <Row label="File name" value={lookingFor || 'any file in the folder'} mono={Boolean(lookingFor)} />
         <Row label="Already in folder" value={config.include_existing === true || config.include_existing === 'true' ? 'picked up on Start' : 'ignored (new uploads only)'} />
         <Row label="Same file name" value={repeatLabel(config)} />
+        <Row label="Output" value={str(config.output) === 'file_info' ? 'one row describing the file' : 'all rows in the file'} />
       </div>
       <div className="border-t border-gray-100 p-3">
         <button type="button" onClick={() => setOpen(true)}
@@ -266,6 +267,23 @@ function FileArrivalEditor({ config, onPatch, tenantId, environment }: Props) {
               <p className="text-[11px] text-gray-500">{type === 'static' ? 'With or without the extension.' : type === 'dynamic' ? 'Old style, dates in UTC. Switch to "Build a name" for any format and India time.' : 'Leave empty for every file in the folder.'} Not case-sensitive.</p>
             </div>
           )}
+        </section>
+
+        {/* Output */}
+        <section className="space-y-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-500">What this step passes on</h3>
+          <div className="space-y-1.5 rounded-xl border border-gray-200 p-3 text-xs">
+            <label className="flex items-start gap-2">
+              <input type="radio" name="fa_output" className="mt-0.5" checked={str(config.output) !== 'file_info'} onChange={() => onPatch({ output: 'rows' })} />
+              <span><span className="font-medium text-gray-800">All rows in the file</span>
+                <span className="block text-gray-500">CSV, JSON or JSONL, read by the file's extension. Up to 20 MB and 50,000 rows.</span></span>
+            </label>
+            <label className="flex items-start gap-2">
+              <input type="radio" name="fa_output" className="mt-0.5" checked={str(config.output) === 'file_info'} onChange={() => onPatch({ output: 'file_info' })} />
+              <span><span className="font-medium text-gray-800">One row describing the file</span>
+                <span className="block text-gray-500">File name, folder, size and upload time, for workflows that only react to the file.</span></span>
+            </label>
+          </div>
         </section>
 
         {/* Files already there */}
