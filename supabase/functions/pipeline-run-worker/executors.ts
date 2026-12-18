@@ -220,7 +220,7 @@ export function exportText(rows: Row[], format: string): { text: string; columns
   return { text: rows.length ? `${head}\n${body}` : head, columns, contentType: 'text/csv' };
 }
 
-async function gzip(text: string): Promise<Uint8Array> {
+export async function gzip(text: string): Promise<Uint8Array> {
   const stream = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }

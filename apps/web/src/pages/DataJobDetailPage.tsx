@@ -11,10 +11,11 @@ import {
   AlertTriangle, RotateCcw, Clock, Table2, Filter as FilterIcon,
   Circle, Activity, Copy, FileSpreadsheet, Pause as PauseIcon,
   Sliders, Terminal, Info, Folder, FolderOpen, ChevronRight,
+  Download,
 } from 'lucide-react';
 import type { Node, Edge } from 'reactflow';
 import { supabase } from '@/lib/supabase';
-import { fetchStepSamples } from '@/lib/step-samples';
+import { fetchStepAllRows, fetchStepSamples } from '@/lib/step-samples';
 import { fetchSchemasWithFields } from '@/lib/fetch-schemas';
 import { workflowSamplePath } from '@/lib/storage-paths';
 import { useAuth } from '@/contexts/AuthContext';
@@ -459,6 +460,22 @@ export function DataJobDetailPage() {
   const browserRunRef = useRef(false);
   const sampleTotalsRef = useRef<Map<string, number>>(new Map());
   const [samplesAt, setSamplesAt] = useState<string | null>(null);
+  // Step id -> run id of its saved sample, when that run also saved every row (Show Data "Load all").
+  const sampleAllRef = useRef<Map<string, string>>(new Map());
+  const [allRowsState, setAllRowsState] = useState<{ node: string; status: 'loading' | 'done' | 'error' } | null>(null);
+  const loadAllRows = useCallback(async (nodeId: string) => {
+    if (!tenantId || !id) return;
+    setAllRowsState({ node: nodeId, status: 'loading' });
+    try {
+      const all = await fetchStepAllRows(tenantId, id, nodeId, sampleAllRef.current.get(nodeId));
+      if (!all) { setAllRowsState({ node: nodeId, status: 'error' }); return; }
+      nodeDataRef.current.set(nodeId, all.default as DataRow[]);
+      for (const [handle, rows] of Object.entries(all.branches)) nodeDataRef.current.set(`${nodeId}:${handle}`, rows as DataRow[]);
+      setAllRowsState({ node: nodeId, status: 'done' });
+    } catch {
+      setAllRowsState({ node: nodeId, status: 'error' });
+    }
+  }, [tenantId, id]);
   const loadServerSamples = useCallback(async () => {
     if (!tenantId || !id || browserRunRef.current) return;
     const samples = await fetchStepSamples(tenantId, id);
@@ -471,6 +488,7 @@ export function DataJobDetailPage() {
         nodeDataRef.current.set(`${s.node_id}:${handle}`, (part.rows ?? []) as DataRow[]);
         sampleTotalsRef.current.set(`${s.node_id}:${handle}`, part.total ?? 0);
       }
+      if (s.has_all) sampleAllRef.current.set(s.node_id, s.run_id); else sampleAllRef.current.delete(s.node_id);
       if (s.captured_at > newest) newest = s.captured_at;
     }
     if (newest) setSamplesAt(newest);
@@ -2447,7 +2465,7 @@ export function DataJobDetailPage() {
                 });
               }
 
-              const PAGE_SIZE = 250;
+              const PAGE_SIZE = 100;
               const totalPages = Math.max(1, Math.ceil(sortedRows.length / PAGE_SIZE));
               const page = Math.min(dataModalPage, totalPages - 1);
               const pageRows = sortedRows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
@@ -2467,12 +2485,31 @@ export function DataJobDetailPage() {
                           {samplesAt && sampleTotalsRef.current.has(dataKey) && (
                             <p className="text-[10px] text-indigo-600">
                               From the run at {new Date(samplesAt).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
-                              {(sampleTotalsRef.current.get(dataKey) ?? 0) > allRows.length ? ` · first ${allRows.length.toLocaleString()} of ${(sampleTotalsRef.current.get(dataKey) ?? 0).toLocaleString()} rows` : ''}
+                              {(sampleTotalsRef.current.get(dataKey) ?? 0) > allRows.length ? ` · first ${allRows.length.toLocaleString()} of ${(sampleTotalsRef.current.get(dataKey) ?? 0).toLocaleString()} rows` : ` · all ${allRows.length.toLocaleString()} rows`}
                             </p>
                           )}
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
+                        {(sampleTotalsRef.current.get(dataKey) ?? 0) > allRows.length && (
+                          sampleAllRef.current.has(edgeDataModal.fromNodeId) ? (
+                            <button onClick={() => void loadAllRows(edgeDataModal.fromNodeId)}
+                              disabled={allRowsState?.node === edgeDataModal.fromNodeId && allRowsState.status === 'loading'}
+                              title={`Load all ${(sampleTotalsRef.current.get(dataKey) ?? 0).toLocaleString()} rows of the last run`}
+                              className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 disabled:opacity-60">
+                              {allRowsState?.node === edgeDataModal.fromNodeId && allRowsState.status === 'loading'
+                                ? <Loader2 className="w-3 h-3 animate-spin" />
+                                : <Download className="w-3 h-3" />}
+                              {allRowsState?.node === edgeDataModal.fromNodeId && allRowsState.status === 'error'
+                                ? 'Could not load, try again'
+                                : `Load all ${(sampleTotalsRef.current.get(dataKey) ?? 0).toLocaleString()}`}
+                            </button>
+                          ) : (
+                            <span className="text-[10px] text-gray-400" title="Runs before this change kept only the first rows.">
+                              Run again to load all rows
+                            </span>
+                          )
+                        )}
                         <div className="relative">
                           <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-gray-400" />
                           <input value={dataModalFilter}
