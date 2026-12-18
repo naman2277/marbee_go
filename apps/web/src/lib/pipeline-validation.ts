@@ -103,8 +103,8 @@ const CONFIG_CHECKS: Record<string, (cfg: Record<string, unknown>, inputs: numbe
   trigger_file: (c) => {
     if (!String(c.watch_folder ?? '').trim()) throw new Error('File Arrival: pick the folder to watch');
     const t = String(c.file_name_type || 'wildcard');
-    if (!['wildcard', 'static', 'dynamic'].includes(t)) throw new Error(`File Arrival: unknown name option "${t}"`);
-    if (t !== 'wildcard' && !String(c.file_name_pattern ?? '').trim()) throw new Error('File Arrival: set the file name');
+    if (!['wildcard', 'static', 'dynamic', 'template'].includes(t)) throw new Error(`File Arrival: unknown name option "${t}"`);
+    if ((t === 'static' || t === 'dynamic') && !String(c.file_name_pattern ?? '').trim()) throw new Error('File Arrival: set the file name');
   },
   source_file: (c) => {
     const mode = String(c.file_source || (String(c.path ?? '').trim() ? 'path' : 'trigger'));

@@ -410,7 +410,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'trigger_event': return { event_name: '', source: 'platform', filter_expression: '', dedup_window: 0, dedup_key: '', batch_window: 0, max_batch_size: 100 };
     case 'trigger_api': return { auth: 'bearer', rate_limit: 100 };
     case 'trigger_manual': return { input_schema: '', description: '' };
-    case 'trigger_file': return { watch_folder: '', file_name_type: 'wildcard', file_name_pattern: '' };
+    case 'trigger_file': return { watch_folder: '', file_name_type: 'template', file_name_pattern: '', name_tz: 'Asia/Kolkata', include_existing: true, repeat_mode: 'once' };
     case 'trigger_form': return { form_id: '', form_name: '', fields_filter: '', wait_timeout: 0 };
     case 'trigger_chat': return { chat_name: 'Workflow Bot', welcome_message: 'Hi! Send a message to start.', public_url: '' };
     case 'trigger_workflow': return { source_workflow_id: '', run_on: 'succeeded' };
@@ -843,15 +843,7 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
     { kind: 'text', key: 'description', label: 'Description', placeholder: 'What this workflow does' },
   ],
   trigger_file: [
-    { kind: 'folder_picker', key: 'watch_folder', label: 'Watch folder', placeholder: '/imports', hint: 'Folder in Files. A file uploaded there starts this workflow (it must be Started). Marbee Files only for now.' },
-    { kind: 'select', key: 'file_name_type', label: 'Which files', options: [
-      { value: 'wildcard', label: 'Name pattern (* = anything)' },
-      { value: 'static', label: 'Exact name' },
-      { value: 'dynamic', label: 'Name with today\u2019s date' },
-    ]},
-    { kind: 'text', key: 'file_name_pattern', label: 'Exact file name', placeholder: 'Daily_Import', hint: 'With or without the extension. Not case-sensitive.', visibleWhen: { key: 'file_name_type', value: 'static' } },
-    { kind: 'text', key: 'file_name_pattern', label: 'File name with date', placeholder: 'Daily_Import_{DDMMYYYY}', hint: 'Tokens: {DDMMYYYY} {YYYYMMDD} {YYYY} {MM} {DD} {HH} {mm}, filled in UTC. Not case-sensitive.', visibleWhen: { key: 'file_name_type', value: 'dynamic' } },
-    { kind: 'text', key: 'file_name_pattern', label: 'Name pattern', placeholder: 'orders_*.csv', hint: 'Leave empty for every file in the folder. Not case-sensitive.', visibleWhen: { key: 'file_name_type', value: 'wildcard' } },
+    { kind: 'folder_picker', key: 'watch_folder', label: 'Watch folder', placeholder: '/imports', hint: 'Folder in Files. A matching file there starts this workflow (it must be Started). Marbee Files only for now. File name, files already there and repeats: Configure below.' },
   ],
   trigger_form: [
     { kind: 'text', key: 'form_id', label: 'Form ID', placeholder: 'Select or paste form ID' },

@@ -1025,3 +1025,25 @@ cleaner UI with a strong backend."
 - **Addendum 2026-12-10 — per-source IP allowlist (founder request, via the CTO session):** built as defence in depth on top of the API key (sql/135, spec §5.3.1). Empty list = not restricted; with entries, other IPs and calls without a trusted IP get `403 IP_NOT_ALLOWED`. Checked after key recognition and before the body is read (45 s cache), and again uncached in SQL at ingest. Admin-only (*Manage API keys*), audited before/after, wide ranges and lockouts need confirmation, `/0` refused, ≤ 50 entries. Client IP comes only from the platform header set in `RTM_TRUSTED_IP_HEADER` after a dev check with a forged `X-Forwarded-For` (**done 2026-12-10: `cf-connecting-ip`**; the forged value was dropped and the right-most XFF value is a proxy hop); unset = fail closed for restricted sources. Rejections aggregated (≤ 20 IPs per source-hour), IPs masked for non-admins and cleared after 30 days. **Deferred:** HMAC request signing for callers without fixed egress IPs (P2). **Rejected:** allowlist instead of keys; trusting the left-most `X-Forwarded-For`.
 - **Addendum 2026-12-10 — template authoring (founder request):** template editors and device previews for every channel (Email, SMS, WhatsApp, RCS, App Push), designed and approved now, sent once their adapters ship. Personalisation offers only fields from the template’s saved sample payload. Conditions on any payload field: conditional text (`and`/`or`/`not`/`contains`/`else if` added to the engine) and show/hide for whole blocks (`show_if`, evaluated server-side before rendering). Same engine code in the preview and the worker, so the preview is exactly what is sent.
 - **Addendum 2026-12-10 — direct contacts, no customer needed (founder request; refines decision C, does not reverse it):** the request may carry `email`, `mobile` and `token` next to `payload` (sql/136). Each channel goes to the request's contact first, then a matched customer's: a `token` sends Web Push to exactly that browser (looked up only in the key's workspace + environment), `email` → email templates, `mobile` → WhatsApp/SMS/RCS (those still `CHANNEL_NOT_CONFIGURED` until live). **Still never creates a customer.** When a customer matches (incl. the one linked to the token's device), its exclusions and marketing consent apply; a bare push token counts as the browser's opt-in, like Web Push broadcasts. Templates reference the request as `{{event.email}}`, `{{event.eventName}}`, `{{event.payload.x}}` (old forms still work); the token is never exposed to templates. Contacts are personal data: stored in `rtm_events.contact`, cleared after 30 days, masked on screen. Per-recipient limits count by device when there is no customer. Web Push code untouched (D-023): its server API already accepts subscriber ids. **Open:** consent rule for marketing email/SMS/WhatsApp to a bare contact — decide before those channels go live (Phase 3).
+
+## D-057 · File Arrival: built file names, files already in the folder, repeats (2026-12-19)
+
+> D-055 and D-056 are taken on open branches (subscriptions, worker load check); this entry uses D-057.
+
+**Idea (founder):** a file already in the watched folder was never picked up; let the customer build any file
+name (mostly a date in any format), choose how often the same file name is processed, and configure the step in
+a large popup like the Filter. Also asked: a short JavaScript snippet for dynamic names, and polling schedules
+(every minute / day, fixed times and days, a date range).
+
+**Verdict: APPROVE WITH CONDITIONS.**
+- Built now (sql/152, `_shared/file-name-template.ts`, `FileArrivalConfig`): a name builder (text + dates such as
+  today, yesterday, N days ago or ahead, month start / end, last month, in any format, India time by default, plus
+  `*`); "pick up files already in the folder on Start" (up to 200, oldest first); "same file name": once / up to N
+  times / every upload (failed or stopped runs don't count; one Files entry never starts a workflow twice).
+  The editor preview, the worker and the SQL trigger share one rule set, tested with the same cases.
+- **JavaScript for names: REJECTED for now.** Running customer code on the server needs a separate sandbox
+  (cost, and a way for one workspace's code to reach shared resources). Date patterns cover the stated need
+  (dated daily / monthly files). Revisit only with a real customer case that patterns cannot express.
+- **Polling schedules (part B): DEFERRED to the next increment.** Upload and Start already cover Marbee Files;
+  schedules matter once files arrive from outside (SFTP / S3) or must wait for a time window.
+- Cost: none (database triggers, no new service). Rollback: the bottom of sql/152.
