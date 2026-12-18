@@ -10,7 +10,36 @@ export type StepSample = {
   captured_at: string;
   default: SamplePart;
   branches: Record<string, SamplePart>;
+  /** True when the run also saved every row of the step (<step>.all.gz), for Show Data "Load all". */
+  has_all?: boolean;
 };
+
+/**
+ * Every row a step produced in its last server run (default output and branches), from <step>.all.gz. Null when
+ * there is none, or when it belongs to another run than expectRunId (a newer run is still writing).
+ */
+export async function fetchStepAllRows(
+  tenantId: string,
+  jobId: string,
+  nodeId: string,
+  expectRunId?: string,
+): Promise<{ default: Record<string, unknown>[]; branches: Record<string, Record<string, unknown>[]> } | null> {
+  if (!tenantId || !jobId || !nodeId) return null;
+  const safeNode = nodeId.replace(/[^A-Za-z0-9_-]/g, '_');
+  const { data: signed } = await supabase.storage.from(BUCKET).createSignedUrl(`${tenantId}/samples/${jobId}/${safeNode}.all.gz`, 60);
+  if (!signed?.signedUrl) return null;
+  const sep = signed.signedUrl.includes('?') ? '&' : '?';
+  const res = await fetch(`${signed.signedUrl}${sep}v=${Date.now()}`, { cache: 'no-store' });
+  if (!res.ok || !res.body) return null;
+  // Stored gzip-compressed and served as-is (no Content-Encoding), so unzip here.
+  const text = await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).text();
+  const all = JSON.parse(text) as { run_id?: string; default?: { rows?: Record<string, unknown>[] }; branches?: Record<string, { rows?: Record<string, unknown>[] }> };
+  if (expectRunId && all.run_id && all.run_id !== expectRunId) return null;
+  return {
+    default: all.default?.rows ?? [],
+    branches: Object.fromEntries(Object.entries(all.branches ?? {}).map(([k, v]) => [k, v.rows ?? []])),
+  };
+}
 
 const BUCKET = 'data-artifacts';
 

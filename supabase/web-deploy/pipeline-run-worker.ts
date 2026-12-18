@@ -6593,9 +6593,24 @@ serve(async (req) => {
         branches: Object.fromEntries(Object.entries(branches).map(([k, d]) => [k, { rows: d.rows.slice(0, SAMPLE_ROWS), total: d.rows.length }])),
       };
       const safeNode = nodeId.replace(/[^A-Za-z0-9_-]/g, '_');
+      const folder = `${run.tenant_id}/samples/${run.job_id}`;
+      // All rows (Show Data "Load all"): only when the step produced more than the sample holds. One gzip file per
+      // step, overwritten by the next run, so storage stays bounded (rows are already capped by the steps).
+      const more = out.rows.length > SAMPLE_ROWS || Object.values(branches).some((d) => d.rows.length > SAMPLE_ROWS);
+      if (more) {
+        const all = {
+          run_id: runId,
+          node_id: nodeId,
+          default: { rows: out.rows },
+          branches: Object.fromEntries(Object.entries(branches).map(([k, d]) => [k, { rows: d.rows }])),
+        };
+        await supabase.storage
+          .from('data-artifacts')
+          .upload(`${folder}/${safeNode}.all.gz`, new Blob([await gzip(JSON.stringify(all))], { type: 'application/gzip' }), { upsert: true, contentType: 'application/gzip' });
+      }
       await supabase.storage
         .from('data-artifacts')
-        .upload(`${run.tenant_id}/samples/${run.job_id}/${safeNode}.json`, new Blob([JSON.stringify(sample)], { type: 'application/json' }), { upsert: true, contentType: 'application/json' });
+        .upload(`${folder}/${safeNode}.json`, new Blob([JSON.stringify({ ...sample, has_all: more })], { type: 'application/json' }), { upsert: true, contentType: 'application/json' });
     } catch { /* best effort */ }
   };
 
