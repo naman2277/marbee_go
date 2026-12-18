@@ -20,18 +20,25 @@ export async function fetchStepSamples(tenantId: string, jobId: string): Promise
   if (!tenantId || !jobId) return out;
   const folder = `${tenantId}/samples/${jobId}`;
   const { data: files } = await supabase.storage.from(BUCKET).list(folder, { limit: 200 });
+  // Each file is overwritten by the next run under the same name, so storage.download() can return an old cached
+  // copy (seen on dev: a sample from an earlier run after a newer one was saved). Read through short-lived signed
+  // URLs with a fresh query string and no browser cache instead.
+  const names = (files ?? []).filter((f) => f.name.endsWith('.json')).map((f) => `${folder}/${f.name}`);
+  if (!names.length) return out;
+  const { data: signed } = await supabase.storage.from(BUCKET).createSignedUrls(names, 60);
+  const stamp = Date.now();
   const loaded = await Promise.all(
-    (files ?? [])
-      .filter((f) => f.name.endsWith('.json'))
-      .map(async (f) => {
-        const { data: blob } = await supabase.storage.from(BUCKET).download(`${folder}/${f.name}`);
-        if (!blob) return null;
-        try {
-          return JSON.parse(await blob.text()) as StepSample;
-        } catch {
-          return null;
-        }
-      }),
+    (signed ?? []).map(async (u) => {
+      if (!u.signedUrl) return null;
+      try {
+        const sep = u.signedUrl.includes('?') ? '&' : '?';
+        const res = await fetch(`${u.signedUrl}${sep}v=${stamp}`, { cache: 'no-store' });
+        if (!res.ok) return null;
+        return (await res.json()) as StepSample;
+      } catch {
+        return null;
+      }
+    }),
   );
   for (const s of loaded) if (s?.node_id) out.set(s.node_id, s);
   return out;
