@@ -1905,7 +1905,7 @@ export function DataJobDetailPage() {
                         const isMetadataOnly = fromNode.stepType.startsWith('trigger_') || fromNode.stepType === 'flow_wait' || fromNode.stepType === 'flow_end';
                         // Named outputs only count once the worker reported them (an older run has no branch_counts).
                         const knownBranch = !edge.fromHandle || !(out?.branch_counts) ? !isExclusion : (out.branch_counts as Record<string, number>)[edge.fromHandle] != null;
-                        if ((bothExec || (srcDone && (isExclusion || branchRows != null))) && knownBranch && rows != null && !(isMetadataOnly && rows <= 1)) {
+                        if ((bothExec || carried || (srcDone && (isExclusion || branchRows != null))) && knownBranch && rows != null && !(isMetadataOnly && rows <= 1)) {
                           const label = rows >= 1000 ? `${(rows / 1000).toFixed(1)}k` : String(rows);
                           const red = fromFailed || isExclusion;
                           const none = !red && rows === 0;
