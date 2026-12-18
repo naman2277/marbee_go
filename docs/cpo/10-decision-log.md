@@ -1047,3 +1047,23 @@ a large popup like the Filter. Also asked: a short JavaScript snippet for dynami
 - **Polling schedules (part B): DEFERRED to the next increment.** Upload and Start already cover Marbee Files;
   schedules matter once files arrive from outside (SFTP / S3) or must wait for a time window.
 - Cost: none (database triggers, no new service). Rollback: the bottom of sql/152.
+
+## D-058 · Database Write: Configure popup with actions, reconcile keys and column transforms (2026-12-19)
+
+**Idea (founder):** configure Database Write in a popup like Adobe Campaign's "Update data": what to do
+(Insert / Update / Delete), which table (the inbound data or a picked table), reconcile columns (inbound = table
+column, with a case-sensitivity option) and a column mapping where each source can be transformed (case, date
+formats, add / subtract days, substring and the other standard data transforms).
+
+**Verdict: APPROVE.** Extends a working step; no new service.
+- Built: `DatabaseWriteConfig` (summary + popup), `pipeline-run-worker/db-write.ts`, and
+  `_shared/transform-expr.ts`. The transforms are a small parser with a fixed list of functions (text, date,
+  number, other), no eval and no customer code. The browser preview and the run use the same file, so the
+  preview shows what the run writes.
+- Actions: Insert, Update, Insert or update, Delete. "Inbound data" changes the rows in the stream (set, fill
+  where empty, or remove columns) and writes nothing to a table.
+- Tenant safety unchanged and tightened: rows are found inside the run's tenant **and environment**, then
+  changed or deleted by their own id. `id`, `tenant_id` and `environment` cannot be mapped. Delete removes only
+  matched rows of this workspace. The editor shows a warning when Delete is picked.
+- Older settings (`mode` + `match_key`) still run as before, apart from the environment rule.
+- Cost: none. Rollback: revert the commit and redeploy pipeline-run-worker; old step settings keep working.

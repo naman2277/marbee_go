@@ -2,6 +2,7 @@ import type { Edge, Node } from 'reactflow';
 import type { WorkflowNodeData } from '@/lib/data-jobs';
 import { filterStepPaths, hasConditions } from '@/lib/filter-rules';
 import { scheduleToCron } from '@/lib/cron';
+import { dbWriteSettings } from '../../../../supabase/functions/pipeline-run-worker/db-write';
 import {
   formatRows, mergeStreams, parseEligibilityRules, parseMetrics, parseScoreWeights, refusedUrlReason, splitRows,
 } from '@/lib/row-steps';
@@ -99,6 +100,8 @@ const CONFIG_CHECKS: Record<string, (cfg: Record<string, unknown>, inputs: numbe
   decision_engine: (c) => {
     if (!String(c.policy_slug ?? c.policy ?? '').trim()) throw new Error('Decision Engine: pick the offer decision policy (Offers → Decision policies)');
   },
+  // Same rules as the worker's db-write.ts (D-058).
+  action_db_write: (c) => { dbWriteSettings(c); },
   // Same rules as the worker's file-step.ts (D-049).
   trigger_file: (c) => {
     if (!String(c.watch_folder ?? '').trim()) throw new Error('File Arrival: pick the folder to watch');
@@ -170,7 +173,6 @@ const REQUIRED: Record<string, { key: string; label: string }[]> = {
   action_whatsapp: [{ key: 'to_field', label: 'phone field' }, { key: 'template_id', label: 'template' }],
   action_webhook: [{ key: 'url', label: 'endpoint URL' }],
   action_http: [{ key: 'url', label: 'API URL' }],
-  action_db_write: [{ key: 'schema', label: 'target schema' }],
   action_export: [{ key: 'format', label: 'export format' }],
   target_webhook: [{ key: 'url', label: 'endpoint URL' }],
   validate: [{ key: 'rules_text', label: 'at least one rule' }],

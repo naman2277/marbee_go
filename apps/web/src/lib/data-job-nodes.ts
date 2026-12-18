@@ -467,7 +467,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'action_webhook': return { url: '', method: 'POST', payload_template: '{{row}}', query_params: '{}', headers: '{}', retry: 3, timeout: 10 };
     case 'action_http': return { url: '', method: 'POST', auth_type: 'none', auth_credential: '', headers: '{}', query_params: '{}', body: '', body_content_type: 'json', timeout: 30, retry: 3, follow_redirects: true, response_type: 'json', success_codes: '200-299', pagination_type: 'none', pagination_cursor_path: '', pagination_limit: 100, pagination_max_pages: 100, rate_limit: 0 };
     case 'action_crm': return { connector_id: '', object: '', operation: 'upsert', match_field: 'email', field_mapping: '' };
-    case 'action_db_write': return { schema: '', mode: 'upsert', match_key: 'email', batch_size: 500 };
+    case 'action_db_write': return { target: 'table', schema: '', operation: 'upsert', keys: [], mappings: [], batch_size: 500 };
     case 'action_audience': return { audience_id: '', operation: 'add', create_if_missing: false, match_field: 'customer_id' };
     case 'action_export': return { format: 'csv', filename: 'export_{date}', compress: false };
     // Control Flow
@@ -590,7 +590,12 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'action_webhook': case 'target_webhook': return str('url') ? 'Webhook set' : 'Set URL';
     case 'action_http': { if (!str('url')) return 'Set URL'; try { const h = new URL(String(config.url)).hostname; const pg = str('pagination_type'); return `${str('method') || 'POST'} ${h}${pg && pg !== 'none' ? ' (paginated)' : ''}`; } catch { return `${str('method') || 'POST'} API`; } }
     case 'action_crm': return str('connector_id') ? `${str('operation')} CRM` : 'Pick CRM';
-    case 'action_db_write': case 'target': return str('schema') || 'Pick schema';
+    case 'action_db_write': {
+      if (str('target') === 'inbound') return 'Inbound data';
+      const op = ({ insert: 'Insert', update: 'Update', upsert: 'Upsert', merge: 'Upsert', delete: 'Delete' } as Record<string, string>)[str('operation') || str('mode') || 'upsert'] ?? 'Write';
+      return str('schema') ? `${op} → ${str('schema')}` : 'Pick table';
+    }
+    case 'target': return str('schema') || 'Pick schema';
     case 'action_audience': {
       const op = str('operation') || 'add';
       const name = str('audience_name') || str('audience_id') || 'Audience';
@@ -1586,7 +1591,6 @@ const REQUIRED_FIELDS: Record<string, ValidationRule[]> = {
   action_webhook: [{ key: 'url', label: 'Endpoint URL' }],
   action_http: [{ key: 'url', label: 'API URL' }],
   action_crm: [{ key: 'connector_id', label: 'CRM connector' }],
-  action_db_write: [{ key: 'schema', label: 'Target schema' }],
   action_audience: [{ key: 'audience_id', label: 'Audience' }],
   ai_generate: [{ key: 'prompt', label: 'Prompt' }],
   ai_classify: [{ key: 'categories', label: 'Categories' }, { key: 'input_field', label: 'Input field' }],
@@ -1606,6 +1610,8 @@ const REQUIRED_FIELDS: Record<string, ValidationRule[]> = {
 
 export function validateNodeConfig(stepType: string, config: Record<string, unknown>): string[] {
   const t = normalizeStepType(stepType);
+  // Database Write: a table is needed only when it writes to a table (not for "Inbound data", D-058).
+  if (t === 'action_db_write') return config.target !== 'inbound' && !String(config.schema ?? '').trim() ? ['Table is required'] : [];
   const rules = REQUIRED_FIELDS[t];
   if (!rules) return [];
   const errors: string[] = [];

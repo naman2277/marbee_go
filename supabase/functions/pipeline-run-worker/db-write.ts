@@ -1,0 +1,295 @@
+// Database Write step (D-032; Configure popup D-058). Two targets:
+//  - 'table'   : a schema table of this workspace. Insert / Update / Insert or update / Delete, rows matched on one
+//                or more reconcile keys (inbound column = table column, each case sensitive or not), values from
+//                the column mapping (each a transform expression, _shared/transform-expr.ts).
+//  - 'inbound' : the rows flowing through the workflow. Update = set mapped columns, Insert = add mapped columns only
+//                where empty, Delete = drop the listed columns. Nothing is written to a table.
+// Tenant-safe by construction: existing rows are found inside this tenant + environment only, then updated or
+// deleted by their own id; tenant_id / environment / id can never be mapped; new rows are plain inserts.
+import { compileTransform, type TxRow } from '../_shared/transform-expr.ts';
+
+type Row = Record<string, unknown>;
+
+export type DbWriteKey = { source: string; dest: string; case_sensitive: boolean };
+export type DbWriteMapping = { dest: string; expr: string };
+export type DbWriteSettings = {
+  target: 'table' | 'inbound';
+  schema: string;
+  operation: 'insert' | 'update' | 'upsert' | 'delete';
+  keys: DbWriteKey[];
+  mappings: DbWriteMapping[];
+  batchSize: number;
+};
+
+const COL_RE = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
+const PROTECTED = new Set(['id', 'tenant_id', 'environment']);
+const dbwStr = (v: unknown) => (v === null || v === undefined ? '' : String(v));
+
+/** Reads the step's settings, including the older shape (mode + match_key, D-032). Throws on anything unsafe. */
+export function dbWriteSettings(c: Record<string, unknown>): DbWriteSettings {
+  const target = dbwStr(c.target) === 'inbound' ? 'inbound' : 'table';
+  const rawOp = dbwStr(c.operation) || dbwStr(c.mode) || 'upsert';
+  const operation = (rawOp === 'merge' ? 'upsert' : rawOp) as DbWriteSettings['operation'];
+  if (!['insert', 'update', 'upsert', 'delete'].includes(operation)) throw new Error(`Database Write: unknown action "${rawOp}"`);
+
+  let keys: DbWriteKey[] = [];
+  if (Array.isArray(c.keys)) {
+    keys = (c.keys as unknown[]).map((k) => {
+      const o = (k && typeof k === 'object' ? k : {}) as Record<string, unknown>;
+      return { source: dbwStr(o.source).trim(), dest: dbwStr(o.dest).trim(), case_sensitive: o.case_sensitive !== false };
+    }).filter((k) => k.source || k.dest);
+  } else if (dbwStr(c.match_key).trim()) {
+    const k = dbwStr(c.match_key).trim();
+    keys = [{ source: k, dest: k, case_sensitive: true }];
+  }
+  for (const k of keys) {
+    if (!k.source || !k.dest) throw new Error('Database Write: every reconcile row needs an inbound column and a table column');
+    if (!COL_RE.test(k.dest)) throw new Error(`Database Write: "${k.dest}" is not a valid table column`);
+  }
+  if (keys.length > 5) throw new Error('Database Write: at most 5 reconcile columns');
+
+  const mappings: DbWriteMapping[] = Array.isArray(c.mappings)
+    ? (c.mappings as unknown[]).map((m) => {
+        const o = (m && typeof m === 'object' ? m : {}) as Record<string, unknown>;
+        return { dest: dbwStr(o.dest).trim(), expr: dbwStr(o.expr).trim() };
+      }).filter((m) => m.dest || m.expr)
+    : [];
+  if (mappings.length > 200) throw new Error('Database Write: at most 200 mapped columns');
+  const seen = new Set<string>();
+  for (const m of mappings) {
+    if (!m.dest) throw new Error(`Database Write: a mapping has no destination column (source: ${m.expr})`);
+    if (!COL_RE.test(m.dest)) throw new Error(`Database Write: "${m.dest}" is not a valid column name (letters, digits, _)`);
+    if (target === 'table' && PROTECTED.has(m.dest)) throw new Error(`Database Write: "${m.dest}" is set by Marbee and cannot be mapped`);
+    if (seen.has(m.dest)) throw new Error(`Database Write: "${m.dest}" is mapped twice`);
+    seen.add(m.dest);
+    if (!m.expr && !(target === 'inbound' && operation === 'delete')) throw new Error(`Database Write: "${m.dest}" has no source`);
+  }
+
+  const schema = dbwStr(c.schema).trim();
+  if (target === 'table') {
+    if (!schema) throw new Error('Database Write: pick the table to write to');
+    if ((operation === 'update' || operation === 'upsert' || operation === 'delete') && !keys.length) {
+      throw new Error('Database Write: add at least one reconcile column, so rows can be matched to the table');
+    }
+  } else if (!mappings.length) {
+    throw new Error('Database Write: list the columns to change in the inbound data');
+  }
+  const batchSize = Math.min(1000, Math.max(1, Number(c.batch_size) || 500));
+  return { target, schema, operation, keys, mappings, batchSize };
+}
+
+type Compiled = { dest: string; fn: ((r: TxRow, now?: Date) => unknown) | null };
+function compileMappings(s: DbWriteSettings): Compiled[] {
+  return s.mappings.map((m) => {
+    if (!m.expr) return { dest: m.dest, fn: null };
+    try {
+      return { dest: m.dest, fn: compileTransform(m.expr) };
+    } catch (e) {
+      throw new Error(`Database Write: column "${m.dest}": ${(e as Error).message}`);
+    }
+  });
+}
+
+/** Inbound target: change the rows in the stream. Rows whose transform fails are kept unchanged and counted. */
+export function applyInbound(rows: Row[], s: DbWriteSettings, now = new Date()): { rows: Row[]; failed: number; firstError: string | null } {
+  const maps = compileMappings(s);
+  let failed = 0;
+  let firstError: string | null = null;
+  const out = rows.map((r) => {
+    if (s.operation === 'delete') {
+      const copy: Row = { ...r };
+      for (const m of maps) delete copy[m.dest];
+      return copy;
+    }
+    try {
+      const copy: Row = { ...r };
+      for (const m of maps) {
+        const empty = copy[m.dest] === undefined || copy[m.dest] === null || copy[m.dest] === '';
+        if (s.operation === 'insert' && !empty) continue;
+        copy[m.dest] = m.fn!(r, now);
+      }
+      return copy;
+    } catch (e) {
+      failed++;
+      firstError ??= (e as Error).message;
+      return r;
+    }
+  });
+  return { rows: out, failed, firstError };
+}
+
+/** Table target: the values to write for one inbound row (all its columns when nothing is mapped). */
+export function tableRow(r: Row, maps: Compiled[], now: Date): Row {
+  if (!maps.length) {
+    const copy: Row = {};
+    for (const [k, v] of Object.entries(r)) if (COL_RE.test(k) && !PROTECTED.has(k)) copy[k] = v;
+    return copy;
+  }
+  const out: Row = {};
+  for (const m of maps) out[m.dest] = m.fn ? m.fn(r, now) : null;
+  return out;
+}
+
+const keyText = (v: unknown, cs: boolean) => {
+  if (v === null || v === undefined) return null;
+  const s = String(v).trim();
+  if (!s) return null;
+  return cs ? s : s.toLowerCase();
+};
+/** The match key of an inbound row (null when a key column is empty: such a row never matches). */
+export function inboundKey(r: Row, keys: DbWriteKey[]): string | null {
+  const parts: string[] = [];
+  for (const k of keys) {
+    const v = keyText(r[k.source] ?? readLoose(r, k.source), k.case_sensitive);
+    if (v === null) return null;
+    parts.push(v);
+  }
+  return JSON.stringify(parts);
+}
+function tableKey(r: Row, keys: DbWriteKey[]): string | null {
+  const parts: string[] = [];
+  for (const k of keys) {
+    const v = keyText(r[k.dest], k.case_sensitive);
+    if (v === null) return null;
+    parts.push(v);
+  }
+  return JSON.stringify(parts);
+}
+function readLoose(r: Row, name: string): unknown {
+  const lower = name.toLowerCase();
+  for (const k of Object.keys(r)) if (k.toLowerCase() === lower) return r[k];
+  return undefined;
+}
+
+/** PostgREST array literal for ilike(any): each value quoted, LIKE wildcards escaped so they match literally. */
+export function ilikeAnyList(values: string[]): string {
+  const q = values.map((v) => {
+    const like = v.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+    return `"${like.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  });
+  return `{${q.join(',')}}`;
+}
+
+// The parts of the Supabase client this step uses (a fake in the tests).
+// deno-lint-ignore no-explicit-any
+type Client = { from: (t: string) => any };
+export type DbWriteCtx = {
+  supabase: Client;
+  tenantId: string;
+  environment: string;
+  log: (level: 'debug' | 'info' | 'warn' | 'error', msg: string, nodeId?: string) => Promise<void> | void;
+};
+
+export async function runDatabaseWrite(
+  ctx: DbWriteCtx,
+  node: { id: string; config: Record<string, unknown> },
+  input: { rows: Row[]; truncated?: boolean },
+  resolveWritableTable: (schema: string) => Promise<string>,
+): Promise<{ out: { rows: Row[]; truncated: boolean }; recordsIn: number; recordsOut: number; recordsFailed: number }> {
+  const s = dbWriteSettings(node.config);
+  const now = new Date();
+  const truncated = !!input.truncated;
+
+  if (s.target === 'inbound') {
+    const r = applyInbound(input.rows, s, now);
+    const verb = s.operation === 'delete' ? 'removed' : s.operation === 'insert' ? 'filled where empty' : 'set';
+    await ctx.log('info', `Database Write (inbound data): ${s.mappings.map((m) => m.dest).join(', ')} ${verb} on ${input.rows.length} row(s)`, node.id);
+    if (r.failed) await ctx.log('warn', `Database Write: ${r.failed} row(s) kept unchanged: ${r.firstError}`, node.id);
+    return { out: { rows: r.rows, truncated }, recordsIn: input.rows.length, recordsOut: input.rows.length - r.failed, recordsFailed: r.failed };
+  }
+
+  const table = await resolveWritableTable(s.schema);
+  const maps = compileMappings(s);
+  const LOOKUP = 200;
+  let inserted = 0, updated = 0, deleted = 0, skipped = 0, failed = 0;
+  let firstError: string | null = null;
+
+  for (let i = 0; i < input.rows.length; i += s.batchSize) {
+    const batch = input.rows.slice(i, i + s.batchSize);
+    // Values to write (not needed for Delete) and the match key of each row.
+    const prepared: Array<{ key: string | null; values: Row }> = [];
+    for (const r of batch) {
+      try {
+        const values = s.operation === 'delete' ? {} : tableRow(r, maps, now);
+        prepared.push({ key: s.keys.length ? inboundKey(r, s.keys) : null, values });
+      } catch (e) {
+        failed++;
+        firstError ??= (e as Error).message;
+      }
+    }
+
+    // Existing rows of this tenant + environment, found by the first reconcile column, matched on all of them.
+    const existing = new Map<string, string[]>();
+    if (s.keys.length) {
+      const first = s.keys[0];
+      const lookupValues = [...new Set(prepared.map((p) => (p.key ? (JSON.parse(p.key) as string[])[0] : null)).filter((v): v is string => v !== null))];
+      const cols = ['id', ...new Set(s.keys.map((k) => k.dest))].join(', ');
+      for (let k = 0; k < lookupValues.length; k += LOOKUP) {
+        const chunk = lookupValues.slice(k, k + LOOKUP);
+        let q = ctx.supabase.from(table).select(cols).eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment);
+        q = first.case_sensitive ? q.in(first.dest, chunk) : q.filter(first.dest, 'ilike(any)', ilikeAnyList(chunk));
+        const { data, error } = await q;
+        if (error) throw new Error(`Database Write: look up ${table}.${first.dest} failed: ${error.message}`);
+        for (const row of (data ?? []) as Row[]) {
+          const tk = tableKey(row, s.keys);
+          if (tk === null) continue;
+          const list = existing.get(tk) ?? [];
+          list.push(String(row.id));
+          existing.set(tk, list);
+        }
+      }
+    }
+
+    // The same key twice in one batch: the last row wins.
+    const lastIndex = new Map<string, number>();
+    prepared.forEach((p, idx) => { if (p.key !== null) lastIndex.set(p.key, idx); });
+    const toInsert: Row[] = [];
+    const toUpdate: Row[] = [];
+    const toDelete = new Set<string>();
+    for (const [idx, p] of prepared.entries()) {
+      if (p.key !== null && lastIndex.get(p.key) !== idx) { skipped++; continue; }
+      const ids = p.key === null ? undefined : existing.get(p.key);
+      if (s.operation === 'delete') {
+        if (ids?.length) ids.forEach((id) => toDelete.add(id)); else skipped++;
+        continue;
+      }
+      if (ids?.length) {
+        if (s.operation === 'insert') { skipped++; continue; }
+        for (const id of ids) toUpdate.push({ ...p.values, id, tenant_id: ctx.tenantId, environment: ctx.environment });
+      } else if (s.operation === 'update') {
+        skipped++;
+      } else {
+        toInsert.push({ ...p.values, tenant_id: ctx.tenantId, environment: ctx.environment });
+      }
+    }
+
+    if (toUpdate.length) {
+      const { error } = await ctx.supabase.from(table).upsert(toUpdate, { onConflict: 'id', ignoreDuplicates: false, defaultToNull: false });
+      if (error) throw new Error(`Database Write: update ${table} failed: ${error.message}`);
+      updated += toUpdate.length;
+    }
+    if (toInsert.length) {
+      const { error } = await ctx.supabase.from(table).insert(toInsert, { defaultToNull: false });
+      if (error) throw new Error(`Database Write: insert into ${table} failed: ${error.message}`);
+      inserted += toInsert.length;
+    }
+    const delIds = [...toDelete];
+    for (let k = 0; k < delIds.length; k += LOOKUP) {
+      const chunk = delIds.slice(k, k + LOOKUP);
+      const { error } = await ctx.supabase.from(table).delete().eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment).in('id', chunk);
+      if (error) throw new Error(`Database Write: delete from ${table} failed: ${error.message}`);
+      deleted += chunk.length;
+    }
+    await ctx.log('debug', `${table}: ${inserted} inserted, ${updated} updated, ${deleted} deleted, ${skipped} skipped so far`, node.id);
+  }
+
+  const on = s.keys.length ? ` on ${s.keys.map((k) => `${k.source}=${k.dest}${k.case_sensitive ? '' : ' (any case)'}`).join(' + ')}` : '';
+  await ctx.log('info', `Database Write → ${table} (${s.operation}${on}): ${inserted} inserted, ${updated} updated, ${deleted} deleted, ${skipped} skipped`, node.id);
+  if (failed) await ctx.log('warn', `Database Write: ${failed} row(s) not written because a column transform failed: ${firstError}`, node.id);
+  return {
+    out: { rows: input.rows, truncated },
+    recordsIn: input.rows.length,
+    recordsOut: inserted + updated + deleted,
+    recordsFailed: failed,
+  };
+}
