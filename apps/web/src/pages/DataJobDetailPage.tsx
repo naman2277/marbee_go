@@ -145,8 +145,18 @@ function visibleOutputs(node: CanvasNode): { id: string; label: string }[] | und
   return outs;
 }
 
+/** Start and End steps are drawn as circles. */
+const CIRCLE_D = 72;
+function isCircleNode(node: Pick<CanvasNode, 'stepType'>): boolean {
+  return node.stepType === 'trigger_manual' || node.stepType === 'flow_end';
+}
+function nodeW(node: CanvasNode): number {
+  return isCircleNode(node) ? CIRCLE_D : NODE_W;
+}
+
 /** Steps with many outputs (a Filter with several paths) grow taller so each output has room. */
 function nodeH(node: CanvasNode): number {
+  if (isCircleNode(node)) return CIRCLE_D;
   const n = visibleOutputs(node)?.length ?? 1;
   return n > 3 ? Math.max(NODE_H, (n + 1) * 20) : NODE_H;
 }
@@ -159,9 +169,9 @@ function getOutputPos(node: CanvasNode, handle?: string): { x: number; y: number
     const idx = outs.findIndex((o) => o.id === h);
     const count = outs.length;
     const frac = (idx + 1) / (count + 1);
-    return { x: node.x + NODE_W, y: node.y + nodeH(node) * frac };
+    return { x: node.x + nodeW(node), y: node.y + nodeH(node) * frac };
   }
-  return { x: node.x + NODE_W, y: node.y + nodeH(node) / 2 };
+  return { x: node.x + nodeW(node), y: node.y + nodeH(node) / 2 };
 }
 
 function getInputPos(node: CanvasNode): { x: number; y: number } {
@@ -191,7 +201,7 @@ function ensureBlinkStyles() {
     @keyframes blink-green-loop { 0%,100%{box-shadow:0 0 0 0 rgba(16,185,129,0.2)} 50%{box-shadow:0 0 16px 6px rgba(16,185,129,0.75)} }
     .pipe-blink-green-loop { animation: blink-green-loop 1.2s ease-in-out infinite; }
     @keyframes blink-amber-loop { 0%,100%{box-shadow:0 0 0 0 rgba(245,158,11,0.25)} 50%{box-shadow:0 0 18px 6px rgba(245,158,11,0.8)} }
-    .pipe-blink-amber-loop { animation: blink-amber-loop 1.1s ease-in-out infinite; border-radius: 0.75rem; }
+    .pipe-blink-amber-loop { animation: blink-amber-loop 1.1s ease-in-out infinite; }
   `;
   document.head.appendChild(style);
 }
@@ -992,7 +1002,7 @@ export function DataJobDetailPage() {
           const selected = new Set<string>();
           nodes.forEach((n) => {
             const nX1 = n.x;
-            const nX2 = n.x + NODE_W;
+            const nX2 = n.x + nodeW(n);
             const nY1 = n.y;
             const nY2 = n.y + nodeH(n);
             if (nX1 < x2 && nX2 > x1 && nY1 < y2 && nY2 > y1) {
@@ -1328,7 +1338,7 @@ export function DataJobDetailPage() {
     if (nodes.length === 0) return;
     const minX = Math.min(...nodes.map((n) => n.x));
     const minY = Math.min(...nodes.map((n) => n.y));
-    const maxX = Math.max(...nodes.map((n) => n.x + NODE_W));
+    const maxX = Math.max(...nodes.map((n) => n.x + nodeW(n)));
     const maxY = Math.max(...nodes.map((n) => n.y + nodeH(n)));
     const cw = canvasRef.current?.clientWidth || 800;
     const ch = canvasRef.current?.clientHeight || 600;
@@ -1944,6 +1954,7 @@ export function DataJobDetailPage() {
                 const effectiveOutputs = visibleOutputs(node);
                 const hasMultiOutput = effectiveOutputs && effectiveOutputs.length > 1;
                 const isScheduler = node.stepType === 'trigger_schedule';
+                const isCircle = isCircleNode(node);
                 const isTrigger = node.stepType.startsWith('trigger_');
                 const schedCfg = isScheduler ? (node.config as Record<string, string>) : null;
                 const schedTime = schedCfg?.run_time || '02:00';
@@ -1984,24 +1995,40 @@ export function DataJobDetailPage() {
 
                 return (
                   <div key={node.id}
-                    className={cn('absolute select-none group rounded-xl', node.disabled && 'opacity-50',
+                    className={cn('absolute select-none group', isCircle ? 'rounded-full' : 'rounded-xl', node.disabled && 'opacity-50',
                       isServerCurrent && 'ring-4 ring-emerald-400/70 animate-pulse',
                       isServerPaused && 'ring-4 ring-amber-400 pipe-blink-amber-loop',
                       isHoldingPause && 'ring-2 ring-amber-300 pipe-blink-amber-loop')}
-                    style={{ left: node.x, top: node.y, width: NODE_W, height: nodeH(node) }}
+                    style={{ left: node.x, top: node.y, width: nodeW(node), height: nodeH(node) }}
                     title={nodeTooltip}
                     onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSelectedNode(node.id); setStepMenu({ nodeId: node.id, x: e.clientX, y: e.clientY }); }}
                     onMouseDown={(e) => { if (e.button !== 0) return; handleNodeMouseDown(e, node.id); }}
                     onMouseUp={() => handleNodeMouseUp(node.id)}
                     onDoubleClick={(e) => { e.stopPropagation(); setSelectedNode(node.id); setInspectorOpen(true); setInspectorTab('params'); }}>
                     {(node.disabled || node.pauseBefore || isServerPaused) && (
-                      <span className={cn('pointer-events-none absolute -top-2.5 right-2 z-10 inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide shadow-sm',
+                      <span className={cn('pointer-events-none absolute -top-2.5 z-10 inline-flex whitespace-nowrap', isCircle ? 'left-1/2 -translate-x-1/2 -top-4' : 'right-2', ' items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide shadow-sm',
                         node.disabled ? 'border-slate-300 bg-slate-100 text-slate-600' : 'border-amber-300 bg-amber-100 text-amber-800')}>
                         {node.disabled ? <><Square className="h-2 w-2 fill-current" /> Disabled · ends here</> : isServerPaused ? <><Pause className="h-2 w-2 fill-current" /> Paused here</> : <><Pause className="h-2 w-2 fill-current" /> Pauses here</>}
                       </span>
                     )}
 
-                    {isScheduler ? (
+                    {isCircle ? (
+                      /* Start / End: a circle with the step name below it */
+                      <>
+                        <div className={cn('w-full h-full rounded-full border-2 transition-all bg-white cursor-move hover:shadow-md flex items-center justify-center', blinkClass, nodeBorder)}>
+                          <div className={cn('w-11 h-11 rounded-full flex items-center justify-center transition-colors', triggerIsWaiting && 'animate-pulse')}
+                            style={{ backgroundColor: triggerIsWaiting ? '#10b981' : isExecuted && node.lastStatus !== 'failed' ? '#10b981' : isExecuted && node.lastStatus === 'failed' ? '#ef4444' : isRunning ? '#6366f1' : `${catFill(cat)}18` }}>
+                            {isRunning ? <Loader2 className="w-5 h-5 text-white animate-spin" /> : <IconC className={cn('w-5 h-5', (isExecuted || triggerIsWaiting) ? 'text-white' : '')} style={!(isExecuted || triggerIsWaiting) ? { color: catFill(cat) } : undefined} />}
+                          </div>
+                        </div>
+                        <div className="pointer-events-none absolute left-1/2 top-full mt-1.5 -translate-x-1/2 whitespace-nowrap text-center">
+                          <p className="text-xs font-semibold text-gray-900">{node.label}</p>
+                          {triggerIsWaiting
+                            ? <p className="text-[10px] font-medium text-emerald-600 animate-pulse">Waiting for start…</p>
+                            : <p className="text-[10px] text-gray-400">{configSummary(node.stepType, node.config) || ''}</p>}
+                        </div>
+                      </>
+                    ) : isScheduler ? (
                       <div className={cn('w-full h-full rounded-xl border-2 transition-all bg-white overflow-hidden cursor-move hover:shadow-md relative group/sched', blinkClass, nodeBorder)}
                         title={schedIsWaiting ? `Upcoming execution: ${scheduledNextRun?.toLocaleString()} (${pendingBreakdown.fullFormatted} pending)` : `${schedFreqLabel} at ${schedTime}`}>
 
