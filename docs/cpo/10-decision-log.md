@@ -1067,3 +1067,9 @@ formats, add / subtract days, substring and the other standard data transforms).
   matched rows of this workspace. The editor shows a warning when Delete is picked.
 - Older settings (`mode` + `match_key`) still run as before, apart from the environment rule.
 - Cost: none. Rollback: revert the commit and redeploy pipeline-run-worker; old step settings keep working.
+
+**Addendum (2026-12-19, founder review):** the table is always required (the "Inbound data" option is gone from
+the popup; steps saved with it still run). Rows are found either **on the table's own key** (the inbound rows
+were read from that same table: matched on its primary key fields, else `id`, no setup) or **on reconcile
+columns** (inbound = table column pairs, each case sensitive or not). With no reconcile columns the step uses the
+table's own key. The popup is laid out as numbered steps: table, what to do, how to find rows, columns.

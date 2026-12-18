@@ -69,7 +69,8 @@ test('settings: old shape, required parts, protected columns', () => {
   const old = dbWriteSettings({ schema: 'customers', mode: 'merge', match_key: 'email' });
   assert.equal(old.operation, 'upsert');
   assert.deepEqual(old.keys, [{ source: 'email', dest: 'email', case_sensitive: true }]);
-  assert.throws(() => dbWriteSettings({ schema: 'c', operation: 'update' }), /reconcile/);
+  assert.throws(() => dbWriteSettings({ schema: 'c', operation: 'update', match: 'reconcile' }), /reconcile/);
+  assert.equal(dbWriteSettings({ schema: 'c', operation: 'update' }).match, 'direct', 'no keys: match on the table key');
   assert.throws(() => dbWriteSettings({ operation: 'insert' }), /pick the table/);
   assert.throws(() => dbWriteSettings({ schema: 'c', operation: 'insert', mappings: [{ dest: 'tenant_id', expr: "'x'" }] }), /set by Marbee/);
   assert.throws(() => dbWriteSettings({ schema: 'c', operation: 'insert', mappings: [{ dest: 'a; drop', expr: 'email' }] }), /not a valid column/);
@@ -173,4 +174,22 @@ test('table target: a failing transform skips that row and counts it', async () 
   }), { rows: [{ amt: '10' }, { amt: 'ten' }] }, async () => 'orders');
   assert.equal(r.recordsFailed, 1);
   assert.deepEqual((db.calls[0].rows as Record<string, unknown>[]).map((x) => x.amount), [10]);
+});
+
+test('direct match: same table in and out, matched on the table\'s own key (primary key, else id)', async () => {
+  const db = fakeDb(existing);
+  const s = dbWriteSettings({ schema: 'customers', operation: 'update', match: 'direct' });
+  assert.equal(s.match, 'direct');
+  assert.deepEqual(s.keys, []);
+  const r = await runDatabaseWrite(ctx(db.client), node({
+    schema: 'customers', operation: 'update', match: 'direct', mappings: [{ dest: 'crm_id', expr: "concat(crm_id, '-x')" }],
+  }), { rows: [{ id: '1', crm_id: 'C1' }, { id: '9', crm_id: 'C1' }] }, async () => ({ table: 'customers', primaryKeys: [] }));
+  assert.equal(r.recordsOut, 1, "another workspace's id never matches");
+  const upd = db.calls.find((c) => c.op === 'update')!.rows as Record<string, unknown>[];
+  assert.deepEqual(upd, [{ crm_id: 'C1-x', id: '1', tenant_id: T, environment: 'production' }]);
+  const db2 = fakeDb(existing);
+  const r2 = await runDatabaseWrite(ctx(db2.client), node({ schema: 'customers', operation: 'delete', match: 'direct' }),
+    { rows: [{ crm_id: 'C2' }] }, async () => ({ table: 'customers', primaryKeys: ['crm_id'] }));
+  assert.equal(r2.recordsOut, 1);
+  assert.deepEqual(db2.calls.find((c) => c.op === 'delete')!.ids, ['2'], 'primary key field used when the schema has one');
 });
