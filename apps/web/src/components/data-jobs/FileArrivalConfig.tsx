@@ -315,7 +315,7 @@ function FileArrivalEditor({ config, onPatch, tenantId, environment }: Props) {
                 )}
               </label>
             ))}
-            <p className="pt-1 text-gray-500">A file never starts this workflow twice. Failed or stopped runs don't count, so a failed file can be uploaded again.</p>
+            <p className="pt-1 text-gray-500">A file doesn't run again while its run is waiting or after it succeeded. Failed or stopped runs don't count: Start picks those files up again.</p>
           </div>
         </section>
       </div>
