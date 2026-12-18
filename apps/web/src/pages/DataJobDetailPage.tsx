@@ -51,6 +51,7 @@ import { SendPushActivityConfigurator } from '@/components/channels/SendPushActi
 import { DedupeConfig } from '@/components/data-jobs/DedupeConfig';
 import { FilterConfig } from '@/components/data-jobs/FilterConfig';
 import { FileArrivalConfig } from '@/components/data-jobs/FileArrivalConfig';
+import { DatabaseWriteConfig } from '@/components/data-jobs/DatabaseWriteConfig';
 import { filterStepPaths } from '@/lib/filter-rules';
 import { upstreamSources, type UpstreamSource } from '@/lib/push-columns';
 
@@ -2900,7 +2901,7 @@ export function DataJobDetailPage() {
                           }}
                           onStudioOpenChange={setIsEmailStudioOpen}
                           sources={selectedNodeData.stepType === 'action_push' ? upstreamSources(selectedNodeData.id, nodes, edges) : undefined}
-                          inboundRows={selectedNodeData.stepType === 'action_push' || selectedNodeData.stepType === 'filter' ? rowsReaching(selectedNodeData.id) : undefined}
+                          inboundRows={selectedNodeData.stepType === 'action_push' || selectedNodeData.stepType === 'filter' || selectedNodeData.stepType === 'action_db_write' ? rowsReaching(selectedNodeData.id) : undefined}
                           inboundColumns={(() => {
                             const parentEdges = edges.filter((e) => e.toId === selectedNodeData.id);
                             const cols = new Set<string>();
@@ -3792,7 +3793,8 @@ function PipelineInspectorParams({
   // Deduplicate has its own panel (DedupeConfig); every other step uses the generic fields.
   const isDedupe = node.stepType === 'transform_dedupe';
   const isFilter = node.stepType === 'filter';
-  const fields = isDedupe || isFilter ? [] : NODE_CONFIG_FIELDS[node.stepType] ?? [];
+  const isDbWrite = node.stepType === 'action_db_write';
+  const fields = isDedupe || isFilter || isDbWrite ? [] : NODE_CONFIG_FIELDS[node.stepType] ?? [];
 
   return (
     <div className="space-y-3">
@@ -3810,6 +3812,13 @@ function PipelineInspectorParams({
       {node.stepType === 'trigger_file' && (
         <div className="border-t border-gray-100 pt-3">
           <FileArrivalConfig config={node.config} tenantId={tenantId} environment={environment} onPatch={(patch) => onChange({ ...node, config: { ...node.config, ...patch } })} />
+        </div>
+      )}
+
+      {isDbWrite && (
+        <div className="border-t border-gray-100 pt-3">
+          <DatabaseWriteConfig config={node.config} tenantId={tenantId} environment={environment} inboundColumns={inboundColumns ?? []} inboundRows={inboundRows ?? []}
+            onPatch={(patch) => onChange({ ...node, config: { ...node.config, ...patch } })} />
         </div>
       )}
 
