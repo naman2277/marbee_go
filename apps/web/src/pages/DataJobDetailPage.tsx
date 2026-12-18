@@ -598,10 +598,11 @@ export function DataJobDetailPage() {
   }, [nodes, serverNodeRuns]);
   const isNodeDone = (n: CanvasNode) => n.lastStatus === 'success' || n.lastStatus === 'failed';
 
-  // Canvas is read-only while pipeline is running or paused
+  // Canvas is read-only while a run is going. A paused run can be edited: it resumes with the version it
+  // started with (runs are pinned to a published version), and the edits apply to the next Start.
   const isRunning = hasTriggerStep
-    ? liveStatus === 'started' || liveStatus === 'start_requested' || liveStatus === 'paused' || liveStatus === 'stop_requested'
-    : serverRunActive;
+    ? liveStatus === 'started' || liveStatus === 'start_requested' || liveStatus === 'stop_requested'
+    : serverRunActive && latestRun?.status !== 'paused';
 
   // Live ticker for schedule countdown (ticks every second)
   const [currentTime, setCurrentTime] = useState<number>(Date.now());
