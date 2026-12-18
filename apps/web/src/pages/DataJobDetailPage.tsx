@@ -49,6 +49,7 @@ import { SendEmailActivityConfigurator } from '@/components/channels/SendEmailAc
 import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
 import { DedupeConfig } from '@/components/data-jobs/DedupeConfig';
 import { FilterConfig } from '@/components/data-jobs/FilterConfig';
+import { FileArrivalConfig } from '@/components/data-jobs/FileArrivalConfig';
 import { filterStepPaths } from '@/lib/filter-rules';
 import { upstreamSources, type UpstreamSource } from '@/lib/push-columns';
 
@@ -3736,6 +3737,12 @@ function PipelineInspectorParams({
       {fields.length > 0 && (
         <div className="border-t border-gray-100 pt-3">
           <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider mb-2">Configuration</p>
+        </div>
+      )}
+
+      {node.stepType === 'trigger_file' && (
+        <div className="border-t border-gray-100 pt-3">
+          <FileArrivalConfig config={node.config} tenantId={tenantId} environment={environment} onPatch={(patch) => onChange({ ...node, config: { ...node.config, ...patch } })} />
         </div>
       )}
 
