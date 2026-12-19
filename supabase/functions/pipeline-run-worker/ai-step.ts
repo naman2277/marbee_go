@@ -36,6 +36,45 @@ export const STEP_TIME_BUDGET_MS = 110_000;
 const MAX_VALUE_CHARS = 2_000;
 const MAX_ANSWER_CHARS = 4_000;
 
+/** Retries for a busy provider (429 / 5xx / timeout): waits AI_RETRY_BASE_MS, then doubles. */
+export const AI_RETRIES = 4;
+const AI_MAX_WAIT_MS = 40_000;
+/** The wait a provider asks for ("retryDelay": "37s", "retry in 12.5s", Retry-After: 20), in ms; 0 when none. */
+export function aiRetryAfterMs(msg: string): number {
+  const m = String(msg ?? '').match(/retry(?:Delay)?["':\s]*(?:in|after)?\s*"?(\d+(?:\.\d+)?)\s*s/i);
+  return m ? Math.min(Math.ceil(Number(m[1]) * 1000), AI_MAX_WAIT_MS) : 0;
+}
+export const AI_RETRY_BASE_MS = 2_000;
+
+/** Why an AI call failed, as a short code for the row's _ai_error and the log. */
+export function aiErrorReason(msg: string): string {
+  if (/\((401|403)\)|invalid.*key|unauthori|permission/i.test(msg)) return 'key_rejected';
+  if (/\(429\)|rate.?limit|quota|resource.?exhausted|too many requests/i.test(msg)) return 'rate_limited';
+  if (/\(404\)|model.*not.*found|not found for api|does not exist|unknown model/i.test(msg)) return 'model_not_found';
+  if (/abort|timed? ?out|timeout/i.test(msg)) return 'timeout';
+  if (/requested format/i.test(msg)) return 'bad_format';
+  if (/\(5\d\d\)|overloaded|unavailable/i.test(msg)) return 'provider_error';
+  return 'ai_error';
+}
+const RETRYABLE = new Set(['rate_limited', 'timeout', 'provider_error']);
+/** Provider error text for the log: never a key (Gemini puts it in the URL), never long. */
+export function safeAiError(msg: string): string {
+  return String(msg ?? '').replace(/([?&](key|api_key|apikey)=)[^&\s"')]+/gi, '$1***').replace(/(Bearer\s+)[\w.-]+/gi, '$1***')
+    .replace(/(sk|AIza)[-\w]{10,}/g, '***').replace(/\s+/g, ' ').slice(0, 200);
+}
+const REASON_TEXT: Record<string, string> = {
+  empty_input: 'the columns the prompt uses were empty, so the AI was not called',
+  rate_limited: 'the AI provider said too many requests (even after retries); send fewer rows or try again later',
+  model_not_found: 'the model name was not found at the provider; pick another model',
+  key_rejected: 'the AI key was rejected; check Settings → AI Engine',
+  timeout: 'the AI did not answer in time (even after retries)',
+  bad_format: 'the AI did not answer in the requested format',
+  provider_error: 'the AI provider had an error (even after retries)',
+  out_of_credits: 'AI credits ran out',
+  over_max_rows: 'more rows reached this step than its "Max rows"; raise it (up to 10,000) or filter first',
+  time_limit: 'the step ran out of time',
+};
+
 const aiTxt = (v: unknown) => (v === null || v === undefined ? '' : String(v).trim());
 
 /** Builder names → llm.ts providers (older configs said anthropic / google; model ids like claude-sonnet-4 were placeholders). */
@@ -225,7 +264,10 @@ export function parseAnswer(task: AiTask, raw: string): { text?: string; label?:
     return { values: Object.fromEntries(task.outputs.map((o) => [o.name, coerceAiValue(j![o.name] ?? lower.get(o.name.toLowerCase()), o.type)])) };
   }
   if (task.kind === 'generate') {
-    const t = j ? (typeof j.text === 'string' ? j.text : Object.values(j).find((v) => typeof v === 'string') as string | undefined) : cleaned;
+    // An answer cut off by the token limit ('{"text": "Hi Priya, thank') keeps its text, not the JSON wrapper.
+    const cut = j ? null : cleaned.match(/^\{\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)/);
+    const salvaged = cut ? (() => { try { return JSON.parse(`"${cut[1].replace(/\\$/, '')}"`) as string; } catch { return cut[1]; } })() : null;
+    const t = j ? (typeof j.text === 'string' ? j.text : Object.values(j).find((v) => typeof v === 'string') as string | undefined) : salvaged ?? cleaned;
     return { text: String(t ?? '').slice(0, MAX_ANSWER_CHARS) };
   }
   const want = aiTxt(j?.label ?? j?.category ?? (j ? '' : cleaned)).toLowerCase();
@@ -240,8 +282,9 @@ export type AiDeps = {
   callLlm: (input: LlmCallInput, retries?: number) => Promise<LlmCallResult>;
   resolveAccess: (svc: SupabaseClient, tenantId: string, env: string, p: LlmProvider | null, m: string) => Promise<AiAccess>;
   now: () => number;
+  sleep?: (ms: number) => Promise<void>;
 };
-const REAL_DEPS: AiDeps = { callLlm: realCallLlm, resolveAccess: resolveAiAccess, now: () => Date.now() };
+const REAL_DEPS: AiDeps = { callLlm: realCallLlm, resolveAccess: resolveAiAccess, now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
 
 export async function runAiStep(
   ctx: Ctx, node: { id: string; type: string; config: Row }, input: { rows: Row[]; truncated: boolean }, deps: AiDeps = REAL_DEPS,
@@ -252,9 +295,6 @@ export async function runAiStep(
   const testRun = ['preview', 'dry_run'].includes(ctx.run?.runMode ?? '');
   const maxRows = Math.min(Math.max(Math.trunc(Number(c.max_rows) || AI_DEFAULT_MAX_ROWS), 1), AI_HARD_MAX_ROWS);
   const limit = testRun ? Math.min(AI_TEST_ROWS, maxRows) : maxRows;
-  if (!testRun && input.rows.length > maxRows) {
-    throw new Error(`${label}: ${input.rows.length.toLocaleString()} rows reached this step; its limit is ${maxRows.toLocaleString()} (raise "Max rows", up to ${AI_HARD_MAX_ROWS.toLocaleString()}, or filter first)`);
-  }
 
   let access: AiAccess;
   try {
@@ -263,7 +303,10 @@ export async function runAiStep(
     throw new Error(`${label}: ${e instanceof Error ? e.message : e}`);
   }
   const work = input.rows.slice(0, limit);
-  const passOn = input.rows.slice(limit); // test runs: the rest continue without an AI answer
+  // Test runs: the rest continue without an AI answer. Full runs: rows over "Max rows" are not sent to the AI
+  // (a cost cap) and leave on "Failed" (over_max_rows) with the fallback values, so the run still finishes.
+  const passOn = testRun ? input.rows.slice(limit) : [];
+  const overLimit = testRun ? [] : input.rows.slice(limit);
 
   // Credit check before the first call (platform key only; a workspace's own key costs Marbee nothing).
   const metered = access.source === 'platform';
@@ -279,7 +322,14 @@ export async function runAiStep(
   const maxTokens = Math.min(Math.max(Math.trunc(Number(c.max_tokens) || (task.kind === 'classify' ? 100 : 400)), 16), 2_000);
   const started = deps.now();
   const results: Array<{ ok: true; row: Row; unsure?: boolean } | { ok: false; row: Row; reason: string }> = Array.from({ length: work.length });
-  let tokens = 0, okCalls = 0, charged = 0, stopReason = '';
+  let tokens = 0, okCalls = 0, charged = 0, stopReason = '', retries = 0;
+  // When the provider says "too many requests", every parallel call waits until then, not only the one that hit it.
+  let pausedUntil = 0;
+  const firstError: Record<string, string> = {};
+  const sleep = deps.sleep ?? (() => Promise.resolve());
+  // Rows whose prompt columns are all empty are not sent (nothing to work on, and it would cost a call).
+  const inputFields = task.kind === 'classify' ? [task.inputField] : task.fields;
+  const isEmpty = (row: Row) => inputFields.length > 0 && inputFields.every((f) => !aiTxt(promptData(row, [f])[f]));
   const answeredInOrder: number[] = []; // row index of each successful call, in charge order
 
   // Charges run one at a time (parallel calls share one queue). Once out of credits the queue stays failed,
@@ -304,6 +354,7 @@ export async function runAiStep(
       if (i >= work.length) return;
       const row = work[i];
       if (stopReason) { results[i] = { ok: false, row, reason: stopReason }; continue; }
+      if (isEmpty(row)) { results[i] = { ok: false, row, reason: 'empty_input' }; continue; }
       if (deps.now() - started > STEP_TIME_BUDGET_MS) {
         stopReason = 'time_limit';
         results[i] = { ok: false, row, reason: stopReason };
@@ -311,10 +362,26 @@ export async function runAiStep(
       }
       try {
         const m = buildMessages(task, row);
-        const r = await deps.callLlm({
-          provider: access.provider, model: access.model, apiKey: access.apiKey, baseUrl: access.baseUrl,
-          systemPrompt: m.system, userMessage: m.user, temperature, maxTokens, timeoutMs: 30_000,
-        }, 1);
+        let r: LlmCallResult | null = null;
+        for (let attempt = 0; ; attempt++) {
+          const hold = pausedUntil - deps.now();
+          if (hold > 0) await sleep(hold);
+          try {
+            r = await deps.callLlm({
+              provider: access.provider, model: access.model, apiKey: access.apiKey, baseUrl: access.baseUrl,
+              systemPrompt: m.system, userMessage: m.user, temperature, maxTokens, timeoutMs: 30_000,
+            }, 0);
+            break;
+          } catch (err) {
+            const emsg = err instanceof Error ? err.message : String(err);
+            const why = aiErrorReason(emsg);
+            const wait = Math.min(Math.max(AI_RETRY_BASE_MS * 2 ** attempt, aiRetryAfterMs(emsg)), AI_MAX_WAIT_MS);
+            if (!RETRYABLE.has(why) || attempt >= AI_RETRIES || stopReason || deps.now() - started + wait > STEP_TIME_BUDGET_MS) throw err;
+            retries++;
+            if (why === 'rate_limited') pausedUntil = Math.max(pausedUntil, deps.now() + wait);
+            await sleep(wait);
+          }
+        }
         tokens += r.totalTokens || 0;
         okCalls++;
         answeredInOrder.push(i);
@@ -335,8 +402,10 @@ export async function runAiStep(
           continue;
         }
         const msg = e instanceof Error ? e.message : String(e);
-        const reason = /401|403|invalid.*key|unauthori/i.test(msg) ? 'key_rejected' : 'ai_error';
-        if (reason === 'key_rejected') stopReason = reason;
+        const reason = aiErrorReason(msg);
+        firstError[reason] ??= safeAiError(msg);
+        // Every later row would fail the same way: stop calling.
+        if (reason === 'key_rejected' || reason === 'model_not_found') stopReason = reason;
         results[i] = { ok: false, row, reason };
       }
     }
@@ -358,14 +427,21 @@ export async function runAiStep(
     if (!r.ok) failed.push({ ...r.row, ...fallbackValues, _ai_error: r.reason });
     else (r.unsure ? unsure : done).push(r.row);
   }
+  for (const row of overLimit) failed.push({ ...row, ...fallbackValues, _ai_error: 'over_max_rows' });
   done.push(...passOn);
   const reasons = [...new Set(failed.map((f) => String(f._ai_error)))];
   await ctx.log(failed.length ? 'warn' : 'info',
     `${label}: ${okCalls} AI call(s) with ${access.provider}/${access.model} (${access.source === 'platform' ? 'Marbee key, charged to AI credits' : 'workspace key'}), ` +
     `${done.length - passOn.length} done${task.kind === 'classify' ? `, ${unsure.length} unsure` : ''}, ${failed.length} failed${reasons.length ? ` (${reasons.join(', ')})` : ''}, ~${tokens.toLocaleString()} tokens` +
+    `${retries ? ` · ${retries} retr${retries === 1 ? 'y' : 'ies'} after busy / slow answers` : ''}` +
     `${testRun ? ` · test run: AI called for the first ${work.length} row(s) only, not charged` : ''}`,
     node.id);
-  if (stopReason === 'key_rejected') await ctx.log('error', `${label}: the ${access.provider} key was rejected; check Settings → AI Engine`, node.id);
+  // Why rows failed, in words (counts and the provider's own message; never row values or AI answers).
+  for (const why of reasons) {
+    const n = failed.filter((f) => f._ai_error === why).length;
+    await ctx.log(why === 'empty_input' ? 'info' : 'warn',
+      `${label}: ${n} row(s) failed (${why}): ${REASON_TEXT[why] ?? 'the AI call failed'}${firstError[why] ? `. Provider said: ${firstError[why]}` : ''}`, node.id);
+  }
   if (stopReason === 'time_limit') await ctx.log('warn', `${label}: stopped calling after ${Math.round(STEP_TIME_BUDGET_MS / 1000)}s; the remaining rows left on "Failed" (time_limit). Send fewer rows per run`, node.id);
 
   const ds = (rows: Row[]) => ({ rows, truncated: input.truncated });

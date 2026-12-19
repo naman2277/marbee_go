@@ -302,7 +302,7 @@ function Editor({ stepType, config, onPatch, inboundColumns, inboundRows, provid
                 <input type="range" min={0} max={1.5} step={0.1} value={Number(config.temperature ?? 0.7)} onChange={(e) => onPatch({ temperature: Number(e.target.value) })} className="w-full" />
               </Lbl>
             )}
-            <Lbl text="Max rows per run (up to 10,000)">
+            <Lbl text="Max rows per run (up to 10,000; extra rows go to Failed, not sent)">
               <input type="number" min={1} max={10000} value={Number(config.max_rows ?? 1000)} onChange={(e) => onPatch({ max_rows: Math.min(10000, Math.max(1, Number(e.target.value) || 1000)) })}
                 className="w-full rounded-md border border-gray-200 px-2 py-1 text-xs" />
             </Lbl>
