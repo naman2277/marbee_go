@@ -79,6 +79,7 @@ const CONFIG_CHECKS: Record<string, (cfg: Record<string, unknown>, inputs: numbe
   transform_split: (c) => { if (!splitStreamOutputs(c)) splitRows([], c); },
   transform_format: (c) => { formatRows([], c); },
   merge_streams: (c, n) => { mergeStreams([], c); if (n > 6) throw new Error(`Merge Streams takes up to 6 incoming links (it has ${n})`); },
+  set_union: (_c, n) => { if (n !== 2) throw new Error(`Union takes exactly 2 incoming links (it has ${n})`); },
   set_intersection: (_c, n) => { if (n < 2) throw new Error('Intersection needs at least 2 incoming links'); },
   set_exclusion: (_c, n) => { if (n < 2) throw new Error('Exclusion needs at least 2 incoming links: the first is kept, the others are removed from it'); },
   action_webhook: webhookCheck,
