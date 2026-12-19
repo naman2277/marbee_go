@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   AI_CHARGE_BATCH, aiModel, aiProvider, aiTask, buildMessages, parseAnswer, promptData, promptFields, runAiStep,
-  STEP_TIME_BUDGET_MS, type AiDeps,
+  STEP_TIME_BUDGET_MS, type AiDeps, aiOutputs, coerceAiValue,
 } from '../../../supabase/functions/pipeline-run-worker/ai-step.ts';
 import { aiCreditBalance, AiAccessError, debitAiCredits } from '../../../supabase/functions/_shared/ai-access.ts';
 import { getExecutor } from '../../../supabase/functions/pipeline-run-worker/executors.ts';
@@ -188,4 +188,24 @@ test('Codex review (PR #22): answers whose calls could not be charged are never 
   const mid = creditsDb({ failAfterCalls: AI_CHARGE_BATCH });
   const r2 = await runAiStep(ctxFor(mid), { id: 'n', type: 'ai_generate', config: { prompt: 'p' } }, { rows: rows(60), truncated: false }, deps(() => '{"text":"x"}'));
   assert.ok(r2.branches.done.rows.length <= mid.debits.reduce((n, d) => n + Number(d.p_quantity), 0));
+});
+
+test('Output columns: several typed columns filled per row; bad names dropped; values checked by type', async () => {
+  assert.deepEqual(aiOutputs({ outputs: [{ name: 'tone', type: 'text' }, { name: 'bad name', type: 'text' }, { name: 'score', type: 'number' }, { name: 'TONE', type: 'text' }] }).map((o) => o.name), ['tone', 'score']);
+  assert.equal(coerceAiValue('1,250', 'number'), 1250);
+  assert.equal(coerceAiValue('abc', 'number'), null);
+  assert.equal(coerceAiValue('Yes', 'boolean'), true);
+  assert.equal(coerceAiValue('2026-12-19T10:00:00Z', 'date'), '2026-12-19');
+  const db = creditsDb();
+  const d = deps((u) => (u.includes('P1') ? 'not json' : JSON.stringify({ Segment: 'VIP', score: '7', vip: 'no', next_visit: '2027-01-05' })));
+  const cfg = { prompt: 'Profile {{first_name}}', system_prompt: 'You score loyalty', outputs: [
+    { name: 'segment', type: 'text' }, { name: 'score', type: 'number' }, { name: 'vip', type: 'boolean' }, { name: 'next_visit', type: 'date' }] };
+  const r = await runAiStep(ctxFor(db), { id: 'n', type: 'ai_generate', config: cfg }, { rows: rows(3), truncated: false }, d);
+  assert.equal(r.branches.done.rows.length, 2);
+  assert.deepEqual(
+    { segment: r.branches.done.rows[0].segment, score: r.branches.done.rows[0].score, vip: r.branches.done.rows[0].vip, next_visit: r.branches.done.rows[0].next_visit },
+    { segment: 'VIP', score: 7, vip: false, next_visit: '2027-01-05' });
+  assert.equal(r.branches.failed.rows.length, 1, 'an answer in the wrong format leaves on Failed');
+  const m = buildMessages(aiTask('ai_generate', cfg), rows(1)[0]);
+  assert.ok(m.system.includes('You score loyalty') && m.system.includes('"score":"<number>"'));
 });
