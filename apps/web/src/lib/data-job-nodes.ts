@@ -2,6 +2,8 @@ import type { LucideIcon } from 'lucide-react';
 import { filterStepPaths, type FilterCondition, type FilterGroup } from './filter-rules';
 import { splitStreamOutputs } from './row-steps';
 import {
+  SquaresIntersect,
+  SquaresUnite,
   Activity,
   ArrowLeftRight,
   BarChart3,
@@ -46,7 +48,6 @@ import {
   Server,
   Shield,
   ShieldCheck,
-  Shuffle,
   Sparkles,
   Split,
   Star,
@@ -163,8 +164,8 @@ export const NODE_ICONS: Record<NodeIconKey, LucideIcon> = {
   lookup: BookOpen,
   split: Split,
   merge_transform: Merge,
-  set_union: Combine,
-  set_intersection: Shuffle,
+  set_union: SquaresUnite,
+  set_intersection: SquaresIntersect,
   set_exclusion: Ban,
   // Decisioning
   condition: GitBranch,
@@ -441,8 +442,8 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'merge_streams': return { mode: 'append', dedupe_keys: '' };
     case 'transform_expression': return { field: '', expression: 'Lower(field)', output_field: '' };
     // Set operations
-    case 'set_union': return { key_fields: '', remove_duplicates: true };
-    case 'set_intersection': return { key_fields: '' };
+    case 'set_union': return { key_fields: '', remove_duplicates: true, column_mode: 'flexible' };
+    case 'set_intersection': return { key_fields: '', column_mode: 'flexible' };
     case 'set_exclusion': return { key_fields: '' };
     // Decisioning
     case 'decision_condition': return { field: '', operator: 'equals', value: '', evaluation_mode: 'workflow', condition_expression: '' };
@@ -564,8 +565,8 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'transform_split': { const ss = splitStreamOutputs(config); return ss ? `${ss.length} streams` : `Split on ${str('field')}`; }
     case 'merge_streams': return str('mode') || 'append';
     case 'transform_expression': return str('expression') || 'Set expression';
-    case 'set_union': return str('key_fields') ? `Union by ${str('key_fields')}` : 'Union all';
-    case 'set_intersection': return str('key_fields') ? `Intersect by ${str('key_fields')}` : 'Set key fields';
+    case 'set_union': return `${str('key_fields') ? `By ${str('key_fields')}` : 'Identity found automatically'} · ${str('column_mode') === 'strict' ? 'strict' : 'flexible'} columns`;
+    case 'set_intersection': return `${str('key_fields') ? `By ${str('key_fields')}` : 'Identity found automatically'} · ${str('column_mode') === 'strict' ? 'strict' : 'flexible'} columns`;
     case 'set_exclusion': return str('key_fields') ? `Exclude by ${str('key_fields')}` : 'Set key fields';
     // Decisioning
     case 'decision_condition': case 'branch_if': { const ce = str('condition_expression'); if (ce) return ce.length > 30 ? ce.substring(0, 27) + '…' : ce; const mode = str('evaluation_mode') === 'record' ? '⟲ ' : ''; return str('field') ? `${mode}${str('field')} ${str('operator')} ${str('value')}` : 'Set condition'; }

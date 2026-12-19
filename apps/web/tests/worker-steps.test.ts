@@ -521,3 +521,48 @@ test('Merge Streams takes up to 6 incoming streams and puts them out as one', ()
   assert.equal(mergeStreams(s(6), {}).rows.length, 6);
   assert.throws(() => mergeStreams(s(7), {}), /up to 6 incoming links/);
 });
+
+/* Union / Intersection input checks: identity column, names, value types, strict / flexible columns. */
+import { alignColumns, checkSetInputs, fillFromOthers, valueKind } from '../../../supabase/functions/pipeline-run-worker/row-steps.ts';
+
+test('value kinds: numeric text is a number, "$50" is text', () => {
+  assert.equal(valueKind(50), 'number');
+  assert.equal(valueKind('50'), 'number');
+  assert.equal(valueKind('$50'), 'text');
+  assert.equal(valueKind('2026-12-20'), 'date');
+  assert.equal(valueKind('true'), 'boolean');
+  assert.equal(valueKind(''), null);
+});
+
+test('Union / Intersection check the inputs line up', () => {
+  const a = [{ customer_id: 'c1', first_name: 'Asha', cart_value: 50 }];
+  const b = [{ customer_id: 'c2', firstName: 'Ravi', cart_value: '$40', webinar: 'AI' }];
+  const flex = checkSetInputs([a, b], { key_fields: 'customer_id' }, 'Union', ['Web', 'Email']);
+  assert.deepEqual(flex.keys, ['customer_id']);
+  assert.ok(flex.issues.every((i) => i.level === 'warn'));
+  assert.ok(flex.issues.some((i) => /"first_name" and "firstName"/.test(i.message)));
+  assert.ok(flex.issues.some((i) => /"cart_value" holds different kinds/.test(i.message) && /"Web"/.test(i.message)));
+  const strict = checkSetInputs([a, b], { key_fields: 'customer_id', column_mode: 'strict' }, 'Union', ['Web', 'Email']);
+  assert.ok(strict.issues.some((i) => i.level === 'error' && /"Web" is missing/.test(i.message)));
+  // Identity column missing in one input is always an error.
+  const noKey = checkSetInputs([a, [{ email: 'x@y.in' }]], { key_fields: 'customer_id' }, 'Union');
+  assert.ok(noKey.issues.some((i) => i.level === 'error' && /input 2 has no "customer_id"/.test(i.message)));
+  // Union without any identity keeps all rows with a warning; Intersection needs one.
+  assert.equal(checkSetInputs([[{ x: 1 }], [{ x: 2 }]], {}, 'Union').issues[0].level, 'warn');
+  assert.throws(() => checkSetInputs([[{ x: 1 }], [{ x: 2 }]], {}, 'Intersection'), /Pick the key fields/);
+  // Empty inputs are not checked.
+  assert.equal(checkSetInputs([a, []], { key_fields: 'customer_id', column_mode: 'strict' }, 'Union').issues.length, 0);
+});
+
+test('flexible columns: every row gets every column; Intersection fills from the other inputs', () => {
+  assert.deepEqual(alignColumns([{ id: 1 }], ['id', 'webinar']), [{ id: 1, webinar: null }]);
+  const rows = fillFromOthers([{ id: 'c1', phone: '' }], [[{ id: 'c1', phone: '' }], [{ id: 'C1', phone: '98', city: 'Pune' }]], ['id']);
+  assert.deepEqual(rows, [{ id: 'c1', phone: '98', city: 'Pune' }]);
+});
+
+test('Union executor stops on a missing identity column and dedupes by the found key', async () => {
+  const ok = await getExecutor('set_union')!(noDb(), node('set_union', { remove_duplicates: true }), ds([], [[{ customer_id: 'c1', a: 1 }], [{ customer_id: 'c1', b: 2 }, { customer_id: 'c2', b: 3 }]]));
+  assert.equal(ok.out.rows.length, 2);
+  assert.deepEqual(Object.keys(ok.out.rows[1]).sort(), ['a', 'b', 'customer_id']);
+  await assert.rejects(getExecutor('set_union')!(noDb(), node('set_union', { key_fields: 'customer_id' }), ds([], [[{ customer_id: 'c1' }], [{ email: 'x@y.in' }]])), /inputs do not line up/);
+});

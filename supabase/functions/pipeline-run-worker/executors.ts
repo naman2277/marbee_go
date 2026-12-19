@@ -25,7 +25,7 @@ import {
   filterStepPaths, hasConditions, matchesFilter, pickFields, routeFilterRow, safeColumn, safeSchemaKey, schemaReadable, type FilterGroup,
 } from './read-schema.ts';
 import {
-  aggregateRows, batchRows, dedupeRows, excludeStreams, formatRows, mergeStreams, refusedUrlReason, splitRows, splitStreamOutputs, intersectStreams, loadSuppressionFacts, scoreRows, selectFields, splitEligible, suppressRows,
+  aggregateRows, batchRows, dedupeRows, excludeStreams, formatRows, mergeStreams, refusedUrlReason, splitRows, splitStreamOutputs, alignColumns, checkSetInputs, fillFromOthers, intersectStreams, loadSuppressionFacts, scoreRows, selectFields, splitEligible, suppressRows,
   unionStreams, type LookupClient,
 } from './row-steps.ts';
 
@@ -470,6 +470,16 @@ const rowsResult = (input: Dataset, rows: Row[]): ExecResult => ({
 const CUSTOMER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** Delivery-log statuses that mean a message really went out (pending/failed/cancelled do not count). */
 const SENT_STATUSES = ['queued', 'sent', 'delivered', 'opened', 'clicked'];
+
+/** Checks a Union / Intersection's inputs: errors stop the step (all listed), warnings go to the log. */
+async function checkedSetInputs(ctx: ExecContext, node: GNode, streams: Dataset['rows'][], step: 'Union' | 'Intersection') {
+  const labels = (ctx.graph?.edges ?? []).filter((e) => e.target === node.id).map((e) => ctx.graph?.nodes.find((n) => n.id === e.source)?.label ?? '');
+  const res = checkSetInputs(streams, node.config, step, labels);
+  const errors = res.issues.filter((i) => i.level === 'error');
+  for (const w of res.issues.filter((i) => i.level === 'warn')) await ctx.log('warn', `${step}: ${w.message}`, node.id);
+  if (errors.length) throw new Error(`${step} inputs do not line up: ${errors.map((e) => e.message).join(' ')}`);
+  return res;
+}
 
 const EXECUTORS: Record<string, Executor> = {
   trigger_schedule: async (_c, _n, input) => passthrough(input),
@@ -1089,16 +1099,21 @@ const EXECUTORS: Record<string, Executor> = {
     await ctx.log('info', `Formatted "${str(node.config.field)}" (${str(node.config.operation) || 'lowercase'}) on ${rows.length} row(s)`, node.id);
     return rowsResult(input, rows);
   },
+  // Union / Intersection: inputs are checked first (identity column, field names, value types, strict columns).
   set_union: async (ctx, node, input) => {
     const streams = input.streams ?? [input.rows];
-    const { rows, duplicates } = unionStreams(streams, node.config);
-    await ctx.log('info', `Union of ${streams.length} input(s): ${rows.length} row(s)${duplicates ? `, ${duplicates} duplicate(s) removed` : ''}`, node.id);
+    const { keys, issues, columns } = await checkedSetInputs(ctx, node, streams, 'Union');
+    const res = unionStreams(streams, { ...node.config, key_fields: keys });
+    const rows = alignColumns(res.rows, columns);
+    await ctx.log('info', `Union of ${streams.length} input(s)${keys.length ? ` by ${keys.join(', ')}` : ''}: ${rows.length} row(s)${res.duplicates ? `, ${res.duplicates} duplicate(s) removed` : ''}${issues.length ? ` · ${issues.length} warning(s)` : ''}`, node.id);
     return rowsResult(input, rows);
   },
   set_intersection: async (ctx, node, input) => {
     const streams = input.streams ?? [input.rows];
-    const rows = intersectStreams(streams, node.config);
-    await ctx.log('info', `Intersection of ${streams.length} inputs: ${rows.length} of ${streams[0].length} row(s) are in all of them`, node.id);
+    if (streams.length < 2) throw new Error('Intersection needs at least 2 incoming links');
+    const { keys, issues, columns } = await checkedSetInputs(ctx, node, streams, 'Intersection');
+    const rows = alignColumns(fillFromOthers(intersectStreams(streams, { ...node.config, key_fields: keys }), streams, keys), columns);
+    await ctx.log('info', `Intersection of ${streams.length} inputs by ${keys.join(', ')}: ${rows.length} of ${streams[0].length} row(s) are in all of them${issues.length ? ` · ${issues.length} warning(s)` : ''}`, node.id);
     return rowsResult(input, rows);
   },
   set_exclusion: async (ctx, node, input) => {

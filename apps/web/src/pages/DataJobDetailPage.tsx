@@ -51,6 +51,7 @@ import { SendEmailActivityConfigurator } from '@/components/channels/SendEmailAc
 import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
 import { DedupeConfig } from '@/components/data-jobs/DedupeConfig';
 import { SplitStreamConfig } from '@/components/data-jobs/SplitStreamConfig';
+import { SetStepConfig, type SetInput } from '@/components/data-jobs/SetStepConfig';
 import { MAX_MERGE_INPUTS, splitStreamOutputs } from '@/lib/row-steps';
 import { FilterConfig } from '@/components/data-jobs/FilterConfig';
 import { FileArrivalConfig } from '@/components/data-jobs/FileArrivalConfig';
@@ -2994,6 +2995,12 @@ export function DataJobDetailPage() {
                           }}
                           onStudioOpenChange={setIsEmailStudioOpen}
                           sources={selectedNodeData.stepType === 'action_push' ? upstreamSources(selectedNodeData.id, nodes, edges) : undefined}
+                          setInputs={selectedNodeData.stepType === 'set_union' || selectedNodeData.stepType === 'set_intersection' ? edges.filter((e) => e.toId === selectedNodeData.id).map((e) => {
+                            const from = nodes.find((n) => n.id === e.fromId);
+                            const out = from && e.fromHandle ? visibleOutputs(from)?.find((o) => o.id === e.fromHandle)?.label : undefined;
+                            const rows = nodeDataRef.current.get(e.fromHandle ? `${e.fromId}:${e.fromHandle}` : e.fromId) ?? nodeDataRef.current.get(e.fromId) ?? [];
+                            return { label: `${from?.label ?? 'Step'}${out ? ` · ${out}` : ''}`, rows: rows.slice(0, 200) as Record<string, unknown>[] };
+                          }) : undefined}
                           incomingLinks={selectedNodeData.stepType === 'merge_streams' ? edges.filter((e) => e.toId === selectedNodeData.id).map((e) => {
                             const from = nodes.find((n) => n.id === e.fromId);
                             const out = from && e.fromHandle ? visibleOutputs(from)?.find((o) => o.id === e.fromHandle)?.label : undefined;
@@ -3832,6 +3839,7 @@ function PipelineInspectorParams({
   inboundRows,
   sources,
   incomingLinks,
+  setInputs,
 }: {
   node: CanvasNode;
   tenantId?: string;
@@ -3845,6 +3853,8 @@ function PipelineInspectorParams({
   sources?: UpstreamSource[];
   /** Merge Streams: the links coming in ("Step · output"), in the order they are merged. */
   incomingLinks?: string[];
+  /** Union / Intersection: each incoming stream with the rows the last run sent along it (for the input check). */
+  setInputs?: SetInput[];
 }) {
   const [folderPickerState, setFolderPickerState] = useState<{ open: boolean; fieldKey: string; current: string }>({ open: false, fieldKey: '', current: '' });
   const updateConfig = (key: string, value: unknown) => {
@@ -3897,7 +3907,8 @@ function PipelineInspectorParams({
   const isDbWrite = node.stepType === 'action_db_write';
   const isAi = AI_STEP_TYPES.has(node.stepType);
   const isStreamSplit = node.stepType === 'transform_split' && splitStreamOutputs(node.config) !== null;
-  const fields = isDedupe || isFilter || isDbWrite || isAi || isStreamSplit ? [] : NODE_CONFIG_FIELDS[node.stepType] ?? [];
+  const isSetStep = node.stepType === 'set_union' || node.stepType === 'set_intersection';
+  const fields = isDedupe || isFilter || isDbWrite || isAi || isStreamSplit || isSetStep ? [] : NODE_CONFIG_FIELDS[node.stepType] ?? [];
 
   return (
     <div className="space-y-3">
@@ -3959,6 +3970,12 @@ function PipelineInspectorParams({
               {(incomingLinks?.length ?? 0) === 1 ? 'Connect at least one more stream to merge. ' : ''}All rows from these streams come out as <b>one</b> stream.
             </p>
           </div>
+        </div>
+      )}
+
+      {isSetStep && (
+        <div className="border-t border-gray-100 pt-3">
+          <SetStepConfig stepType={node.stepType as 'set_union'} config={node.config} inputs={setInputs ?? []} onPatch={(patch) => onChange({ ...node, config: { ...node.config, ...patch } })} />
         </div>
       )}
 
