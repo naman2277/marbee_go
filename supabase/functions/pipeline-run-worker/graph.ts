@@ -156,3 +156,24 @@ export function unreachedNodes(graph: Graph, order: string[], ended: ReadonlyMap
   }
   return out;
 }
+
+/**
+ * Pause on a step holds only its own path. `held`: steps set to pause (and not released by Resume) that the run
+ * reaches; `waiting`: those steps plus every step after them (a step with any input from a waiting step waits too,
+ * so a merge waits for all its inputs). Every other step runs; the run parks before `held` once they are done.
+ * `skip`: steps the run does not reach (disabled / cut off); they never hold or wait.
+ */
+export function heldPaths(graph: Graph, order: string[], released: ReadonlySet<string>, skip: ReadonlyMap<string, string> = new Map()): { held: string[]; waiting: Set<string> } {
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const incoming = new Map<string, string[]>();
+  for (const e of graph.edges) push(incoming, e.target, e.source);
+  const held: string[] = [];
+  const waiting = new Set<string>();
+  for (const id of order) {
+    const n = byId.get(id);
+    if (!n || skip.has(id)) continue;
+    if ((incoming.get(id) ?? []).some((p) => waiting.has(p))) { waiting.add(id); continue; }
+    if (n.pauseBefore && !released.has(id)) { held.push(id); waiting.add(id); }
+  }
+  return { held, waiting };
+}

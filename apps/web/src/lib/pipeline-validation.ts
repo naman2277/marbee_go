@@ -4,7 +4,7 @@ import { filterStepPaths, hasConditions } from '@/lib/filter-rules';
 import { scheduleToCron } from '@/lib/cron';
 import { dbWriteSettings } from '../../../../supabase/functions/pipeline-run-worker/db-write';
 import {
-  formatRows, mergeStreams, parseEligibilityRules, parseMetrics, parseScoreWeights, refusedUrlReason, splitRows,
+  formatRows, mergeStreams, parseEligibilityRules, parseMetrics, parseScoreWeights, refusedUrlReason, splitRows, splitStreamOutputs,
 } from '@/lib/row-steps';
 import { MERGED_STEPS, MERGE_TARGET_LABELS, NOT_ON_SERVER_YET, REMOVED_STEPS, stepShowIn, type WorkflowKind } from '@/lib/workflow-catalog';
 
@@ -76,9 +76,9 @@ const CONFIG_CHECKS: Record<string, (cfg: Record<string, unknown>, inputs: numbe
   decision_eligibility: (c) => { parseEligibilityRules(c.rules); },
   decision_score: (c) => { parseScoreWeights(c.field_weights); },
   transform_aggregate: (c) => { parseMetrics(c); },
-  transform_split: (c) => { splitRows([], c); },
+  transform_split: (c) => { if (!splitStreamOutputs(c)) splitRows([], c); },
   transform_format: (c) => { formatRows([], c); },
-  merge_streams: (c) => { mergeStreams([], c); },
+  merge_streams: (c, n) => { mergeStreams([], c); if (n > 6) throw new Error(`Merge Streams takes up to 6 incoming links (it has ${n})`); },
   set_intersection: (_c, n) => { if (n < 2) throw new Error('Intersection needs at least 2 incoming links'); },
   set_exclusion: (_c, n) => { if (n < 2) throw new Error('Exclusion needs at least 2 incoming links: the first is kept, the others are removed from it'); },
   action_webhook: webhookCheck,
@@ -164,7 +164,6 @@ const REQUIRED: Record<string, { key: string; label: string }[]> = {
   source_storage: [{ key: 'bucket', label: 'bucket name' }],
   transform_expression: [{ key: 'field', label: 'source field' }, { key: 'expression', label: 'expression' }],
   transform_calculate: [{ key: 'output_field', label: 'output field' }, { key: 'expression', label: 'expression' }],
-  transform_split: [{ key: 'field', label: 'split field' }],
   branch_if: [{ key: 'field', label: 'condition field' }],
   decision_condition: [{ key: 'field', label: 'condition field' }],
   transform_lookup: [{ key: 'lookup_table', label: 'lookup schema' }, { key: 'local_key', label: 'local key' }, { key: 'return_field', label: 'return field' }],

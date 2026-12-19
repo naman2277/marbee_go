@@ -1,5 +1,6 @@
 import type { LucideIcon } from 'lucide-react';
 import { filterStepPaths, type FilterCondition, type FilterGroup } from './filter-rules';
+import { splitStreamOutputs } from './row-steps';
 import {
   Activity,
   ArrowLeftRight,
@@ -295,8 +296,8 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('transform_dedupe',     'Deduplicate',     'Transform', 'Remove duplicate rows by key fields',               'dedupe',          ['unique','distinct'], { outputs: [{ id: 'unique', label: 'Unique' }, { id: 'duplicates', label: 'Duplicates' }] }),
   n('enrich_lookup',        'Enrich',          'Transform', 'Enrich rows from another schema or API by key',     'enrich',          ['enrich','reference']),
   n('transform_lookup',     'Lookup',          'Transform', 'Lookup values from a reference table',              'lookup',          ['reference','vlookup']),
-  n('transform_split',      'Split Stream',    'Transform', 'Route rows into parallel branches by field value',  'split',           ['branch','route'], { outputs: [{ id: 'match', label: 'Match' }, { id: 'other', label: 'Other' }] }),
-  n('merge_streams',        'Merge Streams',   'Transform', 'Combine multiple branches into one stream',         'merge_transform', ['union','combine']),
+  n('transform_split',      'Split Stream',    'Transform', 'Copy every row into 2-6 parallel named streams',    'split',           ['branch','route','parallel','fork','copy'], { outputs: [{ id: 'stream_1', label: 'Stream 1' }, { id: 'stream_2', label: 'Stream 2' }] }),
+  n('merge_streams',        'Merge Streams',   'Transform', 'Bring 2-6 incoming streams together as one',       'merge_transform', ['union','combine']),
   n('set_union',             'Union',           'Transform', 'Combine rows from all inputs, optionally removing duplicates by key',  'set_union',       ['combine','distinct','merge'], { popular: true }),
   n('set_intersection',      'Intersection',    'Transform', 'Keep only rows whose keys appear in ALL input streams',               'set_intersection',['overlap','common','match']),
   n('set_exclusion',         'Exclusion',       'Transform', 'Keep rows from first input that do NOT appear in other inputs',        'set_exclusion',   ['subtract','diff','except']),
@@ -436,7 +437,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'transform_dedupe': return { keys: '', keep: 'first', max_duplicates: 0, output_duplicates: false };
     case 'enrich_lookup': return { lookup_schema: '', local_key: 'email', lookup_key: 'email', fields: '' };
     case 'transform_lookup': return { lookup_table: '', local_key: '', lookup_key: '', return_field: '', default_value: '' };
-    case 'transform_split': return { field: '', operator: 'equals', value: '' };
+    case 'transform_split': return { streams: [{ id: 'stream_1', name: 'Stream 1' }, { id: 'stream_2', name: 'Stream 2' }] };
     case 'merge_streams': return { mode: 'append', dedupe_keys: '' };
     case 'transform_expression': return { field: '', expression: 'Lower(field)', output_field: '' };
     // Set operations
@@ -560,7 +561,7 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     }
     case 'enrich_lookup': return str('lookup_schema') ? `Lookup ${str('lookup_schema')}` : 'Set lookup';
     case 'transform_lookup': return str('lookup_table') ? `Lookup ${str('lookup_table')}` : 'Set lookup';
-    case 'transform_split': return str('field') ? `Split on ${str('field')}` : 'Set split field';
+    case 'transform_split': { const ss = splitStreamOutputs(config); return ss ? `${ss.length} streams · ${ss.map((x) => x.label).join(', ')}` : `Split on ${str('field')}`; }
     case 'merge_streams': return str('mode') || 'append';
     case 'transform_expression': return str('expression') || 'Set expression';
     case 'set_union': return str('key_fields') ? `Union by ${str('key_fields')}` : 'Union all';
@@ -1059,11 +1060,11 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
   ],
   merge_streams: [
     { kind: 'select', key: 'mode', label: 'Merge mode', options: [
-      { value: 'append', label: 'Append all rows' },
-      { value: 'union', label: 'Union distinct' },
-      { value: 'interleave', label: 'Interleave by key' },
+      { value: 'append', label: 'All rows, one input after another' },
+      { value: 'union', label: 'All rows, without exact duplicates' },
+      { value: 'interleave', label: 'Take turns (one row from each input)' },
     ]},
-    { kind: 'text', key: 'dedupe_keys', label: 'Dedupe keys (optional)', placeholder: 'email' },
+    { kind: 'text', key: 'dedupe_keys', label: 'Remove duplicates by (optional)', placeholder: 'email, mobile' },
   ],
   transform_expression: [
     { kind: 'column_picker', key: 'field', label: 'Source field', placeholder: 'first_name' },
@@ -1585,7 +1586,6 @@ const REQUIRED_FIELDS: Record<string, ValidationRule[]> = {
   transform_dedupe: [{ key: 'keys', label: 'Dedupe keys' }],
   enrich_lookup: [{ key: 'lookup_schema', label: 'Lookup schema' }, { key: 'local_key', label: 'Local key' }],
   transform_lookup: [{ key: 'lookup_table', label: 'Lookup table' }, { key: 'local_key', label: 'Local key' }],
-  transform_split: [{ key: 'field', label: 'Split field' }],
   decision_condition: [{ key: 'field', label: 'Field' }],
   action_email: [{ key: 'to', label: 'Recipient field' }, { key: 'subject', label: 'Subject' }],
   action_sms: [{ key: 'to_field', label: 'Phone field' }, { key: 'message', label: 'Message' }],

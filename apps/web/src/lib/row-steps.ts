@@ -479,6 +479,30 @@ export function aggregateRows(rows: StepRow[], config: Record<string, unknown>):
 
 /* ---------------- Split Stream ---------------- */
 
+export type SplitStream = { id: string; label: string };
+export const MAX_SPLIT_STREAMS = 6;
+/**
+ * Copy mode: every inbound row goes to each named stream (2-6, ids stream_1..stream_6, names up to 40 characters).
+ * Returns null for an older step that splits on a column into Match / Other (it has a field and no streams).
+ */
+export function splitStreamOutputs(config: Record<string, unknown>): SplitStream[] | null {
+  const raw = config.streams;
+  if (!Array.isArray(raw) && text(config.field).trim()) return null;
+  const out: SplitStream[] = [];
+  const seen = new Set<string>();
+  for (const s of (Array.isArray(raw) ? raw : []) as Record<string, unknown>[]) {
+    const id = text(s?.id).trim();
+    if (!/^stream_[1-6]$/.test(id) || seen.has(id) || out.length >= MAX_SPLIT_STREAMS) continue;
+    seen.add(id);
+    out.push({ id, label: text(s?.name).trim().slice(0, 40) || `Stream ${id.slice(7)}` });
+  }
+  for (let i = 1; out.length < 2; i++) {
+    const id = `stream_${i}`;
+    if (!seen.has(id)) { seen.add(id); out.push({ id, label: `Stream ${i}` }); }
+  }
+  return out;
+}
+
 /** Match / Other. Operators: equals, contains, in (comma list) — case-insensitive — and regex (as written). */
 export function splitRows(rows: StepRow[], config: Record<string, unknown>): { match: StepRow[]; other: StepRow[] } {
   const field = text(config.field).trim();
@@ -510,6 +534,9 @@ export function splitRows(rows: StepRow[], config: Record<string, unknown>): { m
 
 /* ---------------- Merge Streams ---------------- */
 
+/** Merge Streams takes 2-6 incoming links and puts them out as one stream. */
+export const MAX_MERGE_INPUTS = 6;
+
 /**
  * append: all rows, input after input. interleave: one row from each input in turn. union: distinct rows.
  * Dedupe keys (any mode): first row per key wins. union without keys: whole-row distinct.
@@ -517,6 +544,7 @@ export function splitRows(rows: StepRow[], config: Record<string, unknown>): { m
 export function mergeStreams(streams: StepRow[][], config: Record<string, unknown>): { rows: StepRow[]; removed: number } {
   const mode = text(config.mode).trim() || 'append';
   if (!['append', 'union', 'interleave'].includes(mode)) throw new Error(`Merge Streams: unknown mode "${mode}"`);
+  if (streams.length > MAX_MERGE_INPUTS) throw new Error(`Merge Streams takes up to ${MAX_MERGE_INPUTS} incoming links (it has ${streams.length})`);
   let all: StepRow[];
   if (mode === 'interleave') {
     all = [];

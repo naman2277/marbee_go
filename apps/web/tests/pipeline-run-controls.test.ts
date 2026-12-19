@@ -2,7 +2,7 @@
 // The worker's graph module imports only local .ts files, so Node can load it directly.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPlan, parseGraph, unreachedNodes } from '../../../supabase/functions/pipeline-run-worker/graph.ts';
+import { buildPlan, heldPaths, parseGraph, unreachedNodes } from '../../../supabase/functions/pipeline-run-worker/graph.ts';
 
 const graph = (nodes: Array<[string, Record<string, unknown>?]>, edges: Array<[string, string]>) =>
   parseGraph({
@@ -49,4 +49,29 @@ test('no destination or Send step is a warning, not a reason to refuse the run',
   const plan = buildPlan(g);
   assert.ok(!plan.errors.some((e) => e.includes('destination')));
   assert.ok(plan.warnings.some((w) => w.includes('No destination or Send step')));
+});
+
+test('a step set to pause holds only its own path; other paths keep running', () => {
+  // read -> dedupe -> (unique) end1 ; (dups) aggregate[pause] -> end2
+  const g = graph([['read'], ['dedupe'], ['end1'], ['agg', { pauseBefore: true }], ['end2']],
+    [['read', 'dedupe'], ['dedupe', 'end1'], ['dedupe', 'agg'], ['agg', 'end2']]);
+  const order = ['read', 'dedupe', 'end1', 'agg', 'end2'];
+  const r = heldPaths(g, order, new Set());
+  assert.deepEqual(r.held, ['agg']);
+  assert.deepEqual([...r.waiting].sort(), ['agg', 'end2']);
+  // Resume releases the held step: nothing waits.
+  assert.deepEqual(heldPaths(g, order, new Set(['agg'])).held, []);
+});
+
+test('two paused paths both wait; a merge after a paused path waits; a later pause holds again after Resume', () => {
+  const g = graph([['read'], ['a', { pauseBefore: true }], ['b', { pauseBefore: true }], ['c'], ['merge'], ['send', { pauseBefore: true }]],
+    [['read', 'a'], ['read', 'b'], ['read', 'c'], ['a', 'merge'], ['c', 'merge'], ['merge', 'send']]);
+  const order = ['read', 'a', 'b', 'c', 'merge', 'send'];
+  const r = heldPaths(g, order, new Set());
+  assert.deepEqual(r.held, ['a', 'b']);
+  assert.ok(r.waiting.has('merge') && r.waiting.has('send') && !r.waiting.has('c'));
+  const after = heldPaths(g, order, new Set(['a', 'b']));
+  assert.deepEqual(after.held, ['send']);
+  // A disabled / cut-off step never holds.
+  assert.deepEqual(heldPaths(g, order, new Set(), new Map([['a', 'x'], ['b', 'x']])).held, ['send']);
 });

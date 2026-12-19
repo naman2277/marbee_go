@@ -50,6 +50,8 @@ import { ReadSchemaInspector } from '@/components/data/ReadSchemaInspector';
 import { SendEmailActivityConfigurator } from '@/components/channels/SendEmailActivityConfigurator';
 import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
 import { DedupeConfig } from '@/components/data-jobs/DedupeConfig';
+import { SplitStreamConfig } from '@/components/data-jobs/SplitStreamConfig';
+import { MAX_MERGE_INPUTS, splitStreamOutputs } from '@/lib/row-steps';
 import { FilterConfig } from '@/components/data-jobs/FilterConfig';
 import { FileArrivalConfig } from '@/components/data-jobs/FileArrivalConfig';
 import { DatabaseWriteConfig } from '@/components/data-jobs/DatabaseWriteConfig';
@@ -144,6 +146,10 @@ function visibleOutputs(node: CanvasNode): { id: string; label: string }[] | und
     const outs = filterStepPaths(node.config).map((p) => ({ id: p.id, label: p.label }));
     if (node.config.emit_no_match !== false) outs.push({ id: 'no_match', label: 'No match' });
     return outs.length > 1 ? outs : undefined;
+  }
+  // Split Stream: one output per named stream (2-6); an older column split keeps Match / Other.
+  if (node.stepType === 'transform_split') {
+    return splitStreamOutputs(node.config) ?? [{ id: 'match', label: 'Match' }, { id: 'other', label: 'Other' }];
   }
   const outs = paletteItem(node.stepType)?.outputs;
   if (!outs || outs.length < 2) return outs;
@@ -1178,6 +1184,8 @@ export function DataJobDetailPage() {
       setEdges((prev) => {
         const exists = prev.some((e) => e.fromId === drawingEdge.fromId && e.toId === nodeId && e.fromHandle === drawingEdge.fromHandle);
         if (exists) return prev;
+        // Merge Streams takes up to 6 incoming links.
+        if (nodes.find((n) => n.id === nodeId)?.stepType === 'merge_streams' && prev.filter((e) => e.toId === nodeId).length >= MAX_MERGE_INPUTS) return prev;
         const newEdge: CanvasEdge = {
           id: `e-${Date.now().toString(36)}`,
           fromId: drawingEdge.fromId,
@@ -1191,7 +1199,7 @@ export function DataJobDetailPage() {
       setReconnectingEdge(null);
     }
     setDrawingEdge(null);
-  }, [drawingEdge]);
+  }, [drawingEdge, nodes]);
 
   const handleEdgeGrab = (e: React.MouseEvent, edge: CanvasEdge) => {
     e.stopPropagation();
@@ -2006,7 +2014,8 @@ export function DataJobDetailPage() {
                         // Named outputs only count once the worker reported them (an older run has no branch_counts).
                         const knownBranch = !edge.fromHandle || !(out?.branch_counts) ? !isExclusion : (out.branch_counts as Record<string, number>)[edge.fromHandle] != null;
                         if ((bothExec || carried || (srcDone && (isExclusion || branchRows != null))) && knownBranch && rows != null && !(isMetadataOnly && rows <= 1)) {
-                          const label = rows >= 1000 ? `${(rows / 1000).toFixed(1)}k` : String(rows);
+                          // Exact count (Indian grouping), so e.g. 9,982 duplicates next to 18 unique adds up to the 10,000 rows in.
+                          const label = Number(rows).toLocaleString('en-IN');
                           const red = fromFailed || isExclusion;
                           const none = !red && rows === 0;
                           const tw = Math.max(50, label.length * 7 + 26);
@@ -2115,7 +2124,8 @@ export function DataJobDetailPage() {
                 // Live server run (D-031): the step running now, and the step a paused run waits before.
                 const runStats = (latestRun?.stats ?? {}) as { current_node_id?: string };
                 const isServerCurrent = showServerRun && (latestRun?.status === 'running' || runPhase(latestRun) === 'stopping') && runStats.current_node_id === node.id;
-                const isServerPaused = showServerRun && latestRun?.status === 'paused' && latestRun.paused_node_id === node.id;
+                const isServerPaused = showServerRun && latestRun?.status === 'paused' && (latestRun.paused_node_id === node.id
+                  || ((latestRun.stats as { paused_nodes?: unknown } | null)?.paused_nodes as string[] | undefined)?.includes?.(node.id) === true);
                 // Other "pauses here" steps that rows have already reached while the run is paused: they hold too.
                 const isHoldingPause = !isServerPaused && showServerRun && latestRun?.status === 'paused' && Boolean(node.pauseBefore)
                   && edges.some((e) => e.toId === node.id && (() => {
@@ -2311,7 +2321,7 @@ export function DataJobDetailPage() {
                       effectiveOutputs!.map((out, i) => {
                         const frac = (i + 1) / (effectiveOutputs!.length + 1);
                         const hasConn = edges.some((e) => e.fromId === node.id && e.fromHandle === out.id);
-                        const isPositive = out.id === 'true' || out.id === 'match' || out.id.startsWith('path_') || out.id === 'unique' || out.id === 'pass' || out.id === 'eligible';
+                        const isPositive = out.id === 'true' || out.id === 'match' || out.id.startsWith('path_') || out.id.startsWith('stream_') || out.id === 'unique' || out.id === 'pass' || out.id === 'eligible';
                         return (
                           <div key={out.id} className="absolute right-0 translate-x-1/2 -translate-y-1/2 z-10 flex items-center" style={{ top: `${frac * 100}%` }}>
                             {/* Output name, inside the step beside its handle */}
@@ -2974,14 +2984,19 @@ export function DataJobDetailPage() {
                             if (updated.stepType === 'transform_dedupe' && !updated.config.output_duplicates) {
                               setEdges((prev) => prev.filter((e) => !(e.fromId === updated.id && e.fromHandle === 'duplicates')));
                             }
-                            if (updated.stepType === 'filter') {
-                              // A removed path (or No match switched off) takes its links with it.
+                            if (updated.stepType === 'filter' || updated.stepType === 'transform_split') {
+                              // A removed path / stream (or No match switched off) takes its links with it.
                               const ids = new Set((visibleOutputs(updated) ?? []).map((o) => o.id));
                               setEdges((prev) => prev.filter((e) => !(e.fromId === updated.id && e.fromHandle && !ids.has(e.fromHandle))));
                             }
                           }}
                           onStudioOpenChange={setIsEmailStudioOpen}
                           sources={selectedNodeData.stepType === 'action_push' ? upstreamSources(selectedNodeData.id, nodes, edges) : undefined}
+                          incomingLinks={selectedNodeData.stepType === 'merge_streams' ? edges.filter((e) => e.toId === selectedNodeData.id).map((e) => {
+                            const from = nodes.find((n) => n.id === e.fromId);
+                            const out = from && e.fromHandle ? visibleOutputs(from)?.find((o) => o.id === e.fromHandle)?.label : undefined;
+                            return `${from?.label ?? 'Step'}${out ? ` · ${out}` : ''}`;
+                          }) : undefined}
                           inboundRows={selectedNodeData.stepType === 'action_push' || selectedNodeData.stepType === 'filter' || selectedNodeData.stepType === 'action_db_write' || AI_STEP_TYPES.has(selectedNodeData.stepType) ? rowsReaching(selectedNodeData.id) : undefined}
                           inboundColumns={(() => {
                             const parentEdges = edges.filter((e) => e.toId === selectedNodeData.id);
@@ -3814,6 +3829,7 @@ function PipelineInspectorParams({
   inboundColumns,
   inboundRows,
   sources,
+  incomingLinks,
 }: {
   node: CanvasNode;
   tenantId?: string;
@@ -3825,6 +3841,8 @@ function PipelineInspectorParams({
   inboundRows?: Record<string, unknown>[];
   /** Read steps upstream of this one (for Send-step personalisation when no rows are loaded). */
   sources?: UpstreamSource[];
+  /** Merge Streams: the links coming in ("Step · output"), in the order they are merged. */
+  incomingLinks?: string[];
 }) {
   const [folderPickerState, setFolderPickerState] = useState<{ open: boolean; fieldKey: string; current: string }>({ open: false, fieldKey: '', current: '' });
   const updateConfig = (key: string, value: unknown) => {
@@ -3876,7 +3894,8 @@ function PipelineInspectorParams({
   const isFilter = node.stepType === 'filter';
   const isDbWrite = node.stepType === 'action_db_write';
   const isAi = AI_STEP_TYPES.has(node.stepType);
-  const fields = isDedupe || isFilter || isDbWrite || isAi ? [] : NODE_CONFIG_FIELDS[node.stepType] ?? [];
+  const isStreamSplit = node.stepType === 'transform_split' && splitStreamOutputs(node.config) !== null;
+  const fields = isDedupe || isFilter || isDbWrite || isAi || isStreamSplit ? [] : NODE_CONFIG_FIELDS[node.stepType] ?? [];
 
   return (
     <div className="space-y-3">
@@ -3914,6 +3933,36 @@ function PipelineInspectorParams({
       {isFilter && (
         <div className="border-t border-gray-100 pt-3">
           <FilterConfig config={node.config} columns={inboundColumns ?? []} sampleRows={inboundRows ?? []} onPatch={(patch) => onChange({ ...node, config: { ...node.config, ...patch } })} />
+        </div>
+      )}
+
+      {node.stepType === 'merge_streams' && (
+        <div className="border-t border-gray-100 pt-3">
+          <div className="rounded-lg border border-gray-200 bg-white">
+            <div className="flex items-center justify-between border-b border-gray-100 px-3 py-2 text-[11px]">
+              <span className="font-semibold text-gray-700">Incoming streams</span>
+              <span className={(incomingLinks?.length ?? 0) >= MAX_MERGE_INPUTS ? 'font-semibold text-amber-600' : 'text-gray-400'}>{incomingLinks?.length ?? 0} of {MAX_MERGE_INPUTS}</span>
+            </div>
+            {incomingLinks?.length ? (
+              <ol className="divide-y divide-gray-50">
+                {incomingLinks.map((l, i) => (
+                  <li key={i} className="flex items-center gap-2 px-3 py-1.5 text-[11px] text-gray-700">
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-gray-100 text-[10px] font-semibold text-gray-600">{i + 1}</span>
+                    <span className="truncate" title={l}>{l}</span>
+                  </li>
+                ))}
+              </ol>
+            ) : <p className="px-3 py-2 text-[11px] text-gray-400">Connect 2 to 6 streams into this step.</p>}
+            <p className="border-t border-gray-100 px-3 py-2 text-[11px] leading-relaxed text-gray-500">
+              {(incomingLinks?.length ?? 0) === 1 ? 'Connect at least one more stream to merge. ' : ''}All rows from these streams come out as <b>one</b> stream.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {isStreamSplit && (
+        <div className="border-t border-gray-100 pt-3">
+          <SplitStreamConfig config={node.config} onPatch={(patch) => onChange({ ...node, config: { ...node.config, ...patch } })} />
         </div>
       )}
 

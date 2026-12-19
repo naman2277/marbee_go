@@ -287,6 +287,27 @@ function unreachedNodes(graph: Graph, order: string[], ended: ReadonlyMap<string
   return out;
 }
 
+/**
+ * Pause on a step holds only its own path. `held`: steps set to pause (and not released by Resume) that the run
+ * reaches; `waiting`: those steps plus every step after them (a step with any input from a waiting step waits too,
+ * so a merge waits for all its inputs). Every other step runs; the run parks before `held` once they are done.
+ * `skip`: steps the run does not reach (disabled / cut off); they never hold or wait.
+ */
+function heldPaths(graph: Graph, order: string[], released: ReadonlySet<string>, skip: ReadonlyMap<string, string> = new Map()): { held: string[]; waiting: Set<string> } {
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const incoming = new Map<string, string[]>();
+  for (const e of graph.edges) push(incoming, e.target, e.source);
+  const held: string[] = [];
+  const waiting = new Set<string>();
+  for (const id of order) {
+    const n = byId.get(id);
+    if (!n || skip.has(id)) continue;
+    if ((incoming.get(id) ?? []).some((p) => waiting.has(p))) { waiting.add(id); continue; }
+    if (n.pauseBefore && !released.has(id)) { held.push(id); waiting.add(id); }
+  }
+  return { held, waiting };
+}
+
 // ---- pipeline-run-worker/approval.ts ---------------------------------------------------------------------
 // What a campaign approval covers (D-029 Phase B).
 //
@@ -5579,6 +5600,30 @@ function aggregateRows(rows: StepRow[], config: Record<string, unknown>): StepRo
 
 /* ---------------- Split Stream ---------------- */
 
+type SplitStream = { id: string; label: string };
+const MAX_SPLIT_STREAMS = 6;
+/**
+ * Copy mode: every inbound row goes to each named stream (2-6, ids stream_1..stream_6, names up to 40 characters).
+ * Returns null for an older step that splits on a column into Match / Other (it has a field and no streams).
+ */
+function splitStreamOutputs(config: Record<string, unknown>): SplitStream[] | null {
+  const raw = config.streams;
+  if (!Array.isArray(raw) && text(config.field).trim()) return null;
+  const out: SplitStream[] = [];
+  const seen = new Set<string>();
+  for (const s of (Array.isArray(raw) ? raw : []) as Record<string, unknown>[]) {
+    const id = text(s?.id).trim();
+    if (!/^stream_[1-6]$/.test(id) || seen.has(id) || out.length >= MAX_SPLIT_STREAMS) continue;
+    seen.add(id);
+    out.push({ id, label: text(s?.name).trim().slice(0, 40) || `Stream ${id.slice(7)}` });
+  }
+  for (let i = 1; out.length < 2; i++) {
+    const id = `stream_${i}`;
+    if (!seen.has(id)) { seen.add(id); out.push({ id, label: `Stream ${i}` }); }
+  }
+  return out;
+}
+
 /** Match / Other. Operators: equals, contains, in (comma list) — case-insensitive — and regex (as written). */
 function splitRows(rows: StepRow[], config: Record<string, unknown>): { match: StepRow[]; other: StepRow[] } {
   const field = text(config.field).trim();
@@ -5610,6 +5655,9 @@ function splitRows(rows: StepRow[], config: Record<string, unknown>): { match: S
 
 /* ---------------- Merge Streams ---------------- */
 
+/** Merge Streams takes 2-6 incoming links and puts them out as one stream. */
+const MAX_MERGE_INPUTS = 6;
+
 /**
  * append: all rows, input after input. interleave: one row from each input in turn. union: distinct rows.
  * Dedupe keys (any mode): first row per key wins. union without keys: whole-row distinct.
@@ -5617,6 +5665,7 @@ function splitRows(rows: StepRow[], config: Record<string, unknown>): { match: S
 function mergeStreams(streams: StepRow[][], config: Record<string, unknown>): { rows: StepRow[]; removed: number } {
   const mode = text(config.mode).trim() || 'append';
   if (!['append', 'union', 'interleave'].includes(mode)) throw new Error(`Merge Streams: unknown mode "${mode}"`);
+  if (streams.length > MAX_MERGE_INPUTS) throw new Error(`Merge Streams takes up to ${MAX_MERGE_INPUTS} incoming links (it has ${streams.length})`);
   let all: StepRow[];
   if (mode === 'interleave') {
     all = [];
@@ -6701,6 +6750,18 @@ const EXECUTORS: Record<string, Executor> = {
   },
 
   transform_split: async (ctx, node, input) => {
+    const streams = splitStreamOutputs(node.config);
+    if (streams) {
+      // Every row goes to every stream; each stream gets its own copies so one branch never changes another's rows.
+      await ctx.log('info', `Copied ${input.rows.length} row(s) to ${streams.length} streams: ${streams.map((s) => s.label).join(', ')}`, node.id);
+      return {
+        out: { rows: input.rows, truncated: input.truncated },
+        branches: Object.fromEntries(streams.map((s) => [s.id, { rows: input.rows.map((r) => ({ ...r })), truncated: input.truncated }])),
+        recordsIn: input.rows.length,
+        recordsOut: input.rows.length,
+        recordsFailed: 0,
+      };
+    }
     const { match, other } = splitRows(input.rows, node.config);
     await ctx.log('info', `Split on "${str(node.config.field)}": ${match.length} match, ${other.length} other`, node.id);
     return {
@@ -7376,6 +7437,8 @@ serve(async (req) => {
     per_node: Array<Record<string, unknown>>;
     processed: number;
     total_failed: number;
+    /** Steps set to pause that held their path; Resume runs all of them. */
+    held?: string[];
   };
   let restored: PauseState | null = null;
   if (pausedAt) {
@@ -7475,16 +7538,21 @@ serve(async (req) => {
 
   // Disabled steps end their branch: they and the steps only they lead to are not run.
   const unreached = unreachedNodes(graph, plan.order);
+  // A step set to pause holds only its own path: the steps after it wait with it (a merge waits for all its
+  // inputs), every other path keeps running. The run parks once nothing else can run. Resume runs the held steps.
+  const released = new Set<string>(restored?.held ?? (pausedAt ? [pausedAt] : []));
+  const { held, waiting } = heldPaths(graph, plan.order, released, unreached);
   const endedSteps = new Map<string, string>();
 
   /** Save what the run has produced so far and park it before `nodeId`. */
-  const park = async (nodeId: string, reason: 'requested' | 'step') => {
+  const park = async (nodeId: string, reason: 'requested' | 'step', heldSteps: string[] = []) => {
     const pending = new Set(plan.order.filter((id) => !done.has(id)));
     const keep: PauseState['outputs'] = {};
     for (const [src, val] of outputs) {
       if ((plan.bySource.get(src) ?? []).some((e) => pending.has(e.target))) keep[src] = val;
     }
-    const state: PauseState = { outputs: keep, done: [...done], per_node: perNode, processed, total_failed: totalFailed };
+    const heldAll = [...new Set([nodeId, ...heldSteps])];
+    const state: PauseState = { outputs: keep, done: [...done], per_node: perNode, processed, total_failed: totalFailed, held: heldAll };
     const { error: upErr } = await supabase.storage
       .from('data-artifacts')
       .upload(statePath, new Blob([JSON.stringify(state)], { type: 'application/json' }), { upsert: true, contentType: 'application/json' });
@@ -7495,14 +7563,17 @@ serve(async (req) => {
       p_worker_token: workerToken,
       p_node_id: nodeId,
       p_reason: reason,
-      p_stats: { per_node: perNode, paused_before: label, duration_ms: Date.now() - startedAt },
+      p_stats: { per_node: perNode, paused_before: label, paused_nodes: heldAll, duration_ms: Date.now() - startedAt },
     });
     if (parked !== true) throw new Error('Pipeline worker lease is no longer active');
     await supabase.from('data_job_node_runs').upsert(
-      { run_id: runId, node_id: nodeId, node_type: nodeById.get(nodeId)?.type ?? '', node_label: label, worker_token: workerToken, state: 'queued', attempt: 0 },
+      heldAll.map((id) => ({ run_id: runId, node_id: id, node_type: nodeById.get(id)?.type ?? '', node_label: nodeById.get(id)?.label ?? id, worker_token: workerToken, state: 'queued', attempt: 0 })),
       { onConflict: 'run_id,node_id' },
     );
-    await log('info', reason === 'step' ? `Paused before '${label}' (this step is set to pause). Press Resume to run it.` : `Paused before '${label}'. Press Resume to continue.`, nodeId);
+    const names = heldAll.map((id) => `'${nodeById.get(id)?.label ?? id}'`).join(', ');
+    await log('info', reason === 'requested' ? `Paused before '${label}'. Press Resume to continue.`
+      : heldAll.length > 1 ? `Paused: ${heldAll.length} paths wait at ${names} (set to pause). Every other path ran. Press Resume to run them.`
+      : `Paused before '${label}' (this step is set to pause). Every other path ran. Press Resume to run it.`, nodeId);
     return json({ status: 'paused', paused_node: nodeId });
   };
 
@@ -7532,8 +7603,12 @@ serve(async (req) => {
       break;
     }
     if (!unreached.has(nodeId)) {
-      if ((cur as Record<string, unknown> | null)?.pause_requested_at) return await park(nodeId, 'requested');
-      if (node.pauseBefore && nodeId !== pausedAt) return await park(nodeId, 'step');
+      if ((cur as Record<string, unknown> | null)?.pause_requested_at) return await park(nodeId, 'requested', held);
+      // A held step and the steps after it wait; the other paths keep running.
+      if (waiting.has(nodeId)) {
+        if (held.includes(nodeId)) await log('info', `'${node.label}' is set to pause: this path waits here, the other paths keep running`, nodeId);
+        continue;
+      }
     }
     await touch({ current_node_id: nodeId, current_node_index: plan.order.indexOf(nodeId) });
 
@@ -7712,6 +7787,9 @@ serve(async (req) => {
     }
     done.add(nodeId);
   }
+
+  // Steps set to pause held their paths and everything else has run: park the run before them.
+  if (held.length && !runFailed && !canceled) return await park(held[0], 'step', held);
 
   // Preview mode: snapshot the last executed node's rows + column profile so
   // the UI can show real sample data for that node.
