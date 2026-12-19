@@ -4,7 +4,7 @@
 // sensitive or not) and which columns get which values (source expressions with transform functions, previewed
 // on the first inbound row). The server runs the same transforms (supabase/functions/_shared/transform-expr.ts)
 // in pipeline-run-worker/db-write.ts.
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, Database, FunctionSquare, KeyRound, Link2, Plus, Search, Settings2, Trash2, Wand2, X } from 'lucide-react';
@@ -250,9 +250,9 @@ function Editor({ config, onPatch, inboundColumns, inboundRows, schemas }: Props
                   {c.mappings.length > 0 && <button type="button" onClick={() => { setMaps([]); setFxRow(null); }} className="whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium text-red-500 hover:bg-red-50">Clear all</button>}
                 </div>
               }>
-              <div className="overflow-hidden rounded-lg border border-gray-200 bg-white">
+              <div className="rounded-lg border border-gray-200 bg-white">
                 <table className="w-full table-fixed text-xs">
-                  <thead className="bg-gray-50 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
+                  <thead className="rounded-t-lg bg-gray-50 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
                     <tr>
                       <th className="w-[26%] px-3 py-2 text-left">Table column</th>
                       <th className="px-3 py-2 text-left">Value (inbound column or function)</th>
@@ -270,9 +270,8 @@ function Editor({ config, onPatch, inboundColumns, inboundRows, schemas }: Props
                           </td>
                           <td className="px-2 py-1.5">
                             <div className="flex items-center gap-1">
-                              <input value={m.expr} onChange={(e) => setMaps(c.mappings.map((x, j) => (j === i ? { ...x, expr: e.target.value } : x)))}
-                                placeholder="column or upper(column)" spellCheck={false}
-                                className={`min-w-0 flex-1 rounded-md border px-2 py-1 font-mono text-[11px] focus:outline-none focus:ring-1 focus:ring-indigo-500/40 ${prev?.error ? 'border-red-300' : 'border-gray-200'}`} />
+                              <ValueInput value={m.expr} columns={inboundColumns} error={Boolean(prev?.error)}
+                                onChange={(expr) => setMaps(c.mappings.map((x, j) => (j === i ? { ...x, expr } : x)))} />
                               <IconBtn label="Transform with a function" active={fxRow === i} onClick={() => setFxRow(fxRow === i ? null : i)}><FunctionSquare className="h-4 w-4" /></IconBtn>
                             </div>
                           </td>
@@ -446,6 +445,71 @@ function FunctionPanel({ dest, expr, columns, sample, onChange, onClose }: {
         </ul>
       </div>
     </aside>
+  );
+}
+
+/** Value of a mapped column: pick an inbound column from the list, or type anything (fixed text, a date, a number,
+ *  or a function). Typed text that is not a column, number or function is sent as fixed text ('…'). */
+function ValueInput({ value, columns, error, onChange }: { value: string; columns: string[]; error: boolean; onChange: (expr: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState('');
+  const [fixed, setFixed] = useState('');
+  const wrap = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => { if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [open]);
+  const shown = columns.filter((c) => c.toLowerCase().includes(q.toLowerCase())).slice(0, 200);
+  const pick = (expr: string) => { onChange(expr); setOpen(false); setQ(''); setFixed(''); };
+  const quote = (t: string) => `'${t.replace(/'/g, "''")}'`;
+  return (
+    <div ref={wrap} className="relative min-w-0 flex-1">
+      <div className={`flex items-center rounded-md border bg-white focus-within:ring-1 focus-within:ring-indigo-500/40 ${error ? 'border-red-300' : 'border-gray-200'}`}>
+        <input value={value} onChange={(e) => onChange(e.target.value)} placeholder="Pick a column or type a value" spellCheck={false}
+          className="min-w-0 flex-1 rounded-md bg-transparent px-2 py-1 font-mono text-[11px] focus:outline-none" />
+        <button type="button" onClick={() => setOpen(!open)} aria-label="Choose a value" title="Choose an inbound column or a fixed value"
+          className="flex h-6 w-6 shrink-0 items-center justify-center text-gray-400 hover:text-indigo-600">
+          <ChevronDown className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      {open && (
+        <div className="absolute left-0 right-0 top-full z-30 mt-1 overflow-hidden rounded-lg border border-gray-200 bg-white shadow-xl">
+          <div className="border-b border-gray-100 p-2">
+            <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-gray-400">Fixed value</p>
+            <div className="flex gap-1">
+              <input value={fixed} onChange={(e) => setFixed(e.target.value)} placeholder="Any text, date (2026-12-19) or number"
+                onKeyDown={(e) => { if (e.key === 'Enter' && fixed !== '') pick(/^-?\d+(\.\d+)?$/.test(fixed.trim()) ? fixed.trim() : quote(fixed)); }}
+                className="min-w-0 flex-1 rounded-md border border-gray-200 px-2 py-1 text-[11px] focus:outline-none focus:ring-1 focus:ring-indigo-500/40" />
+              <button type="button" disabled={fixed === ''} onClick={() => pick(/^-?\d+(\.\d+)?$/.test(fixed.trim()) ? fixed.trim() : quote(fixed))}
+                className="rounded-md bg-indigo-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700 disabled:opacity-40">Use</button>
+            </div>
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {[['Today', 'today()'], ['Now', 'now()'], ['Empty', "''"]].map(([label, expr]) => (
+                <button key={label} type="button" onClick={() => pick(expr)}
+                  className="rounded border border-gray-200 px-1.5 py-0.5 text-[10px] text-gray-600 hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700">{label}</button>
+              ))}
+            </div>
+          </div>
+          <div className="p-2 pb-1">
+            <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-gray-400">Inbound columns ({columns.length})</p>
+            <div className="relative">
+              <Search className="absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-gray-400" />
+              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search columns" autoFocus
+                className="w-full rounded-md border border-gray-200 py-1 pl-6 pr-2 text-[11px] focus:outline-none focus:ring-1 focus:ring-indigo-500/40" />
+            </div>
+          </div>
+          <div className="max-h-48 overflow-y-auto pb-1">
+            {shown.map((c) => (
+              <button key={c} type="button" onClick={() => pick(exprFor(c))}
+                className="block w-full truncate px-3 py-1 text-left font-mono text-[11px] text-gray-700 hover:bg-indigo-50 hover:text-indigo-700">{c}</button>
+            ))}
+            {!shown.length && <p className="px-3 py-2 text-[11px] text-gray-400">{columns.length ? 'No column matches' : 'Run the workflow once to list the inbound columns'}</p>}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 

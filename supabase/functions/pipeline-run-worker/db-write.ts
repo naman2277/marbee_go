@@ -124,10 +124,18 @@ export function applyInbound(rows: Row[], s: DbWriteSettings, now = new Date()):
 }
 
 /** Table target: the values to write for one inbound row (all its columns when nothing is mapped). */
-export function tableRow(r: Row, maps: Compiled[], now: Date): Row {
+/** Values to write. No mappings: inbound columns with the same name as a table column (case ignored) are copied;
+ *  when the table's columns are known, other inbound columns are left out instead of failing the insert. */
+export function tableRow(r: Row, maps: Compiled[], now: Date, tableCols?: Map<string, string>): Row {
   if (!maps.length) {
     const copy: Row = {};
-    for (const [k, v] of Object.entries(r)) if (COL_RE.test(k) && !PROTECTED.has(k)) copy[k] = v;
+    for (const [k, v] of Object.entries(r)) {
+      if (!COL_RE.test(k) || PROTECTED.has(k)) continue;
+      if (tableCols && tableCols.size) {
+        const dest = tableCols.get(k.toLowerCase());
+        if (dest && !PROTECTED.has(dest)) copy[dest] = v;
+      } else copy[k] = v;
+    }
     return copy;
   }
   const out: Row = {};
@@ -189,7 +197,7 @@ export async function runDatabaseWrite(
   ctx: DbWriteCtx,
   node: { id: string; config: Record<string, unknown> },
   input: { rows: Row[]; truncated?: boolean },
-  resolveWritableTable: (schema: string) => Promise<string | { table: string; primaryKeys: string[] }>,
+  resolveWritableTable: (schema: string) => Promise<string | { table: string; primaryKeys: string[]; columns?: string[] }>,
 ): Promise<{ out: { rows: Row[]; truncated: boolean }; recordsIn: number; recordsOut: number; recordsFailed: number }> {
   const s = dbWriteSettings(node.config);
   const now = new Date();
@@ -211,6 +219,12 @@ export async function runDatabaseWrite(
     s.keys = (pk.length ? pk : ['id']).map((k) => ({ source: k, dest: k, case_sensitive: true }));
   }
   const maps = compileMappings(s);
+  const tableCols = new Map<string, string>();
+  if (typeof resolved !== 'string') for (const c of resolved.columns ?? []) if (COL_RE.test(c)) tableCols.set(c.toLowerCase(), c);
+  if (!maps.length && tableCols.size && s.operation !== 'delete' && input.rows.length) {
+    const skippedCols = Object.keys(input.rows[0]).filter((k) => !tableCols.has(k.toLowerCase()) && !PROTECTED.has(k));
+    if (skippedCols.length) await ctx.log('warn', `Database Write: no column mapping, so ${skippedCols.length} inbound column(s) the table does not have are not written: ${skippedCols.slice(0, 10).join(', ')}${skippedCols.length > 10 ? '…' : ''}`, node.id);
+  }
   const LOOKUP = 200;
   let inserted = 0, updated = 0, deleted = 0, skipped = 0, failed = 0;
   let firstError: string | null = null;
@@ -221,7 +235,7 @@ export async function runDatabaseWrite(
     const prepared: Array<{ key: string | null; values: Row }> = [];
     for (const r of batch) {
       try {
-        const values = s.operation === 'delete' ? {} : tableRow(r, maps, now);
+        const values = s.operation === 'delete' ? {} : tableRow(r, maps, now, tableCols);
         prepared.push({ key: s.keys.length ? inboundKey(r, s.keys) : null, values });
       } catch (e) {
         failed++;

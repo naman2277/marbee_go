@@ -193,3 +193,14 @@ test('direct match: same table in and out, matched on the table\'s own key (prim
   assert.equal(r2.recordsOut, 1);
   assert.deepEqual(db2.calls.find((c) => c.op === 'delete')!.ids, ['2'], 'primary key field used when the schema has one');
 });
+
+test('no mapping: only inbound columns the table has are written (customer_id left out)', async () => {
+  const db = fakeDb(existing);
+  const r = await runDatabaseWrite(ctx(db.client), node({ schema: 'customers', operation: 'insert', match: 'reconcile', keys: [{ source: 'email', dest: 'email' }] }),
+    { rows: [{ customer_id: 'X9', EMAIL: 'new@x.com', email: 'new@x.com', city: 'Pune' }] },
+    async () => ({ table: 'customers', primaryKeys: [], columns: ['email', 'city', 'crm_id'] }));
+  assert.equal(r.recordsOut, 1);
+  const ins = db.calls.find((c) => c.op === 'insert')!.rows as Record<string, unknown>[];
+  assert.equal('customer_id' in ins[0], false);
+  assert.equal(ins[0].city, 'Pune');
+});
