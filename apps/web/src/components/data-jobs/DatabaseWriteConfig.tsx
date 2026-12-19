@@ -1,12 +1,13 @@
 // Database Write step: summary in the side panel + Configure popup (D-058).
-// What to do (Insert / Update / Insert or update / Delete), where (the inbound data or a table of this workspace),
-// how rows are matched (reconcile columns, each case sensitive or not) and which columns get which values (source
-// expressions with transform functions, previewed on the first inbound row). The server runs the same transforms
-// (supabase/functions/_shared/transform-expr.ts) in pipeline-run-worker/db-write.ts.
+// Table first (required), then what to do (Insert / Update / Insert or update / Delete), how rows are matched
+// (on the table's own key when the inbound rows come from that same table, or on reconcile columns, each case
+// sensitive or not) and which columns get which values (source expressions with transform functions, previewed
+// on the first inbound row). The server runs the same transforms (supabase/functions/_shared/transform-expr.ts)
+// in pipeline-run-worker/db-write.ts.
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, Database, FunctionSquare, Plus, Search, Settings2, Table2, Trash2, Wand2, X } from 'lucide-react';
+import { ChevronDown, Database, FunctionSquare, KeyRound, Link2, Plus, Search, Settings2, Trash2, Wand2, X } from 'lucide-react';
 import { fetchSchemasWithFields, type SchemaWithFields } from '@/lib/fetch-schemas';
 import {
   TX_FUNCTIONS, tryTransform, type TxFunction,
@@ -30,28 +31,36 @@ const WRITABLE_BUILTIN = new Set(['customer', 'events', 'exclusion']);
 const PROTECTED = new Set(['id', 'tenant_id', 'environment']);
 
 function readConfig(c: Record<string, unknown>) {
-  const target: 'table' | 'inbound' = s(c.target) === 'inbound' ? 'inbound' : 'table';
   const raw = s(c.operation) || s(c.mode) || 'upsert';
   const operation = (raw === 'merge' ? 'upsert' : raw) as Op;
   const keys: Key[] = Array.isArray(c.keys)
     ? (c.keys as Key[]).map((k) => ({ source: s(k.source), dest: s(k.dest), case_sensitive: k.case_sensitive !== false }))
     : s(c.match_key) ? [{ source: s(c.match_key), dest: s(c.match_key), case_sensitive: true }] : [];
+  // Same default as the worker: reconcile when keys are set, otherwise the table's own key.
+  const match: 'direct' | 'reconcile' = c.match === 'direct' ? 'direct' : c.match === 'reconcile' || keys.length ? 'reconcile' : 'direct';
   const mappings: Mapping[] = Array.isArray(c.mappings) ? (c.mappings as Mapping[]).map((m) => ({ dest: s(m.dest), expr: s(m.expr) })) : [];
-  return { target, operation, keys, mappings, schema: s(c.schema), batchSize: Number(c.batch_size) || 500 };
+  return { legacyInbound: s(c.target) === 'inbound', operation, match, keys, mappings, schema: s(c.schema), batchSize: Number(c.batch_size) || 500 };
 }
 
-const OPS: { id: Op; label: string; table: string; inbound: string }[] = [
-  { id: 'insert', label: 'Insert', table: 'Add rows that are not in the table yet', inbound: 'Add the columns where they are empty' },
-  { id: 'update', label: 'Update', table: 'Change rows already in the table', inbound: 'Set the columns on every row' },
-  { id: 'upsert', label: 'Insert or update', table: 'Change rows that match, add the others', inbound: 'Set the columns on every row' },
-  { id: 'delete', label: 'Delete', table: 'Remove matching rows from the table', inbound: 'Remove the columns from the rows' },
+const OPS: { id: Op; label: string; text: string }[] = [
+  { id: 'insert', label: 'Insert', text: 'Add rows that are not in the table yet. Rows that already match are skipped.' },
+  { id: 'update', label: 'Update', text: 'Change rows already in the table. Rows with no match are skipped.' },
+  { id: 'upsert', label: 'Insert or update', text: 'Change rows that match and add the others.' },
+  { id: 'delete', label: 'Delete', text: 'Remove matching rows from the table. This cannot be undone.' },
 ];
 
+function primaryKeysOf(d: SchemaWithFields | undefined): string[] {
+  const pk = (d?.schema_fields ?? []).filter((f) => f.is_primary_key).map((f) => f.name);
+  return pk.length ? pk : ['id'];
+}
+
 export function DatabaseWriteConfig(props: Props) {
-  const { config } = props;
+  const { config, tenantId, environment } = props;
   const [open, setOpen] = useState(false);
   const c = readConfig(config);
   const op = OPS.find((o) => o.id === c.operation) ?? OPS[2];
+  const { data: schemas = [] } = useWritableSchemas(tenantId, environment);
+  const picked = findSchema(schemas, c.schema);
 
   useEffect(() => {
     if (!open) return;
@@ -60,18 +69,17 @@ export function DatabaseWriteConfig(props: Props) {
     return () => document.removeEventListener('keydown', onKey);
   }, [open]);
 
+  const matchText = c.match === 'direct'
+    ? `table key (${primaryKeysOf(picked).join(', ')})`
+    : c.keys.length ? c.keys.map((k) => `${k.source} = ${k.dest}${k.case_sensitive ? '' : ' (any case)'}`).join(', ') : 'not set';
+
   return (
     <div className="rounded-xl border border-gray-200 bg-white">
       <div className="space-y-1.5 px-3 py-2.5 text-xs">
+        <SumRow label="Table" value={picked ? picked.name : c.schema || 'not picked'} warn={!c.schema} />
         <SumRow label="Action" value={op.label} />
-        <SumRow label="Table" value={c.target === 'inbound' ? 'Inbound data' : c.schema || 'not picked'} warn={c.target === 'table' && !c.schema} />
-        {c.target === 'table' && (
-          <SumRow label="Reconcile" value={c.keys.length ? c.keys.map((k) => `${k.source} = ${k.dest}${k.case_sensitive ? '' : ' (any case)'}`).join(', ') : c.operation === 'insert' ? 'none' : 'not set'}
-            warn={!c.keys.length && c.operation !== 'insert'} />
-        )}
-        {!(c.target === 'table' && c.operation === 'delete') && (
-          <SumRow label="Columns" value={c.mappings.length ? `${c.mappings.length} mapped` : c.target === 'table' ? 'same names as inbound' : 'none'} warn={c.target === 'inbound' && !c.mappings.length} />
-        )}
+        <SumRow label="Match on" value={matchText} warn={c.match === 'reconcile' && !c.keys.length && c.operation !== 'insert'} />
+        {c.operation !== 'delete' && <SumRow label="Columns" value={c.mappings.length ? `${c.mappings.length} mapped` : 'same names as inbound'} />}
       </div>
       <div className="border-t border-gray-100 p-3">
         <button type="button" onClick={() => setOpen(true)}
@@ -82,17 +90,22 @@ export function DatabaseWriteConfig(props: Props) {
       {open && createPortal(
         <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-slate-900/40 p-4" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div role="dialog" aria-modal="true" aria-label="Configure Database Write" className="flex h-[88vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
-            <div className="flex items-center gap-2 border-b border-gray-200 px-5 py-3">
-              <Database className="h-4 w-4 text-indigo-600" />
-              <h2 className="text-sm font-semibold text-gray-900">Database Write</h2>
-              <span className="text-xs text-gray-400">{props.inboundColumns.length} inbound column(s){props.inboundRows.length ? ' · preview uses the first inbound row' : ' · run the workflow once to preview values'}</span>
+            <div className="flex items-center gap-3 border-b border-gray-200 px-6 py-4">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600"><Database className="h-4 w-4" /></span>
+              <div>
+                <h2 className="text-sm font-semibold text-gray-900">Database Write</h2>
+                <p className="text-[11px] text-gray-500">
+                  {props.inboundColumns.length} inbound column(s){props.inboundRows.length ? ' · previews use the first inbound row' : ' · run the workflow once to preview values'}
+                </p>
+              </div>
               <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="ml-auto rounded-md p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700">
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <Editor {...props} />
-            <div className="flex justify-end border-t border-gray-200 px-5 py-3">
-              <button type="button" onClick={() => setOpen(false)} className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700">Done</button>
+            <Editor {...props} schemas={schemas} />
+            <div className="flex items-center justify-between border-t border-gray-200 px-6 py-3">
+              <p className="text-[11px] text-gray-400">Changes apply to the step. Save the workflow to keep them.</p>
+              <button type="button" onClick={() => setOpen(false)} className="rounded-lg bg-indigo-600 px-5 py-2 text-xs font-semibold text-white hover:bg-indigo-700">Done</button>
             </div>
           </div>
         </div>,
@@ -100,6 +113,20 @@ export function DatabaseWriteConfig(props: Props) {
       )}
     </div>
   );
+}
+
+function useWritableSchemas(tenantId: string | null | undefined, environment: string | undefined) {
+  return useQuery({
+    queryKey: ['db-write-schemas', tenantId, environment],
+    enabled: Boolean(tenantId),
+    staleTime: 60_000,
+    queryFn: async () => (await fetchSchemasWithFields(tenantId as string, environment || 'production'))
+      .filter((d) => d.table_name && (d.status === 'published' || WRITABLE_BUILTIN.has(d.slug)))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+  });
+}
+function findSchema(list: SchemaWithFields[], ref: string) {
+  return ref ? list.find((d) => d.slug === ref || d.table_name === ref || d.name === ref) : undefined;
 }
 
 function SumRow({ label, value, warn }: { label: string; value: string; warn?: boolean }) {
@@ -111,181 +138,186 @@ function SumRow({ label, value, warn }: { label: string; value: string; warn?: b
   );
 }
 
-function Editor({ config, onPatch, tenantId, environment, inboundColumns, inboundRows }: Props) {
+function Editor({ config, onPatch, inboundColumns, inboundRows, schemas }: Props & { schemas: SchemaWithFields[] }) {
   const c = readConfig(config);
   const [fxRow, setFxRow] = useState<number | null>(null);
+  const [advanced, setAdvanced] = useState(false);
   const sample = inboundRows[0] ?? null;
-
-  const { data: schemas = [] } = useQuery({
-    queryKey: ['db-write-schemas', tenantId, environment],
-    enabled: Boolean(tenantId),
-    staleTime: 60_000,
-    queryFn: () => fetchSchemasWithFields(tenantId as string, environment || 'production'),
-  });
-  const writable = useMemo(
-    () => schemas.filter((d) => d.table_name && (d.status === 'published' || WRITABLE_BUILTIN.has(d.slug))).sort((a, b) => a.name.localeCompare(b.name)),
-    [schemas],
-  );
-  const picked: SchemaWithFields | undefined = writable.find((d) => d.slug === c.schema || d.table_name === c.schema || d.name === c.schema);
-  const tableCols = useMemo(
-    () => (picked?.schema_fields ?? []).map((f) => f.name).filter((n) => !PROTECTED.has(n)),
-    [picked],
-  );
+  const picked = findSchema(schemas, c.schema);
+  const tableCols = useMemo(() => (picked?.schema_fields ?? []).map((f) => f.name).filter((n) => !PROTECTED.has(n)), [picked]);
+  const pk = primaryKeysOf(picked);
+  const lowerInbound = useMemo(() => new Map(inboundColumns.map((x) => [x.toLowerCase(), x])), [inboundColumns]);
+  const pkMissing = c.match === 'direct' && inboundColumns.length > 0 && pk.some((k) => !lowerInbound.has(k.toLowerCase()));
+  const op = OPS.find((o) => o.id === c.operation) ?? OPS[2];
 
   const setKeys = (keys: Key[]) => onPatch({ keys, match_key: undefined });
   const setMaps = (mappings: Mapping[]) => onPatch({ mappings });
-  const isTable = c.target === 'table';
-  const needsKeys = isTable && c.operation !== 'insert';
-  const showMapping = !(isTable && c.operation === 'delete');
-
   const autoMap = () => {
-    const destCols = isTable ? tableCols : inboundColumns;
-    const lowerInbound = new Map(inboundColumns.map((x) => [x.toLowerCase(), x]));
     const have = new Set(c.mappings.map((m) => m.dest));
-    const add = destCols.filter((d) => !have.has(d) && lowerInbound.has(d.toLowerCase()))
-      .map((d) => ({ dest: d, expr: c.target === 'inbound' && c.operation === 'delete' ? '' : exprFor(lowerInbound.get(d.toLowerCase())!) }));
+    const add = tableCols.filter((d) => !have.has(d) && lowerInbound.has(d.toLowerCase()))
+      .map((d) => ({ dest: d, expr: exprFor(lowerInbound.get(d.toLowerCase())!) }));
     setMaps([...c.mappings, ...add]);
   };
 
   return (
     <div className="flex min-h-0 flex-1">
-      <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 py-5">
-        {/* What to do */}
-        <Section title="What to do">
-          <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-            {OPS.map((o) => (
-              <button key={o.id} type="button" onClick={() => onPatch({ operation: o.id, mode: undefined })}
-                className={`rounded-xl border px-3 py-2.5 text-left transition ${c.operation === o.id ? (o.id === 'delete' ? 'border-red-300 bg-red-50 ring-1 ring-red-200' : 'border-indigo-300 bg-indigo-50 ring-1 ring-indigo-200') : 'border-gray-200 hover:border-gray-300'}`}>
-                <div className={`text-xs font-semibold ${o.id === 'delete' && c.operation === o.id ? 'text-red-700' : 'text-gray-900'}`}>{o.label}</div>
-                <div className="mt-0.5 text-[11px] leading-snug text-gray-500">{isTable ? o.table : o.inbound}</div>
-              </button>
-            ))}
-          </div>
-          {isTable && c.operation === 'delete' && (
-            <p className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-[11px] text-red-700">Rows of this workspace that match the reconcile columns are deleted from the table. This cannot be undone.</p>
-          )}
-        </Section>
-
-        {/* Table to update */}
-        <Section title="Table to update">
-          <div className="grid gap-2 md:grid-cols-2">
-            <Choice active={!isTable} onClick={() => onPatch({ target: 'inbound' })} icon={<ArrowRight className="h-4 w-4" />}
-              title="Inbound data" text="Change the rows flowing through this workflow. Nothing is saved to a table." />
-            <Choice active={isTable} onClick={() => onPatch({ target: 'table' })} icon={<Table2 className="h-4 w-4" />}
-              title="Select a table" text="Write to a table (schema) of this workspace." />
-          </div>
-          {isTable && (
-            <div className="mt-3 flex items-center gap-3">
-              <select value={picked?.slug ?? c.schema} onChange={(e) => onPatch({ schema: e.target.value })}
-                className="w-80 rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500/40">
-                <option value="">Pick a table…</option>
-                {c.schema && !picked && <option value={c.schema}>{c.schema} (not found or not published)</option>}
-                {writable.map((d) => <option key={d.slug} value={d.slug}>{d.name} ({d.table_name})</option>)}
-              </select>
-              {picked && <span className="text-[11px] text-gray-400">{tableCols.length} column(s)</span>}
-              <label className="ml-auto flex items-center gap-2 text-[11px] text-gray-500">
-                Batch size
-                <input type="number" min={1} max={1000} value={c.batchSize} onChange={(e) => onPatch({ batch_size: Math.min(1000, Math.max(1, Number(e.target.value) || 500)) })}
-                  className="w-20 rounded-md border border-gray-200 px-2 py-1 text-xs" />
-              </label>
-            </div>
-          )}
-        </Section>
-
-        {/* Reconcile */}
-        {isTable && (
-          <Section title="Reconcile" hint={needsKeys ? 'How an inbound row finds its row in the table. All columns must match.' : 'Optional for Insert: rows that already match are skipped instead of added twice.'}>
-            <div className="space-y-2">
-              {c.keys.map((k, i) => (
-                <div key={i} className="flex items-center gap-2">
-                  <ColumnSelect value={k.source} options={inboundColumns} placeholder="Inbound column" onChange={(v) => setKeys(c.keys.map((x, j) => (j === i ? { ...x, source: v } : x)))} />
-                  <span className="text-xs font-semibold text-gray-400">=</span>
-                  <ColumnSelect value={k.dest} options={tableCols} placeholder="Table column" onChange={(v) => setKeys(c.keys.map((x, j) => (j === i ? { ...x, dest: v } : x)))} />
-                  <label className="flex items-center gap-1.5 text-[11px] text-gray-600">
-                    <input type="checkbox" checked={k.case_sensitive} onChange={(e) => setKeys(c.keys.map((x, j) => (j === i ? { ...x, case_sensitive: e.target.checked } : x)))} />
-                    Case sensitive
-                  </label>
-                  <IconBtn label="Remove" onClick={() => setKeys(c.keys.filter((_, j) => j !== i))}><Trash2 className="h-3.5 w-3.5" /></IconBtn>
-                </div>
-              ))}
-              {c.keys.length < 5 && (
-                <button type="button" onClick={() => setKeys([...c.keys, { source: '', dest: '', case_sensitive: true }])}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800"><Plus className="h-3.5 w-3.5" /> Add reconcile column</button>
-              )}
-              {needsKeys && !c.keys.length && <p className="text-[11px] text-amber-600">Add at least one reconcile column.</p>}
-            </div>
-          </Section>
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto bg-gray-50/60 px-6 py-5">
+        {c.legacyInbound && (
+          <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+            This step was set to change the inbound data only. Pick a table below to write to it.
+          </p>
         )}
 
-        {/* Mapping */}
-        {showMapping && (
-          <Section
-            title={!isTable && c.operation === 'delete' ? 'Columns to remove' : 'Columns to write'}
-            hint={isTable ? 'Destination is the table column; source is an inbound column or an expression. With no rows, every inbound column with the same name as a table column is written.' : 'Destination is a column of the inbound rows (a new name adds a column).'}
-            action={
-              <div className="flex gap-2">
-                <button type="button" onClick={autoMap} className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2 py-1 text-[11px] font-medium text-gray-600 hover:bg-gray-50"><Wand2 className="h-3 w-3" /> Map matching columns</button>
-                {c.mappings.length > 0 && <button type="button" onClick={() => { setMaps([]); setFxRow(null); }} className="rounded-md px-2 py-1 text-[11px] font-medium text-red-500 hover:bg-red-50">Clear</button>}
+        {/* 1 · Table */}
+        <Card step={1} title="Table to write to" required>
+          <div className="flex flex-wrap items-center gap-3">
+            <select value={picked?.slug ?? c.schema} onChange={(e) => onPatch({ schema: e.target.value, target: 'table' })}
+              className={`w-96 rounded-lg border bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/30 ${c.schema ? 'border-gray-200' : 'border-amber-300'}`}>
+              <option value="">Pick a table…</option>
+              {c.schema && !picked && <option value={c.schema}>{c.schema} (not found or not published)</option>}
+              {schemas.map((d) => <option key={d.slug} value={d.slug}>{d.name}</option>)}
+            </select>
+            {picked && (
+              <span className="text-[11px] text-gray-500">
+                <span className="font-mono">{picked.table_name}</span> · {tableCols.length} columns · key <span className="font-mono">{pk.join(', ')}</span>
+              </span>
+            )}
+          </div>
+          {!c.schema && <p className="mt-2 text-[11px] text-amber-600">Pick the table first. The other settings use its columns.</p>}
+        </Card>
+
+        <div className={c.schema ? 'space-y-4' : 'pointer-events-none space-y-4 opacity-40'} aria-disabled={!c.schema}>
+          {/* 2 · Action */}
+          <Card step={2} title="What to do">
+            <div className="inline-flex rounded-lg border border-gray-200 bg-gray-100 p-0.5">
+              {OPS.map((o) => {
+                const on = c.operation === o.id;
+                return (
+                  <button key={o.id} type="button" onClick={() => onPatch({ operation: o.id, mode: undefined })}
+                    className={`rounded-md px-4 py-1.5 text-xs font-medium transition ${on ? (o.id === 'delete' ? 'bg-red-600 text-white shadow-sm' : 'bg-white text-indigo-700 shadow-sm') : 'text-gray-600 hover:text-gray-900'}`}>
+                    {o.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className={`mt-2 text-[11px] ${c.operation === 'delete' ? 'text-red-600' : 'text-gray-500'}`}>{op.text}</p>
+          </Card>
+
+          {/* 3 · Match rows */}
+          <Card step={3} title="How to find rows in the table">
+            <div className="grid gap-2 md:grid-cols-2">
+              <Radio active={c.match === 'direct'} onClick={() => onPatch({ match: 'direct' })} icon={<KeyRound className="h-4 w-4" />}
+                title="Same table, match on its key"
+                text={`The inbound rows were read from ${picked?.name ?? 'this table'}. Matched on ${pk.join(' + ')}, no setup needed.`} />
+              <Radio active={c.match === 'reconcile'} onClick={() => onPatch({ match: 'reconcile' })} icon={<Link2 className="h-4 w-4" />}
+                title="Reconcile on columns"
+                text="The inbound rows come from somewhere else. Pick which inbound column matches which table column." />
+            </div>
+            {pkMissing && (
+              <p className="mt-2 text-[11px] text-amber-600">The inbound rows have no {pk.join(' / ')} column, so nothing will match. Read them from {picked?.name ?? 'this table'} or reconcile on columns.</p>
+            )}
+            {c.match === 'reconcile' && (
+              <div className="mt-3 space-y-2 rounded-lg border border-gray-200 bg-white p-3">
+                <div className="grid grid-cols-[1fr_auto_1fr_auto_auto] items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
+                  <span>Inbound column</span><span /><span>Table column</span><span>Case sensitive</span><span />
+                </div>
+                {c.keys.map((k, i) => (
+                  <div key={i} className="grid grid-cols-[1fr_auto_1fr_auto_auto] items-center gap-2">
+                    <ColumnSelect value={k.source} options={inboundColumns} placeholder="Inbound column" onChange={(v) => setKeys(c.keys.map((x, j) => (j === i ? { ...x, source: v } : x)))} />
+                    <span className="text-xs font-semibold text-gray-400">=</span>
+                    <ColumnSelect value={k.dest} options={tableCols} placeholder="Table column" onChange={(v) => setKeys(c.keys.map((x, j) => (j === i ? { ...x, dest: v } : x)))} />
+                    <label className="flex justify-center">
+                      <input type="checkbox" aria-label="Case sensitive" checked={k.case_sensitive} onChange={(e) => setKeys(c.keys.map((x, j) => (j === i ? { ...x, case_sensitive: e.target.checked } : x)))} />
+                    </label>
+                    <IconBtn label="Remove" onClick={() => setKeys(c.keys.filter((_, j) => j !== i))}><Trash2 className="h-3.5 w-3.5" /></IconBtn>
+                  </div>
+                ))}
+                {c.keys.length < 5 && (
+                  <button type="button" onClick={() => setKeys([...c.keys, { source: '', dest: '', case_sensitive: true }])}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800"><Plus className="h-3.5 w-3.5" /> Add column pair</button>
+                )}
+                {!c.keys.length && c.operation !== 'insert' && <p className="text-[11px] text-amber-600">Add at least one column pair.</p>}
               </div>
-            }>
-            <div className="overflow-hidden rounded-xl border border-gray-200">
-              <table className="w-full table-fixed text-xs">
-                <thead className="bg-gray-50 text-[11px] text-gray-500">
-                  <tr>
-                    <th className="w-[26%] px-3 py-2 text-left font-medium">Destination</th>
-                    {!( !isTable && c.operation === 'delete') && <th className="px-3 py-2 text-left font-medium">Source expression</th>}
-                    {!( !isTable && c.operation === 'delete') && <th className="w-[24%] px-3 py-2 text-left font-medium">Preview</th>}
-                    <th className="w-10" />
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {c.mappings.map((m, i) => {
-                    const prev = m.expr && sample ? tryTransform(m.expr, sample) : null;
-                    const dropOnly = !isTable && c.operation === 'delete';
-                    return (
-                      <tr key={i} className={fxRow === i ? 'bg-indigo-50/40' : ''}>
-                        <td className="px-2 py-1.5">
-                          <ColumnSelect value={m.dest} options={isTable ? tableCols : inboundColumns} placeholder="Column" free={!isTable}
-                            onChange={(v) => setMaps(c.mappings.map((x, j) => (j === i ? { ...x, dest: v } : x)))} />
-                        </td>
-                        {!dropOnly && (
+            )}
+          </Card>
+
+          {/* 4 · Columns */}
+          {c.operation !== 'delete' && (
+            <Card step={4} title="Columns to write"
+              action={
+                <div className="flex items-center gap-2">
+                  <button type="button" onClick={autoMap} className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-medium text-gray-700 hover:bg-gray-50"><Wand2 className="h-3 w-3" /> Map matching columns</button>
+                  {c.mappings.length > 0 && <button type="button" onClick={() => { setMaps([]); setFxRow(null); }} className="whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium text-red-500 hover:bg-red-50">Clear all</button>}
+                </div>
+              }>
+              <div className="overflow-hidden rounded-lg border border-gray-200 bg-white">
+                <table className="w-full table-fixed text-xs">
+                  <thead className="bg-gray-50 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
+                    <tr>
+                      <th className="w-[26%] px-3 py-2 text-left">Table column</th>
+                      <th className="px-3 py-2 text-left">Value (inbound column or function)</th>
+                      <th className="w-[24%] px-3 py-2 text-left">Preview</th>
+                      <th className="w-10" />
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {c.mappings.map((m, i) => {
+                      const prev = m.expr && sample ? tryTransform(m.expr, sample) : null;
+                      return (
+                        <tr key={i} className={fxRow === i ? 'bg-indigo-50/50' : ''}>
+                          <td className="px-2 py-1.5">
+                            <ColumnSelect value={m.dest} options={tableCols} placeholder="Column" onChange={(v) => setMaps(c.mappings.map((x, j) => (j === i ? { ...x, dest: v } : x)))} />
+                          </td>
                           <td className="px-2 py-1.5">
                             <div className="flex items-center gap-1">
                               <input value={m.expr} onChange={(e) => setMaps(c.mappings.map((x, j) => (j === i ? { ...x, expr: e.target.value } : x)))}
                                 placeholder="column or upper(column)" spellCheck={false}
                                 className={`min-w-0 flex-1 rounded-md border px-2 py-1 font-mono text-[11px] focus:outline-none focus:ring-1 focus:ring-indigo-500/40 ${prev?.error ? 'border-red-300' : 'border-gray-200'}`} />
-                              <IconBtn label="Functions" active={fxRow === i} onClick={() => setFxRow(fxRow === i ? null : i)}><FunctionSquare className="h-4 w-4" /></IconBtn>
+                              <IconBtn label="Transform with a function" active={fxRow === i} onClick={() => setFxRow(fxRow === i ? null : i)}><FunctionSquare className="h-4 w-4" /></IconBtn>
                             </div>
                           </td>
-                        )}
-                        {!dropOnly && (
                           <td className="truncate px-3 py-1.5 font-mono text-[11px]" title={prev?.error ?? fmt(prev?.value)}>
                             {!m.expr ? <span className="text-gray-300">—</span>
                               : !sample ? <span className="text-gray-300">no sample</span>
                               : prev?.error ? <span className="text-red-600">{prev.error}</span>
                               : <span className="text-gray-700">{fmt(prev?.value)}</span>}
                           </td>
-                        )}
-                        <td className="px-1 py-1.5 text-center">
-                          <IconBtn label="Remove" onClick={() => { setMaps(c.mappings.filter((_, j) => j !== i)); if (fxRow === i) setFxRow(null); }}><Trash2 className="h-3.5 w-3.5" /></IconBtn>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {!c.mappings.length && (
-                    <tr><td colSpan={4} className="px-3 py-6 text-center text-[11px] text-gray-400">
-                      {isTable ? 'No columns mapped: inbound columns with the same name as a table column are written as they are.' : 'Add the columns to change.'}
-                    </td></tr>
-                  )}
-                </tbody>
-              </table>
-              <div className="border-t border-gray-100 bg-gray-50/60 px-3 py-2">
-                <button type="button" onClick={() => setMaps([...c.mappings, { dest: '', expr: '' }])}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800"><Plus className="h-3.5 w-3.5" /> Add column</button>
+                          <td className="px-1 py-1.5 text-center">
+                            <IconBtn label="Remove" onClick={() => { setMaps(c.mappings.filter((_, j) => j !== i)); if (fxRow === i) setFxRow(null); }}><Trash2 className="h-3.5 w-3.5" /></IconBtn>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {!c.mappings.length && (
+                      <tr><td colSpan={4} className="px-3 py-8 text-center text-[11px] text-gray-400">
+                        No columns mapped yet. Inbound columns with the same name as a table column are written as they are.
+                        <br />Use <span className="font-medium text-gray-600">Map matching columns</span> to list them and add functions.
+                      </td></tr>
+                    )}
+                  </tbody>
+                </table>
+                <div className="border-t border-gray-100 bg-gray-50/60 px-3 py-2">
+                  <button type="button" onClick={() => setMaps([...c.mappings, { dest: '', expr: '' }])}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800"><Plus className="h-3.5 w-3.5" /> Add column</button>
+                </div>
               </div>
-            </div>
-          </Section>
-        )}
+            </Card>
+          )}
+
+          {/* Advanced */}
+          <div>
+            <button type="button" onClick={() => setAdvanced(!advanced)} className="inline-flex items-center gap-1 text-[11px] font-medium text-gray-500 hover:text-gray-800">
+              <ChevronDown className={`h-3.5 w-3.5 transition ${advanced ? '' : '-rotate-90'}`} /> Advanced
+            </button>
+            {advanced && (
+              <label className="mt-2 flex items-center gap-2 text-[11px] text-gray-600">
+                Rows per batch
+                <input type="number" min={1} max={1000} value={c.batchSize} onChange={(e) => onPatch({ batch_size: Math.min(1000, Math.max(1, Number(e.target.value) || 500)) })}
+                  className="w-24 rounded-md border border-gray-200 bg-white px-2 py-1 text-xs" />
+              </label>
+            )}
+          </div>
+        </div>
       </div>
 
       {fxRow !== null && c.mappings[fxRow] && (
@@ -299,6 +331,34 @@ function Editor({ config, onPatch, tenantId, environment, inboundColumns, inboun
         />
       )}
     </div>
+  );
+}
+
+function Card({ step, title, required, action, children }: { step: number; title: string; required?: boolean; action?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <section className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+      <div className="mb-3 flex items-center gap-2">
+        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-indigo-600 text-[10px] font-bold text-white">{step}</span>
+        <h3 className="text-sm font-semibold text-gray-900">{title}{required && <span className="ml-0.5 text-red-500">*</span>}</h3>
+        {action && <div className="ml-auto">{action}</div>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function Radio({ active, onClick, icon, title, text }: { active: boolean; onClick: () => void; icon: React.ReactNode; title: string; text: string }) {
+  return (
+    <button type="button" onClick={onClick} role="radio" aria-checked={active}
+      className={`flex items-start gap-3 rounded-lg border px-3 py-2.5 text-left transition ${active ? 'border-indigo-300 bg-indigo-50/70 ring-1 ring-indigo-200' : 'border-gray-200 bg-white hover:border-gray-300'}`}>
+      <span className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${active ? 'border-indigo-600' : 'border-gray-300'}`}>
+        {active && <span className="h-2 w-2 rounded-full bg-indigo-600" />}
+      </span>
+      <span className="min-w-0">
+        <span className="flex items-center gap-1.5 text-xs font-semibold text-gray-900"><span className={active ? 'text-indigo-600' : 'text-gray-400'}>{icon}</span>{title}</span>
+        <span className="mt-0.5 block text-[11px] leading-snug text-gray-500">{text}</span>
+      </span>
+    </button>
   );
 }
 
@@ -386,34 +446,6 @@ function FunctionPanel({ dest, expr, columns, sample, onChange, onClose }: {
         </ul>
       </div>
     </aside>
-  );
-}
-
-function Section({ title, hint, action, children }: { title: string; hint?: string; action?: React.ReactNode; children: React.ReactNode }) {
-  return (
-    <section>
-      <div className="mb-2 flex items-end gap-3">
-        <div className="min-w-0">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-500">{title}</h3>
-          {hint && <p className="mt-0.5 text-[11px] text-gray-400">{hint}</p>}
-        </div>
-        {action && <div className="ml-auto">{action}</div>}
-      </div>
-      {children}
-    </section>
-  );
-}
-
-function Choice({ active, onClick, icon, title, text }: { active: boolean; onClick: () => void; icon: React.ReactNode; title: string; text: string }) {
-  return (
-    <button type="button" onClick={onClick}
-      className={`flex items-start gap-3 rounded-xl border px-3 py-2.5 text-left transition ${active ? 'border-indigo-300 bg-indigo-50 ring-1 ring-indigo-200' : 'border-gray-200 hover:border-gray-300'}`}>
-      <span className={`mt-0.5 ${active ? 'text-indigo-600' : 'text-gray-400'}`}>{icon}</span>
-      <span>
-        <span className="block text-xs font-semibold text-gray-900">{title}</span>
-        <span className="block text-[11px] text-gray-500">{text}</span>
-      </span>
-    </button>
   );
 }
 

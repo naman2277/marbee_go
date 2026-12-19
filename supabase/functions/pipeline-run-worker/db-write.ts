@@ -16,6 +16,9 @@ export type DbWriteSettings = {
   target: 'table' | 'inbound';
   schema: string;
   operation: 'insert' | 'update' | 'upsert' | 'delete';
+  /** direct: the inbound rows come from this same table, matched on its own key (primary key fields, else id).
+   *  reconcile: matched on the listed key pairs. */
+  match: 'direct' | 'reconcile';
   keys: DbWriteKey[];
   mappings: DbWriteMapping[];
   batchSize: number;
@@ -27,7 +30,8 @@ const dbwStr = (v: unknown) => (v === null || v === undefined ? '' : String(v));
 
 /** Reads the step's settings, including the older shape (mode + match_key, D-032). Throws on anything unsafe. */
 export function dbWriteSettings(c: Record<string, unknown>): DbWriteSettings {
-  const target = dbwStr(c.target) === 'inbound' ? 'inbound' : 'table';
+  // 'inbound' is kept for steps saved with it; the popup always writes to a table (founder, 2026-12-19).
+  const target = dbwStr(c.target) === 'inbound' && !dbwStr(c.schema).trim() ? 'inbound' : 'table';
   const rawOp = dbwStr(c.operation) || dbwStr(c.mode) || 'upsert';
   const operation = (rawOp === 'merge' ? 'upsert' : rawOp) as DbWriteSettings['operation'];
   if (!['insert', 'update', 'upsert', 'delete'].includes(operation)) throw new Error(`Database Write: unknown action "${rawOp}"`);
@@ -47,6 +51,7 @@ export function dbWriteSettings(c: Record<string, unknown>): DbWriteSettings {
     if (!COL_RE.test(k.dest)) throw new Error(`Database Write: "${k.dest}" is not a valid table column`);
   }
   if (keys.length > 5) throw new Error('Database Write: at most 5 reconcile columns');
+  const match: 'direct' | 'reconcile' = c.match === 'direct' ? 'direct' : c.match === 'reconcile' || keys.length ? 'reconcile' : 'direct';
 
   const mappings: DbWriteMapping[] = Array.isArray(c.mappings)
     ? (c.mappings as unknown[]).map((m) => {
@@ -68,14 +73,14 @@ export function dbWriteSettings(c: Record<string, unknown>): DbWriteSettings {
   const schema = dbwStr(c.schema).trim();
   if (target === 'table') {
     if (!schema) throw new Error('Database Write: pick the table to write to');
-    if ((operation === 'update' || operation === 'upsert' || operation === 'delete') && !keys.length) {
+    if (match === 'reconcile' && (operation === 'update' || operation === 'upsert' || operation === 'delete') && !keys.length) {
       throw new Error('Database Write: add at least one reconcile column, so rows can be matched to the table');
     }
   } else if (!mappings.length) {
     throw new Error('Database Write: list the columns to change in the inbound data');
   }
   const batchSize = Math.min(1000, Math.max(1, Number(c.batch_size) || 500));
-  return { target, schema, operation, keys, mappings, batchSize };
+  return { target, schema, operation, match, keys: match === 'direct' ? [] : keys, mappings, batchSize };
 }
 
 type Compiled = { dest: string; fn: ((r: TxRow, now?: Date) => unknown) | null };
@@ -184,7 +189,7 @@ export async function runDatabaseWrite(
   ctx: DbWriteCtx,
   node: { id: string; config: Record<string, unknown> },
   input: { rows: Row[]; truncated?: boolean },
-  resolveWritableTable: (schema: string) => Promise<string>,
+  resolveWritableTable: (schema: string) => Promise<string | { table: string; primaryKeys: string[] }>,
 ): Promise<{ out: { rows: Row[]; truncated: boolean }; recordsIn: number; recordsOut: number; recordsFailed: number }> {
   const s = dbWriteSettings(node.config);
   const now = new Date();
@@ -198,7 +203,13 @@ export async function runDatabaseWrite(
     return { out: { rows: r.rows, truncated }, recordsIn: input.rows.length, recordsOut: input.rows.length - r.failed, recordsFailed: r.failed };
   }
 
-  const table = await resolveWritableTable(s.schema);
+  const resolved = await resolveWritableTable(s.schema);
+  const table = typeof resolved === 'string' ? resolved : resolved.table;
+  if (s.match === 'direct') {
+    // Same table in and out: match on the table's own key, the same column name on both sides, exact.
+    const pk = (typeof resolved === 'string' ? [] : resolved.primaryKeys).filter((k) => COL_RE.test(k)).slice(0, 5);
+    s.keys = (pk.length ? pk : ['id']).map((k) => ({ source: k, dest: k, case_sensitive: true }));
+  }
   const maps = compileMappings(s);
   const LOOKUP = 200;
   let inserted = 0, updated = 0, deleted = 0, skipped = 0, failed = 0;
@@ -283,7 +294,7 @@ export async function runDatabaseWrite(
     await ctx.log('debug', `${table}: ${inserted} inserted, ${updated} updated, ${deleted} deleted, ${skipped} skipped so far`, node.id);
   }
 
-  const on = s.keys.length ? ` on ${s.keys.map((k) => `${k.source}=${k.dest}${k.case_sensitive ? '' : ' (any case)'}`).join(' + ')}` : '';
+  const on = s.keys.length ? ` on ${s.match === 'direct' ? 'its key ' : ''}${s.keys.map((k) => `${k.source}=${k.dest}${k.case_sensitive ? '' : ' (any case)'}`).join(' + ')}` : '';
   await ctx.log('info', `Database Write → ${table} (${s.operation}${on}): ${inserted} inserted, ${updated} updated, ${deleted} deleted, ${skipped} skipped`, node.id);
   if (failed) await ctx.log('warn', `Database Write: ${failed} row(s) not written because a column transform failed: ${firstError}`, node.id);
   return {

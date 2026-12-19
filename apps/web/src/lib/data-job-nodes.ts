@@ -467,7 +467,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'action_webhook': return { url: '', method: 'POST', payload_template: '{{row}}', query_params: '{}', headers: '{}', retry: 3, timeout: 10 };
     case 'action_http': return { url: '', method: 'POST', auth_type: 'none', auth_credential: '', headers: '{}', query_params: '{}', body: '', body_content_type: 'json', timeout: 30, retry: 3, follow_redirects: true, response_type: 'json', success_codes: '200-299', pagination_type: 'none', pagination_cursor_path: '', pagination_limit: 100, pagination_max_pages: 100, rate_limit: 0 };
     case 'action_crm': return { connector_id: '', object: '', operation: 'upsert', match_field: 'email', field_mapping: '' };
-    case 'action_db_write': return { target: 'table', schema: '', operation: 'upsert', keys: [], mappings: [], batch_size: 500 };
+    case 'action_db_write': return { target: 'table', schema: '', operation: 'upsert', match: 'direct', keys: [], mappings: [], batch_size: 500 };
     case 'action_audience': return { audience_id: '', operation: 'add', create_if_missing: false, match_field: 'customer_id' };
     case 'action_export': return { format: 'csv', filename: 'export_{date}', compress: false };
     // Control Flow
@@ -1610,8 +1610,8 @@ const REQUIRED_FIELDS: Record<string, ValidationRule[]> = {
 
 export function validateNodeConfig(stepType: string, config: Record<string, unknown>): string[] {
   const t = normalizeStepType(stepType);
-  // Database Write: a table is needed only when it writes to a table (not for "Inbound data", D-058).
-  if (t === 'action_db_write') return config.target !== 'inbound' && !String(config.schema ?? '').trim() ? ['Table is required'] : [];
+  // Database Write: a table is always needed (D-058).
+  if (t === 'action_db_write') return !String(config.schema ?? '').trim() ? ['Table is required'] : [];
   const rules = REQUIRED_FIELDS[t];
   if (!rules) return [];
   const errors: string[] = [];

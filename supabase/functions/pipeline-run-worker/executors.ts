@@ -152,6 +152,24 @@ async function resolveTable(ctx: ExecContext, ref: unknown, mode: 'read' | 'writ
   return def.table_name;
 }
 
+/** Primary key fields of a schema of this workspace (Database Write "match on the table's own key"). Empty = none. */
+async function schemaPrimaryKeys(ctx: ExecContext, ref: unknown): Promise<string[]> {
+  const key = safeSchemaKey(str(ref).trim());
+  if (!key) return [];
+  const { data: defs } = await ctx.supabase
+    .from('schema_definitions')
+    .select('id, slug, table_name')
+    .eq('tenant_id', ctx.tenantId)
+    .eq('environment', ctx.environment)
+    .or(`slug.eq."${key}",name.eq."${key}",table_name.eq."${key}"`)
+    .limit(5);
+  const list = (defs ?? []) as Array<{ id: string; slug: string; table_name: string | null }>;
+  const def = list.find((d) => d.slug === key) ?? list.find((d) => d.table_name === key) ?? list[0];
+  if (!def) return [];
+  const { data: fields } = await ctx.supabase.from('schema_fields').select('name').eq('schema_id', def.id).eq('is_primary_key', true).order('sort_order');
+  return ((fields ?? []) as Array<{ name: string }>).map((f) => f.name).filter((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n));
+}
+
 function compare(op: string, left: unknown, right: string): boolean {
   const l = str(left);
   switch (op) {
@@ -1001,7 +1019,10 @@ const EXECUTORS: Record<string, Executor> = {
 
   // Database Write (D-032; Configure popup D-058): db-write.ts. Inbound data or a table of this workspace;
   // insert / update / insert or update / delete, reconcile keys with case option, mapped columns with transforms.
-  action_db_write: (ctx, node, input) => runDatabaseWrite(ctx, node, input, (schema) => resolveTable(ctx, schema, 'write')),
+  action_db_write: (ctx, node, input) => runDatabaseWrite(ctx, node, input, async (schema) => ({
+    table: await resolveTable(ctx, schema, 'write'),
+    primaryKeys: node.config.match === 'direct' || !(Array.isArray(node.config.keys) && node.config.keys.length || str(node.config.match_key)) ? await schemaPrimaryKeys(ctx, schema).catch(() => []) : [],
+  })),
 
   target_export: (ctx, node, input) => exportFile(ctx, node, input),
   action_export: (ctx, node, input) => exportFile(ctx, node, input),
