@@ -5309,7 +5309,8 @@ const normName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
  */
 function checkSetInputs(streams: StepRow[][], config: Record<string, unknown>, step: 'Union' | 'Intersection', labels: string[] = []): { keys: string[]; issues: SetIssue[]; columns: string[] } {
   const issues: SetIssue[] = [];
-  const strict = text(config.column_mode) === 'strict';
+  // Union always needs the same structure in both inputs; Intersection lets you choose.
+  const strict = step === 'Union' || text(config.column_mode) === 'strict';
   const name = (i: number) => labels[i] ? `"${labels[i]}"` : `input ${i + 1}`;
   let keys: string[] = [];
   try { keys = setKeyFields(config, streams); } catch (e) {
@@ -5342,7 +5343,7 @@ function checkSetInputs(streams: StepRow[][], config: Record<string, unknown>, s
   if (strict) {
     for (const s of live) {
       const missing = columns.filter((c) => !s.prof.has(c));
-      if (missing.length) issues.push({ level: 'error', message: `${name(s.i)} is missing ${missing.slice(0, 8).map((c) => `"${c}"`).join(', ')}${missing.length > 8 ? ` and ${missing.length - 8} more` : ''}. Strict columns need the same columns in every input (or switch to Flexible).` });
+      if (missing.length) issues.push({ level: 'error', message: `${name(s.i)} is missing ${missing.slice(0, 8).map((c) => `"${c}"`).join(', ')}${missing.length > 8 ? ` and ${missing.length - 8} more` : ''}. ${step === 'Union' ? 'Union needs the same columns in both inputs.' : 'Strict columns need the same columns in every input (or switch to Flexible).'}` });
     }
   }
   return { keys, issues, columns };
@@ -5833,7 +5834,8 @@ const SOURCE_SCAN_CAP = 250_000;
 
 type Row = Record<string, unknown>;
 /** `streams`: one batch per incoming link, in link order (set steps need them apart). `rows` is all of them together. */
-type Dataset = { rows: Row[]; truncated: boolean; streams?: Row[][] };
+/** streamSources: the link each stream came from ("<source step id>:<output id>"), in the order of `streams`. */
+type Dataset = { rows: Row[]; truncated: boolean; streams?: Row[][]; streamSources?: string[] };
 
 type ExecContext = {
   supabase: SupabaseClient;
@@ -6269,8 +6271,8 @@ const CUSTOMER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 const SENT_STATUSES = ['queued', 'sent', 'delivered', 'opened', 'clicked'];
 
 /** Checks a Union / Intersection's inputs: errors stop the step (all listed), warnings go to the log. */
-async function checkedSetInputs(ctx: ExecContext, node: GNode, streams: Dataset['rows'][], step: 'Union' | 'Intersection') {
-  const labels = (ctx.graph?.edges ?? []).filter((e) => e.target === node.id).map((e) => ctx.graph?.nodes.find((n) => n.id === e.source)?.label ?? '');
+async function checkedSetInputs(ctx: ExecContext, node: GNode, streams: Dataset['rows'][], step: 'Union' | 'Intersection', sources: string[] = []) {
+  const labels = sources.map((src) => ctx.graph?.nodes.find((n) => n.id === src.split(':')[0])?.label ?? '');
   const res = checkSetInputs(streams, node.config, step, labels);
   const errors = res.issues.filter((i) => i.level === 'error');
   for (const w of res.issues.filter((i) => i.level === 'warn')) await ctx.log('warn', `${step}: ${w.message}`, node.id);
@@ -6897,9 +6899,14 @@ const EXECUTORS: Record<string, Executor> = {
     return rowsResult(input, rows);
   },
   // Union / Intersection: inputs are checked first (identity column, field names, value types, strict columns).
+  // Union: exactly two inputs with the same structure; the primary input's row wins when a person is in both.
   set_union: async (ctx, node, input) => {
-    const streams = input.streams ?? [input.rows];
-    const { keys, issues, columns } = await checkedSetInputs(ctx, node, streams, 'Union');
+    let streams = input.streams ?? [input.rows];
+    let sources = input.streamSources ?? [];
+    if (streams.length !== 2) throw new Error(`Union takes exactly 2 incoming links (it has ${streams.length})`);
+    const primary = str(node.config.primary_source);
+    if (primary && sources[1] === primary) { streams = [streams[1], streams[0]]; sources = [sources[1], sources[0]]; }
+    const { keys, issues, columns } = await checkedSetInputs(ctx, node, streams, 'Union', sources);
     const res = unionStreams(streams, { ...node.config, key_fields: keys });
     const rows = alignColumns(res.rows, columns);
     await ctx.log('info', `Union of ${streams.length} input(s)${keys.length ? ` by ${keys.join(', ')}` : ''}: ${rows.length} row(s)${res.duplicates ? `, ${res.duplicates} duplicate(s) removed` : ''}${issues.length ? ` · ${issues.length} warning(s)` : ''}`, node.id);
@@ -6908,7 +6915,7 @@ const EXECUTORS: Record<string, Executor> = {
   set_intersection: async (ctx, node, input) => {
     const streams = input.streams ?? [input.rows];
     if (streams.length < 2) throw new Error('Intersection needs at least 2 incoming links');
-    const { keys, issues, columns } = await checkedSetInputs(ctx, node, streams, 'Intersection');
+    const { keys, issues, columns } = await checkedSetInputs(ctx, node, streams, 'Intersection', input.streamSources ?? []);
     const rows = alignColumns(fillFromOthers(intersectStreams(streams, { ...node.config, key_fields: keys }), streams, keys), columns);
     await ctx.log('info', `Intersection of ${streams.length} inputs by ${keys.join(', ')}: ${rows.length} of ${streams[0].length} row(s) are in all of them${issues.length ? ` · ${issues.length} warning(s)` : ''}`, node.id);
     return rowsResult(input, rows);
@@ -7732,6 +7739,7 @@ serve(async (req) => {
     const incoming = plan.byTarget.get(nodeId) ?? [];
     const inRows: Dataset['rows'] = [];
     const streams: Dataset['rows'][] = [];
+    const streamSources: string[] = [];
     let truncated = false;
     for (const e of incoming) {
       const prod = outputs.get(e.source);
@@ -7739,9 +7747,10 @@ serve(async (req) => {
       const ds = e.sourceHandle ? prod.branches[e.sourceHandle] ?? prod.default : prod.default;
       inRows.push(...ds.rows);
       streams.push(ds.rows);
+      streamSources.push(`${e.source}:${e.sourceHandle ?? ''}`);
       truncated = truncated || ds.truncated;
     }
-    const input: Dataset = { rows: inRows, truncated, streams };
+    const input: Dataset = { rows: inRows, truncated, streams, streamSources };
 
     const startNode = Date.now();
     await supabase.from('data_job_node_runs').upsert(

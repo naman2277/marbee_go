@@ -403,6 +403,7 @@ serve(async (req) => {
     const incoming = plan.byTarget.get(nodeId) ?? [];
     const inRows: Dataset['rows'] = [];
     const streams: Dataset['rows'][] = [];
+    const streamSources: string[] = [];
     let truncated = false;
     for (const e of incoming) {
       const prod = outputs.get(e.source);
@@ -410,9 +411,10 @@ serve(async (req) => {
       const ds = e.sourceHandle ? prod.branches[e.sourceHandle] ?? prod.default : prod.default;
       inRows.push(...ds.rows);
       streams.push(ds.rows);
+      streamSources.push(`${e.source}:${e.sourceHandle ?? ''}`);
       truncated = truncated || ds.truncated;
     }
-    const input: Dataset = { rows: inRows, truncated, streams };
+    const input: Dataset = { rows: inRows, truncated, streams, streamSources };
 
     const startNode = Date.now();
     await supabase.from('data_job_node_runs').upsert(

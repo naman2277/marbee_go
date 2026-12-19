@@ -537,12 +537,12 @@ test('value kinds: numeric text is a number, "$50" is text', () => {
 test('Union / Intersection check the inputs line up', () => {
   const a = [{ customer_id: 'c1', first_name: 'Asha', cart_value: 50 }];
   const b = [{ customer_id: 'c2', firstName: 'Ravi', cart_value: '$40', webinar: 'AI' }];
-  const flex = checkSetInputs([a, b], { key_fields: 'customer_id' }, 'Union', ['Web', 'Email']);
+  const flex = checkSetInputs([a, b], { key_fields: 'customer_id' }, 'Intersection', ['Web', 'Email']);
   assert.deepEqual(flex.keys, ['customer_id']);
   assert.ok(flex.issues.every((i) => i.level === 'warn'));
   assert.ok(flex.issues.some((i) => /"first_name" and "firstName"/.test(i.message)));
   assert.ok(flex.issues.some((i) => /"cart_value" holds different kinds/.test(i.message) && /"Web"/.test(i.message)));
-  const strict = checkSetInputs([a, b], { key_fields: 'customer_id', column_mode: 'strict' }, 'Union', ['Web', 'Email']);
+  const strict = checkSetInputs([a, b], { key_fields: 'customer_id' }, 'Union', ['Web', 'Email']); // Union is always strict
   assert.ok(strict.issues.some((i) => i.level === 'error' && /"Web" is missing/.test(i.message)));
   // Identity column missing in one input is always an error.
   const noKey = checkSetInputs([a, [{ email: 'x@y.in' }]], { key_fields: 'customer_id' }, 'Union');
@@ -561,8 +561,25 @@ test('flexible columns: every row gets every column; Intersection fills from the
 });
 
 test('Union executor stops on a missing identity column and dedupes by the found key', async () => {
-  const ok = await getExecutor('set_union')!(noDb(), node('set_union', { remove_duplicates: true }), ds([], [[{ customer_id: 'c1', a: 1 }], [{ customer_id: 'c1', b: 2 }, { customer_id: 'c2', b: 3 }]]));
+  const ok = await getExecutor('set_union')!(noDb(), node('set_union', { remove_duplicates: true }), ds([], [[{ customer_id: 'c1', a: 1 }], [{ customer_id: 'c1', a: 2 }, { customer_id: 'c2', a: 3 }]]));
   assert.equal(ok.out.rows.length, 2);
-  assert.deepEqual(Object.keys(ok.out.rows[1]).sort(), ['a', 'b', 'customer_id']);
+  assert.deepEqual(ok.out.rows.map((r) => r.a), [1, 3]);
   await assert.rejects(getExecutor('set_union')!(noDb(), node('set_union', { key_fields: 'customer_id' }), ds([], [[{ customer_id: 'c1' }], [{ email: 'x@y.in' }]])), /inputs do not line up/);
+});
+
+test('Union: exactly 2 inputs, same structure, primary row wins, several identity columns', async () => {
+  const run = (cfg: Record<string, unknown>, streams: Record<string, unknown>[][], sources = ['a:', 'b:']) =>
+    getExecutor('set_union')!(noDb(), node('set_union', cfg), { rows: streams.flat(), truncated: false, streams, streamSources: sources });
+  const A = [{ customer_id: 'c1', city: 'Pune' }, { customer_id: 'c2', city: 'Delhi' }];
+  const B = [{ customer_id: 'c1', city: 'Mumbai' }, { customer_id: 'c3', city: 'Goa' }];
+  await assert.rejects(run({}, [A, B, B], ['a:', 'b:', 'c:']), /exactly 2 incoming links/);
+  const first = await run({ key_fields: 'customer_id' }, [A, B]);
+  assert.deepEqual(first.out.rows.map((r) => `${r.customer_id}:${r.city}`), ['c1:Pune', 'c2:Delhi', 'c3:Goa']);
+  const swapped = await run({ key_fields: 'customer_id', primary_source: 'b:' }, [A, B]);
+  assert.deepEqual(swapped.out.rows.map((r) => `${r.customer_id}:${r.city}`), ['c1:Mumbai', 'c3:Goa', 'c2:Delhi']);
+  // Same structure is required for Union (no Flexible).
+  await assert.rejects(run({ key_fields: 'customer_id', column_mode: 'flexible' }, [A, [{ customer_id: 'c9' }]]), /missing "city".*same columns in both inputs/);
+  // Several identity columns: same person only when all match.
+  const multi = await run({ key_fields: 'customer_id, city' }, [A, B]);
+  assert.equal(multi.out.rows.length, 4);
 });

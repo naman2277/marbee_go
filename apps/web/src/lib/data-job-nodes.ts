@@ -1,9 +1,8 @@
 import type { LucideIcon } from 'lucide-react';
 import { filterStepPaths, type FilterCondition, type FilterGroup } from './filter-rules';
 import { splitStreamOutputs } from './row-steps';
+import { VennIntersect, VennUnion } from '@/components/icons/VennIcons';
 import {
-  SquaresIntersect,
-  SquaresUnite,
   Activity,
   ArrowLeftRight,
   BarChart3,
@@ -164,8 +163,8 @@ export const NODE_ICONS: Record<NodeIconKey, LucideIcon> = {
   lookup: BookOpen,
   split: Split,
   merge_transform: Merge,
-  set_union: SquaresUnite,
-  set_intersection: SquaresIntersect,
+  set_union: VennUnion,
+  set_intersection: VennIntersect,
   set_exclusion: Ban,
   // Decisioning
   condition: GitBranch,
@@ -299,7 +298,7 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('transform_lookup',     'Lookup',          'Transform', 'Lookup values from a reference table',              'lookup',          ['reference','vlookup']),
   n('transform_split',      'Split Stream',    'Transform', 'Copy every row into 2-6 parallel named streams',    'split',           ['branch','route','parallel','fork','copy'], { outputs: [{ id: 'stream_1', label: 'Stream 1' }, { id: 'stream_2', label: 'Stream 2' }] }),
   n('merge_streams',        'Merge Streams',   'Transform', 'Bring 2-6 incoming streams together as one',       'merge_transform', ['union','combine']),
-  n('set_union',             'Union',           'Transform', 'Combine rows from all inputs, optionally removing duplicates by key',  'set_union',       ['combine','distinct','merge'], { popular: true }),
+  n('set_union',             'Union',           'Transform', 'Club the rows of two inputs with the same columns, one row per person',  'set_union',       ['combine','distinct','merge'], { popular: true }),
   n('set_intersection',      'Intersection',    'Transform', 'Keep only rows whose keys appear in ALL input streams',               'set_intersection',['overlap','common','match']),
   n('set_exclusion',         'Exclusion',       'Transform', 'Keep rows from first input that do NOT appear in other inputs',        'set_exclusion',   ['subtract','diff','except']),
 
@@ -442,7 +441,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'merge_streams': return { mode: 'append', dedupe_keys: '' };
     case 'transform_expression': return { field: '', expression: 'Lower(field)', output_field: '' };
     // Set operations
-    case 'set_union': return { key_fields: '', remove_duplicates: true, column_mode: 'flexible' };
+    case 'set_union': return { key_fields: '', remove_duplicates: true, primary_source: '' };
     case 'set_intersection': return { key_fields: '', column_mode: 'flexible' };
     case 'set_exclusion': return { key_fields: '' };
     // Decisioning
@@ -565,7 +564,7 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'transform_split': { const ss = splitStreamOutputs(config); return ss ? `${ss.length} streams` : `Split on ${str('field')}`; }
     case 'merge_streams': return str('mode') || 'append';
     case 'transform_expression': return str('expression') || 'Set expression';
-    case 'set_union': return `${str('key_fields') ? `By ${str('key_fields')}` : 'Identity found automatically'} · ${str('column_mode') === 'strict' ? 'strict' : 'flexible'} columns`;
+    case 'set_union': return str('key_fields') ? `By ${str('key_fields')}` : 'Identity found automatically';
     case 'set_intersection': return `${str('key_fields') ? `By ${str('key_fields')}` : 'Identity found automatically'} · ${str('column_mode') === 'strict' ? 'strict' : 'flexible'} columns`;
     case 'set_exclusion': return str('key_fields') ? `Exclude by ${str('key_fields')}` : 'Set key fields';
     // Decisioning

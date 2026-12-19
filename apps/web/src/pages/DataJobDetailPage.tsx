@@ -1187,6 +1187,8 @@ export function DataJobDetailPage() {
         if (exists) return prev;
         // Merge Streams takes up to 6 incoming links.
         if (nodes.find((n) => n.id === nodeId)?.stepType === 'merge_streams' && prev.filter((e) => e.toId === nodeId).length >= MAX_MERGE_INPUTS) return prev;
+        // Union takes exactly two incoming links.
+        if (nodes.find((n) => n.id === nodeId)?.stepType === 'set_union' && prev.filter((e) => e.toId === nodeId).length >= 2) return prev;
         const newEdge: CanvasEdge = {
           id: `e-${Date.now().toString(36)}`,
           fromId: drawingEdge.fromId,
@@ -2999,7 +3001,7 @@ export function DataJobDetailPage() {
                             const from = nodes.find((n) => n.id === e.fromId);
                             const out = from && e.fromHandle ? visibleOutputs(from)?.find((o) => o.id === e.fromHandle)?.label : undefined;
                             const rows = nodeDataRef.current.get(e.fromHandle ? `${e.fromId}:${e.fromHandle}` : e.fromId) ?? nodeDataRef.current.get(e.fromId) ?? [];
-                            return { label: `${from?.label ?? 'Step'}${out ? ` · ${out}` : ''}`, rows: rows.slice(0, 200) as Record<string, unknown>[] };
+                            return { source: `${e.fromId}:${e.fromHandle ?? ''}`, label: `${from?.label ?? 'Step'}${out ? ` · ${out}` : ''}`, rows: rows.slice(0, 200) as Record<string, unknown>[] };
                           }) : undefined}
                           incomingLinks={selectedNodeData.stepType === 'merge_streams' ? edges.filter((e) => e.toId === selectedNodeData.id).map((e) => {
                             const from = nodes.find((n) => n.id === e.fromId);
