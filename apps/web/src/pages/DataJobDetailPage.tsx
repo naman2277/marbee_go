@@ -146,6 +146,7 @@ function visibleOutputs(node: CanvasNode): { id: string; label: string }[] | und
   const outs = paletteItem(node.stepType)?.outputs;
   if (!outs || outs.length < 2) return outs;
   if (node.stepType === 'transform_dedupe' && !node.config.output_duplicates) return undefined;
+  if (node.stepType === 'action_db_write' && !node.config.output_errors) return undefined;
   return outs;
 }
 
@@ -576,6 +577,10 @@ export function DataJobDetailPage() {
     () => (showServerRun && latestRun && serverRunLiveQ.data?.run?.id === latestRun.id ? serverRunLiveQ.data.nodeByNodeId : null),
     [showServerRun, latestRun, serverRunLiveQ.data],
   );
+  // Steps of the shown server run that logged a warning (painted orange on the canvas).
+  const serverWarnNodes = useMemo(() => new Set(
+    serverNodeRuns ? (serverRunLiveQ.data?.logs ?? []).filter((l) => l.level === 'warn' && l.node_id).map((l) => l.node_id as string) : [],
+  ), [serverNodeRuns, serverRunLiveQ.data]);
   // Refresh step states whenever the run row itself changes (it is polled while active).
   const refetchServerRunLive = serverRunLiveQ.refetch;
   useEffect(() => {
@@ -1642,89 +1647,96 @@ export function DataJobDetailPage() {
 
           {/* ── Run controls (D-031) ── */}
           {!isEmailStudioOpen && (hasTriggerStep ? (
-            /* Trigger workflows: Start = listen for the trigger, Pause/Stop = stop listening. */
-            <div className="flex items-center gap-1 flex-shrink-0">
-              {/* Start / Resume */}
-              <button
-                onClick={async () => {
-                  setRunError('');
-                  if (liveStatus === 'paused') {
-                    try { await publishForTrigger(); } catch (e) { setRunError(e instanceof Error ? e.message : String(e)); return; }
-                    markStarted();
-                    setLiveStatus('started');
-                    return;
-                  }
-                  // Save and publish: the server starts trigger runs from the published version.
+            /* Trigger workflows: four buttons. Start = watch for the trigger (or resume a paused run), Pause, Stop,
+               Restart (after the first run). The run a file started is controlled with the same buttons. */
+            (() => {
+              const phase = runPhase(latestRun);
+              const runPaused = serverRunActive && phase === 'paused';
+              const runGoing = serverRunActive && !runPaused && phase !== 'stopping';
+              const busy = runControls.pause.isPending || runControls.resume.isPending || runControls.stop.isPending || restarting;
+              const pausedAt = runPaused && latestRun?.paused_node_id ? nodes.find((n) => n.id === latestRun.paused_node_id)?.label : null;
+              const startEnabled = !busy && (runPaused || liveStatus === 'paused' || (liveStatus !== 'started' && liveStatus !== 'start_requested' && !runDisabled));
+              const isResume = runPaused || liveStatus === 'paused';
+              const canPause = !busy && (runGoing || liveStatus === 'started');
+              const canStop = !busy && (serverRunActive || liveStatus === 'started' || liveStatus === 'paused');
+              const onStart = async () => {
+                setRunError('');
+                if (runPaused) { control(runControls.resume); if (liveStatus === 'paused') setLiveStatus('started'); return; }
+                if (liveStatus === 'paused') {
                   try { await publishForTrigger(); } catch (e) { setRunError(e instanceof Error ? e.message : String(e)); return; }
                   markStarted();
-                  // Reset execution state from any previous run
-                  setExecutedNodes(new Set());
-                  setExecutionLog([]);
-                  setBlinkingNodes({});
-                  setExecutingNodeId(null);
-                  setScheduleTriggered(false);
-                  setNodes(prev => prev.map(n => ({ ...n, lastOutput: undefined, lastStatus: undefined, lastExecutionTimeMs: undefined })));
-                  setLiveStatus('start_requested');
-                  setTimeout(() => setLiveStatus('started'), 600);
-                }}
-                disabled={liveStatus === 'started' || liveStatus === 'start_requested' || (runDisabled && liveStatus !== 'paused')}
-                title={liveStatus === 'paused' ? 'Resume: watch for the trigger again' : liveStatus === 'started' ? 'Already started' : 'Start: save and watch for the trigger'}
-                className={runBtnClass(liveStatus === 'paused' ? 'resume' : 'start',
-                  liveStatus === 'started' || liveStatus === 'start_requested' ? 'active' : runDisabled && liveStatus !== 'paused' ? 'disabled' : 'enabled')}>
-                <Play className="w-3.5 h-3.5 fill-current" />
-                <span>{liveStatus === 'paused' ? 'Resume' : 'Start'}</span>
-              </button>
-
-              {/* Pause */}
-              <button
-                onClick={() => setLiveStatus('paused')}
-                disabled={liveStatus !== 'started'}
-                title="Pause: stop watching for the trigger for now"
-                className={runBtnClass('pause', liveStatus === 'paused' ? 'active' : liveStatus !== 'started' ? 'disabled' : 'enabled')}>
-                <Pause className="w-3.5 h-3.5 fill-current" />
-                <span>Pause</span>
-              </button>
-
-              {/* Stop */}
-              <button
-                onClick={() => {
-                  setLiveStatus('stop_requested');
-                  setTimeout(() => setLiveStatus('finished'), 800);
-                }}
-                disabled={liveStatus !== 'started' && liveStatus !== 'paused'}
-                title="Stop watching for the trigger"
-                className={runBtnClass('stop', liveStatus === 'stop_requested' ? 'active' : liveStatus !== 'started' && liveStatus !== 'paused' ? 'disabled' : 'enabled')}>
-                <Square className="w-3 h-3 fill-current" />
-                <span>Stop</span>
-              </button>
-
-              {/* A run the trigger started that is going or paused (e.g. at a "Pauses here" step). */}
-              {serverRunActive && latestRun && (() => {
-                const phase = runPhase(latestRun);
-                const at = latestRun.paused_node_id ? nodes.find((n) => n.id === latestRun.paused_node_id)?.label : null;
-                const busy = runControls.pause.isPending || runControls.resume.isPending || runControls.stop.isPending;
-                return (
-                  <div className="ml-1 flex items-center gap-1 border-l border-gray-200 pl-2">
-                    <span className={cn('whitespace-nowrap text-[11px] font-semibold', phase === 'paused' ? 'text-amber-700' : 'text-blue-700')}>
-                      {phase === 'paused' ? `Run paused${at ? ` before ${at}` : ''}` : phase === 'queued' ? 'Run queued' : phase === 'stopping' ? 'Run stopping…' : 'Run in progress'}
-                    </span>
-                    {phase === 'paused' && (
-                      <button type="button" disabled={busy} onClick={() => control(runControls.resume)}
-                        className={cn(runBtnClass('resume', 'enabled'), 'disabled:opacity-50')}>
-                        <Play className="h-3 w-3 fill-current" /> Resume run
-                      </button>
-                    )}
-                    {phase !== 'stopping' && (
-                      <button type="button" disabled={busy}
-                        onClick={() => { if (phase === 'paused' || window.confirm('Stop this run? The step that is running finishes, then nothing else runs.')) control(runControls.stop); }}
-                        className={cn(runBtnClass('stop', 'enabled'), 'disabled:opacity-50')}>
-                        <Square className="h-3 w-3 fill-current" /> Stop run
-                      </button>
-                    )}
-                  </div>
-                );
-              })()}
-            </div>
+                  setLiveStatus('started');
+                  return;
+                }
+                // Save and publish: the server starts trigger runs from the published version.
+                try { await publishForTrigger(); } catch (e) { setRunError(e instanceof Error ? e.message : String(e)); return; }
+                markStarted();
+                setExecutedNodes(new Set());
+                setExecutionLog([]);
+                setBlinkingNodes({});
+                setExecutingNodeId(null);
+                setScheduleTriggered(false);
+                setNodes(prev => prev.map(n => ({ ...n, lastOutput: undefined, lastStatus: undefined, lastExecutionTimeMs: undefined })));
+                setLiveStatus('start_requested');
+                setTimeout(() => setLiveStatus('started'), 600);
+              };
+              const onPause = () => { if (runGoing) control(runControls.pause); else setLiveStatus('paused'); };
+              const onStop = () => {
+                if (serverRunActive) {
+                  if (!runPaused && !window.confirm('Stop the run that is going? The step that is running finishes, then nothing else runs.')) return;
+                  control(runControls.stop);
+                }
+                setLiveStatus('stop_requested');
+                setTimeout(() => setLiveStatus('finished'), 800);
+              };
+              const onRestart = async () => {
+                setRestarting(true);
+                setRunError('');
+                try {
+                  if (serverRunActive && latestRun) await runControls.stop.mutateAsync(latestRun.id);
+                  await publishForTrigger();
+                  // Off, then on: the server scans the watched folder again when the workflow is started.
+                  setLiveStatus('finished');
+                  await new Promise((res) => setTimeout(res, 400));
+                  markStarted();
+                  setLiveBaseline(editKey);
+                  setLiveStatus('started');
+                } catch (e) {
+                  setRunError(e instanceof Error ? e.message : String(e));
+                } finally {
+                  setRestarting(false);
+                }
+              };
+              return (
+                <div className="flex items-center gap-1 flex-shrink-0">
+                  {runError && <span className="max-w-[220px] truncate text-[11px] font-semibold text-red-600" title={runError}>{runError}</span>}
+                  <button onClick={() => void onStart()} disabled={!startEnabled}
+                    title={runPaused ? `Resume the run${pausedAt ? ` (paused before ${pausedAt})` : ''}` : liveStatus === 'paused' ? 'Resume: watch for the trigger again' : liveStatus === 'started' ? 'Already started' : 'Start: save and watch for the trigger'}
+                    className={runBtnClass(isResume ? 'resume' : 'start', startEnabled ? 'enabled' : liveStatus === 'started' || liveStatus === 'start_requested' ? 'active' : 'disabled')}>
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>{isResume ? 'Resume' : 'Start'}</span>
+                  </button>
+                  <button onClick={onPause} disabled={!canPause}
+                    title={runGoing ? 'Pause the run: the current step finishes, then it waits' : 'Pause: stop watching for the trigger for now'}
+                    className={runBtnClass('pause', canPause ? 'enabled' : runPaused || liveStatus === 'paused' ? 'active' : 'disabled')}>
+                    <Pause className="w-3.5 h-3.5 fill-current" />
+                    <span>Pause</span>
+                  </button>
+                  <button onClick={onStop} disabled={!canStop}
+                    title="Stop: end any run that is going and stop watching for the trigger"
+                    className={runBtnClass('stop', liveStatus === 'stop_requested' ? 'active' : canStop ? 'enabled' : 'disabled')}>
+                    <Square className="w-3 h-3 fill-current" />
+                    <span>Stop</span>
+                  </button>
+                  <button onClick={() => void onRestart()} disabled={!latestRun || busy}
+                    title={latestRun ? 'Restart: stop any run, publish the latest changes and watch for the trigger again' : 'Restart is available after the workflow has run once'}
+                    className={runBtnClass('restart', restarting ? 'active' : latestRun && !busy ? 'enabled' : 'disabled')}>
+                    {restarting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+                    <span>Restart</span>
+                  </button>
+                </div>
+              );
+            })()
           ) : (
             <WorkflowRunControls
               run={latestRun}
@@ -1739,6 +1751,13 @@ export function DataJobDetailPage() {
               onPause={() => control(runControls.pause)}
               onResume={() => control(runControls.resume)}
               onStop={() => { if (runPhase(latestRun) === 'paused' || window.confirm('Stop this run? The step that is running finishes, then nothing else runs.')) control(runControls.stop); }}
+              onRestart={async () => {
+                setRunError('');
+                try {
+                  if (serverRunActive && latestRun) await runControls.stop.mutateAsync(latestRun.id);
+                  runJob.mutate({ mode: 'full' });
+                } catch (e) { setRunError(e instanceof Error ? e.message : String(e)); }
+              }}
             />
           ))}
 
@@ -2077,7 +2096,8 @@ export function DataJobDetailPage() {
                 const schedFreqLabel = schedFreq === 'once' ? 'Once' : schedFreq === 'every_n_minutes' ? `Every ${schedCfg?.interval_minutes || '?'}m` : schedFreq === 'hourly' ? 'Hourly' : schedFreq === 'daily' ? 'Daily' : schedFreq === 'weekly' ? 'Weekly' : schedFreq === 'monthly' ? 'Monthly' : schedFreq === 'weekdays' ? 'Weekdays' : 'Custom';
                 const schedHourAngle = (() => { const [h, m] = schedTime.split(':').map(Number); return ((h % 12) * 30 + (m || 0) * 0.5 - 90) * Math.PI / 180; })();
                 const schedMinAngle = (() => { const [, m] = schedTime.split(':').map(Number); return ((m || 0) * 6 - 90) * Math.PI / 180; })();
-                const hasWarning = Boolean(isExecuted && node.lastStatus === 'success' && node.lastExecutionTimeMs && node.lastExecutionTimeMs > 5000 && node.stepType !== 'flow_wait');
+                // Orange only for a real warning: the step logged one or some rows failed (not for being slow).
+                const hasWarning = Boolean(isExecuted && node.lastStatus === 'success' && (serverWarnNodes.has(node.id) || (serverNodeRuns?.get(node.id)?.records_failed ?? 0) > 0));
                 const nodeBorder = isSelected ? 'border-blue-500 ring-2 ring-blue-500 shadow-lg shadow-blue-500/30'
                   : isRunning ? 'border-emerald-400 shadow-md shadow-emerald-100'
                   : isExecuted && node.lastStatus === 'failed' ? 'border-red-400 shadow-md shadow-red-100'

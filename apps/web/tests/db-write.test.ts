@@ -204,3 +204,26 @@ test('no mapping: only inbound columns the table has are written (customer_id le
   assert.equal('customer_id' in ins[0], false);
   assert.equal(ins[0].city, 'Pune');
 });
+
+test('error records: failed rows go to the Errors output with _error, the step does not fail', async () => {
+  const db = fakeDb([]);
+  // Inserts with a row whose email is "bad" fail; a batch with it fails, then rows are retried one by one.
+  const client = { from: (t: string) => {
+    const q = db.client.from(t) as Record<string, unknown>;
+    q.insert = (rows: Record<string, unknown>[]) => Promise.resolve({ error: rows.some((r) => r.email === 'bad') ? { message: 'invalid email' } : null });
+    return q;
+  } };
+  const rows = [{ email: 'a@x.com' }, { email: 'bad' }, { email: 'b@x.com' }, { email: 'c@x.com', crm_id: '' }];
+  const r = await runDatabaseWrite(ctx(client), node({
+    schema: 'customers', operation: 'insert', match: 'reconcile', keys: [{ source: 'email', dest: 'email' }], output_errors: true,
+    mappings: [{ dest: 'email', expr: 'email' }, { dest: 'crm_id', expr: "crm_id" }],
+  }), { rows }, async () => ({ table: 'customers', primaryKeys: [] }));
+  assert.ok(r.branches, 'branches when on');
+  const errs = r.branches!.errors.rows;
+  assert.ok(errs.some((e) => e.email === 'bad' && String(e._error).includes('invalid email')));
+  assert.ok(r.branches!.written.rows.every((w) => w.email !== 'bad'));
+  assert.equal(r.recordsFailed, errs.length);
+  await assert.rejects(runDatabaseWrite(ctx(client), node({
+    schema: 'customers', operation: 'insert', match: 'reconcile', keys: [{ source: 'email', dest: 'email' }],
+  }), { rows }, async () => ({ table: 'customers', primaryKeys: [] })), /invalid email/, 'off: the step fails as before');
+});

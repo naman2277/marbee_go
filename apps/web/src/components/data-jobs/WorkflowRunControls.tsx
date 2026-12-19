@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { CheckCircle2, CircleSlash, ExternalLink, Loader2, Pause, Play, Send, Square, XCircle } from 'lucide-react';
+import { CheckCircle2, CircleSlash, ExternalLink, Loader2, Pause, Play, RotateCcw, Send, Square, XCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { PipelineRun } from '@/lib/pipeline-runs';
 import { workflowDisplayStatus } from '@/lib/workflow-status';
@@ -33,10 +33,11 @@ export function runPhase(run: PipelineRun | null | undefined): RunPhase {
 }
 
 /** Run-control buttons (Start / Resume / Pause / Stop): light, bordered, matching the rest of the toolbar. */
-export function runBtnClass(kind: 'start' | 'resume' | 'pause' | 'stop', state: 'enabled' | 'active' | 'disabled'): string {
+export function runBtnClass(kind: 'start' | 'resume' | 'pause' | 'stop' | 'restart', state: 'enabled' | 'active' | 'disabled'): string {
   const base = 'inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed';
   if (state === 'disabled') return `${base} border-gray-200 bg-white text-gray-300`;
   if (kind === 'start') return `${base} ${state === 'active' ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700'}`;
+  if (kind === 'restart') return `${base} ${state === 'active' ? 'border-indigo-200 bg-indigo-50 text-indigo-700' : 'border-gray-200 bg-white text-gray-700 hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700'}`;
   if (kind === 'resume') return `${base} border-indigo-600 bg-indigo-600 text-white hover:bg-indigo-700`;
   if (kind === 'pause') return `${base} ${state === 'active' ? 'border-amber-200 bg-amber-50 text-amber-700' : 'border-gray-200 bg-white text-gray-700 hover:border-amber-200 hover:bg-amber-50 hover:text-amber-700'}`;
   return `${base} ${state === 'active' ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-gray-200 bg-white text-gray-700 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700'}`;
@@ -76,7 +77,11 @@ export function WorkflowRunControls({
   onPause,
   onResume,
   onStop,
+  onRestart,
+  restartTitle,
 }: {
+  onRestart?: () => void;
+  restartTitle?: string;
   run: PipelineRun | null | undefined;
   /** Label of a step by id (for "Running · <step>" / "Paused before <step>"). */
   stepLabel: (id: string | null | undefined) => string | null;
@@ -184,8 +189,15 @@ export function WorkflowRunControls({
           title={canStop ? 'Stop: end this run (the current step finishes first)' : 'Nothing to stop'}
           className={runBtnClass('stop', canStop ? 'enabled' : phase === 'stopping' ? 'active' : 'disabled')}
         >
-          <Square className="h-3.5 w-3.5 fill-current" />
+          <Square className="h-3 w-3 fill-current" />
           <span>Stop</span>
+        </button>
+        {/* Restart: enabled once the workflow has run at least once. */}
+        <button type="button" onClick={onRestart} disabled={!run || !onRestart || busy || starting}
+          title={!run ? 'Restart is available after the workflow has run once' : restartTitle ?? 'Restart: stop any run that is going and start again with the latest changes'}
+          className={runBtnClass('restart', run && onRestart && !busy && !starting ? 'enabled' : 'disabled')}>
+          <RotateCcw className="h-3.5 w-3.5" />
+          <span>Restart</span>
         </button>
       </div>
     </div>

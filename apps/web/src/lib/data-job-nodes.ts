@@ -327,7 +327,7 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('action_webhook',     'Webhook',           'Actions', 'Call a URL once per row (webhook or REST API)',          'webhook_out',  ['http','notify','api','rest'], { outputs: [{ id: 'sent', label: 'Sent' }, { id: 'failed', label: 'Failed' }] }),
   n('action_http',        'HTTP API',          'Actions', 'Older step: now runs as Webhook',                       'http_api',     ['rest','integration'], { outputs: [{ id: 'sent', label: 'Sent' }, { id: 'failed', label: 'Failed' }] }),
   n('action_crm',         'CRM Update',        'Actions', 'Update records in CRM connector',                       'crm_update',   ['salesforce','hubspot']),
-  n('action_db_write',    'Database Write',    'Actions', 'Insert/update/upsert into database or schema',          'db_write',     ['upsert','insert'], { popular: true }),
+  n('action_db_write',    'Database Write',    'Actions', 'Insert/update/upsert into database or schema',          'db_write',     ['upsert','insert'], { popular: true, outputs: [{ id: 'written', label: 'Written' }, { id: 'errors', label: 'Errors' }] }),
   n('action_audience',    'Audience',          'Actions', 'Add, remove or replace people in a static audience',   'add_audience', ['segment','cohort','list'], { outputs: [{ id: 'matched', label: 'Matched' }, { id: 'unmatched', label: 'No profile' }] }),
   n('action_export',      'Export File',       'Actions', 'Save the rows as a CSV / JSON file to download',                'export_file',  ['csv','download'], { popular: true }),
 
