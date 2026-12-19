@@ -171,7 +171,7 @@ function nodeW(node: CanvasNode): number {
 function nodeH(node: CanvasNode): number {
   if (isCircleNode(node)) return CIRCLE_D;
   const n = visibleOutputs(node)?.length ?? 1;
-  return n > 3 ? Math.max(NODE_H, (n + 1) * 20) : NODE_H;
+  return n > 2 ? Math.max(NODE_H, n * 22 + 18) : NODE_H;
 }
 
 function getOutputPos(node: CanvasNode, handle?: string): { x: number; y: number } {
@@ -2254,7 +2254,9 @@ export function DataJobDetailPage() {
                     ) : (
                       /* Standard rectangular node */
                       <div className={cn('w-full h-full rounded-xl border-2 transition-all bg-white overflow-hidden cursor-move hover:shadow-md', blinkClass, nodeBorder)}>
-                        <div className="flex items-center h-full px-3 gap-2.5">
+                        {/* Steps with named outputs keep their right side free for the output names. */}
+                        <div className="flex items-center h-full px-3 gap-2.5"
+                          style={hasMultiOutput ? { paddingRight: Math.min(104, 18 + Math.max(...effectiveOutputs!.map((o) => o.label.length)) * 5.5) } : undefined}>
                           <div className={cn('w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 transition-colors', triggerIsWaiting && 'animate-pulse')}
                             style={{ backgroundColor: triggerIsWaiting ? '#10b981' : isExecuted && node.lastStatus !== 'failed' ? (hasWarning ? '#f97316' : '#10b981') : isExecuted && node.lastStatus === 'failed' ? '#ef4444' : isRunning ? '#6366f1' : `${catFill(cat)}18` }}>
                             {isRunning ? <Loader2 className="w-4 h-4 text-white animate-spin" /> : <IconC className={cn('w-4 h-4', (isExecuted || triggerIsWaiting) ? 'text-white' : '')} style={!(isExecuted || triggerIsWaiting) ? { color: catFill(cat) } : undefined} />}
@@ -2288,7 +2290,7 @@ export function DataJobDetailPage() {
                               </p>
                             )}
                           </div>
-                          {isExecuted && !isRunning && !triggerIsWaiting && (
+                          {isExecuted && !isRunning && !triggerIsWaiting && !hasMultiOutput && (
                             <div className="flex-shrink-0">
                               {node.lastStatus === 'failed' ? (
                                 <XCircle className="w-4 h-4 text-red-500" />

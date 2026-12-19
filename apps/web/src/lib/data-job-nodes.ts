@@ -561,7 +561,7 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     }
     case 'enrich_lookup': return str('lookup_schema') ? `Lookup ${str('lookup_schema')}` : 'Set lookup';
     case 'transform_lookup': return str('lookup_table') ? `Lookup ${str('lookup_table')}` : 'Set lookup';
-    case 'transform_split': { const ss = splitStreamOutputs(config); return ss ? `${ss.length} streams · ${ss.map((x) => x.label).join(', ')}` : `Split on ${str('field')}`; }
+    case 'transform_split': { const ss = splitStreamOutputs(config); return ss ? `${ss.length} streams` : `Split on ${str('field')}`; }
     case 'merge_streams': return str('mode') || 'append';
     case 'transform_expression': return str('expression') || 'Set expression';
     case 'set_union': return str('key_fields') ? `Union by ${str('key_fields')}` : 'Union all';

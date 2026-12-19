@@ -169,7 +169,7 @@ test('Webhook and Export run on the server; HTTP Request action is hidden but st
     assert.equal(NOT_ON_SERVER_YET.includes(t), false, t);
     assert.ok(getExecutor(t), t);
   }
-  assert.deepEqual([...HIDDEN_STEPS], ['action_http']);
+  assert.deepEqual([...HIDDEN_STEPS], ['action_http', 'merge_streams']);
   assert.equal(stepAllowedIn('action_http', 'campaign'), false);
   assert.equal(stepAllowedIn('action_webhook', 'campaign'), true);
 });

@@ -35,7 +35,7 @@ const MERGED_STEPS: Readonly<Record<string, string>> = {
   decision_audience: 'filter',
   decision_ab_test: 'filter',
   flow_parallel: 'transform_split',
-  flow_merge: 'merge_streams',
+  flow_merge: 'set_union',
   target: 'action_db_write', // Write Schema → Database Write (same schema + match key settings)
 };
 
@@ -68,9 +68,9 @@ function notOnServerErrors(nodes: ReadonlyArray<{ type: string; label: string; d
 
 /**
  * Steps that still run (old workflows keep working) but are no longer offered in the palette (D-045):
- * HTTP Request action was folded into Webhook, which takes the same settings.
+ * HTTP Request action was folded into Webhook, which takes the same settings. Merge Streams: Union combines inputs.
  */
-const HIDDEN_STEPS: readonly string[] = ['action_http'];
+const HIDDEN_STEPS: readonly string[] = ['action_http', 'merge_streams'];
 
 /** Steps shown only in one kind of workflow. Every other live step shows in both. */
 const SHOW_IN_ONLY: Readonly<Record<string, ShowIn>> = {
