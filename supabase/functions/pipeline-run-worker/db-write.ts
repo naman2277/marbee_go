@@ -198,8 +198,14 @@ export async function runDatabaseWrite(
   node: { id: string; config: Record<string, unknown> },
   input: { rows: Row[]; truncated?: boolean },
   resolveWritableTable: (schema: string) => Promise<string | { table: string; primaryKeys: string[]; columns?: string[] }>,
-): Promise<{ out: { rows: Row[]; truncated: boolean }; recordsIn: number; recordsOut: number; recordsFailed: number }> {
+): Promise<{ out: { rows: Row[]; truncated: boolean }; recordsIn: number; recordsOut: number; recordsFailed: number; branches?: Record<string, { rows: Row[]; truncated: boolean }> }> {
   const s = dbWriteSettings(node.config);
+  // "Send error records to their own transition": failed rows go to the Errors output (with _error) instead of
+  // failing the step; the other rows go to the Written output.
+  const outputErrors = node.config.output_errors === true || node.config.output_errors === 'true';
+  const errorRows: Row[] = [];
+  const errorSet = new Set<Row>();
+  const markError = (r: Row, msg: string) => { if (!errorSet.has(r)) { errorSet.add(r); errorRows.push({ ...r, _error: msg }); } };
   const now = new Date();
   const truncated = !!input.truncated;
 
@@ -232,14 +238,15 @@ export async function runDatabaseWrite(
   for (let i = 0; i < input.rows.length; i += s.batchSize) {
     const batch = input.rows.slice(i, i + s.batchSize);
     // Values to write (not needed for Delete) and the match key of each row.
-    const prepared: Array<{ key: string | null; values: Row }> = [];
+    const prepared: Array<{ key: string | null; values: Row; src: Row }> = [];
     for (const r of batch) {
       try {
         const values = s.operation === 'delete' ? {} : tableRow(r, maps, now, tableCols);
-        prepared.push({ key: s.keys.length ? inboundKey(r, s.keys) : null, values });
+        prepared.push({ key: s.keys.length ? inboundKey(r, s.keys) : null, values, src: r });
       } catch (e) {
         failed++;
         firstError ??= (e as Error).message;
+        markError(r, (e as Error).message);
       }
     }
 
@@ -270,6 +277,8 @@ export async function runDatabaseWrite(
     prepared.forEach((p, idx) => { if (p.key !== null) lastIndex.set(p.key, idx); });
     const toInsert: Row[] = [];
     const toUpdate: Row[] = [];
+    const insertSrc: Row[] = [];
+    const updateSrc: Row[] = [];
     const toDelete = new Set<string>();
     for (const [idx, p] of prepared.entries()) {
       if (p.key !== null && lastIndex.get(p.key) !== idx) { skipped++; continue; }
@@ -280,24 +289,30 @@ export async function runDatabaseWrite(
       }
       if (ids?.length) {
         if (s.operation === 'insert') { skipped++; continue; }
-        for (const id of ids) toUpdate.push({ ...p.values, id, tenant_id: ctx.tenantId, environment: ctx.environment });
+        for (const id of ids) { toUpdate.push({ ...p.values, id, tenant_id: ctx.tenantId, environment: ctx.environment }); updateSrc.push(p.src); }
       } else if (s.operation === 'update') {
         skipped++;
       } else {
         toInsert.push({ ...p.values, tenant_id: ctx.tenantId, environment: ctx.environment });
+        insertSrc.push(p.src);
       }
     }
 
-    if (toUpdate.length) {
-      const { error } = await ctx.supabase.from(table).upsert(toUpdate, { onConflict: 'id', ignoreDuplicates: false, defaultToNull: false });
-      if (error) throw new Error(`Database Write: update ${table} failed: ${error.message}`);
-      updated += toUpdate.length;
-    }
-    if (toInsert.length) {
-      const { error } = await ctx.supabase.from(table).insert(toInsert, { defaultToNull: false });
-      if (error) throw new Error(`Database Write: insert into ${table} failed: ${error.message}`);
-      inserted += toInsert.length;
-    }
+    // Write a batch. With error records on, a failed batch is retried row by row so only the bad rows go to Errors.
+    const write = async (rows: Row[], srcs: Row[], verb: string, run: (r: Row[]) => PromiseLike<{ error: { message: string } | null }>) => {
+      if (!rows.length) return 0;
+      const { error } = await run(rows);
+      if (!error) return rows.length;
+      if (!outputErrors) throw new Error(`Database Write: ${verb} ${table} failed: ${error.message}`);
+      let ok = 0;
+      for (let k = 0; k < rows.length; k++) {
+        const one = await run([rows[k]]);
+        if (one.error) { failed++; firstError ??= one.error.message; markError(srcs[k], one.error.message); } else ok++;
+      }
+      return ok;
+    };
+    updated += await write(toUpdate, updateSrc, 'update', (r) => ctx.supabase.from(table).upsert(r, { onConflict: 'id', ignoreDuplicates: false, defaultToNull: false }));
+    inserted += await write(toInsert, insertSrc, 'insert into', (r) => ctx.supabase.from(table).insert(r, { defaultToNull: false }));
     const delIds = [...toDelete];
     for (let k = 0; k < delIds.length; k += LOOKUP) {
       const chunk = delIds.slice(k, k + LOOKUP);
@@ -310,11 +325,17 @@ export async function runDatabaseWrite(
 
   const on = s.keys.length ? ` on ${s.match === 'direct' ? 'its key ' : ''}${s.keys.map((k) => `${k.source}=${k.dest}${k.case_sensitive ? '' : ' (any case)'}`).join(' + ')}` : '';
   await ctx.log('info', `Database Write → ${table} (${s.operation}${on}): ${inserted} inserted, ${updated} updated, ${deleted} deleted, ${skipped} skipped`, node.id);
-  if (failed) await ctx.log('warn', `Database Write: ${failed} row(s) not written because a column transform failed: ${firstError}`, node.id);
+  if (failed) await ctx.log('warn', `Database Write: ${failed} row(s) not written${outputErrors ? ' (sent to the Errors output)' : ''}: ${firstError}`, node.id);
   return {
     out: { rows: input.rows, truncated },
     recordsIn: input.rows.length,
     recordsOut: inserted + updated + deleted,
     recordsFailed: failed,
+    ...(outputErrors ? {
+      branches: {
+        written: { rows: input.rows.filter((r) => !errorSet.has(r)), truncated },
+        errors: { rows: errorRows, truncated: false },
+      },
+    } : {}),
   };
 }

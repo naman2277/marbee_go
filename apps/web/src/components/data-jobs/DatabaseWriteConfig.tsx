@@ -309,11 +309,20 @@ function Editor({ config, onPatch, inboundColumns, inboundRows, schemas }: Props
               <ChevronDown className={`h-3.5 w-3.5 transition ${advanced ? '' : '-rotate-90'}`} /> Advanced
             </button>
             {advanced && (
-              <label className="mt-2 flex items-center gap-2 text-[11px] text-gray-600">
-                Rows per batch
-                <input type="number" min={1} max={1000} value={c.batchSize} onChange={(e) => onPatch({ batch_size: Math.min(1000, Math.max(1, Number(e.target.value) || 500)) })}
-                  className="w-24 rounded-md border border-gray-200 bg-white px-2 py-1 text-xs" />
-              </label>
+              <div className="mt-2 space-y-2.5 rounded-lg border border-gray-200 bg-white p-3">
+                <label className="flex items-start gap-2 text-[11px] text-gray-700">
+                  <input type="checkbox" className="mt-0.5" checked={config.output_errors === true} onChange={(e) => onPatch({ output_errors: e.target.checked })} />
+                  <span>
+                    <span className="font-medium">Send error records to their own transition</span>
+                    <span className="block text-gray-500">Adds an Errors output. Rows that could not be written go there with an <span className="font-mono">_error</span> column, and the step keeps going. Off: the step stops at the first failed batch.</span>
+                  </span>
+                </label>
+                <label className="flex items-center gap-2 text-[11px] text-gray-600">
+                  Rows per batch
+                  <input type="number" min={1} max={1000} value={c.batchSize} onChange={(e) => onPatch({ batch_size: Math.min(1000, Math.max(1, Number(e.target.value) || 500)) })}
+                    className="w-24 rounded-md border border-gray-200 bg-white px-2 py-1 text-xs" />
+                </label>
+              </div>
             )}
           </div>
         </div>
