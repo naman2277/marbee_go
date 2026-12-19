@@ -515,3 +515,9 @@ test('Split Stream executor copies every row to each stream, as separate copies'
   assert.equal(legacy.branches?.match.rows.length, 1);
   assert.equal(legacy.branches?.other.rows.length, 1);
 });
+
+test('Merge Streams takes up to 6 incoming streams and puts them out as one', () => {
+  const s = (n: number) => Array.from({ length: n }, (_, i) => [{ id: `${n}-${i}` }]);
+  assert.equal(mergeStreams(s(6), {}).rows.length, 6);
+  assert.throws(() => mergeStreams(s(7), {}), /up to 6 incoming links/);
+});

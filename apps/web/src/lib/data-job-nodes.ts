@@ -297,7 +297,7 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('enrich_lookup',        'Enrich',          'Transform', 'Enrich rows from another schema or API by key',     'enrich',          ['enrich','reference']),
   n('transform_lookup',     'Lookup',          'Transform', 'Lookup values from a reference table',              'lookup',          ['reference','vlookup']),
   n('transform_split',      'Split Stream',    'Transform', 'Copy every row into 2-6 parallel named streams',    'split',           ['branch','route','parallel','fork','copy'], { outputs: [{ id: 'stream_1', label: 'Stream 1' }, { id: 'stream_2', label: 'Stream 2' }] }),
-  n('merge_streams',        'Merge Streams',   'Transform', 'Combine multiple branches into one stream',         'merge_transform', ['union','combine']),
+  n('merge_streams',        'Merge Streams',   'Transform', 'Bring 2-6 incoming streams together as one',       'merge_transform', ['union','combine']),
   n('set_union',             'Union',           'Transform', 'Combine rows from all inputs, optionally removing duplicates by key',  'set_union',       ['combine','distinct','merge'], { popular: true }),
   n('set_intersection',      'Intersection',    'Transform', 'Keep only rows whose keys appear in ALL input streams',               'set_intersection',['overlap','common','match']),
   n('set_exclusion',         'Exclusion',       'Transform', 'Keep rows from first input that do NOT appear in other inputs',        'set_exclusion',   ['subtract','diff','except']),
@@ -1060,11 +1060,11 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
   ],
   merge_streams: [
     { kind: 'select', key: 'mode', label: 'Merge mode', options: [
-      { value: 'append', label: 'Append all rows' },
-      { value: 'union', label: 'Union distinct' },
-      { value: 'interleave', label: 'Interleave by key' },
+      { value: 'append', label: 'All rows, one input after another' },
+      { value: 'union', label: 'All rows, without exact duplicates' },
+      { value: 'interleave', label: 'Take turns (one row from each input)' },
     ]},
-    { kind: 'text', key: 'dedupe_keys', label: 'Dedupe keys (optional)', placeholder: 'email' },
+    { kind: 'text', key: 'dedupe_keys', label: 'Remove duplicates by (optional)', placeholder: 'email, mobile' },
   ],
   transform_expression: [
     { kind: 'column_picker', key: 'field', label: 'Source field', placeholder: 'first_name' },
