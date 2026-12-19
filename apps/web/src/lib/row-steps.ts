@@ -149,6 +149,107 @@ export function intersectStreams(streams: StepRow[][], config: Record<string, un
   return streams[0].filter((r) => hasKey(r, keys) && others.every((set) => set.has(keyOf(r, keys))));
 }
 
+/* ---------------- Union / Intersection: input check ---------------- */
+
+export type ValueKind = 'number' | 'boolean' | 'date' | 'text';
+export type SetIssue = { level: 'error' | 'warn'; message: string };
+/** What kind of value a cell holds (null for empty). Numeric text ("50") counts as a number; "$50" is text. */
+export function valueKind(v: unknown): ValueKind | null {
+  if (v === null || v === undefined) return null;
+  if (typeof v === 'number') return Number.isFinite(v) ? 'number' : null;
+  if (typeof v === 'boolean') return 'boolean';
+  const s = text(v).trim();
+  if (!s) return null;
+  if (/^-?\d+(\.\d+)?$/.test(s)) return 'number';
+  if (/^(true|false)$/i.test(s)) return 'boolean';
+  if (/^\d{4}-\d{2}-\d{2}([T ][\d:.]+(Z|[+-]\d{2}:?\d{2})?)?$/.test(s)) return 'date';
+  return 'text';
+}
+/** Columns of one input and the kinds of value seen in its first 200 rows. */
+export function profileInput(rows: StepRow[]): Map<string, Set<ValueKind>> {
+  const cols = new Map<string, Set<ValueKind>>();
+  for (const row of rows.slice(0, 200)) {
+    for (const [k, v] of Object.entries(row)) {
+      if (k.startsWith('_')) continue;
+      if (!cols.has(k)) cols.set(k, new Set());
+      const kind = valueKind(v);
+      if (kind) cols.get(k)!.add(kind);
+    }
+  }
+  return cols;
+}
+const normName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/**
+ * Checks the inputs of a Union / Intersection: the identity (key) column(s) in every input, matching column
+ * names (firstName vs first_name), the same kind of value per column, and (strict) the same columns everywhere.
+ * `labels`: a name per input for the messages. Empty inputs are not checked. Union without keys and none found
+ * keeps all rows (a warning); Intersection needs keys.
+ */
+export function checkSetInputs(streams: StepRow[][], config: Record<string, unknown>, step: 'Union' | 'Intersection', labels: string[] = []): { keys: string[]; issues: SetIssue[]; columns: string[] } {
+  const issues: SetIssue[] = [];
+  const strict = text(config.column_mode) === 'strict';
+  const name = (i: number) => labels[i] ? `"${labels[i]}"` : `input ${i + 1}`;
+  let keys: string[] = [];
+  try { keys = setKeyFields(config, streams); } catch (e) {
+    if (step === 'Intersection') throw e;
+    issues.push({ level: 'warn', message: 'No identity column (customer_id, id or email) found: all rows are kept and duplicates are not removed. Pick the identity column in Configure.' });
+  }
+  const live = streams.map((rows, i) => ({ i, rows, prof: profileInput(rows) })).filter((s) => s.rows.length > 0);
+  for (const s of live) {
+    const missing = keys.filter((k) => !s.prof.has(k));
+    if (missing.length) issues.push({ level: 'error', message: `${name(s.i)} has no ${missing.map((k) => `"${k}"`).join(', ')} column. Every input must carry the same identity column so the same person can be matched.` });
+  }
+  const columns: string[] = [];
+  for (const s of live) for (const c of s.prof.keys()) if (!columns.includes(c)) columns.push(c);
+  // Same field, different spelling.
+  const byNorm = new Map<string, string[]>();
+  for (const c of columns) byNorm.set(normName(c), [...(byNorm.get(normName(c)) ?? []), c]);
+  for (const group of byNorm.values()) {
+    if (group.length > 1) issues.push({ level: strict ? 'error' : 'warn', message: `${group.map((c) => `"${c}"`).join(' and ')} look like the same field with different names. Rename them to one name before this step, or later steps will see empty values.` });
+  }
+  // Same column, different kind of value.
+  for (const c of columns) {
+    const kinds = new Map<ValueKind, number[]>();
+    for (const s of live) for (const k of s.prof.get(c) ?? []) kinds.set(k, [...(kinds.get(k) ?? []), s.i]);
+    if (kinds.size > 1) {
+      const parts = [...kinds].map(([k, ins]) => `${k} in ${ins.map(name).join(', ')}`).join('; ');
+      issues.push({ level: strict ? 'error' : 'warn', message: `"${c}" holds different kinds of values (${parts}). Make them the same type so conditions on "${c}" work.` });
+    }
+  }
+  // Strict: every input has every column.
+  if (strict) {
+    for (const s of live) {
+      const missing = columns.filter((c) => !s.prof.has(c));
+      if (missing.length) issues.push({ level: 'error', message: `${name(s.i)} is missing ${missing.slice(0, 8).map((c) => `"${c}"`).join(', ')}${missing.length > 8 ? ` and ${missing.length - 8} more` : ''}. Strict columns need the same columns in every input (or switch to Flexible).` });
+    }
+  }
+  return { keys, issues, columns };
+}
+/** Every row gets every column; a column an input does not have is empty (null). */
+export function alignColumns(rows: StepRow[], columns: string[]): StepRow[] {
+  return rows.map((r) => {
+    const out: StepRow = {};
+    for (const c of columns) out[c] = c in r ? r[c] : null;
+    for (const [k, v] of Object.entries(r)) if (!(k in out)) out[k] = v;
+    return out;
+  });
+}
+/** Intersection rows (from the first input) take the values they lack from the matching rows of the other inputs. */
+export function fillFromOthers(rows: StepRow[], streams: StepRow[][], keys: string[]): StepRow[] {
+  if (!keys.length) return rows;
+  const others = streams.slice(1).map((s) => new Map(s.filter((r) => hasKey(r, keys)).map((r) => [keyOf(r, keys), r] as const)));
+  return rows.map((r) => {
+    const out = { ...r };
+    for (const m of others) {
+      const o = m.get(keyOf(r, keys));
+      if (!o) continue;
+      for (const [k, v] of Object.entries(o)) if ((out[k] === undefined || out[k] === null || out[k] === '') && v !== undefined) out[k] = v;
+    }
+    return out;
+  });
+}
+
 /** Rows of the first input whose key is in none of the other inputs; the others go to `excluded`. Needs 2+ inputs. */
 export function excludeStreams(streams: StepRow[][], config: Record<string, unknown>): { kept: StepRow[]; excluded: StepRow[] } {
   if (streams.length < 2) throw new Error('Exclusion needs at least 2 incoming links: the first is kept, the others are removed from it');
