@@ -4518,10 +4518,18 @@ function applyInbound(rows: Row[], s: DbWriteSettings, now = new Date()): { rows
 }
 
 /** Table target: the values to write for one inbound row (all its columns when nothing is mapped). */
-function tableRow(r: Row, maps: Compiled[], now: Date): Row {
+/** Values to write. No mappings: inbound columns with the same name as a table column (case ignored) are copied;
+ *  when the table's columns are known, other inbound columns are left out instead of failing the insert. */
+function tableRow(r: Row, maps: Compiled[], now: Date, tableCols?: Map<string, string>): Row {
   if (!maps.length) {
     const copy: Row = {};
-    for (const [k, v] of Object.entries(r)) if (COL_RE.test(k) && !PROTECTED.has(k)) copy[k] = v;
+    for (const [k, v] of Object.entries(r)) {
+      if (!COL_RE.test(k) || PROTECTED.has(k)) continue;
+      if (tableCols && tableCols.size) {
+        const dest = tableCols.get(k.toLowerCase());
+        if (dest && !PROTECTED.has(dest)) copy[dest] = v;
+      } else copy[k] = v;
+    }
     return copy;
   }
   const out: Row = {};
@@ -4583,7 +4591,7 @@ async function runDatabaseWrite(
   ctx: DbWriteCtx,
   node: { id: string; config: Record<string, unknown> },
   input: { rows: Row[]; truncated?: boolean },
-  resolveWritableTable: (schema: string) => Promise<string | { table: string; primaryKeys: string[] }>,
+  resolveWritableTable: (schema: string) => Promise<string | { table: string; primaryKeys: string[]; columns?: string[] }>,
 ): Promise<{ out: { rows: Row[]; truncated: boolean }; recordsIn: number; recordsOut: number; recordsFailed: number }> {
   const s = dbWriteSettings(node.config);
   const now = new Date();
@@ -4605,6 +4613,12 @@ async function runDatabaseWrite(
     s.keys = (pk.length ? pk : ['id']).map((k) => ({ source: k, dest: k, case_sensitive: true }));
   }
   const maps = compileMappings(s);
+  const tableCols = new Map<string, string>();
+  if (typeof resolved !== 'string') for (const c of resolved.columns ?? []) if (COL_RE.test(c)) tableCols.set(c.toLowerCase(), c);
+  if (!maps.length && tableCols.size && s.operation !== 'delete' && input.rows.length) {
+    const skippedCols = Object.keys(input.rows[0]).filter((k) => !tableCols.has(k.toLowerCase()) && !PROTECTED.has(k));
+    if (skippedCols.length) await ctx.log('warn', `Database Write: no column mapping, so ${skippedCols.length} inbound column(s) the table does not have are not written: ${skippedCols.slice(0, 10).join(', ')}${skippedCols.length > 10 ? '…' : ''}`, node.id);
+  }
   const LOOKUP = 200;
   let inserted = 0, updated = 0, deleted = 0, skipped = 0, failed = 0;
   let firstError: string | null = null;
@@ -4615,7 +4629,7 @@ async function runDatabaseWrite(
     const prepared: Array<{ key: string | null; values: Row }> = [];
     for (const r of batch) {
       try {
-        const values = s.operation === 'delete' ? {} : tableRow(r, maps, now);
+        const values = s.operation === 'delete' ? {} : tableRow(r, maps, now, tableCols);
         prepared.push({ key: s.keys.length ? inboundKey(r, s.keys) : null, values });
       } catch (e) {
         failed++;
@@ -5615,10 +5629,11 @@ async function resolveTable(ctx: ExecContext, ref: unknown, mode: 'read' | 'writ
   return def.table_name;
 }
 
-/** Primary key fields of a schema of this workspace (Database Write "match on the table's own key"). Empty = none. */
-async function schemaPrimaryKeys(ctx: ExecContext, ref: unknown): Promise<string[]> {
+/** Fields and primary key fields of a schema of this workspace (Database Write). Empty = unknown / none. */
+async function schemaFieldInfo(ctx: ExecContext, ref: unknown): Promise<{ columns: string[]; primaryKeys: string[] }> {
+  const none = { columns: [], primaryKeys: [] };
   const key = safeSchemaKey(str(ref).trim());
-  if (!key) return [];
+  if (!key) return none;
   const { data: defs } = await ctx.supabase
     .from('schema_definitions')
     .select('id, slug, table_name')
@@ -5628,9 +5643,10 @@ async function schemaPrimaryKeys(ctx: ExecContext, ref: unknown): Promise<string
     .limit(5);
   const list = (defs ?? []) as Array<{ id: string; slug: string; table_name: string | null }>;
   const def = list.find((d) => d.slug === key) ?? list.find((d) => d.table_name === key) ?? list[0];
-  if (!def) return [];
-  const { data: fields } = await ctx.supabase.from('schema_fields').select('name').eq('schema_id', def.id).eq('is_primary_key', true).order('sort_order');
-  return ((fields ?? []) as Array<{ name: string }>).map((f) => f.name).filter((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n));
+  if (!def) return none;
+  const { data: fields } = await ctx.supabase.from('schema_fields').select('name, is_primary_key').eq('schema_id', def.id).order('sort_order');
+  const list2 = ((fields ?? []) as Array<{ name: string; is_primary_key: boolean | null }>).filter((f) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name));
+  return { columns: list2.map((f) => f.name), primaryKeys: list2.filter((f) => f.is_primary_key).map((f) => f.name) };
 }
 
 function compare(op: string, left: unknown, right: string): boolean {
@@ -6482,10 +6498,11 @@ const EXECUTORS: Record<string, Executor> = {
 
   // Database Write (D-032; Configure popup D-058): db-write.ts. Inbound data or a table of this workspace;
   // insert / update / insert or update / delete, reconcile keys with case option, mapped columns with transforms.
-  action_db_write: (ctx, node, input) => runDatabaseWrite(ctx, node, input, async (schema) => ({
-    table: await resolveTable(ctx, schema, 'write'),
-    primaryKeys: node.config.match === 'direct' || !(Array.isArray(node.config.keys) && node.config.keys.length || str(node.config.match_key)) ? await schemaPrimaryKeys(ctx, schema).catch(() => []) : [],
-  })),
+  action_db_write: (ctx, node, input) => runDatabaseWrite(ctx, node, input, async (schema) => {
+    const table = await resolveTable(ctx, schema, 'write');
+    const info = await schemaFieldInfo(ctx, schema).catch(() => ({ columns: [] as string[], primaryKeys: [] as string[] }));
+    return { table, ...info };
+  }),
 
   target_export: (ctx, node, input) => exportFile(ctx, node, input),
   action_export: (ctx, node, input) => exportFile(ctx, node, input),

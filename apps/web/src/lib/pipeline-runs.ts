@@ -273,7 +273,8 @@ export function useCancelPipelineRun() {
 export const ACTIVE_RUN_STATUSES = ['queued', 'running', 'paused', 'waiting'] as const;
 
 /** The workflow's latest run (live: polled every 3 s while it is queued, running or paused). */
-export function useLatestPipelineRun(jobId: string | undefined) {
+/** idleMs: how often to check for a new run when none is going (a started trigger workflow checks more often). */
+export function useLatestPipelineRun(jobId: string | undefined, idleMs = 15000) {
   return useQuery({
     queryKey: ['pipeline-latest-run', jobId],
     enabled: Boolean(jobId),
@@ -290,7 +291,7 @@ export function useLatestPipelineRun(jobId: string | undefined) {
     },
     refetchInterval: (q) => {
       const st = (q.state.data as PipelineRun | null | undefined)?.status;
-      return st && (ACTIVE_RUN_STATUSES as readonly string[]).includes(st) ? 3000 : 15000;
+      return st && (ACTIVE_RUN_STATUSES as readonly string[]).includes(st) ? 3000 : idleMs;
     },
   });
 }

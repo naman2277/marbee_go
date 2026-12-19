@@ -448,13 +448,19 @@ export function DataJobDetailPage() {
   const hasTriggerStep = nodes.some(
     (n) => n.stepType.startsWith('trigger_') && n.stepType !== 'trigger_manual' && n.stepType !== 'trigger_schedule',
   );
-  const latestRunQ = useLatestPipelineRun(id);
+  // A started trigger workflow checks every 5 s for a run the server started (a file arrived…).
+  const latestRunQ = useLatestPipelineRun(id, hasTriggerStep && liveStatus === 'started' ? 5000 : 15000);
   const latestRun = latestRunQ.data ?? null;
   const runControls = usePipelineRunControls(id);
   const serverRunActive = isRunActive(latestRun);
-  // Trigger workflows (file, form, webhook…) show the server run too while one is going or paused, so a run
-  // that a file started and that waits at a "Pauses here" step is visible, with Resume / Stop.
-  const showServerRun = !hasTriggerStep || serverRunActive;
+  // When the trigger workflow was last started: runs from before that are not shown on the canvas or as status.
+  const [startedAt, setStartedAt] = useState<number>(() => {
+    try { return Number(localStorage.getItem(`pipeline_started_at_${id}`)) || 0; } catch { return 0; }
+  });
+  const lastRunAt = latestRun ? Date.parse(String(latestRun.queued_at ?? '')) || 0 : 0;
+  // Trigger workflows (file, form, webhook…) show the server's latest run on the canvas: going, paused or
+  // finished since the last Start, with step states, transition counts and failures, like a manual run.
+  const showServerRun = !hasTriggerStep || serverRunActive || (Boolean(latestRun) && lastRunAt >= startedAt);
   // Deliveries the latest run prepared: until they are sent the workflow shows "Waiting for Send now", not Finished.
   const runDeliveriesQ = useRunDeliveryStatuses(!hasTriggerStep ? latestRun?.id : undefined);
   const refetchRunDeliveries = runDeliveriesQ.refetch;
@@ -1430,19 +1436,20 @@ export function DataJobDetailPage() {
   useEffect(() => () => setBreadcrumbOverride(null), []);
 
   // ─── Edits while live: allowed, with a warning to restart (runs use the version published at Start) ───
+  // Only real edits count (steps, settings, links, positions), not the column lists a run fills in.
+  const editKey = useMemo(() => canonicalJson({
+    n: nodes.map((n) => ({ id: n.id, x: n.x, y: n.y, l: n.label, t: n.stepType, c: n.config, d: n.disabled ?? false, p: n.pauseBefore ?? false })),
+    e: edges.map((e) => [e.fromId, e.toId, e.fromHandle ?? null]),
+  }), [nodes, edges]);
   const [liveBaseline, setLiveBaseline] = useState<string | null>(null);
   useEffect(() => {
     if (!isRunning) { setLiveBaseline(null); return; }
     // Capture once the loaded graph is the saved one (not the empty graph before the steps load).
     if (!nodes.length || savedKeyRef.current === null || graphKey !== savedKeyRef.current) return;
-    setLiveBaseline((b) => b ?? graphKey);
-  }, [isRunning, graphKey, nodes.length]);
-  const editedWhileLive = isRunning && liveBaseline !== null && graphKey !== liveBaseline;
+    setLiveBaseline((b) => b ?? editKey);
+  }, [isRunning, graphKey, editKey, nodes.length]);
+  const editedWhileLive = isRunning && liveBaseline !== null && editKey !== liveBaseline;
 
-  // When the trigger workflow was last started: a failed run from before that is not shown as the status.
-  const [startedAt, setStartedAt] = useState<number>(() => {
-    try { return Number(localStorage.getItem(`pipeline_started_at_${id}`)) || 0; } catch { return 0; }
-  });
   const markStarted = () => {
     const t = Date.now();
     setStartedAt(t);
@@ -1460,7 +1467,7 @@ export function DataJobDetailPage() {
     setRunError('');
     try {
       await publishForTrigger();
-      setLiveBaseline(graphKey);
+      setLiveBaseline(editKey);
       markStarted();
     } catch (e) {
       setRunError(e instanceof Error ? e.message : String(e));
@@ -1493,7 +1500,6 @@ export function DataJobDetailPage() {
   };
 
   // One status chip for trigger workflows: a run that is going / paused / failed wins over "Started".
-  const lastRunAt = latestRun ? Date.parse(String(latestRun.queued_at ?? '')) || 0 : 0;
   const lastRunFailed = liveStatus === 'started' && latestRun?.status === 'failed' && lastRunAt >= startedAt;
   const badgeOverride: BadgeOverride | null = !hasTriggerStep ? null
     : serverRunActive
