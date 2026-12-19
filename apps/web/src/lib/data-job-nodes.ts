@@ -576,7 +576,10 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'decision_engine': return str('policy_slug') ? `Policy ${str('policy_slug')}` : 'Pick policy';
     case 'decision_score': return str('model') ? `${str('model')} model` : 'Set model';
     // AI
-    case 'ai_generate': return str('prompt') ? `→ ${str('output_field') || 'ai_text'}` : 'Write prompt';
+    case 'ai_generate': {
+      const outs = Array.isArray(config.outputs) ? (config.outputs as { name?: string }[]).map((o) => o.name).filter(Boolean) : [];
+      return str('prompt') ? `→ ${outs.length ? outs.join(', ') : str('output_field') || 'ai_text'}` : 'Write prompt';
+    }
     case 'ai_classify': return str('categories') ? 'Categories set' : 'Set categories';
     case 'ai_extract': return str('schema') ? 'Schema set' : 'Set extraction schema';
     case 'ai_translate': return str('target_lang') ? `→ ${str('target_lang')}` : 'Set language';

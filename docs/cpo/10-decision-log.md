@@ -1073,3 +1073,12 @@ the popup; steps saved with it still run). Rows are found either **on the table'
 were read from that same table: matched on its primary key fields, else `id`, no setup) or **on reconcile
 columns** (inbound = table column pairs, each case sensitive or not). With no reconcile columns the step uses the
 table's own key. The popup is laid out as numbered steps: table, what to do, how to find rows, columns.
+
+**Addendum to D-052 (2026-12-19, founder request): AI step Configure popup and output columns.** The four AI steps
+(Generate, Classify, Translate, Personalize) get one Configure popup: AI provider (only this workspace's connected
+providers, green tick; none → Marbee AI on credits), "What should the AI do for you?" (context, sent as the system
+prompt), a prompt with inbound columns inserted as {{column}} and previewed on the first inbound row, and the new
+columns it fills. Generate / Personalize can fill up to 20 columns at once, each with a name and a data type
+(text, number, yes/no, date): the model answers one JSON object, values are checked by type (unreadable → empty),
+an answer in the wrong format sends the row to Failed. Engine, keys, credits, limits and data/prompt separation are
+unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
