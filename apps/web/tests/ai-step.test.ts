@@ -209,3 +209,16 @@ test('Output columns: several typed columns filled per row; bad names dropped; v
   const m = buildMessages(aiTask('ai_generate', cfg), rows(1)[0]);
   assert.ok(m.system.includes('You score loyalty') && m.system.includes('"score":"<number>"'));
 });
+
+test('Fallback: failed rows get the same columns with the fallback values (typed), and _ai_error', async () => {
+  const db = creditsDb();
+  const d = deps((_u, i) => (i === 1 ? new Error('boom 500') : JSON.stringify({ subject: 'Hi', score: 9 })));
+  const cfg = { prompt: 'For {{first_name}}', outputs: [
+    { name: 'subject', type: 'text', fallback: 'Hello there' }, { name: 'score', type: 'number', fallback: '5' }, { name: 'vip', type: 'boolean' }] };
+  const r = await runAiStep(ctxFor(db), { id: 'n', type: 'ai_generate', config: cfg }, { rows: rows(3), truncated: false }, d);
+  const f = r.branches.failed.rows[0];
+  assert.deepEqual({ subject: f.subject, score: f.score, vip: f.vip, err: f._ai_error }, { subject: 'Hello there', score: 5, vip: null, err: 'ai_error' });
+  const one = await runAiStep(ctxFor(creditsDb()), { id: 'n', type: 'ai_generate', config: { prompt: 'x {{first_name}}', output_field: 'line', output_fallback: 'Hi' } },
+    { rows: rows(1), truncated: false }, deps(() => new Error('boom 500')));
+  assert.equal(one.branches.failed.rows[0].line, 'Hi');
+});

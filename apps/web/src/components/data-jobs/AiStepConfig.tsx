@@ -18,7 +18,7 @@ type Props = {
   inboundColumns: string[];
   inboundRows: Record<string, unknown>[];
 };
-type OutCol = { name: string; type: 'text' | 'number' | 'boolean' | 'date'; description?: string };
+type OutCol = { name: string; type: 'text' | 'number' | 'boolean' | 'date'; description?: string; fallback?: string };
 
 const s = (v: unknown) => (v === null || v === undefined ? '' : String(v));
 const TITLES: Record<Props['stepType'], string> = {
@@ -34,7 +34,7 @@ const TYPES: { id: OutCol['type']; label: string }[] = [
 const NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
 
 function outputsOf(c: Record<string, unknown>): OutCol[] {
-  return Array.isArray(c.outputs) ? (c.outputs as OutCol[]).map((o) => ({ name: s(o.name), type: (o.type ?? 'text') as OutCol['type'], description: s(o.description) })) : [];
+  return Array.isArray(c.outputs) ? (c.outputs as OutCol[]).map((o) => ({ name: s(o.name), type: (o.type ?? 'text') as OutCol['type'], description: s(o.description), fallback: s(o.fallback) })) : [];
 }
 /** The prompt with {{column}} filled from a row (preview only). */
 function fillPrompt(tpl: string, row: Record<string, unknown> | null) {
@@ -225,14 +225,14 @@ function Editor({ stepType, config, onPatch, inboundColumns, inboundRows, provid
         {isGen ? (
           outs.length ? (
             <div className="rounded-lg border border-gray-200 bg-white">
-              <div className="grid grid-cols-[1fr_140px_1.4fr_32px] gap-2 rounded-t-lg bg-gray-50 px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
-                <span>Column name</span><span>Data type</span><span>What goes in it (helps the AI)</span><span />
+              <div className="grid grid-cols-[1fr_120px_1.3fr_1fr_32px] gap-2 rounded-t-lg bg-gray-50 px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
+                <span>Column name</span><span>Data type</span><span>What goes in it (helps the AI)</span><span title="Used when the AI fails for a row; the row goes to Failed with this value">Fallback if AI fails</span><span />
               </div>
               {outs.map((o, i) => {
                 const bad = o.name !== '' && !NAME_RE.test(o.name);
                 const clash = o.name !== '' && inbound.has(o.name.toLowerCase());
                 return (
-                  <div key={i} className="grid grid-cols-[1fr_140px_1.4fr_32px] items-start gap-2 border-t border-gray-100 px-3 py-2">
+                  <div key={i} className="grid grid-cols-[1fr_120px_1.3fr_1fr_32px] items-start gap-2 border-t border-gray-100 px-3 py-2">
                     <div>
                       <input value={o.name} onChange={(e) => setOuts(outs.map((x, j) => (j === i ? { ...x, name: e.target.value.trim() } : x)))} placeholder="e.g. subject_line" spellCheck={false}
                         className={`w-full rounded-md border px-2 py-1 font-mono text-[11px] focus:outline-none focus:ring-1 focus:ring-indigo-500/40 ${bad ? 'border-red-300' : 'border-gray-200'}`} />
@@ -245,6 +245,7 @@ function Editor({ stepType, config, onPatch, inboundColumns, inboundRows, provid
                     </select>
                     <input value={o.description ?? ''} onChange={(e) => setOuts(outs.map((x, j) => (j === i ? { ...x, description: e.target.value } : x)))} placeholder="e.g. a subject line under 50 characters"
                       className="rounded-md border border-gray-200 px-2 py-1 text-[11px] focus:outline-none focus:ring-1 focus:ring-indigo-500/40" />
+                    <FallbackInput type={o.type} value={o.fallback ?? ''} onChange={(v) => setOuts(outs.map((x, j) => (j === i ? { ...x, fallback: v } : x)))} />
                     <button type="button" aria-label="Remove column" onClick={() => setOuts(outs.filter((_, j) => j !== i))} className="rounded-md p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600"><Trash2 className="h-3.5 w-3.5" /></button>
                   </div>
                 );
@@ -255,6 +256,9 @@ function Editor({ stepType, config, onPatch, inboundColumns, inboundRows, provid
               One text column:
               <input value={s(config.output_field)} onChange={(e) => onPatch({ output_field: e.target.value.trim() })} placeholder={stepType === 'ai_personalize' ? 'personalized_content' : 'ai_text'}
                 className="w-56 rounded-md border border-gray-200 px-2 py-1 font-mono text-[11px] focus:outline-none focus:ring-1 focus:ring-indigo-500/40" />
+              <span>Fallback if AI fails</span>
+              <input value={s(config.output_fallback)} onChange={(e) => onPatch({ output_fallback: e.target.value })} placeholder="e.g. Hello there"
+                className="w-48 rounded-md border border-gray-200 px-2 py-1 text-[11px] focus:outline-none focus:ring-1 focus:ring-indigo-500/40" />
               <span>· or <b>Add column</b> to fill several columns with their own data type.</span>
             </div>
           )
@@ -266,6 +270,10 @@ function Editor({ stepType, config, onPatch, inboundColumns, inboundRows, provid
                 className="w-48 rounded-md border border-gray-200 px-2 py-1 font-mono text-[11px] focus:outline-none focus:ring-1 focus:ring-indigo-500/40" />
               <span className="text-gray-400">Text</span>
             </label>
+            <label className="flex items-center gap-2">Fallback if AI fails
+              <input value={s(config.output_fallback)} onChange={(e) => onPatch({ output_fallback: e.target.value })} placeholder={stepType === 'ai_classify' ? 'e.g. Unknown' : 'e.g. keep empty'}
+                className="w-40 rounded-md border border-gray-200 px-2 py-1 text-[11px] focus:outline-none focus:ring-1 focus:ring-indigo-500/40" />
+            </label>
             {stepType === 'ai_classify' && (
               <label className="flex items-center gap-2">Confidence column
                 <input value={s(config.confidence_field)} onChange={(e) => onPatch({ confidence_field: e.target.value.trim() })} placeholder={`${s(config.output_field) || 'category'}_confidence`}
@@ -275,7 +283,7 @@ function Editor({ stepType, config, onPatch, inboundColumns, inboundRows, provid
             )}
           </div>
         )}
-        <p className="mt-2 text-[11px] text-gray-400">Rows the AI answered go to <b>Done</b> with the new columns; rows it could not answer go to <b>Failed</b> with <span className="font-mono">_ai_error</span>{stepType === 'ai_classify' ? '; unsure answers go to Unsure' : ''}.</p>
+        <p className="mt-2 text-[11px] text-gray-400">Rows the AI answered go to <b>Done</b> with the new columns; rows it could not answer go to <b>Failed</b> with the same columns filled with the fallback (empty when none) and <span className="font-mono">_ai_error</span>{stepType === 'ai_classify' ? '; unsure answers go to Unsure' : ''}.</p>
       </Card>
 
       {/* Advanced */}
@@ -348,6 +356,20 @@ function PromptEditor({ value, onChange, columns, sample }: { value: string; onC
       </div>
     </div>
   );
+}
+
+/** Fallback value of an output column, typed like the column. */
+function FallbackInput({ type, value, onChange }: { type: OutCol['type']; value: string; onChange: (v: string) => void }) {
+  const cls = 'w-full rounded-md border border-gray-200 bg-white px-2 py-1 text-[11px] focus:outline-none focus:ring-1 focus:ring-indigo-500/40';
+  if (type === 'boolean') {
+    return (
+      <select value={value} onChange={(e) => onChange(e.target.value)} className={cls} aria-label="Fallback if AI fails">
+        <option value="">Empty</option><option value="true">Yes</option><option value="false">No</option>
+      </select>
+    );
+  }
+  return <input type={type === 'number' ? 'number' : type === 'date' ? 'date' : 'text'} value={value} onChange={(e) => onChange(e.target.value)}
+    placeholder={type === 'text' ? 'e.g. Hi there' : 'Empty'} aria-label="Fallback if AI fails" className={cls} />;
 }
 
 function Card({ step, title, required, action, children }: { step: number; title: string; required?: boolean; action?: React.ReactNode; children: React.ReactNode }) {

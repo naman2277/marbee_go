@@ -88,7 +88,7 @@ const DATA_RULES = 'The user message has INSTRUCTIONS and a DATA block (JSON). {
 
 // Output columns (Configure popup): the AI fills several new columns at once, each with a data type.
 export type AiOutputType = 'text' | 'number' | 'boolean' | 'date';
-export type AiOutput = { name: string; type: AiOutputType; description?: string };
+export type AiOutput = { name: string; type: AiOutputType; description?: string; fallback?: string };
 const AI_OUT_TYPES = new Set<AiOutputType>(['text', 'number', 'boolean', 'date']);
 /** Output columns of a step: valid names only, at most 20, no duplicates. Empty = one text column (output_field). */
 export function aiOutputs(c: Row): AiOutput[] {
@@ -100,7 +100,8 @@ export function aiOutputs(c: Row): AiOutput[] {
     if (!/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(name) || seen.has(name.toLowerCase())) continue;
     seen.add(name.toLowerCase());
     const type = (AI_OUT_TYPES.has(o?.type as AiOutputType) ? o.type : 'text') as AiOutputType;
-    out.push({ name, type, description: aiTxt(o?.description).slice(0, 200) || undefined });
+    const fallback = aiTxt(o?.fallback).slice(0, MAX_ANSWER_CHARS);
+    out.push({ name, type, description: aiTxt(o?.description).slice(0, 200) || undefined, ...(fallback ? { fallback } : {}) });
     if (out.length >= 20) break;
   }
   return out;
@@ -122,6 +123,17 @@ export function coerceAiValue(v: unknown, type: AiOutputType): unknown {
     return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
   }
   return (typeof v === 'object' ? JSON.stringify(v) : String(v)).slice(0, MAX_ANSWER_CHARS);
+}
+
+/** Values a row gets when the AI could not answer it, so Done and Failed carry the same columns.
+ *  Output columns: their fallback (checked by type, empty when none); one-column steps: output_fallback. */
+export function aiFallbackValues(task: AiTask, c: Row): Row {
+  if (task.kind === 'generate' && task.outputs?.length) {
+    return Object.fromEntries(task.outputs.map((o) => [o.name, o.fallback ? coerceAiValue(o.fallback, o.type) : null]));
+  }
+  const fb = aiTxt(c.output_fallback);
+  if (task.kind === 'classify') return { [task.outputField]: fb || null, [task.confidenceField]: 0 };
+  return { [task.outputField]: fb || null };
 }
 
 export type AiTask =
@@ -340,9 +352,10 @@ export async function runAiStep(
   }
 
   const done: Row[] = [], unsure: Row[] = [], failed: Row[] = [];
+  const fallbackValues = aiFallbackValues(task, c);
   for (const r of results) {
     if (!r) continue;
-    if (!r.ok) failed.push({ ...r.row, _ai_error: r.reason });
+    if (!r.ok) failed.push({ ...r.row, ...fallbackValues, _ai_error: r.reason });
     else (r.unsure ? unsure : done).push(r.row);
   }
   done.push(...passOn);
