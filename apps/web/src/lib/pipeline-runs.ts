@@ -155,7 +155,7 @@ export type StartRunInput = {
  * from the latest version (so Start always runs what you see in the builder). Trigger workflows (file, form…) start
  * their runs on the server from the job's current version, so their Start / Restart calls this too.
  */
-export async function ensurePublishedVersion(jobId: string, currentVersion: number): Promise<number> {
+export async function ensurePublishedVersion(jobId: string, currentVersion: number, opts?: { keepActive?: boolean }): Promise<number> {
   let versionNumber = currentVersion;
   const [{ data: jobRow }, { data: latest }] = await Promise.all([
     supabase.from('data_jobs').select('workflow_json').eq('id', jobId).maybeSingle(),
@@ -172,6 +172,12 @@ export async function ensurePublishedVersion(jobId: string, currentVersion: numb
     });
     if (error) throw error;
     versionNumber = (data as { version?: number } | null)?.version ?? versionNumber + 1;
+  }
+  if (opts?.keepActive) {
+    // publish_data_job_version sets status 'published', but the server's file / form triggers only start runs for
+    // workflows with status 'active' (sql/119, 152). A trigger workflow must stay 'active' to keep picking up files.
+    const { error } = await supabase.from('data_jobs').update({ status: 'active' }).eq('id', jobId).neq('status', 'active');
+    if (error) throw error;
   }
   return versionNumber;
 }

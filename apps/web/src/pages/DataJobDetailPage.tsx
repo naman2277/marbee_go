@@ -1459,7 +1459,7 @@ export function DataJobDetailPage() {
     if (!id) return;
     await saveWorkflow.mutateAsync();
     savedKeyRef.current = graphKey;
-    await ensurePublishedVersion(id, (job?.current_version as number | undefined) ?? 0);
+    await ensurePublishedVersion(id, (job?.current_version as number | undefined) ?? 0, { keepActive: true });
   };
   const [restarting, setRestarting] = useState(false);
   const restartWithChanges = async () => {
