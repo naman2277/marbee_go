@@ -50,6 +50,8 @@ import { ReadSchemaInspector } from '@/components/data/ReadSchemaInspector';
 import { SendEmailActivityConfigurator } from '@/components/channels/SendEmailActivityConfigurator';
 import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
 import { DedupeConfig } from '@/components/data-jobs/DedupeConfig';
+import { SplitStreamConfig } from '@/components/data-jobs/SplitStreamConfig';
+import { splitStreamOutputs } from '@/lib/row-steps';
 import { FilterConfig } from '@/components/data-jobs/FilterConfig';
 import { FileArrivalConfig } from '@/components/data-jobs/FileArrivalConfig';
 import { DatabaseWriteConfig } from '@/components/data-jobs/DatabaseWriteConfig';
@@ -144,6 +146,10 @@ function visibleOutputs(node: CanvasNode): { id: string; label: string }[] | und
     const outs = filterStepPaths(node.config).map((p) => ({ id: p.id, label: p.label }));
     if (node.config.emit_no_match !== false) outs.push({ id: 'no_match', label: 'No match' });
     return outs.length > 1 ? outs : undefined;
+  }
+  // Split Stream: one output per named stream (2-6); an older column split keeps Match / Other.
+  if (node.stepType === 'transform_split') {
+    return splitStreamOutputs(node.config) ?? [{ id: 'match', label: 'Match' }, { id: 'other', label: 'Other' }];
   }
   const outs = paletteItem(node.stepType)?.outputs;
   if (!outs || outs.length < 2) return outs;
@@ -2975,8 +2981,8 @@ export function DataJobDetailPage() {
                             if (updated.stepType === 'transform_dedupe' && !updated.config.output_duplicates) {
                               setEdges((prev) => prev.filter((e) => !(e.fromId === updated.id && e.fromHandle === 'duplicates')));
                             }
-                            if (updated.stepType === 'filter') {
-                              // A removed path (or No match switched off) takes its links with it.
+                            if (updated.stepType === 'filter' || updated.stepType === 'transform_split') {
+                              // A removed path / stream (or No match switched off) takes its links with it.
                               const ids = new Set((visibleOutputs(updated) ?? []).map((o) => o.id));
                               setEdges((prev) => prev.filter((e) => !(e.fromId === updated.id && e.fromHandle && !ids.has(e.fromHandle))));
                             }
@@ -3877,7 +3883,8 @@ function PipelineInspectorParams({
   const isFilter = node.stepType === 'filter';
   const isDbWrite = node.stepType === 'action_db_write';
   const isAi = AI_STEP_TYPES.has(node.stepType);
-  const fields = isDedupe || isFilter || isDbWrite || isAi ? [] : NODE_CONFIG_FIELDS[node.stepType] ?? [];
+  const isStreamSplit = node.stepType === 'transform_split' && splitStreamOutputs(node.config) !== null;
+  const fields = isDedupe || isFilter || isDbWrite || isAi || isStreamSplit ? [] : NODE_CONFIG_FIELDS[node.stepType] ?? [];
 
   return (
     <div className="space-y-3">
@@ -3915,6 +3922,12 @@ function PipelineInspectorParams({
       {isFilter && (
         <div className="border-t border-gray-100 pt-3">
           <FilterConfig config={node.config} columns={inboundColumns ?? []} sampleRows={inboundRows ?? []} onPatch={(patch) => onChange({ ...node, config: { ...node.config, ...patch } })} />
+        </div>
+      )}
+
+      {isStreamSplit && (
+        <div className="border-t border-gray-100 pt-3">
+          <SplitStreamConfig config={node.config} onPatch={(patch) => onChange({ ...node, config: { ...node.config, ...patch } })} />
         </div>
       )}
 

@@ -489,3 +489,29 @@ test('Read Schema: On query error — Continue with no records, or fail the step
   assert.deepEqual(res.out.rows, []);
   await assert.rejects(getExecutor('source')!(ctxWith(failing), node('source', { schema: 'customers' }), ds([])), /permission denied/);
 });
+
+/* Split Stream copy mode: every row goes to every named stream (2-6). */
+import { splitStreamOutputs } from '../../../supabase/functions/pipeline-run-worker/row-steps.ts';
+
+test('Split Stream streams: defaults, names, limits and the older Match / Other split', () => {
+  assert.deepEqual(splitStreamOutputs({}), [{ id: 'stream_1', label: 'Stream 1' }, { id: 'stream_2', label: 'Stream 2' }]);
+  const named = splitStreamOutputs({ streams: [{ id: 'stream_1', name: 'Email' }, { id: 'stream_3', name: '  ' }, { id: 'stream_1', name: 'dup' }, { id: 'bad', name: 'x' }] });
+  assert.deepEqual(named, [{ id: 'stream_1', label: 'Email' }, { id: 'stream_3', label: 'Stream 3' }]);
+  const many = splitStreamOutputs({ streams: [1, 2, 3, 4, 5, 6].map((i) => ({ id: `stream_${i}`, name: `S${i}` })).concat([{ id: 'stream_7', name: 'S7' }]) });
+  assert.equal(many?.length, 6);
+  assert.deepEqual(splitStreamOutputs({ streams: [{ id: 'stream_2', name: 'Only' }] })?.map((s) => s.id), ['stream_2', 'stream_1']);
+  assert.equal(splitStreamOutputs({ field: 'country', operator: 'equals', value: 'IN' }), null);
+});
+
+test('Split Stream executor copies every row to each stream, as separate copies', async () => {
+  const rows = [{ id: 1, city: 'Pune' }, { id: 2, city: 'Delhi' }];
+  const res = await getExecutor('transform_split')!(noDb(), node('transform_split', { streams: [{ id: 'stream_1', name: 'Email' }, { id: 'stream_2', name: 'SMS' }, { id: 'stream_4', name: 'Push' }] }), ds(rows));
+  assert.deepEqual(Object.keys(res.branches ?? {}), ['stream_1', 'stream_2', 'stream_4']);
+  for (const b of Object.values(res.branches ?? {})) assert.deepEqual(b.rows, rows);
+  assert.equal(res.recordsOut, 2);
+  res.branches!.stream_1.rows[0].city = 'changed';
+  assert.equal(res.branches!.stream_2.rows[0].city, 'Pune');
+  const legacy = await getExecutor('transform_split')!(noDb(), node('transform_split', { field: 'city', value: 'pune' }), ds(rows));
+  assert.equal(legacy.branches?.match.rows.length, 1);
+  assert.equal(legacy.branches?.other.rows.length, 1);
+});

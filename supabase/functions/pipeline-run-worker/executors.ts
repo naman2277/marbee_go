@@ -25,7 +25,7 @@ import {
   filterStepPaths, hasConditions, matchesFilter, pickFields, routeFilterRow, safeColumn, safeSchemaKey, schemaReadable, type FilterGroup,
 } from './read-schema.ts';
 import {
-  aggregateRows, batchRows, dedupeRows, excludeStreams, formatRows, mergeStreams, refusedUrlReason, splitRows, intersectStreams, loadSuppressionFacts, scoreRows, selectFields, splitEligible, suppressRows,
+  aggregateRows, batchRows, dedupeRows, excludeStreams, formatRows, mergeStreams, refusedUrlReason, splitRows, splitStreamOutputs, intersectStreams, loadSuppressionFacts, scoreRows, selectFields, splitEligible, suppressRows,
   unionStreams, type LookupClient,
 } from './row-steps.ts';
 
@@ -1054,6 +1054,18 @@ const EXECUTORS: Record<string, Executor> = {
   },
 
   transform_split: async (ctx, node, input) => {
+    const streams = splitStreamOutputs(node.config);
+    if (streams) {
+      // Every row goes to every stream; each stream gets its own copies so one branch never changes another's rows.
+      await ctx.log('info', `Copied ${input.rows.length} row(s) to ${streams.length} streams: ${streams.map((s) => s.label).join(', ')}`, node.id);
+      return {
+        out: { rows: input.rows, truncated: input.truncated },
+        branches: Object.fromEntries(streams.map((s) => [s.id, { rows: input.rows.map((r) => ({ ...r })), truncated: input.truncated }])),
+        recordsIn: input.rows.length,
+        recordsOut: input.rows.length,
+        recordsFailed: 0,
+      };
+    }
     const { match, other } = splitRows(input.rows, node.config);
     await ctx.log('info', `Split on "${str(node.config.field)}": ${match.length} match, ${other.length} other`, node.id);
     return {

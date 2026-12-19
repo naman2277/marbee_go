@@ -5579,6 +5579,30 @@ function aggregateRows(rows: StepRow[], config: Record<string, unknown>): StepRo
 
 /* ---------------- Split Stream ---------------- */
 
+type SplitStream = { id: string; label: string };
+const MAX_SPLIT_STREAMS = 6;
+/**
+ * Copy mode: every inbound row goes to each named stream (2-6, ids stream_1..stream_6, names up to 40 characters).
+ * Returns null for an older step that splits on a column into Match / Other (it has a field and no streams).
+ */
+function splitStreamOutputs(config: Record<string, unknown>): SplitStream[] | null {
+  const raw = config.streams;
+  if (!Array.isArray(raw) && text(config.field).trim()) return null;
+  const out: SplitStream[] = [];
+  const seen = new Set<string>();
+  for (const s of (Array.isArray(raw) ? raw : []) as Record<string, unknown>[]) {
+    const id = text(s?.id).trim();
+    if (!/^stream_[1-6]$/.test(id) || seen.has(id) || out.length >= MAX_SPLIT_STREAMS) continue;
+    seen.add(id);
+    out.push({ id, label: text(s?.name).trim().slice(0, 40) || `Stream ${id.slice(7)}` });
+  }
+  for (let i = 1; out.length < 2; i++) {
+    const id = `stream_${i}`;
+    if (!seen.has(id)) { seen.add(id); out.push({ id, label: `Stream ${i}` }); }
+  }
+  return out;
+}
+
 /** Match / Other. Operators: equals, contains, in (comma list) — case-insensitive — and regex (as written). */
 function splitRows(rows: StepRow[], config: Record<string, unknown>): { match: StepRow[]; other: StepRow[] } {
   const field = text(config.field).trim();
@@ -6701,6 +6725,18 @@ const EXECUTORS: Record<string, Executor> = {
   },
 
   transform_split: async (ctx, node, input) => {
+    const streams = splitStreamOutputs(node.config);
+    if (streams) {
+      // Every row goes to every stream; each stream gets its own copies so one branch never changes another's rows.
+      await ctx.log('info', `Copied ${input.rows.length} row(s) to ${streams.length} streams: ${streams.map((s) => s.label).join(', ')}`, node.id);
+      return {
+        out: { rows: input.rows, truncated: input.truncated },
+        branches: Object.fromEntries(streams.map((s) => [s.id, { rows: input.rows.map((r) => ({ ...r })), truncated: input.truncated }])),
+        recordsIn: input.rows.length,
+        recordsOut: input.rows.length,
+        recordsFailed: 0,
+      };
+    }
     const { match, other } = splitRows(input.rows, node.config);
     await ctx.log('info', `Split on "${str(node.config.field)}": ${match.length} match, ${other.length} other`, node.id);
     return {
