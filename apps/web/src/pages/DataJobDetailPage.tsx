@@ -2006,7 +2006,8 @@ export function DataJobDetailPage() {
                         // Named outputs only count once the worker reported them (an older run has no branch_counts).
                         const knownBranch = !edge.fromHandle || !(out?.branch_counts) ? !isExclusion : (out.branch_counts as Record<string, number>)[edge.fromHandle] != null;
                         if ((bothExec || carried || (srcDone && (isExclusion || branchRows != null))) && knownBranch && rows != null && !(isMetadataOnly && rows <= 1)) {
-                          const label = rows >= 1000 ? `${(rows / 1000).toFixed(1)}k` : String(rows);
+                          // Exact count (Indian grouping), so e.g. 9,982 duplicates next to 18 unique adds up to the 10,000 rows in.
+                          const label = Number(rows).toLocaleString('en-IN');
                           const red = fromFailed || isExclusion;
                           const none = !red && rows === 0;
                           const tw = Math.max(50, label.length * 7 + 26);
