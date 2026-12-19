@@ -2124,7 +2124,8 @@ export function DataJobDetailPage() {
                 // Live server run (D-031): the step running now, and the step a paused run waits before.
                 const runStats = (latestRun?.stats ?? {}) as { current_node_id?: string };
                 const isServerCurrent = showServerRun && (latestRun?.status === 'running' || runPhase(latestRun) === 'stopping') && runStats.current_node_id === node.id;
-                const isServerPaused = showServerRun && latestRun?.status === 'paused' && latestRun.paused_node_id === node.id;
+                const isServerPaused = showServerRun && latestRun?.status === 'paused' && (latestRun.paused_node_id === node.id
+                  || ((latestRun.stats as { paused_nodes?: unknown } | null)?.paused_nodes as string[] | undefined)?.includes?.(node.id) === true);
                 // Other "pauses here" steps that rows have already reached while the run is paused: they hold too.
                 const isHoldingPause = !isServerPaused && showServerRun && latestRun?.status === 'paused' && Boolean(node.pauseBefore)
                   && edges.some((e) => e.toId === node.id && (() => {

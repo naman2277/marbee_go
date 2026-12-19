@@ -10,7 +10,7 @@
 
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
-import { buildPlan, parseGraph, unreachedNodes, type GNode } from './graph.ts';
+import { buildPlan, parseGraph, unreachedNodes, heldPaths, type GNode } from './graph.ts';
 import { assertSafeUrl, getExecutor, gzip, profileRows, WaitError, type Dataset, type ExecContext } from './executors.ts';
 import { queueDownstreamRuns } from './workflow-chain.ts';
 import { GateError, SkipError } from './campaign-send.ts';
@@ -224,6 +224,8 @@ serve(async (req) => {
     per_node: Array<Record<string, unknown>>;
     processed: number;
     total_failed: number;
+    /** Steps set to pause that held their path; Resume runs all of them. */
+    held?: string[];
   };
   let restored: PauseState | null = null;
   if (pausedAt) {
@@ -323,16 +325,21 @@ serve(async (req) => {
 
   // Disabled steps end their branch: they and the steps only they lead to are not run.
   const unreached = unreachedNodes(graph, plan.order);
+  // A step set to pause holds only its own path: the steps after it wait with it (a merge waits for all its
+  // inputs), every other path keeps running. The run parks once nothing else can run. Resume runs the held steps.
+  const released = new Set<string>(restored?.held ?? (pausedAt ? [pausedAt] : []));
+  const { held, waiting } = heldPaths(graph, plan.order, released, unreached);
   const endedSteps = new Map<string, string>();
 
   /** Save what the run has produced so far and park it before `nodeId`. */
-  const park = async (nodeId: string, reason: 'requested' | 'step') => {
+  const park = async (nodeId: string, reason: 'requested' | 'step', heldSteps: string[] = []) => {
     const pending = new Set(plan.order.filter((id) => !done.has(id)));
     const keep: PauseState['outputs'] = {};
     for (const [src, val] of outputs) {
       if ((plan.bySource.get(src) ?? []).some((e) => pending.has(e.target))) keep[src] = val;
     }
-    const state: PauseState = { outputs: keep, done: [...done], per_node: perNode, processed, total_failed: totalFailed };
+    const heldAll = [...new Set([nodeId, ...heldSteps])];
+    const state: PauseState = { outputs: keep, done: [...done], per_node: perNode, processed, total_failed: totalFailed, held: heldAll };
     const { error: upErr } = await supabase.storage
       .from('data-artifacts')
       .upload(statePath, new Blob([JSON.stringify(state)], { type: 'application/json' }), { upsert: true, contentType: 'application/json' });
@@ -343,14 +350,17 @@ serve(async (req) => {
       p_worker_token: workerToken,
       p_node_id: nodeId,
       p_reason: reason,
-      p_stats: { per_node: perNode, paused_before: label, duration_ms: Date.now() - startedAt },
+      p_stats: { per_node: perNode, paused_before: label, paused_nodes: heldAll, duration_ms: Date.now() - startedAt },
     });
     if (parked !== true) throw new Error('Pipeline worker lease is no longer active');
     await supabase.from('data_job_node_runs').upsert(
-      { run_id: runId, node_id: nodeId, node_type: nodeById.get(nodeId)?.type ?? '', node_label: label, worker_token: workerToken, state: 'queued', attempt: 0 },
+      heldAll.map((id) => ({ run_id: runId, node_id: id, node_type: nodeById.get(id)?.type ?? '', node_label: nodeById.get(id)?.label ?? id, worker_token: workerToken, state: 'queued', attempt: 0 })),
       { onConflict: 'run_id,node_id' },
     );
-    await log('info', reason === 'step' ? `Paused before '${label}' (this step is set to pause). Press Resume to run it.` : `Paused before '${label}'. Press Resume to continue.`, nodeId);
+    const names = heldAll.map((id) => `'${nodeById.get(id)?.label ?? id}'`).join(', ');
+    await log('info', reason === 'requested' ? `Paused before '${label}'. Press Resume to continue.`
+      : heldAll.length > 1 ? `Paused: ${heldAll.length} paths wait at ${names} (set to pause). Every other path ran. Press Resume to run them.`
+      : `Paused before '${label}' (this step is set to pause). Every other path ran. Press Resume to run it.`, nodeId);
     return json({ status: 'paused', paused_node: nodeId });
   };
 
@@ -380,8 +390,12 @@ serve(async (req) => {
       break;
     }
     if (!unreached.has(nodeId)) {
-      if ((cur as Record<string, unknown> | null)?.pause_requested_at) return await park(nodeId, 'requested');
-      if (node.pauseBefore && nodeId !== pausedAt) return await park(nodeId, 'step');
+      if ((cur as Record<string, unknown> | null)?.pause_requested_at) return await park(nodeId, 'requested', held);
+      // A held step and the steps after it wait; the other paths keep running.
+      if (waiting.has(nodeId)) {
+        if (held.includes(nodeId)) await log('info', `'${node.label}' is set to pause: this path waits here, the other paths keep running`, nodeId);
+        continue;
+      }
     }
     await touch({ current_node_id: nodeId, current_node_index: plan.order.indexOf(nodeId) });
 
@@ -560,6 +574,9 @@ serve(async (req) => {
     }
     done.add(nodeId);
   }
+
+  // Steps set to pause held their paths and everything else has run: park the run before them.
+  if (held.length && !runFailed && !canceled) return await park(held[0], 'step', held);
 
   // Preview mode: snapshot the last executed node's rows + column profile so
   // the UI can show real sample data for that node.
