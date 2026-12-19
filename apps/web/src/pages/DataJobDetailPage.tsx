@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams, useLocation, Link } from 'react-router-dom';
 import { runFailureReasons } from '@/lib/error-log';
 import { ExecutionNoticeRows, IssueBadges, type ExecutionNotice } from '@/components/data-jobs/ExecutionLogTable';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -11,8 +11,9 @@ import {
   AlertTriangle, RotateCcw, Clock, Table2, Filter as FilterIcon,
   Circle, Activity, Copy, FileSpreadsheet, Pause as PauseIcon,
   Sliders, Terminal, Info, Folder, FolderOpen, ChevronRight,
-  Download,
+  Download, RefreshCw,
 } from 'lucide-react';
+import { setBreadcrumbOverride } from '@/lib/breadcrumb-override';
 import type { Node, Edge } from 'reactflow';
 import { supabase } from '@/lib/supabase';
 import { fetchStepAllRows, fetchStepSamples } from '@/lib/step-samples';
@@ -28,8 +29,8 @@ import {
   parseWorkflowGraph, serializeWorkflowGraph, JOB_TYPES,
 } from '@/lib/data-jobs';
 import type { WorkflowNodeData } from '@/lib/data-jobs';
-import { useStartPipelineRun, usePipelineVersions, useLatestPipelineRun, usePipelineRunControls, useRunDeliveryStatuses, deleteWorkflow, type PipelineVersion } from '@/lib/pipeline-runs';
-import { WorkflowRunControls, isRunActive, runPhase } from '@/components/data-jobs/WorkflowRunControls';
+import { ensurePublishedVersion, useStartPipelineRun, usePipelineVersions, useLatestPipelineRun, usePipelineRunControls, useRunDeliveryStatuses, deleteWorkflow, type PipelineVersion } from '@/lib/pipeline-runs';
+import { WorkflowRunControls, isRunActive, runPhase, runBtnClass } from '@/components/data-jobs/WorkflowRunControls';
 import { usePipelineRunLive } from '@/lib/pipeline-run-live';
 import { canonicalJson } from '@/lib/campaign-approval-snapshot';
 import type { PipelineRunMode } from '@/lib/pipeline-runs';
@@ -283,14 +284,18 @@ const STATUS_CONFIG: Record<LiveStatus, { bg: string; text: string; label: strin
   finished: { bg: 'bg-slate-100', text: 'text-slate-600', label: 'Finished', iconClass: 'check' },
 };
 
-function StatusBadge({ liveStatus }: { liveStatus: LiveStatus }) {
-  const s = STATUS_CONFIG[liveStatus];
-  const icon = s.iconClass === 'loader' ? <Loader2 className={cn('w-3 h-3', s.spin && 'animate-spin')} />
-    : s.iconClass === 'pause' ? <Pause className="w-3 h-3" />
-    : s.iconClass === 'check' ? <CheckCircle2 className="w-3 h-3" />
+type BadgeOverride = { label: string; bg: string; text: string; icon: 'loader' | 'pause' | 'failed' };
+function StatusBadge({ liveStatus, override, title }: { liveStatus: LiveStatus; override?: BadgeOverride | null; title?: string }) {
+  const s = override ?? STATUS_CONFIG[liveStatus];
+  const kind = override ? override.icon : STATUS_CONFIG[liveStatus].iconClass;
+  const spin = override ? override.icon === 'loader' : STATUS_CONFIG[liveStatus].spin;
+  const icon = kind === 'loader' ? <Loader2 className={cn('w-3 h-3', spin && 'animate-spin')} />
+    : kind === 'pause' ? <Pause className="w-3 h-3" />
+    : kind === 'check' ? <CheckCircle2 className="w-3 h-3" />
+    : kind === 'failed' ? <XCircle className="w-3 h-3" />
     : null;
   return (
-    <span className={cn('flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-medium', s.bg, s.text)}>
+    <span title={title} className={cn('flex flex-shrink-0 items-center gap-1 whitespace-nowrap text-[11px] px-2.5 py-0.5 rounded-full font-semibold', s.bg, s.text)}>
       {icon} {s.label}
     </span>
   );
@@ -621,8 +626,8 @@ export function DataJobDetailPage() {
   }, [nodes, serverNodeRuns]);
   const isNodeDone = (n: CanvasNode) => n.lastStatus === 'success' || n.lastStatus === 'failed';
 
-  // Canvas is read-only while a run is going. A paused run can be edited: it resumes with the version it
-  // started with (runs are pinned to a published version), and the edits apply to the next Start.
+  // The workflow is live (listening for its trigger, or a run is going). It can still be edited: runs are pinned
+  // to a published version, so edits are saved and apply after a restart (founder, 2026-12-19). A warning says so.
   const isRunning = hasTriggerStep
     ? liveStatus === 'started' || liveStatus === 'start_requested' || liveStatus === 'stop_requested'
     : serverRunActive && latestRun?.status !== 'paused';
@@ -959,7 +964,7 @@ export function DataJobDetailPage() {
       setHasUnsavedChanges(false);
       return;
     }
-    if (graphKey === savedKeyRef.current || isRunning) return;
+    if (graphKey === savedKeyRef.current) return;
     const t = setTimeout(() => {
       if (saveWorkflow.isPending) return;
       const key = graphKey;
@@ -967,7 +972,7 @@ export function DataJobDetailPage() {
     }, 1500);
     return () => clearTimeout(t);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [graphKey, job, isRunning]);
+  }, [graphKey, job]);
 
 
   // ─── Canvas pan ─────────────────────────────────────────────────────
@@ -1135,7 +1140,6 @@ export function DataJobDetailPage() {
 
   const handleInputMouseDown = (e: React.MouseEvent, nodeId: string) => {
     e.stopPropagation();
-    if (isRunning) return;
     const incomingEdges = edges.filter((ed) => ed.toId === nodeId);
     if (incomingEdges.length > 0) {
       const edge = incomingEdges[incomingEdges.length - 1];
@@ -1145,7 +1149,6 @@ export function DataJobDetailPage() {
 
   const handleOutputMouseDown = (e: React.MouseEvent, nodeId: string, handle?: string) => {
     e.stopPropagation();
-    if (isRunning) return;
     const outgoing = edges.filter((ed) => ed.fromId === nodeId && ed.fromHandle === handle);
     if (outgoing.length > 0) {
       const edge = outgoing[outgoing.length - 1];
@@ -1191,7 +1194,6 @@ export function DataJobDetailPage() {
   // ─── Add / delete node ──────────────────────────────────────────────
 
   const addNode = (item: NodePaletteItem) => {
-    if (isRunning) return;
     const cx = canvasRef.current ? canvasRef.current.clientWidth / 2 : 400;
     const cy = canvasRef.current ? canvasRef.current.clientHeight / 2 : 300;
     const node: CanvasNode = {
@@ -1286,8 +1288,6 @@ export function DataJobDetailPage() {
         return;
       }
 
-      if (isRunning) return;
-
       const isMod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
 
@@ -1338,7 +1338,7 @@ export function DataJobDetailPage() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [nodes, edges, isRunning, selectedNode]);
+  }, [nodes, edges, selectedNode]);
 
   // ─── Execution with blink ──────────────────────────────────────────
 
@@ -1414,6 +1414,94 @@ export function DataJobDetailPage() {
   );
   const selectedNodeData = nodes.find((n) => n.id === selectedNode);
   const runDisabled = runJob.isPending || startRun.isPending || errors > 0;
+
+  // ─── Top bar breadcrumb: a campaign's workflow shows its campaign path, not Data › Pipelines › <id> ───
+  const location = useLocation();
+  useEffect(() => {
+    if (!job) return;
+    const name = String(job.name ?? 'Workflow');
+    const crumbs = parentCampaignId
+      ? [{ label: 'Campaigns', path: '/campaigns' },
+        ...(parentCampaign ? [{ label: String(parentCampaign.name), path: `/campaigns/${parentCampaign.id}?tab=workflows` }] : []),
+        { label: name }]
+      : [{ label: 'Data', path: '/data/jobs' }, { label: 'Pipelines', path: '/data/jobs' }, { label: name }];
+    setBreadcrumbOverride({ path: location.pathname, crumbs });
+  }, [job?.name, parentCampaignId, parentCampaign, location.pathname]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => setBreadcrumbOverride(null), []);
+
+  // ─── Edits while live: allowed, with a warning to restart (runs use the version published at Start) ───
+  const [liveBaseline, setLiveBaseline] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isRunning) { setLiveBaseline(null); return; }
+    // Capture once the loaded graph is the saved one (not the empty graph before the steps load).
+    if (!nodes.length || savedKeyRef.current === null || graphKey !== savedKeyRef.current) return;
+    setLiveBaseline((b) => b ?? graphKey);
+  }, [isRunning, graphKey, nodes.length]);
+  const editedWhileLive = isRunning && liveBaseline !== null && graphKey !== liveBaseline;
+
+  // When the trigger workflow was last started: a failed run from before that is not shown as the status.
+  const [startedAt, setStartedAt] = useState<number>(() => {
+    try { return Number(localStorage.getItem(`pipeline_started_at_${id}`)) || 0; } catch { return 0; }
+  });
+  const markStarted = () => {
+    const t = Date.now();
+    setStartedAt(t);
+    try { localStorage.setItem(`pipeline_started_at_${id}`, String(t)); } catch { /* private mode */ }
+  };
+  const publishForTrigger = async () => {
+    if (!id) return;
+    await saveWorkflow.mutateAsync();
+    savedKeyRef.current = graphKey;
+    await ensurePublishedVersion(id, (job?.current_version as number | undefined) ?? 0);
+  };
+  const [restarting, setRestarting] = useState(false);
+  const restartWithChanges = async () => {
+    setRestarting(true);
+    setRunError('');
+    try {
+      await publishForTrigger();
+      setLiveBaseline(graphKey);
+      markStarted();
+    } catch (e) {
+      setRunError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRestarting(false);
+    }
+  };
+
+  // ─── Refresh: pull the latest run and status from the server now (instead of waiting for the next poll) ───
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshFromServer = async () => {
+    if (!id) return;
+    setRefreshing(true);
+    try {
+      const [{ data: row }] = await Promise.all([
+        supabase.from('data_jobs').select('pipeline_status').eq('id', id).maybeSingle(),
+        latestRunQ.refetch(),
+        refetchServerRunLive(),
+        queryClient.invalidateQueries({ queryKey: ['data-job-runs', id] }),
+      ]);
+      const st = (row as { pipeline_status?: string } | null)?.pipeline_status as LiveStatus | undefined;
+      if (st && ['draft', 'started', 'paused', 'finished'].includes(st)) {
+        setLiveStatusRaw(st);
+        try { localStorage.setItem(`pipeline_live_status_${id}`, st); } catch { /* private mode */ }
+      }
+      if (latestRun?.id) void refetchRunDeliveries();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  // One status chip for trigger workflows: a run that is going / paused / failed wins over "Started".
+  const lastRunAt = latestRun ? Date.parse(String(latestRun.queued_at ?? '')) || 0 : 0;
+  const lastRunFailed = liveStatus === 'started' && latestRun?.status === 'failed' && lastRunAt >= startedAt;
+  const badgeOverride: BadgeOverride | null = !hasTriggerStep ? null
+    : serverRunActive
+      ? (runPhase(latestRun) === 'paused'
+        ? { label: 'Paused', bg: 'bg-amber-100', text: 'text-amber-700', icon: 'pause' }
+        : { label: 'Running', bg: 'bg-blue-100', text: 'text-blue-700', icon: 'loader' })
+      : lastRunFailed ? { label: 'Failed', bg: 'bg-red-100', text: 'text-red-700', icon: 'failed' }
+      : null;
 
   if (isLoading) {
     return (
@@ -1492,77 +1580,48 @@ export function DataJobDetailPage() {
     return (
       <div ref={containerRef} className="h-full flex flex-col bg-gray-100 overflow-hidden">
         {/* ─── Toolbar ────────────────────────────────────────────── */}
-        <div className={cn('h-12 border-b flex items-center px-3 gap-2 flex-shrink-0 z-20 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden', isRunning ? 'bg-gray-50 border-gray-300' : 'bg-white border-gray-200')}>
+        <div className="h-12 border-b border-gray-200 bg-white flex items-center px-3 gap-2 flex-shrink-0 z-20 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <button onClick={() => { if (hasUnsavedChanges) saveWorkflow.mutate(); navigate(backHref); }} className="p-1.5 rounded hover:bg-gray-100 text-gray-500" title={parentCampaign ? `Back to ${parentCampaign.name}` : 'Back to Pipelines'}>
             <ArrowLeft className="w-4 h-4" />
           </button>
           <div className="w-px h-6 bg-gray-200" />
-          {parentCampaign && (
-            <nav className="flex items-center gap-1 text-xs text-gray-500 whitespace-nowrap flex-shrink-0">
-              <Link to="/campaigns" className="hover:text-indigo-600">Campaigns</Link>
-              <span className="text-gray-300">/</span>
-              <Link to={`/campaigns/${parentCampaign.id}`} className="max-w-[160px] truncate font-medium hover:text-indigo-600">{parentCampaign.name}</Link>
-              <span className="text-gray-300">/</span>
-            </nav>
-          )}
 
           {/* Title */}
-          {editingTitle && !isRunning ? (
+          {editingTitle ? (
             <input autoFocus value={titleDraft} onChange={(e) => setTitleDraft(e.target.value)}
               onBlur={() => setEditingTitle(false)}
               onKeyDown={(e) => { if (e.key === 'Enter') setEditingTitle(false); }}
               className="text-sm font-medium text-gray-900 border-b border-indigo-400 outline-none bg-transparent px-1 py-0.5 w-60" />
           ) : (
-            <button onClick={() => { if (!isRunning) { setTitleDraft(job.name); setEditingTitle(true); } }} className={cn('text-sm font-medium px-1 py-0.5 truncate max-w-[240px]', isRunning ? 'text-gray-500 cursor-default' : 'text-gray-900 hover:text-indigo-600')}>{job.name}</button>
+            <button onClick={() => { setTitleDraft(job.name); setEditingTitle(true); }} className="text-sm font-medium px-1 py-0.5 truncate max-w-[240px] text-gray-900 hover:text-indigo-600">{job.name}</button>
           )}
 
-          {/* Execution status badge */}
-          {hasTriggerStep && <StatusBadge liveStatus={liveStatus} />}
+          {/* Current status (one chip) */}
+          {hasTriggerStep && (() => {
+            const listenText = nodes.some((n) => n.stepType === 'trigger_schedule') ? 'Scheduled' : 'Watching for its trigger';
+            const title = lastRunFailed && latestRun
+              ? `The last run failed (${new Date(latestRun.queued_at).toLocaleString()}). The workflow is still started and watches for new files. Open Monitoring › Jobs or the run for the error.`
+              : serverRunActive ? 'A run is going or paused: see the controls on the right'
+              : liveStatus === 'started' ? `${listenText}${scheduledNextRun ? ` · next ${scheduledNextRun.toLocaleString()}` : ''}`
+              : undefined;
+            const chip = <StatusBadge liveStatus={liveStatus} override={badgeOverride} title={title} />;
+            return lastRunFailed && latestRun
+              ? <Link to={`/data/runs/${latestRun.id}`} className="hover:opacity-80">{chip}</Link>
+              : chip;
+          })()}
 
-          {/* Scheduler indicator with hover upcoming countdown */}
-          {hasTriggerStep && liveStatus === 'started' && !executing && (
-            <div className="relative group flex items-center">
-              <span className="flex items-center gap-1 text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-medium cursor-help border border-emerald-200/80 shadow-xs">
-                <Circle className="w-2 h-2 fill-emerald-500 text-emerald-500 animate-pulse" />
-                {nodes.some(n => n.stepType === 'trigger_schedule') ? 'Scheduled' : 'Listening'}
-              </span>
-              {scheduledNextRun && (
-                <div className="absolute left-1/2 top-full mt-2 -translate-x-1/2 opacity-0 group-hover:opacity-100 transition-all duration-200 pointer-events-none z-50 whitespace-nowrap bg-slate-900/95 text-slate-100 text-xs p-3 rounded-xl shadow-2xl border border-slate-700/80 backdrop-blur-md">
-                  <div className="flex items-center gap-1.5 font-semibold text-emerald-400 mb-1">
-                    <Clock className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Upcoming Execution</span>
-                  </div>
-                  <p className="text-slate-300 text-[10px] font-mono mb-1">
-                    Target: {scheduledNextRun.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-                  </p>
-                  <div className="pt-1.5 border-t border-slate-800 flex items-center justify-between gap-3 font-mono text-[10px]">
-                    <span className="text-slate-400">Time pending:</span>
-                    <span className="text-amber-300 font-bold">{pendingBreakdown.fullFormatted}</span>
-                  </div>
-                  <p className="text-[9px] text-slate-400 mt-1 font-sans italic">
-                    Compact: {pendingBreakdown.formatted}
-                  </p>
-                </div>
-              )}
-            </div>
-          )}
-
-          {typeof job.current_version === 'number' && job.current_version > 0 && (
-            <span className="text-[10px] font-mono text-gray-400">v{job.current_version}</span>
-          )}
-
-          {/* Tabs */}
-          <div className="flex items-center gap-0.5 ml-2">
-            {([
-              { id: 'workflow' as PageTab, label: 'Canvas', icon: GitBranch },
-              { id: 'versions' as PageTab, label: 'Versions', icon: History },
-            ]).map(({ id: tabId, label, icon: Icon }) => (
-              <button key={tabId} onClick={() => setPageTab(tabId)}
-                className={cn('flex items-center gap-1 px-2 py-1 text-xs rounded-md', pageTab === tabId ? 'bg-indigo-50 text-indigo-700 font-medium' : 'text-gray-500 hover:bg-gray-50')}>
-                <Icon className="w-3 h-3" /> {label}
-              </button>
-            ))}
-          </div>
+          {/* Versions + Refresh (icons) */}
+          <button type="button" onClick={() => setPageTab('versions')}
+            title={typeof job.current_version === 'number' && job.current_version > 0 ? `Versions (published v${job.current_version})` : 'Versions'}
+            aria-label="Versions"
+            className="ml-1 p-1.5 rounded-md text-gray-500 hover:bg-gray-100 hover:text-indigo-600">
+            <History className="w-4 h-4" />
+          </button>
+          <button type="button" onClick={() => void refreshFromServer()} disabled={refreshing}
+            title="Refresh: load the latest status and runs from the server" aria-label="Refresh status"
+            className="p-1.5 rounded-md text-gray-500 hover:bg-gray-100 hover:text-indigo-600 disabled:opacity-60">
+            <RefreshCw className={cn('w-4 h-4', refreshing && 'animate-spin')} />
+          </button>
 
           <div className="flex-1" />
 
@@ -1578,17 +1637,20 @@ export function DataJobDetailPage() {
           {/* ── Run controls (D-031) ── */}
           {!isEmailStudioOpen && (hasTriggerStep ? (
             /* Trigger workflows: Start = listen for the trigger, Pause/Stop = stop listening. */
-            <div className="flex items-center gap-1.5 bg-slate-900 p-1 rounded-xl shadow-md border border-slate-800 flex-shrink-0">
+            <div className="flex items-center gap-1 flex-shrink-0">
               {/* Start / Resume */}
               <button
                 onClick={async () => {
+                  setRunError('');
                   if (liveStatus === 'paused') {
+                    try { await publishForTrigger(); } catch (e) { setRunError(e instanceof Error ? e.message : String(e)); return; }
+                    markStarted();
                     setLiveStatus('started');
                     return;
                   }
-                  const hasTrigger = nodes.some(n => n.stepType.startsWith('trigger_'));
-                  // Auto-save before starting
-                  try { await saveWorkflow.mutateAsync(); } catch {}
+                  // Save and publish: the server starts trigger runs from the published version.
+                  try { await publishForTrigger(); } catch (e) { setRunError(e instanceof Error ? e.message : String(e)); return; }
+                  markStarted();
                   // Reset execution state from any previous run
                   setExecutedNodes(new Set());
                   setExecutionLog([]);
@@ -1597,22 +1659,12 @@ export function DataJobDetailPage() {
                   setScheduleTriggered(false);
                   setNodes(prev => prev.map(n => ({ ...n, lastOutput: undefined, lastStatus: undefined, lastExecutionTimeMs: undefined })));
                   setLiveStatus('start_requested');
-                  if (hasTrigger) {
-                    setTimeout(() => setLiveStatus('started'), 600);
-                  } else {
-                    setTimeout(() => { setLiveStatus('started'); runJob.mutate({ mode: 'full' }); }, 600);
-                  }
+                  setTimeout(() => setLiveStatus('started'), 600);
                 }}
                 disabled={liveStatus === 'started' || liveStatus === 'start_requested' || (runDisabled && liveStatus !== 'paused')}
-                title={liveStatus === 'paused' ? 'Resume pipeline' : nodes.some(n => n.stepType.startsWith('trigger_')) ? 'Start (waits for trigger)' : 'Start execution'}
-                className={cn('flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all duration-150 shadow-sm',
-                  liveStatus === 'started' || liveStatus === 'start_requested'
-                    ? 'bg-emerald-500 text-white shadow-emerald-500/30 ring-2 ring-emerald-400 animate-pulse'
-                    : liveStatus === 'paused'
-                    ? 'bg-blue-600 hover:bg-blue-500 text-white active:scale-95 shadow-blue-600/30'
-                    : runDisabled
-                    ? 'bg-slate-800 text-slate-500 cursor-not-allowed opacity-50'
-                    : 'bg-emerald-600 hover:bg-emerald-500 text-white active:scale-95 shadow-emerald-600/30')}>
+                title={liveStatus === 'paused' ? 'Resume: watch for the trigger again' : liveStatus === 'started' ? 'Already started' : 'Start: save and watch for the trigger'}
+                className={runBtnClass(liveStatus === 'paused' ? 'resume' : 'start',
+                  liveStatus === 'started' || liveStatus === 'start_requested' ? 'active' : runDisabled && liveStatus !== 'paused' ? 'disabled' : 'enabled')}>
                 <Play className="w-3.5 h-3.5 fill-current" />
                 <span>{liveStatus === 'paused' ? 'Resume' : 'Start'}</span>
               </button>
@@ -1621,13 +1673,8 @@ export function DataJobDetailPage() {
               <button
                 onClick={() => setLiveStatus('paused')}
                 disabled={liveStatus !== 'started'}
-                title="Pause"
-                className={cn('flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all duration-150 shadow-sm',
-                  liveStatus === 'paused'
-                    ? 'bg-amber-500 text-white shadow-amber-500/30 ring-2 ring-amber-400'
-                    : liveStatus !== 'started'
-                    ? 'bg-slate-800 text-slate-500 cursor-not-allowed opacity-50'
-                    : 'bg-amber-600 hover:bg-amber-500 text-white active:scale-95 shadow-amber-600/30')}>
+                title="Pause: stop watching for the trigger for now"
+                className={runBtnClass('pause', liveStatus === 'paused' ? 'active' : liveStatus !== 'started' ? 'disabled' : 'enabled')}>
                 <Pause className="w-3.5 h-3.5 fill-current" />
                 <span>Pause</span>
               </button>
@@ -1639,14 +1686,9 @@ export function DataJobDetailPage() {
                   setTimeout(() => setLiveStatus('finished'), 800);
                 }}
                 disabled={liveStatus !== 'started' && liveStatus !== 'paused'}
-                title="Stop"
-                className={cn('flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all duration-150 shadow-sm',
-                  liveStatus === 'stop_requested'
-                    ? 'bg-rose-500 text-white shadow-rose-500/30 ring-2 ring-rose-400'
-                    : liveStatus !== 'started' && liveStatus !== 'paused'
-                    ? 'bg-slate-800 text-slate-500 cursor-not-allowed opacity-50'
-                    : 'bg-rose-600 hover:bg-rose-500 text-white active:scale-95 shadow-rose-600/30')}>
-                <Square className="w-3.5 h-3.5 fill-current" />
+                title="Stop watching for the trigger"
+                className={runBtnClass('stop', liveStatus === 'stop_requested' ? 'active' : liveStatus !== 'started' && liveStatus !== 'paused' ? 'disabled' : 'enabled')}>
+                <Square className="w-3 h-3 fill-current" />
                 <span>Stop</span>
               </button>
 
@@ -1656,20 +1698,20 @@ export function DataJobDetailPage() {
                 const at = latestRun.paused_node_id ? nodes.find((n) => n.id === latestRun.paused_node_id)?.label : null;
                 const busy = runControls.pause.isPending || runControls.resume.isPending || runControls.stop.isPending;
                 return (
-                  <div className="ml-1 flex items-center gap-1.5 border-l border-slate-700 pl-2">
-                    <span className={cn('whitespace-nowrap text-[11px] font-semibold', phase === 'paused' ? 'text-amber-300' : 'text-emerald-300')}>
+                  <div className="ml-1 flex items-center gap-1 border-l border-gray-200 pl-2">
+                    <span className={cn('whitespace-nowrap text-[11px] font-semibold', phase === 'paused' ? 'text-amber-700' : 'text-blue-700')}>
                       {phase === 'paused' ? `Run paused${at ? ` before ${at}` : ''}` : phase === 'queued' ? 'Run queued' : phase === 'stopping' ? 'Run stopping…' : 'Run in progress'}
                     </span>
                     {phase === 'paused' && (
                       <button type="button" disabled={busy} onClick={() => control(runControls.resume)}
-                        className="flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-blue-500 disabled:opacity-50">
+                        className={cn(runBtnClass('resume', 'enabled'), 'disabled:opacity-50')}>
                         <Play className="h-3 w-3 fill-current" /> Resume run
                       </button>
                     )}
                     {phase !== 'stopping' && (
                       <button type="button" disabled={busy}
                         onClick={() => { if (phase === 'paused' || window.confirm('Stop this run? The step that is running finishes, then nothing else runs.')) control(runControls.stop); }}
-                        className="flex items-center gap-1 rounded-lg bg-slate-700 px-2.5 py-1.5 text-xs font-bold text-slate-100 hover:bg-rose-600 disabled:opacity-50">
+                        className={cn(runBtnClass('stop', 'enabled'), 'disabled:opacity-50')}>
                         <Square className="h-3 w-3 fill-current" /> Stop run
                       </button>
                     )}
@@ -1727,19 +1769,17 @@ export function DataJobDetailPage() {
               : saveMsg && saveMsg !== 'Saved' ? saveMsg
               : lastSavedAt ? `Saved ${new Date(lastSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
               : 'All changes saved';
-            const tip = unsaved && isRunning ? 'Unsaved changes — they save when the run ends' : text;
+            const tip = text;
             return (
               <span className="w-[120px] flex-shrink-0 truncate text-right text-[11px] text-gray-500" title={tip} aria-live="polite">{text}</span>
             );
           })()}
           <button
             onClick={() => { const key = graphKey; saveWorkflow.mutate(undefined, { onSuccess: () => { savedKeyRef.current = key; } }); }}
-            disabled={saveWorkflow.isPending || isRunning}
-            title={isRunning ? 'Editing is locked while a run is active' : 'Save now'}
+            disabled={saveWorkflow.isPending}
+            title="Save now"
             className={cn('flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-md transition-colors',
-              isRunning
-                ? 'bg-gray-100 text-gray-400 cursor-not-allowed'
-                : savedKeyRef.current !== null && graphKey !== savedKeyRef.current
+              savedKeyRef.current !== null && graphKey !== savedKeyRef.current
                 ? 'bg-indigo-600 text-white hover:bg-indigo-700'
                 : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
             )}>
@@ -1768,6 +1808,21 @@ export function DataJobDetailPage() {
             {deletingWorkflow ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
           </button>
         </div>
+
+        {editedWhileLive && (
+          <div role="status" className="flex flex-shrink-0 items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-xs text-amber-800">
+            <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0 text-amber-600" />
+            <span className="flex-1">
+              You changed this workflow while it is {hasTriggerStep ? 'started' : 'running'}. The changes are saved, but {hasTriggerStep ? 'runs keep using the last started version until you restart.' : 'this run keeps the version it started with. Stop it and Start again to use them.'}
+            </span>
+            {hasTriggerStep && (
+              <button type="button" onClick={() => void restartWithChanges()} disabled={restarting}
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-60">
+                {restarting ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCcw className="h-3 w-3" />} Restart with changes
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="flex-1 flex overflow-hidden relative">
           {/* ─── Node palette (left) ──────────────────────────────── */}
@@ -1827,7 +1882,6 @@ export function DataJobDetailPage() {
             tabIndex={0}
             className="flex-1 relative overflow-hidden cursor-grab active:cursor-grabbing outline-none"
             onKeyDown={(e) => {
-              if (isRunning) return;
               if (e.key === 'Delete' || e.key === 'Backspace') {
                 if (selectedNodesRef.current.size > 0) { e.preventDefault(); deleteSelectedNodes(); }
                 else if (selectedNode) { e.preventDefault(); deleteNode(selectedNode); }
@@ -2315,9 +2369,8 @@ export function DataJobDetailPage() {
                     style={{ left: Math.min(stepMenu.x, window.innerWidth - 300), top: Math.min(stepMenu.y, window.innerHeight - 260) }}>
                     <p className="truncate border-b border-gray-100 px-3 pb-1.5 pt-1 text-[10px] font-bold uppercase tracking-wider text-gray-400">{n.label}</p>
                     {opts.map((o) => (
-                      <button key={o.id} role="menuitemradio" aria-checked={mode === o.id} disabled={isRunning}
+                      <button key={o.id} role="menuitemradio" aria-checked={mode === o.id}
                         onClick={() => setMode(o.id)}
-                        title={isRunning ? 'Stop or finish the run to change this' : undefined}
                         className={cn('flex w-full items-start gap-2.5 px-3 py-2 text-left hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50', mode === o.id && 'bg-indigo-50/60')}>
                         <o.Icon className={cn('mt-0.5 h-3.5 w-3.5 shrink-0 fill-current', o.tone)} />
                         <span className="min-w-0 flex-1">
@@ -2740,10 +2793,10 @@ export function DataJobDetailPage() {
                 </button>
               </div>
 
-              {isRunning && (
+              {editedWhileLive && (
                 <div className="mx-4 mt-3 px-3.5 py-2.5 bg-amber-50/90 border border-amber-200/80 rounded-xl text-xs font-medium text-amber-800 flex items-center gap-2 shadow-xs">
-                  <div className="w-2 h-2 rounded-full bg-amber-500 animate-pulse flex-shrink-0" />
-                  <span>Pipeline is currently running. Pause or stop execution to edit configuration.</span>
+                  <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 text-amber-600" />
+                  <span>You changed this workflow while it is running. Restart it to use the changes.</span>
                 </div>
               )}
 
@@ -2880,7 +2933,7 @@ export function DataJobDetailPage() {
                       </>
                     )}
 
-                    <fieldset disabled={isRunning} className={cn('min-w-0', isRunning && 'opacity-60 pointer-events-none')}>
+                    <fieldset className="min-w-0">
                       {selectedNodeData.stepType === 'source' ? (
                         <ReadSchemaInspector node={selectedNodeData} onChange={(updated) => setNodes((prev) => prev.map((n) => n.id === updated.id ? updated : n))} />
                       ) : (

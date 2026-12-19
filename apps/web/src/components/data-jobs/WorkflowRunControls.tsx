@@ -32,6 +32,16 @@ export function runPhase(run: PipelineRun | null | undefined): RunPhase {
   }
 }
 
+/** Run-control buttons (Start / Resume / Pause / Stop): light, bordered, matching the rest of the toolbar. */
+export function runBtnClass(kind: 'start' | 'resume' | 'pause' | 'stop', state: 'enabled' | 'active' | 'disabled'): string {
+  const base = 'inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed';
+  if (state === 'disabled') return `${base} border-gray-200 bg-white text-gray-300`;
+  if (kind === 'start') return `${base} ${state === 'active' ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700'}`;
+  if (kind === 'resume') return `${base} border-indigo-600 bg-indigo-600 text-white hover:bg-indigo-700`;
+  if (kind === 'pause') return `${base} ${state === 'active' ? 'border-amber-200 bg-amber-50 text-amber-700' : 'border-gray-200 bg-white text-gray-700 hover:border-amber-200 hover:bg-amber-50 hover:text-amber-700'}`;
+  return `${base} ${state === 'active' ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-gray-200 bg-white text-gray-700 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700'}`;
+}
+
 export function isRunActive(run: PipelineRun | null | undefined): boolean {
   const p = runPhase(run);
   return p !== 'idle';
@@ -114,7 +124,6 @@ export function WorkflowRunControls({
   const isResume = phase === 'paused' || phase === 'pausing';
   const startEnabled = !busy && !starting && (isResume || (phase === 'idle' && canStart));
 
-  const btn = 'flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold shadow-sm transition-all duration-150 disabled:cursor-not-allowed';
 
   return (
     <div className="flex items-center gap-2">
@@ -142,7 +151,7 @@ export function WorkflowRunControls({
       </div>
       {error && <span className="max-w-[240px] truncate text-[11px] font-semibold text-red-600" title={error}>{error}</span>}
 
-      <div className="flex flex-shrink-0 items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 p-1 shadow-md">
+      <div className="flex flex-shrink-0 items-center gap-1">
         <button
           type="button"
           onClick={isResume ? onResume : onStart}
@@ -153,7 +162,7 @@ export function WorkflowRunControls({
               : !canStart ? startBlockedReason ?? 'Fix the errors first'
               : 'Start: save and run the workflow'
           }
-          className={cn(btn, startEnabled ? (isResume ? 'bg-blue-600 text-white hover:bg-blue-500 active:scale-95' : 'bg-emerald-600 text-white hover:bg-emerald-500 active:scale-95') : 'bg-slate-800 text-slate-500 opacity-60')}
+          className={runBtnClass(isResume ? 'resume' : 'start', startEnabled ? 'enabled' : 'disabled')}
         >
           {starting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5 fill-current" />}
           <span>{isResume ? 'Resume' : 'Start'}</span>
@@ -163,7 +172,7 @@ export function WorkflowRunControls({
           onClick={onPause}
           disabled={!canPause}
           title={canPause ? 'Pause: the current step finishes, then the run waits' : 'Nothing to pause'}
-          className={cn(btn, canPause ? 'bg-amber-600 text-white hover:bg-amber-500 active:scale-95' : phase === 'paused' || phase === 'pausing' ? 'bg-amber-500 text-white ring-2 ring-amber-400' : 'bg-slate-800 text-slate-500 opacity-60')}
+          className={runBtnClass('pause', canPause ? 'enabled' : phase === 'paused' || phase === 'pausing' ? 'active' : 'disabled')}
         >
           <Pause className="h-3.5 w-3.5 fill-current" />
           <span>Pause</span>
@@ -173,7 +182,7 @@ export function WorkflowRunControls({
           onClick={onStop}
           disabled={!canStop}
           title={canStop ? 'Stop: end this run (the current step finishes first)' : 'Nothing to stop'}
-          className={cn(btn, canStop ? 'bg-rose-600 text-white hover:bg-rose-500 active:scale-95' : phase === 'stopping' ? 'bg-rose-500 text-white ring-2 ring-rose-400' : 'bg-slate-800 text-slate-500 opacity-60')}
+          className={runBtnClass('stop', canStop ? 'enabled' : phase === 'stopping' ? 'active' : 'disabled')}
         >
           <Square className="h-3.5 w-3.5 fill-current" />
           <span>Stop</span>

@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { NavLink, Link, useLocation } from 'react-router-dom';
+import { useBreadcrumbOverride } from '@/lib/breadcrumb-override';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   LayoutDashboard, TrendingUp, Sparkles, Users, Activity, Bell, Target,
@@ -197,7 +198,9 @@ export function Sidebar() {
 function useBreadcrumbs() {
   const location = useLocation();
   const path = location.pathname;
+  const override = useBreadcrumbOverride();
   const crumbs: { label: string; path?: string }[] = [];
+  if (override && override.path === path) return override.crumbs;
 
   // The most specific nav item wins (e.g. /customers/audiences over /customers).
   let best: { section: string; label: string; path: string } | null = null;
