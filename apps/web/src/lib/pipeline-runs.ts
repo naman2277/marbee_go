@@ -150,30 +150,37 @@ export type StartRunInput = {
  * so the run is pinned to an immutable graph. The Phase-B worker picks up rows
  * with status 'queued'.
  */
+/**
+ * Runs are pinned to a published version. Publish one when there is none yet, or when the saved workflow differs
+ * from the latest version (so Start always runs what you see in the builder). Trigger workflows (file, form…) start
+ * their runs on the server from the job's current version, so their Start / Restart calls this too.
+ */
+export async function ensurePublishedVersion(jobId: string, currentVersion: number): Promise<number> {
+  let versionNumber = currentVersion;
+  const [{ data: jobRow }, { data: latest }] = await Promise.all([
+    supabase.from('data_jobs').select('workflow_json').eq('id', jobId).maybeSingle(),
+    supabase.from('data_job_versions').select('version_number, snapshot').eq('job_id', jobId)
+      .order('version_number', { ascending: false }).limit(1).maybeSingle(),
+  ]);
+  if (latest?.version_number) versionNumber = latest.version_number as number;
+  const latestGraph = (latest?.snapshot as { graph?: unknown } | null | undefined)?.graph;
+  const changed = !latest || canonicalJson(latestGraph ?? null) !== canonicalJson(jobRow?.workflow_json ?? null);
+  if (versionNumber < 1 || changed) {
+    const { data, error } = await supabase.rpc('publish_data_job_version', {
+      p_job_id: jobId,
+      p_change_notes: versionNumber < 1 ? 'Auto-published on first run' : 'Auto-published on Start (workflow changed)',
+    });
+    if (error) throw error;
+    versionNumber = (data as { version?: number } | null)?.version ?? versionNumber + 1;
+  }
+  return versionNumber;
+}
+
 export function useStartPipelineRun() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (input: StartRunInput): Promise<PipelineRun> => {
-      let versionNumber = input.currentVersion;
-
-      // Runs are pinned to a published version. Publish one when there is none yet, or when the saved
-      // workflow differs from the latest version (so Start always runs what you see in the builder).
-      const [{ data: jobRow }, { data: latest }] = await Promise.all([
-        supabase.from('data_jobs').select('workflow_json').eq('id', input.jobId).maybeSingle(),
-        supabase.from('data_job_versions').select('version_number, snapshot').eq('job_id', input.jobId)
-          .order('version_number', { ascending: false }).limit(1).maybeSingle(),
-      ]);
-      if (latest?.version_number) versionNumber = latest.version_number as number;
-      const latestGraph = (latest?.snapshot as { graph?: unknown } | null | undefined)?.graph;
-      const changed = !latest || canonicalJson(latestGraph ?? null) !== canonicalJson(jobRow?.workflow_json ?? null);
-      if (versionNumber < 1 || changed) {
-        const { data, error } = await supabase.rpc('publish_data_job_version', {
-          p_job_id: input.jobId,
-          p_change_notes: versionNumber < 1 ? 'Auto-published on first run' : 'Auto-published on Start (workflow changed)',
-        });
-        if (error) throw error;
-        versionNumber = (data as { version?: number } | null)?.version ?? versionNumber + 1;
-      }
+      const versionNumber = await ensurePublishedVersion(input.jobId, input.currentVersion);
 
       const { data: version } = await supabase
         .from('data_job_versions')
