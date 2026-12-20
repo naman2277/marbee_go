@@ -5307,14 +5307,16 @@ const normName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
  * `labels`: a name per input for the messages. Empty inputs are not checked. Union without keys and none found
  * keeps all rows (a warning); Intersection needs keys.
  */
-function checkSetInputs(streams: StepRow[][], config: Record<string, unknown>, step: 'Union' | 'Intersection', labels: string[] = []): { keys: string[]; issues: SetIssue[]; columns: string[] } {
+function checkSetInputs(streams: StepRow[][], config: Record<string, unknown>, step: 'Union' | 'Intersection' | 'Exclusion', labels: string[] = []): { keys: string[]; issues: SetIssue[]; columns: string[] } {
   const issues: SetIssue[] = [];
-  // Union and Intersection need the same structure in both inputs.
+  // Union and Intersection need the same structure in both inputs. Exclusion only needs the identity column(s)
+  // in both (an exclusion set is often just a list of ids or emails); only those are compared.
   const strict = true;
+  const onlyKeys = step === 'Exclusion';
   const name = (i: number) => labels[i] ? `"${labels[i]}"` : `input ${i + 1}`;
   let keys: string[] = [];
   try { keys = setKeyFields(config, streams); } catch (e) {
-    if (step === 'Intersection') throw e;
+    if (step !== 'Union') throw e;
     issues.push({ level: 'warn', message: 'No identity column (customer_id, id or email) found: all rows are kept and duplicates are not removed. Pick the identity column in Configure.' });
   }
   const live = streams.map((rows, i) => ({ i, rows, prof: profileInput(rows) })).filter((s) => s.rows.length > 0);
@@ -5324,6 +5326,14 @@ function checkSetInputs(streams: StepRow[][], config: Record<string, unknown>, s
   }
   const columns: string[] = [];
   for (const s of live) for (const c of s.prof.keys()) if (!columns.includes(c)) columns.push(c);
+  if (onlyKeys) {
+    for (const c of keys) {
+      const kinds = new Map<ValueKind, number[]>();
+      for (const s of live) for (const k of s.prof.get(c) ?? []) kinds.set(k, [...(kinds.get(k) ?? []), s.i]);
+      if (kinds.size > 1) issues.push({ level: 'error', message: `"${c}" holds different kinds of values (${[...kinds].map(([k, ins]) => `${k} in ${ins.map(name).join(', ')}`).join('; ')}), so people cannot be matched. Make them the same type before this step.` });
+    }
+    return { keys, issues, columns };
+  }
   // Same field, different spelling.
   const byNorm = new Map<string, string[]>();
   for (const c of columns) byNorm.set(normName(c), [...(byNorm.get(normName(c)) ?? []), c]);
@@ -5374,7 +5384,7 @@ function fillFromOthers(rows: StepRow[], streams: StepRow[][], keys: string[]): 
 
 /** Rows of the first input whose key is in none of the other inputs; the others go to `excluded`. Needs 2+ inputs. */
 function excludeStreams(streams: StepRow[][], config: Record<string, unknown>): { kept: StepRow[]; excluded: StepRow[] } {
-  if (streams.length < 2) throw new Error('Exclusion needs at least 2 incoming links: the first is kept, the others are removed from it');
+  if (streams.length < 2) throw new Error('Exclusion needs 2 incoming links: the primary set and the exclusion set');
   const keys = setKeyFields(config, streams);
   const remove = new Set<string>();
   for (const s of streams.slice(1)) for (const r of s) if (hasKey(r, keys)) remove.add(keyOf(r, keys));
@@ -6271,7 +6281,7 @@ const CUSTOMER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 const SENT_STATUSES = ['queued', 'sent', 'delivered', 'opened', 'clicked'];
 
 /** Checks a Union / Intersection's inputs: errors stop the step (all listed), warnings go to the log. */
-async function checkedSetInputs(ctx: ExecContext, node: GNode, streams: Dataset['rows'][], step: 'Union' | 'Intersection', sources: string[] = []) {
+async function checkedSetInputs(ctx: ExecContext, node: GNode, streams: Dataset['rows'][], step: 'Union' | 'Intersection' | 'Exclusion', sources: string[] = []) {
   const labels = sources.map((src) => ctx.graph?.nodes.find((n) => n.id === src.split(':')[0])?.label ?? '');
   const res = checkSetInputs(streams, node.config, step, labels);
   const errors = res.issues.filter((i) => i.level === 'error');
@@ -6925,10 +6935,17 @@ const EXECUTORS: Record<string, Executor> = {
     await ctx.log('info', `Intersection of ${streams.length} inputs by ${keys.join(', ')}: ${rows.length} of ${streams[0].length} row(s) are in all of them${issues.length ? ` · ${issues.length} warning(s)` : ''}`, node.id);
     return rowsResult(input, rows);
   },
+  // Exclusion: exactly two inputs; the primary set minus anyone found in the exclusion set (same identity columns).
+  // Removed people go to the "excluded" output.
   set_exclusion: async (ctx, node, input) => {
-    const streams = input.streams ?? [input.rows];
-    const { kept, excluded } = excludeStreams(streams, node.config);
-    await ctx.log('info', `Exclusion: kept ${kept.length}, removed ${excluded.length} found in the other input(s)`, node.id);
+    let streams = input.streams ?? [input.rows];
+    let sources = input.streamSources ?? [];
+    if (streams.length !== 2) throw new Error(`Exclusion takes exactly 2 incoming links: the primary set and the exclusion set (it has ${streams.length})`);
+    const primary = str(node.config.primary_source);
+    if (primary && sources[1] === primary) { streams = [streams[1], streams[0]]; sources = [sources[1], sources[0]]; }
+    const { keys } = await checkedSetInputs(ctx, node, streams, 'Exclusion', sources);
+    const { kept, excluded } = excludeStreams(streams, { ...node.config, key_fields: keys });
+    await ctx.log('info', `Exclusion by ${keys.join(' + ')}: kept ${kept.length}, removed ${excluded.length} found in the exclusion set`, node.id);
     return {
       out: { rows: kept, truncated: input.truncated },
       branches: { excluded: { rows: excluded, truncated: input.truncated } },

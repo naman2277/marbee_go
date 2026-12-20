@@ -1189,7 +1189,7 @@ export function DataJobDetailPage() {
         if (nodes.find((n) => n.id === nodeId)?.stepType === 'merge_streams' && prev.filter((e) => e.toId === nodeId).length >= MAX_MERGE_INPUTS) return prev;
         // Union and Intersection take exactly two incoming links.
         const tgtType = nodes.find((n) => n.id === nodeId)?.stepType;
-        if ((tgtType === 'set_union' || tgtType === 'set_intersection') && prev.filter((e) => e.toId === nodeId).length >= 2) return prev;
+        if ((tgtType === 'set_union' || tgtType === 'set_intersection' || tgtType === 'set_exclusion') && prev.filter((e) => e.toId === nodeId).length >= 2) return prev;
         const newEdge: CanvasEdge = {
           id: `e-${Date.now().toString(36)}`,
           fromId: drawingEdge.fromId,
@@ -2998,7 +2998,7 @@ export function DataJobDetailPage() {
                           }}
                           onStudioOpenChange={setIsEmailStudioOpen}
                           sources={selectedNodeData.stepType === 'action_push' ? upstreamSources(selectedNodeData.id, nodes, edges) : undefined}
-                          setInputs={selectedNodeData.stepType === 'set_union' || selectedNodeData.stepType === 'set_intersection' ? edges.filter((e) => e.toId === selectedNodeData.id).map((e) => {
+                          setInputs={selectedNodeData.stepType === 'set_union' || selectedNodeData.stepType === 'set_intersection' || selectedNodeData.stepType === 'set_exclusion' ? edges.filter((e) => e.toId === selectedNodeData.id).map((e) => {
                             const from = nodes.find((n) => n.id === e.fromId);
                             const out = from && e.fromHandle ? visibleOutputs(from)?.find((o) => o.id === e.fromHandle)?.label : undefined;
                             const rows = nodeDataRef.current.get(e.fromHandle ? `${e.fromId}:${e.fromHandle}` : e.fromId) ?? nodeDataRef.current.get(e.fromId) ?? [];
@@ -3910,7 +3910,7 @@ function PipelineInspectorParams({
   const isDbWrite = node.stepType === 'action_db_write';
   const isAi = AI_STEP_TYPES.has(node.stepType);
   const isStreamSplit = node.stepType === 'transform_split' && splitStreamOutputs(node.config) !== null;
-  const isSetStep = node.stepType === 'set_union' || node.stepType === 'set_intersection';
+  const isSetStep = node.stepType === 'set_union' || node.stepType === 'set_intersection' || node.stepType === 'set_exclusion';
   const fields = isDedupe || isFilter || isDbWrite || isAi || isStreamSplit || isSetStep ? [] : NODE_CONFIG_FIELDS[node.stepType] ?? [];
 
   return (
