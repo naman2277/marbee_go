@@ -6,7 +6,7 @@ import { ConnectorError, discoverColumns, getPath, httpCall, parseJson, str } fr
 import type { Batch, ConnectorType, Ctx, Row, TestResult } from './core.ts';
 
 export const SHOPIFY_API_VERSION = '2025-10';
-const RESOURCES = new Set(['customers', 'orders', 'products']);
+const SHOPIFY_RESOURCES = new Set(['customers', 'orders', 'products']);
 export type ShopifyHost = (shop: string) => string; // → base URL, e.g. https://<shop>
 export const shopifyHost: ShopifyHost = (shop) => `https://${shop}`;
 
@@ -57,7 +57,7 @@ export function shopifyType(host: ShopifyHost = shopifyHost): ConnectorType {
     },
     async *pull(ctx: Ctx, cursorIn: unknown): AsyncGenerator<Batch> {
       const resource = str(ctx.config.resource) || 'customers';
-      if (!RESOURCES.has(resource)) throw new ConnectorError('config', `Unknown resource "${resource}"`);
+      if (!SHOPIFY_RESOURCES.has(resource)) throw new ConnectorError('config', `Unknown resource "${resource}"`);
       const cur = (cursorIn ?? {}) as { page_info?: string; since?: string; maxSeen?: string };
       const since = cur.since ?? cur.maxSeen;
       let pageInfo = cur.page_info;

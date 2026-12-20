@@ -6,8 +6,8 @@ import { ConnectorError, discoverColumns, httpCall, parseJson, str } from './cor
 import type { Batch, ConnectorType, Ctx, Row, TestResult } from './core.ts';
 
 export const RAZORPAY_API = 'https://api.razorpay.com/v1';
-const RESOURCES = new Set(['payments', 'orders', 'customers', 'refunds', 'settlements']);
-const COUNT = 100;
+const RZP_RESOURCES = new Set(['payments', 'orders', 'customers', 'refunds', 'settlements']);
+const RZP_COUNT = 100;
 
 /** Paise (integer) → rupees string with exactly 2 decimals, without floating-point error. */
 export function paiseToRupees(p: unknown): string | null {
@@ -47,14 +47,14 @@ export function razorpayType(base: string = RAZORPAY_API): ConnectorType {
     },
     async *pull(ctx: Ctx, cursorIn: unknown): AsyncGenerator<Batch> {
       const resource = str(ctx.config.resource) || 'payments';
-      if (!RESOURCES.has(resource)) throw new ConnectorError('config', `Unknown resource "${resource}"`);
+      if (!RZP_RESOURCES.has(resource)) throw new ConnectorError('config', `Unknown resource "${resource}"`);
       const cur = (cursorIn ?? {}) as { skip?: number; from?: number; maxSeen?: number };
       // Mid-run cursor (has skip): keep the run's own filter. Final cursor: next run starts after the high-water mark.
       const from = cur.skip !== undefined ? cur.from : cur.maxSeen;
       let skip = cur.skip ?? 0;
       let maxSeen = cur.maxSeen;
       for (;;) {
-        const qs = new URLSearchParams({ count: String(COUNT), skip: String(skip) });
+        const qs = new URLSearchParams({ count: String(RZP_COUNT), skip: String(skip) });
         if (from) qs.set('from', String(from));
         const j = parseJson((await call(ctx, `${resource}?${qs}`)).text) as { items?: unknown };
         if (!j || !Array.isArray(j.items)) throw new ConnectorError('invalid_data', 'Razorpay returned an unexpected response (no items)');
@@ -70,7 +70,7 @@ export function razorpayType(base: string = RAZORPAY_API): ConnectorType {
           rows.push({ ...r, ...extra });
         });
         skip += j.items.length;
-        const done = j.items.length < COUNT || skip >= ctx.limits.maxRowsPerRun;
+        const done = j.items.length < RZP_COUNT || skip >= ctx.limits.maxRowsPerRun;
         yield { rows, rejected, cursor: done ? { maxSeen } : { skip, from, maxSeen }, done };
         if (done) return;
       }

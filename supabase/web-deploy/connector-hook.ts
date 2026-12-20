@@ -415,6 +415,8 @@ interface ConnectorType {
   discover?(ctx: Ctx): Promise<SourceColumn[]>;
   pull?(ctx: Ctx, cursor: unknown): AsyncGenerator<Batch>;
   push?(ctx: Ctx, rows: Row[], idempotencyKey: string): Promise<PushResult>;
+  /** Turn a stored inbound event into rows when the event only carries an id (e.g. Meta leadgen_id). */
+  expandInbound?(ctx: Ctx, payload: unknown): Promise<{ rows: Row[]; rejected: RejectedRow[] }>;
 }
 
 // ---------------------------------------------------------------------------------------------- helpers
@@ -460,7 +462,7 @@ function classifyStatus(status: number, retryAfterMs?: number): ConnectorError |
 }
 
 type HttpRequest = { url: string; method?: string; headers?: Record<string, string>; body?: string | Uint8Array };
-type HttpResponse = { status: number; headers: Headers; text: string };
+type HttpResponse = { status: number; headers: Headers; text: string; /** raw body, for binary files (S3, Drive) */ bytes: Uint8Array };
 
 /**
  * One guarded HTTP call: SSRF guard on the URL, redirects never followed, hard timeout, size cap on the body read.
@@ -501,31 +503,32 @@ async function httpOnce(ctx: Ctx, req: HttpRequest, acceptStatus?: (s: number) =
     if (/abort|timeout/i.test(msg)) throw new ConnectorError('timeout', `Timed out after ${Math.round(ctx.limits.timeoutMs / 1000)}s`);
     throw new ConnectorError('network', 'Could not connect');
   }
-  let text = '';
+  let bytes = new Uint8Array(0);
   try {
-    text = await readCapped(res, ctx.limits.maxBytes);
+    bytes = await readCapped(res, ctx.limits.maxBytes);
   } catch (e) {
     clearTimeout(timer);
     if (e instanceof ConnectorError) throw e;
     throw new ConnectorError('timeout', `Timed out after ${Math.round(ctx.limits.timeoutMs / 1000)}s`);
   }
   clearTimeout(timer);
+  const text = new TextDecoder().decode(bytes);
   if (res.status >= 300 && res.status < 400) {
     throw new ConnectorError('client', `Redirect (HTTP ${res.status}) not followed`, { status: res.status });
   }
-  if (acceptStatus?.(res.status)) return { status: res.status, headers: res.headers, text };
+  if (acceptStatus?.(res.status)) return { status: res.status, headers: res.headers, text, bytes };
   const err = classifyStatus(res.status, parseRetryAfter(res.headers.get('retry-after'), ctx.env.now()));
   if (err) throw err;
-  return { status: res.status, headers: res.headers, text };
+  return { status: res.status, headers: res.headers, text, bytes };
 }
 
-async function readCapped(res: Response, maxBytes: number): Promise<string> {
+async function readCapped(res: Response, maxBytes: number): Promise<Uint8Array> {
   const len = Number(res.headers.get('content-length') ?? '0');
   if (len > maxBytes) {
     await res.body?.cancel();
     throw new ConnectorError('too_large', `Response larger than ${Math.round(maxBytes / 1024 / 1024)} MB`);
   }
-  if (!res.body) return '';
+  if (!res.body) return new Uint8Array(0);
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -542,7 +545,7 @@ async function readCapped(res: Response, maxBytes: number): Promise<string> {
   const all = new Uint8Array(total);
   let off = 0;
   for (const c of chunks) { all.set(c, off); off += c.byteLength; }
-  return new TextDecoder().decode(all);
+  return all;
 }
 
 function parseJson(text: string, what = 'response'): unknown {

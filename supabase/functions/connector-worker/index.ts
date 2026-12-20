@@ -51,16 +51,25 @@ serve(async (req) => {
         const list = (evs ?? []) as Array<{ id: number; event_id: string; payload: unknown }>;
         const path = str(c.config?.records_path) || str(c.config?.payload_path);
         const keyFields = Array.isArray(c.config?.key_fields) ? (c.config.key_fields as string[]) : [];
-        const rows = list.flatMap((e) => {
+        const rows: Array<{ src: Record<string, unknown>; ev: string; i: number }> = [];
+        const expandRejected: unknown[] = [];
+        for (const e of list) {
+          if (type.expandInbound) {
+            // Events that only carry an id (Meta leadgen): fetch the record from the source.
+            const x = await type.expandInbound(ctx, e.payload);
+            x.rows.forEach((src, i) => rows.push({ src, ev: e.event_id, i }));
+            expandRejected.push(...x.rejected.map((r) => ({ ...r, event_id: e.event_id })));
+            continue;
+          }
           const v = path ? path.split('.').reduce<unknown>((a, k) => (a && typeof a === 'object' ? (a as Record<string, unknown>)[k] : undefined), e.payload) : e.payload;
           const arr = Array.isArray(v) ? v : [v];
-          return arr.filter((x) => x && typeof x === 'object').map((x, i) => ({ src: x as Record<string, unknown>, ev: e.event_id, i }));
-        });
+          arr.filter((x) => x && typeof x === 'object').forEach((x, i) => rows.push({ src: x as Record<string, unknown>, ev: e.event_id, i }));
+        }
         const mapped = applyMapping(rows.map((r) => r.src), mappingOf(c));
         const keyed = mapped.map((row, i) => ({ key: keyFields.length ? recordKey(row, keyFields) : `${rows[i].ev}#${rows[i].i}`, row }));
         const runId = (await service.rpc('connector_start_run', { p_connector: c.id, p_kind: 'inbound', p_trigger: 'webhook' })).data as string;
-        let rejected = 0;
-        const errors: unknown[] = [];
+        let rejected = expandRejected.length;
+        const errors: unknown[] = expandRejected.slice(0, 50);
         try {
           for (let i = 0; i < keyed.length; i += 1000) {
             const { data: res, error } = await service.rpc('connector_ingest_batch', { p_connector: c.id, p_rows: keyed.slice(i, i + 1000) });

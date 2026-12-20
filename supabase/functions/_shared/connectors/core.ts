@@ -80,6 +80,8 @@ export interface ConnectorType {
   discover?(ctx: Ctx): Promise<SourceColumn[]>;
   pull?(ctx: Ctx, cursor: unknown): AsyncGenerator<Batch>;
   push?(ctx: Ctx, rows: Row[], idempotencyKey: string): Promise<PushResult>;
+  /** Turn a stored inbound event into rows when the event only carries an id (e.g. Meta leadgen_id). */
+  expandInbound?(ctx: Ctx, payload: unknown): Promise<{ rows: Row[]; rejected: RejectedRow[] }>;
 }
 
 // ---------------------------------------------------------------------------------------------- helpers

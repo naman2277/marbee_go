@@ -431,6 +431,8 @@ interface ConnectorType {
   discover?(ctx: Ctx): Promise<SourceColumn[]>;
   pull?(ctx: Ctx, cursor: unknown): AsyncGenerator<Batch>;
   push?(ctx: Ctx, rows: Row[], idempotencyKey: string): Promise<PushResult>;
+  /** Turn a stored inbound event into rows when the event only carries an id (e.g. Meta leadgen_id). */
+  expandInbound?(ctx: Ctx, payload: unknown): Promise<{ rows: Row[]; rejected: RejectedRow[] }>;
 }
 
 // ---------------------------------------------------------------------------------------------- helpers
@@ -476,7 +478,7 @@ function classifyStatus(status: number, retryAfterMs?: number): ConnectorError |
 }
 
 type HttpRequest = { url: string; method?: string; headers?: Record<string, string>; body?: string | Uint8Array };
-type HttpResponse = { status: number; headers: Headers; text: string };
+type HttpResponse = { status: number; headers: Headers; text: string; /** raw body, for binary files (S3, Drive) */ bytes: Uint8Array };
 
 /**
  * One guarded HTTP call: SSRF guard on the URL, redirects never followed, hard timeout, size cap on the body read.
@@ -517,31 +519,32 @@ async function httpOnce(ctx: Ctx, req: HttpRequest, acceptStatus?: (s: number) =
     if (/abort|timeout/i.test(msg)) throw new ConnectorError('timeout', `Timed out after ${Math.round(ctx.limits.timeoutMs / 1000)}s`);
     throw new ConnectorError('network', 'Could not connect');
   }
-  let text = '';
+  let bytes = new Uint8Array(0);
   try {
-    text = await readCapped(res, ctx.limits.maxBytes);
+    bytes = await readCapped(res, ctx.limits.maxBytes);
   } catch (e) {
     clearTimeout(timer);
     if (e instanceof ConnectorError) throw e;
     throw new ConnectorError('timeout', `Timed out after ${Math.round(ctx.limits.timeoutMs / 1000)}s`);
   }
   clearTimeout(timer);
+  const text = new TextDecoder().decode(bytes);
   if (res.status >= 300 && res.status < 400) {
     throw new ConnectorError('client', `Redirect (HTTP ${res.status}) not followed`, { status: res.status });
   }
-  if (acceptStatus?.(res.status)) return { status: res.status, headers: res.headers, text };
+  if (acceptStatus?.(res.status)) return { status: res.status, headers: res.headers, text, bytes };
   const err = classifyStatus(res.status, parseRetryAfter(res.headers.get('retry-after'), ctx.env.now()));
   if (err) throw err;
-  return { status: res.status, headers: res.headers, text };
+  return { status: res.status, headers: res.headers, text, bytes };
 }
 
-async function readCapped(res: Response, maxBytes: number): Promise<string> {
+async function readCapped(res: Response, maxBytes: number): Promise<Uint8Array> {
   const len = Number(res.headers.get('content-length') ?? '0');
   if (len > maxBytes) {
     await res.body?.cancel();
     throw new ConnectorError('too_large', `Response larger than ${Math.round(maxBytes / 1024 / 1024)} MB`);
   }
-  if (!res.body) return '';
+  if (!res.body) return new Uint8Array(0);
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -558,7 +561,7 @@ async function readCapped(res: Response, maxBytes: number): Promise<string> {
   const all = new Uint8Array(total);
   let off = 0;
   for (const c of chunks) { all.set(c, off); off += c.byteLength; }
-  return new TextDecoder().decode(all);
+  return all;
 }
 
 function parseJson(text: string, what = 'response'): unknown {
@@ -1536,7 +1539,7 @@ function googleSheetsType(h: GoogleHosts = GOOGLE): ConnectorType {
 
 
 const SHOPIFY_API_VERSION = '2025-10';
-const RESOURCES = new Set(['customers', 'orders', 'products']);
+const SHOPIFY_RESOURCES = new Set(['customers', 'orders', 'products']);
 type ShopifyHost = (shop: string) => string; // → base URL, e.g. https://<shop>
 const shopifyHost: ShopifyHost = (shop) => `https://${shop}`;
 
@@ -1587,7 +1590,7 @@ function shopifyType(host: ShopifyHost = shopifyHost): ConnectorType {
     },
     async *pull(ctx: Ctx, cursorIn: unknown): AsyncGenerator<Batch> {
       const resource = str(ctx.config.resource) || 'customers';
-      if (!RESOURCES.has(resource)) throw new ConnectorError('config', `Unknown resource "${resource}"`);
+      if (!SHOPIFY_RESOURCES.has(resource)) throw new ConnectorError('config', `Unknown resource "${resource}"`);
       const cur = (cursorIn ?? {}) as { page_info?: string; since?: string; maxSeen?: string };
       const since = cur.since ?? cur.maxSeen;
       let pageInfo = cur.page_info;
@@ -1639,6 +1642,444 @@ function shopifyType(host: ShopifyHost = shopifyHost): ConnectorType {
   };
 }
 
+// ---- _shared/connectors/woocommerce.ts -------------------------------------------------------------
+// WooCommerce connector (D-060 #12): pull customers / orders / products over the WC REST API v3 (page pagination
+// via X-WP-TotalPages, incremental by modified_after), push order notes, and receive webhooks (HMAC in webhooks.ts).
+// The store is any public HTTPS site, so every call goes through the SSRF guard; plain http is refused because the
+// consumer key/secret travel in a Basic header.
+
+
+const WOO_RESOURCES = new Set(['customers', 'orders', 'products']);
+const WOO_PER_PAGE = 100;
+
+function storeBase(raw: unknown, allowHttp = false): string {
+  let u: URL;
+  try { u = new URL(str(raw).trim()); } catch { throw new ConnectorError('config', 'Store URL is not valid (e.g. https://shop.example.com)'); }
+  if (u.protocol !== 'https:' && !(allowHttp && u.protocol === 'http:')) throw new ConnectorError('config', 'Store URL must use https');
+  if (u.username || u.password) throw new ConnectorError('config', 'Store URL must not contain credentials');
+  return `${u.origin}${u.pathname.replace(/\/+$/, '')}/wp-json/wc/v3`;
+}
+
+/** `allowHttp` exists only so tests can talk to the local mock server. */
+function wooType(opts: { allowHttp?: boolean } = {}): ConnectorType {
+  const call = async (ctx: Ctx, path: string, init: { method?: string; body?: string } = {}) => {
+    const key = ctx.secrets.consumer_key ?? '';
+    const secret = ctx.secrets.consumer_secret ?? '';
+    if (!key || !secret) throw new ConnectorError('config', 'Consumer key and secret not set');
+    return await httpCall(ctx, {
+      url: `${storeBase(ctx.config.store_url, opts.allowHttp)}/${path}`, method: init.method ?? 'GET', body: init.body,
+      headers: { authorization: `Basic ${btoa(`${key}:${secret}`)}`, 'content-type': 'application/json', accept: 'application/json' },
+    });
+  };
+  return {
+    key: 'woocommerce',
+    version: '1.0.0',
+    directions: ['pull', 'push'],
+    secretKeys: ['consumer_key', 'consumer_secret', 'signing_secret'],
+    async test(ctx: Ctx): Promise<TestResult> {
+      try {
+        const res = await call(ctx, 'system_status?_fields=environment');
+        const v = str((parseJson(res.text) as { environment?: { version?: string } })?.environment?.version);
+        return { ok: true, checks: [{ label: 'Store API', ok: true, detail: v ? `WooCommerce ${v}` : 'reachable' }], message: 'Connection test passed' };
+      } catch (e) {
+        const err = e instanceof ConnectorError ? e : new ConnectorError('network', 'Could not reach the store');
+        const message = err.code === 'auth' ? 'The store refused the consumer key/secret (needs Read or Read/Write)' : err.message;
+        return { ok: false, checks: [{ label: 'Store API', ok: false, detail: message }], message, code: err.code };
+      }
+    },
+    async discover(ctx) {
+      for await (const b of this.pull!(ctx, {})) return discoverColumns(b.rows);
+      return [];
+    },
+    async *pull(ctx: Ctx, cursorIn: unknown): AsyncGenerator<Batch> {
+      const resource = str(ctx.config.resource) || 'customers';
+      if (!WOO_RESOURCES.has(resource)) throw new ConnectorError('config', `Unknown resource "${resource}"`);
+      const cur = (cursorIn ?? {}) as { page?: number; since?: string; maxSeen?: string };
+      // Mid-run cursor (has page): keep the run's own filter. Final cursor: next run starts after the high-water mark.
+      const since = cur.page !== undefined ? cur.since : cur.maxSeen;
+      let page = cur.page ?? 1;
+      let maxSeen = cur.maxSeen;
+      let total = 0;
+      for (;;) {
+        const qs = new URLSearchParams({ per_page: String(WOO_PER_PAGE), page: String(page), orderby: resource === 'customers' ? 'id' : 'modified', order: 'asc' });
+        if (since && resource !== 'customers') qs.set('modified_after', since);
+        if (resource === 'orders') qs.set('status', 'any');
+        const res = await call(ctx, `${resource}?${qs}`);
+        const list = parseJson(res.text);
+        if (!Array.isArray(list)) throw new ConnectorError('invalid_data', 'Store returned an unexpected response (not a list)');
+        const rejected: Batch['rejected'] = [];
+        const rows: Row[] = [];
+        list.forEach((r: unknown, i: number) => {
+          if (!r || typeof r !== 'object') { rejected.push({ index: i, reason: 'Not an object' }); return; }
+          const row = r as Row;
+          const m = str(row.date_modified_gmt || row.date_modified);
+          if (m && (!maxSeen || m > maxSeen)) maxSeen = m;
+          if (resource === 'orders') rows.push({ ...row, total_num: Number(row.total ?? 0), customer_email: str((row.billing as Row | undefined)?.email) });
+          else rows.push(row);
+        });
+        total += rows.length;
+        const pages = Number(res.headers.get('x-wp-totalpages') ?? '1') || 1;
+        const done = page >= pages || list.length === 0 || total >= ctx.limits.maxRowsPerRun;
+        page += 1;
+        yield { rows, rejected, cursor: done ? { maxSeen } : { page, since, maxSeen }, done };
+        if (done) return;
+      }
+    },
+    async push(ctx: Ctx, rows: Row[]) {
+      // Add a private note to orders: rows need { id (order id), note }. Idempotent per note text.
+      const failed: Array<{ index: number; reason: string }> = [];
+      let sent = 0;
+      for (let i = 0; i < rows.length; i += 1) {
+        const id = str(rows[i].id);
+        const note = str(rows[i].note).trim();
+        if (!/^\d+$/.test(id) || !note || note.length > 2000) { failed.push({ index: i, reason: 'Needs a numeric order id and a note (≤2000 chars)' }); continue; }
+        try {
+          const existing = parseJson((await call(ctx, `orders/${id}/notes?type=internal`)).text) as Array<{ note?: string }>;
+          if (Array.isArray(existing) && existing.some((n) => str(n.note) === note)) { sent += 1; continue; }
+          await call(ctx, `orders/${id}/notes`, { method: 'POST', body: JSON.stringify({ note, customer_note: false }) });
+          sent += 1;
+        } catch (e) {
+          if (e instanceof ConnectorError && e.code === 'auth') throw e;
+          failed.push({ index: i, reason: e instanceof Error ? e.message : 'Failed' });
+        }
+      }
+      return { sent, failed };
+    },
+  };
+}
+
+// ---- _shared/connectors/razorpay.ts ----------------------------------------------------------------
+// Razorpay connector (D-060 #13): pull payments / orders / customers / refunds / settlements (read-only by design:
+// Marbee never moves money), incremental by created_at, and receive webhooks (hex HMAC in webhooks.ts).
+// API host is pinned to api.razorpay.com; amounts arrive in paise and get an exact rupee column.
+
+
+const RAZORPAY_API = 'https://api.razorpay.com/v1';
+const RZP_RESOURCES = new Set(['payments', 'orders', 'customers', 'refunds', 'settlements']);
+const RZP_COUNT = 100;
+
+/** Paise (integer) → rupees string with exactly 2 decimals, without floating-point error. */
+function paiseToRupees(p: unknown): string | null {
+  const n = typeof p === 'number' ? p : Number(p);
+  if (!Number.isSafeInteger(n)) return null;
+  const sign = n < 0 ? '-' : '';
+  const a = Math.abs(n);
+  return `${sign}${Math.floor(a / 100)}.${String(a % 100).padStart(2, '0')}`;
+}
+
+function razorpayType(base: string = RAZORPAY_API): ConnectorType {
+  const call = async (ctx: Ctx, path: string) => {
+    const id = ctx.secrets.key_id ?? str(ctx.config.key_id);
+    const secret = ctx.secrets.key_secret ?? '';
+    if (!/^rzp_(test|live)_[A-Za-z0-9]{8,32}$/.test(id) || !secret) throw new ConnectorError('config', 'Key ID (rzp_test_… / rzp_live_…) and key secret are required');
+    return await httpCall(ctx, { url: `${base}/${path}`, headers: { authorization: `Basic ${btoa(`${id}:${secret}`)}`, accept: 'application/json' } });
+  };
+  const mode = (ctx: Ctx) => ((ctx.secrets.key_id ?? str(ctx.config.key_id)).startsWith('rzp_test_') ? 'test mode' : 'LIVE mode');
+  return {
+    key: 'razorpay',
+    version: '1.0.0',
+    directions: ['pull'],
+    secretKeys: ['key_id', 'key_secret', 'signing_secret'],
+    async test(ctx: Ctx): Promise<TestResult> {
+      try {
+        await call(ctx, 'payments?count=1');
+        return { ok: true, checks: [{ label: 'Razorpay API', ok: true, detail: `Keys accepted (${mode(ctx)})` }], message: 'Connection test passed' };
+      } catch (e) {
+        const err = e instanceof ConnectorError ? e : new ConnectorError('network', 'Could not reach Razorpay');
+        const message = err.code === 'auth' ? 'Razorpay refused the key ID / secret' : err.message;
+        return { ok: false, checks: [{ label: 'Razorpay API', ok: false, detail: message }], message, code: err.code };
+      }
+    },
+    async discover(ctx) {
+      for await (const b of this.pull!(ctx, {})) return discoverColumns(b.rows);
+      return [];
+    },
+    async *pull(ctx: Ctx, cursorIn: unknown): AsyncGenerator<Batch> {
+      const resource = str(ctx.config.resource) || 'payments';
+      if (!RZP_RESOURCES.has(resource)) throw new ConnectorError('config', `Unknown resource "${resource}"`);
+      const cur = (cursorIn ?? {}) as { skip?: number; from?: number; maxSeen?: number };
+      // Mid-run cursor (has skip): keep the run's own filter. Final cursor: next run starts after the high-water mark.
+      const from = cur.skip !== undefined ? cur.from : cur.maxSeen;
+      let skip = cur.skip ?? 0;
+      let maxSeen = cur.maxSeen;
+      for (;;) {
+        const qs = new URLSearchParams({ count: String(RZP_COUNT), skip: String(skip) });
+        if (from) qs.set('from', String(from));
+        const j = parseJson((await call(ctx, `${resource}?${qs}`)).text) as { items?: unknown };
+        if (!j || !Array.isArray(j.items)) throw new ConnectorError('invalid_data', 'Razorpay returned an unexpected response (no items)');
+        const rows: Row[] = [];
+        const rejected: Batch['rejected'] = [];
+        (j.items as unknown[]).forEach((it, i) => {
+          if (!it || typeof it !== 'object') { rejected.push({ index: i, reason: 'Not an object' }); return; }
+          const r = it as Row;
+          const at = Number(r.created_at);
+          if (Number.isFinite(at) && (!maxSeen || at > maxSeen)) maxSeen = at;
+          const extra: Row = {};
+          for (const k of ['amount', 'amount_paid', 'amount_due', 'amount_refunded', 'fee', 'tax']) if (k in r) extra[`${k}_inr`] = paiseToRupees(r[k]);
+          rows.push({ ...r, ...extra });
+        });
+        skip += j.items.length;
+        const done = j.items.length < RZP_COUNT || skip >= ctx.limits.maxRowsPerRun;
+        yield { rows, rejected, cursor: done ? { maxSeen } : { skip, from, maxSeen }, done };
+        if (done) return;
+      }
+    },
+  };
+}
+
+// ---- _shared/connectors/zoho-crm.ts ----------------------------------------------------------------
+// Zoho CRM connector (D-060 #15, replaces HubSpot): pull any module (Leads, Contacts, Deals, custom) with
+// If-Modified-Since incremental and page / page_token pagination; push = upsert (≤100 per call, duplicate check).
+// OAuth: self-client refresh token → short-lived access token, refreshed once on INVALID_TOKEN.
+// Hosts are pinned per data centre (India first); the api_domain in Zoho's token response is ignored.
+
+
+type ZohoHosts = { accounts: string; api: string };
+const ZOHO_DC: Record<string, ZohoHosts> = {
+  in: { accounts: 'https://accounts.zoho.in', api: 'https://www.zohoapis.in' },
+  com: { accounts: 'https://accounts.zoho.com', api: 'https://www.zohoapis.com' },
+  eu: { accounts: 'https://accounts.zoho.eu', api: 'https://www.zohoapis.eu' },
+  au: { accounts: 'https://accounts.zoho.com.au', api: 'https://www.zohoapis.com.au' },
+  jp: { accounts: 'https://accounts.zoho.jp', api: 'https://www.zohoapis.jp' },
+  ca: { accounts: 'https://accounts.zohocloud.ca', api: 'https://www.zohoapis.ca' },
+};
+const zohoHosts = (dc: string): ZohoHosts => {
+  const h = ZOHO_DC[dc || 'in'];
+  if (!h) throw new ConnectorError('config', `Unknown Zoho data centre "${dc}" (in, com, eu, au, jp, ca)`);
+  return h;
+};
+const ZOHO_PER_PAGE = 200;
+const ZOHO_DEFAULT_FIELDS = 'Email,First_Name,Last_Name,Phone,Mobile,Lead_Source,Modified_Time';
+
+function moduleName(ctx: Ctx): string {
+  const m = str(ctx.config.module) || 'Leads';
+  if (!/^[A-Za-z][A-Za-z0-9_]{1,50}$/.test(m)) throw new ConnectorError('config', 'Module name is not valid');
+  return m;
+}
+
+function zohoType(hostsFor: (dc: string) => ZohoHosts = zohoHosts): ConnectorType {
+  const tokens = new WeakMap<Ctx, { t: string; exp: number }>();
+  const accessToken = async (ctx: Ctx, force = false): Promise<string> => {
+    const c = tokens.get(ctx);
+    if (c && !force && c.exp > ctx.env.now() + 60_000) return c.t;
+    const { client_id: id = '', client_secret: secret = '', refresh_token: rt = '' } = ctx.secrets;
+    if (!id || !secret || !rt) throw new ConnectorError('config', 'Client ID, client secret and refresh token are required');
+    const h = hostsFor(str(ctx.config.dc));
+    const res = await httpCall(ctx, { url: `${h.accounts}/oauth/v2/token`, method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'refresh_token', client_id: id, client_secret: secret, refresh_token: rt }).toString() }, { retries: 2 })
+      .catch((e) => { if (e instanceof ConnectorError && e.code === 'client') throw new ConnectorError('auth', 'Zoho refused the OAuth credentials'); throw e; });
+    // Zoho answers 200 with { error: "invalid_code" | "invalid_client" } for bad credentials.
+    const j = parseJson(res.text, 'token response') as { access_token?: string; expires_in?: number; error?: string };
+    if (!j?.access_token) throw new ConnectorError('auth', `Zoho refused the OAuth credentials${j?.error ? ` (${str(j.error).slice(0, 40)})` : ''}`);
+    tokens.set(ctx, { t: j.access_token, exp: ctx.env.now() + (Number(j.expires_in) || 3600) * 1000 });
+    return j.access_token;
+  };
+  const api = async (ctx: Ctx, path: string, init: { method?: string; body?: string; headers?: Record<string, string> } = {}) => {
+    const h = hostsFor(str(ctx.config.dc));
+    for (let pass = 0; ; pass += 1) {
+      const t = await accessToken(ctx, pass > 0);
+      try {
+        return await httpCall(ctx, { url: `${h.api}/crm/v6/${path}`, method: init.method ?? 'GET', body: init.body,
+          headers: { authorization: `Zoho-oauthtoken ${t}`, 'content-type': 'application/json', ...init.headers } }, { acceptStatus: (s) => s === 204 || s === 304 });
+      } catch (e) {
+        if (pass === 0 && e instanceof ConnectorError && e.code === 'auth') continue; // expired/revoked token: refresh once
+        throw e;
+      }
+    }
+  };
+  return {
+    key: 'zoho_crm',
+    version: '1.0.0',
+    directions: ['pull', 'push'],
+    secretKeys: ['client_id', 'client_secret', 'refresh_token'],
+    async test(ctx: Ctx): Promise<TestResult> {
+      try {
+        const j = parseJson((await api(ctx, 'org')).text) as { org?: Array<{ company_name?: string }> };
+        moduleName(ctx);
+        return { ok: true, checks: [{ label: 'Zoho CRM', ok: true, detail: str(j?.org?.[0]?.company_name) || 'connected' }], message: 'Connection test passed' };
+      } catch (e) {
+        const err = e instanceof ConnectorError ? e : new ConnectorError('network', 'Could not reach Zoho');
+        return { ok: false, checks: [{ label: 'Zoho CRM', ok: false, detail: err.message }], message: err.message, code: err.code };
+      }
+    },
+    async discover(ctx) {
+      for await (const b of this.pull!(ctx, {})) return discoverColumns(b.rows);
+      return [];
+    },
+    async *pull(ctx: Ctx, cursorIn: unknown): AsyncGenerator<Batch> {
+      const mod = moduleName(ctx);
+      const fields = (str(ctx.config.fields) || ZOHO_DEFAULT_FIELDS).split(',').map((f) => f.trim()).filter((f) => /^[A-Za-z0-9_]{1,60}$/.test(f));
+      if (!fields.includes('Modified_Time')) fields.push('Modified_Time');
+      const cur = (cursorIn ?? {}) as { page?: number; page_token?: string; since?: string; maxSeen?: string };
+      const mid = cur.page !== undefined || cur.page_token !== undefined;
+      const since = mid ? cur.since : cur.maxSeen;
+      let page = cur.page ?? 1;
+      let token = cur.page_token;
+      let maxSeen = cur.maxSeen;
+      let total = 0;
+      for (;;) {
+        const qs = new URLSearchParams({ fields: fields.join(','), per_page: String(ZOHO_PER_PAGE), sort_by: 'Modified_Time', sort_order: 'asc' });
+        if (token) qs.set('page_token', token); else qs.set('page', String(page));
+        const res = await api(ctx, `${mod}?${qs}`, { headers: since ? { 'if-modified-since': since } : {} });
+        if (res.status === 204 || res.status === 304 || !res.text) { yield { rows: [], rejected: [], cursor: { maxSeen }, done: true }; return; }
+        const j = parseJson(res.text) as { data?: Row[]; info?: { more_records?: boolean; next_page_token?: string } };
+        const rows = Array.isArray(j?.data) ? j.data : [];
+        for (const r of rows) { const m = str(r.Modified_Time); if (m && (!maxSeen || m > maxSeen)) maxSeen = m; }
+        total += rows.length;
+        const more = Boolean(j?.info?.more_records) && total < ctx.limits.maxRowsPerRun;
+        token = j?.info?.next_page_token || undefined;
+        page += 1;
+        yield { rows, rejected: [], cursor: more ? { page: token ? undefined : page, page_token: token, since, maxSeen } : { maxSeen }, done: !more };
+        if (!more) return;
+      }
+    },
+    async push(ctx: Ctx, rows: Row[]) {
+      const mod = moduleName(ctx);
+      const dup = (str(ctx.config.duplicate_check_fields) || 'Email').split(',').map((f) => f.trim()).filter(Boolean);
+      const failed: Array<{ index: number; reason: string }> = [];
+      let sent = 0;
+      for (let i = 0; i < rows.length; i += 100) {
+        const chunk = rows.slice(i, i + 100);
+        const res = await api(ctx, `${mod}/upsert`, { method: 'POST', body: JSON.stringify({ data: chunk, duplicate_check_fields: dup }) });
+        const out = (parseJson(res.text) as { data?: Array<{ status?: string; code?: string; message?: string }> })?.data ?? [];
+        chunk.forEach((_, k) => {
+          const r = out[k];
+          if (r?.status === 'success') sent += 1;
+          else failed.push({ index: i + k, reason: `${str(r?.code) || 'ERROR'}: ${str(r?.message).slice(0, 200)}` });
+        });
+      }
+      return { sent, failed };
+    },
+  };
+}
+
+// ---- _shared/connectors/meta-leads.ts --------------------------------------------------------------
+// Meta Lead Ads connector (D-060 #14): leads from Facebook / Instagram lead forms.
+// - Webhook (leadgen): verified with X-Hub-Signature-256 (app secret) in webhooks.ts; the event only carries a
+//   leadgen_id, so expandInbound fetches the lead from the Graph API.
+// - Pull: back-fill / catch-up per form with time_created filtering and cursor paging.
+// Graph host is pinned; every call carries appsecret_proof when the app secret is set.
+
+
+const GRAPH = 'https://graph.facebook.com/v21.0';
+const META_LEAD_FIELDS = 'id,created_time,form_id,ad_id,campaign_id,platform,field_data';
+const META_RATE_CODES = new Set([4, 17, 32, 613, 80001]);
+
+/** field_data [{ name, values: [] }] → flat columns; values joined with ", ". */
+function flattenLead(lead: Row): Row {
+  const out: Row = { lead_id: str(lead.id), created_time: str(lead.created_time), form_id: str(lead.form_id), ad_id: str(lead.ad_id), campaign_id: str(lead.campaign_id), platform: str(lead.platform) };
+  const fd = Array.isArray(lead.field_data) ? (lead.field_data as Array<{ name?: unknown; values?: unknown }>) : [];
+  for (const f of fd) {
+    const name = str(f.name).trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_').slice(0, 60);
+    if (!name || name in out) continue;
+    out[name] = Array.isArray(f.values) ? f.values.map(str).join(', ') : str(f.values);
+  }
+  return out;
+}
+
+async function proof(token: string, appSecret: string): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(appSecret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(token)));
+  return Array.from(sig, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const formIds = (ctx: Ctx): string[] => {
+  const ids = str(ctx.config.form_ids).split(',').map((s) => s.trim()).filter(Boolean);
+  if (!ids.length || ids.some((i) => !/^\d{5,25}$/.test(i))) throw new ConnectorError('config', 'Form IDs must be numeric, comma-separated');
+  return ids;
+};
+
+function metaLeadsType(base: string = GRAPH): ConnectorType {
+  const graph = async (ctx: Ctx, pathAndQuery: string): Promise<Record<string, unknown>> => {
+    const token = ctx.secrets.page_access_token ?? '';
+    if (!token) throw new ConnectorError('config', 'Page access token not set');
+    const u = new URL(`${base}/${pathAndQuery}`);
+    u.searchParams.set('access_token', token);
+    if (ctx.secrets.signing_secret) u.searchParams.set('appsecret_proof', await proof(token, ctx.secrets.signing_secret));
+    for (let attempt = 0; ; attempt += 1) {
+      const res = await httpCall(ctx, { url: u.toString() }, { acceptStatus: (s) => s === 400 || s === 403 });
+      const j = (parseJson(res.text) ?? {}) as Record<string, unknown>;
+      const err = j.error as { code?: number; message?: string; error_subcode?: number } | undefined;
+      if (!err) return j;
+      if (META_RATE_CODES.has(Number(err.code)) && attempt < ctx.limits.maxRetries) { await ctx.env.sleep(backoffMs(attempt, 2000)); continue; }
+      if (META_RATE_CODES.has(Number(err.code))) throw new ConnectorError('rate_limited', 'Meta rate limit reached');
+      if (Number(err.code) === 190 || Number(err.code) === 102) throw new ConnectorError('auth', 'Meta token expired or revoked — reconnect the Page');
+      if (Number(err.code) === 10 || Number(err.code) === 200) throw new ConnectorError('auth', 'Missing permission (leads_retrieval / pages_manage_ads)');
+      if (Number(err.code) === 100) throw new ConnectorError('not_found', 'Form or lead not found (or not visible to this token)');
+      throw new ConnectorError('client', `Meta error ${Number(err.code) || ''}`.trim());
+    }
+  };
+  return {
+    key: 'meta_leads',
+    version: '1.0.0',
+    directions: ['pull'],
+    secretKeys: ['page_access_token', 'signing_secret', 'verify_token'],
+    async test(ctx: Ctx): Promise<TestResult> {
+      const checks: TestResult['checks'] = [];
+      try {
+        const me = await graph(ctx, 'me?fields=id,name');
+        checks.push({ label: 'Page token', ok: true, detail: str(me.name) || str(me.id) });
+        for (const f of formIds(ctx)) {
+          const form = await graph(ctx, `${f}?fields=id,name,status`);
+          checks.push({ label: `Form ${f}`, ok: true, detail: `${str(form.name)} (${str(form.status)})` });
+        }
+        return { ok: true, checks, message: 'Connection test passed' };
+      } catch (e) {
+        const err = e instanceof ConnectorError ? e : new ConnectorError('network', 'Could not reach Meta');
+        checks.push({ label: 'Meta Graph API', ok: false, detail: err.message });
+        return { ok: false, checks, message: err.message, code: err.code };
+      }
+    },
+    async discover(ctx) {
+      for await (const b of this.pull!(ctx, {})) return discoverColumns(b.rows);
+      return [];
+    },
+    async *pull(ctx: Ctx, cursorIn: unknown): AsyncGenerator<Batch> {
+      const forms = formIds(ctx);
+      const cur = (cursorIn ?? {}) as { form?: number; after?: string; since?: Record<string, number>; maxSeen?: Record<string, number> };
+      const maxSeen = { ...(cur.maxSeen ?? {}) };
+      const since = cur.form !== undefined ? (cur.since ?? {}) : { ...maxSeen };
+      for (let fi = cur.form ?? 0; fi < forms.length; fi += 1) {
+        const form = forms[fi];
+        let after = fi === cur.form ? cur.after : undefined;
+        for (;;) {
+          const q = new URLSearchParams({ fields: META_LEAD_FIELDS, limit: '100' });
+          if (since[form]) q.set('filtering', JSON.stringify([{ field: 'time_created', operator: 'GREATER_THAN', value: since[form] }]));
+          if (after) q.set('after', after);
+          const j = await graph(ctx, `${form}/leads?${q}`);
+          const data = Array.isArray(j.data) ? (j.data as Row[]) : [];
+          const rows = data.map(flattenLead);
+          for (const r of rows) { const t = Math.floor(Date.parse(str(r.created_time)) / 1000); if (t && (!maxSeen[form] || t > maxSeen[form])) maxSeen[form] = t; }
+          after = getPath(j, 'paging.next') ? str(getPath(j, 'paging.cursors.after')) || undefined : undefined;
+          const lastForm = fi === forms.length - 1;
+          const done = !after && lastForm; // no row cap here: leads come newest-first, so stopping early would skip older ones (the worker's time budget resumes instead)
+          const cursor = done ? { maxSeen } : after ? { form: fi, after, since, maxSeen } : { form: fi + 1, since, maxSeen };
+          yield { rows, rejected: [], cursor, done };
+          if (done) return;
+          if (!after) break;
+        }
+      }
+    },
+    async expandInbound(ctx: Ctx, payload: unknown) {
+      const rows: Row[] = [];
+      const rejected: RejectedRow[] = [];
+      const changes = ((getPath(payload, 'entry') as Array<{ changes?: Array<{ field?: string; value?: { leadgen_id?: unknown } }> }> | undefined) ?? [])
+        .flatMap((e) => e.changes ?? []).filter((ch) => ch.field === 'leadgen');
+      for (let i = 0; i < changes.length; i += 1) {
+        const id = str(changes[i].value?.leadgen_id);
+        if (!/^\d{5,25}$/.test(id)) { rejected.push({ index: i, reason: 'leadgen_id missing or invalid' }); continue; }
+        try {
+          rows.push(flattenLead(await graph(ctx, `${id}?fields=${META_LEAD_FIELDS}`)));
+        } catch (e) {
+          if (e instanceof ConnectorError && (e.code === 'auth' || e.transient)) throw e;
+          rejected.push({ index: i, reason: e instanceof Error ? e.message : 'Lead fetch failed' });
+        }
+      }
+      return { rows, rejected };
+    },
+  };
+}
+
 // ---- _shared/connectors/registry.ts ----------------------------------------------------------------
 // Connector type registry + row mapping (D-060). Only types listed here can be tested or run.
 
@@ -1650,6 +2091,10 @@ const CONNECTOR_TYPES: Record<string, ConnectorType> = {
   csv_upload: csvUploadType,
   google_sheets: googleSheetsType(),
   shopify: shopifyType(),
+  woocommerce: wooType(),
+  razorpay: razorpayType(),
+  zoho_crm: zohoType(),
+  meta_leads: metaLeadsType(),
   // sftp: needs an SSH transport on the edge runtime — see docs/cpo/connectors/spike-sftp-mysql-deno.md
 };
 

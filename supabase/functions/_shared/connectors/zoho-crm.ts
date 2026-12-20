@@ -7,7 +7,7 @@ import { ConnectorError, discoverColumns, httpCall, parseJson, str } from './cor
 import type { Batch, ConnectorType, Ctx, Row, TestResult } from './core.ts';
 
 export type ZohoHosts = { accounts: string; api: string };
-const DC: Record<string, ZohoHosts> = {
+const ZOHO_DC: Record<string, ZohoHosts> = {
   in: { accounts: 'https://accounts.zoho.in', api: 'https://www.zohoapis.in' },
   com: { accounts: 'https://accounts.zoho.com', api: 'https://www.zohoapis.com' },
   eu: { accounts: 'https://accounts.zoho.eu', api: 'https://www.zohoapis.eu' },
@@ -16,12 +16,12 @@ const DC: Record<string, ZohoHosts> = {
   ca: { accounts: 'https://accounts.zohocloud.ca', api: 'https://www.zohoapis.ca' },
 };
 export const zohoHosts = (dc: string): ZohoHosts => {
-  const h = DC[dc || 'in'];
+  const h = ZOHO_DC[dc || 'in'];
   if (!h) throw new ConnectorError('config', `Unknown Zoho data centre "${dc}" (in, com, eu, au, jp, ca)`);
   return h;
 };
-const PER_PAGE = 200;
-const DEFAULT_FIELDS = 'Email,First_Name,Last_Name,Phone,Mobile,Lead_Source,Modified_Time';
+const ZOHO_PER_PAGE = 200;
+const ZOHO_DEFAULT_FIELDS = 'Email,First_Name,Last_Name,Phone,Mobile,Lead_Source,Modified_Time';
 
 function moduleName(ctx: Ctx): string {
   const m = str(ctx.config.module) || 'Leads';
@@ -80,7 +80,7 @@ export function zohoType(hostsFor: (dc: string) => ZohoHosts = zohoHosts): Conne
     },
     async *pull(ctx: Ctx, cursorIn: unknown): AsyncGenerator<Batch> {
       const mod = moduleName(ctx);
-      const fields = (str(ctx.config.fields) || DEFAULT_FIELDS).split(',').map((f) => f.trim()).filter((f) => /^[A-Za-z0-9_]{1,60}$/.test(f));
+      const fields = (str(ctx.config.fields) || ZOHO_DEFAULT_FIELDS).split(',').map((f) => f.trim()).filter((f) => /^[A-Za-z0-9_]{1,60}$/.test(f));
       if (!fields.includes('Modified_Time')) fields.push('Modified_Time');
       const cur = (cursorIn ?? {}) as { page?: number; page_token?: string; since?: string; maxSeen?: string };
       const mid = cur.page !== undefined || cur.page_token !== undefined;
@@ -90,7 +90,7 @@ export function zohoType(hostsFor: (dc: string) => ZohoHosts = zohoHosts): Conne
       let maxSeen = cur.maxSeen;
       let total = 0;
       for (;;) {
-        const qs = new URLSearchParams({ fields: fields.join(','), per_page: String(PER_PAGE), sort_by: 'Modified_Time', sort_order: 'asc' });
+        const qs = new URLSearchParams({ fields: fields.join(','), per_page: String(ZOHO_PER_PAGE), sort_by: 'Modified_Time', sort_order: 'asc' });
         if (token) qs.set('page_token', token); else qs.set('page', String(page));
         const res = await api(ctx, `${mod}?${qs}`, { headers: since ? { 'if-modified-since': since } : {} });
         if (res.status === 204 || res.status === 304 || !res.text) { yield { rows: [], rejected: [], cursor: { maxSeen }, done: true }; return; }

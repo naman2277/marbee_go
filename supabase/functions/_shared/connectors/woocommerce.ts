@@ -6,8 +6,8 @@
 import { ConnectorError, discoverColumns, httpCall, parseJson, str } from './core.ts';
 import type { Batch, ConnectorType, Ctx, Row, TestResult } from './core.ts';
 
-const RESOURCES = new Set(['customers', 'orders', 'products']);
-const PER_PAGE = 100;
+const WOO_RESOURCES = new Set(['customers', 'orders', 'products']);
+const WOO_PER_PAGE = 100;
 
 export function storeBase(raw: unknown, allowHttp = false): string {
   let u: URL;
@@ -50,7 +50,7 @@ export function wooType(opts: { allowHttp?: boolean } = {}): ConnectorType {
     },
     async *pull(ctx: Ctx, cursorIn: unknown): AsyncGenerator<Batch> {
       const resource = str(ctx.config.resource) || 'customers';
-      if (!RESOURCES.has(resource)) throw new ConnectorError('config', `Unknown resource "${resource}"`);
+      if (!WOO_RESOURCES.has(resource)) throw new ConnectorError('config', `Unknown resource "${resource}"`);
       const cur = (cursorIn ?? {}) as { page?: number; since?: string; maxSeen?: string };
       // Mid-run cursor (has page): keep the run's own filter. Final cursor: next run starts after the high-water mark.
       const since = cur.page !== undefined ? cur.since : cur.maxSeen;
@@ -58,7 +58,7 @@ export function wooType(opts: { allowHttp?: boolean } = {}): ConnectorType {
       let maxSeen = cur.maxSeen;
       let total = 0;
       for (;;) {
-        const qs = new URLSearchParams({ per_page: String(PER_PAGE), page: String(page), orderby: resource === 'customers' ? 'id' : 'modified', order: 'asc' });
+        const qs = new URLSearchParams({ per_page: String(WOO_PER_PAGE), page: String(page), orderby: resource === 'customers' ? 'id' : 'modified', order: 'asc' });
         if (since && resource !== 'customers') qs.set('modified_after', since);
         if (resource === 'orders') qs.set('status', 'any');
         const res = await call(ctx, `${resource}?${qs}`);

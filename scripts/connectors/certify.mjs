@@ -19,6 +19,7 @@ const SUITES = [
   { key: 'woocommerce', file: 'woocommerce.test.ts', prefix: 'WC-', live: 'PENDING: test WordPress + WooCommerce store', fixtureOnly: true },
   { key: 'razorpay', file: 'razorpay.test.ts', prefix: 'RZ-', live: 'PENDING: Razorpay test-mode account', fixtureOnly: true },
   { key: 'zoho_crm', file: 'zoho-crm.test.ts', prefix: 'ZO-', live: 'PENDING: Zoho CRM free org (India DC) + self-client', fixtureOnly: true },
+  { key: 'meta_leads', file: 'meta-leads.test.ts', prefix: 'ML-', live: 'PENDING: Meta developer app + Lead Ads Testing tool', fixtureOnly: true },
 ];
 const SUITE_VERSION = '1.0.0';
 const args = process.argv.slice(2);
