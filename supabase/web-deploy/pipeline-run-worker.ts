@@ -5824,6 +5824,110 @@ function refusedUrlReason(raw: string): string {
   return '';
 }
 
+/* ---------------- Join ---------------- */
+
+const JOIN_TYPES = ['inner', 'left', 'right', 'full'] as const;
+type JoinType = (typeof JOIN_TYPES)[number];
+type JoinPair = { left: string; right: string };
+const MAX_JOIN_PAIRS = 4;
+
+/** Match columns: `join_keys` "left=right, left2=right2" (or one name for the same column on both sides); older
+ *  steps have left_key / right_key. */
+function joinPairs(config: Record<string, unknown>): JoinPair[] {
+  const pairs: JoinPair[] = [];
+  for (const part of listSetting(config.join_keys)) {
+    const [l, r] = part.split('=').map((s) => s.trim());
+    if (l) pairs.push({ left: l, right: r || l });
+  }
+  if (!pairs.length && (text(config.left_key) || text(config.right_key))) {
+    pairs.push({ left: text(config.left_key) || 'id', right: text(config.right_key) || text(config.left_key) || 'id' });
+  }
+  return pairs.slice(0, MAX_JOIN_PAIRS);
+}
+function joinKeysSetting(pairs: JoinPair[]): string {
+  return pairs.filter((p) => p.left.trim()).map((p) => (p.right.trim() && p.right.trim() !== p.left.trim() ? `${p.left.trim()}=${p.right.trim()}` : p.left.trim())).join(', ');
+}
+
+/** Values match ignoring case and surrounding spaces; a row with an empty match value never matches. */
+function joinKey(row: StepRow, cols: string[]): string | null {
+  const parts: string[] = [];
+  for (const c of cols) {
+    const v = text(row[c]).trim().toLowerCase();
+    if (!v) return null;
+    parts.push(v);
+  }
+  return parts.join('\u0001');
+}
+
+type JoinResult = { rows: StepRow[]; matched: number; leftOnly: number; rightOnly: number; columns: string[] };
+
+/**
+ * Join two row sets on one or more column pairs.
+ * inner: only matches · left: every left row · right: every right row · full: every row of both.
+ * Right columns: `right_fields` (empty = all). Name clash: `on_clash` prefix (default, `right_prefix`, "right_") |
+ * left (keep the left value) | right (take the right value). The right match column is dropped when it has the
+ * same name as the left one; right-only rows get the match value in the left column too.
+ */
+function joinRows(left: StepRow[], right: StepRow[], config: Record<string, unknown>, maxRows = 500_000): JoinResult {
+  const pairs = joinPairs(config);
+  if (!pairs.length) throw new Error('Join: pick the column(s) to match on');
+  const type = (JOIN_TYPES as readonly string[]).includes(text(config.join_type)) ? (text(config.join_type) as JoinType) : 'left';
+  const clash = text(config.on_clash) || 'prefix';
+  const prefix = text(config.right_prefix).trim() || 'right_';
+  const wanted = listSetting(config.right_fields);
+  const lCols = pairs.map((p) => p.left);
+  const rCols = pairs.map((p) => p.right);
+  const sameName = new Set(pairs.filter((p) => p.left === p.right).map((p) => p.right));
+
+  const leftNames = new Set<string>();
+  for (const r of left.slice(0, 200)) for (const k of Object.keys(r)) leftNames.add(k);
+  const rightNames: string[] = [];
+  for (const r of right.slice(0, 200)) for (const k of Object.keys(r)) if (!rightNames.includes(k)) rightNames.push(k);
+  // Right column -> output name (null = left out).
+  const outName = new Map<string, string | null>();
+  for (const c of rightNames) {
+    if (sameName.has(c)) { outName.set(c, null); continue; }
+    if (wanted.length && !wanted.includes(c)) { outName.set(c, null); continue; }
+    if (leftNames.has(c)) outName.set(c, clash === 'left' ? null : clash === 'right' ? c : `${prefix}${c}`);
+    else outName.set(c, c);
+  }
+  const mapRight = (r: StepRow, base: StepRow): StepRow => {
+    const o: StepRow = { ...base };
+    for (const [k, v] of Object.entries(r)) {
+      const n = outName.has(k) ? outName.get(k) : (leftNames.has(k) ? (clash === 'left' ? null : clash === 'right' ? k : `${prefix}${k}`) : k);
+      if (n) o[n] = v;
+    }
+    return o;
+  };
+
+  const index = new Map<string, number[]>();
+  right.forEach((r, i) => { const k = joinKey(r, rCols); if (k !== null) (index.get(k) ?? index.set(k, []).get(k)!).push(i); });
+  const usedRight = new Set<number>();
+  const rows: StepRow[] = [];
+  let matched = 0, leftOnly = 0, rightOnly = 0;
+  const push = (r: StepRow) => { if (rows.length >= maxRows) throw new Error(`Join would make more than ${maxRows.toLocaleString('en-IN')} rows: the match columns repeat too often on both sides. Match on more columns.`); rows.push(r); };
+  for (const l of left) {
+    const k = joinKey(l, lCols);
+    const hits = k === null ? [] : index.get(k) ?? [];
+    if (hits.length) {
+      matched++;
+      for (const i of hits) { usedRight.add(i); push(mapRight(right[i], l)); }
+    } else if (type === 'left' || type === 'full') { leftOnly++; push({ ...l }); }
+  }
+  if (type === 'right' || type === 'full') {
+    right.forEach((r, i) => {
+      if (usedRight.has(i)) return;
+      rightOnly++;
+      const base: StepRow = {};
+      pairs.forEach((p) => { base[p.left] = r[p.right]; });
+      push(mapRight(r, base));
+    });
+  }
+  const columns: string[] = [];
+  for (const r of rows.slice(0, 200)) for (const c of Object.keys(r)) if (!columns.includes(c)) columns.push(c);
+  return { rows, matched, leftOnly, rightOnly, columns };
+}
+
 // ---- pipeline-run-worker/executors.ts --------------------------------------------------------------------
 // Node executors for the Phase B vertical slice.
 //
@@ -6624,40 +6728,34 @@ const EXECUTORS: Record<string, Executor> = {
     return { out: { rows: out, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: out.length, recordsFailed: 0 };
   },
 
+  // Join: the left input with a second incoming link (two links; primary_source picks the left one) or, with one
+  // link, with a schema of this workspace. Match on one or more column pairs; inner / left / right / full.
   transform_join: async (ctx, node, input) => {
-    const table = await resolveTable(ctx, node.config.right_schema);
-    const leftKey = str(node.config.left_key) || 'id';
-    const rightKey = str(node.config.right_key) || 'id';
-    const joinType = str(node.config.join_type) || 'left';
-    const { data } = await ctx.supabase
-      .from(table)
-      .select('*')
-      .eq('tenant_id', ctx.tenantId)
-      .eq('environment', ctx.environment)
-      .limit(ctx.rowCap);
-    const rightIndex = new Map<string, Row[]>();
-    for (const r of (data ?? []) as Row[]) {
-      const k = str(r[rightKey]);
-      (rightIndex.get(k) ?? rightIndex.set(k, []).get(k)!).push(r);
+    let streams = input.streams ?? [input.rows];
+    let sources = input.streamSources ?? [];
+    if (streams.length > 2) throw new Error(`Join takes 1 or 2 incoming links (it has ${streams.length})`);
+    let right: Row[];
+    let rightName: string;
+    let truncated = input.truncated;
+    if (streams.length === 2) {
+      const primary = str(node.config.primary_source);
+      if (primary && sources[1] === primary) { streams = [streams[1], streams[0]]; sources = [sources[1], sources[0]]; }
+      right = streams[1];
+      rightName = ctx.graph?.nodes.find((n) => n.id === sources[1]?.split(':')[0])?.label ?? 'the second input';
+    } else {
+      const table = await resolveTable(ctx, node.config.right_schema);
+      const { data, error } = await ctx.supabase.from(table).select('*')
+        .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment).limit(ctx.rowCap);
+      if (error) throw new Error(`Join: could not read ${str(node.config.right_schema)}: ${error.message}`);
+      right = (data ?? []) as Row[];
+      rightName = str(node.config.right_schema);
+      truncated = truncated || right.length >= ctx.rowCap;
     }
-    const out: Row[] = [];
-    const usedRight = new Set<string>();
-    for (const l of input.rows) {
-      const matches = rightIndex.get(str(l[leftKey])) ?? [];
-      if (matches.length) {
-        for (const r of matches) {
-          usedRight.add(str(r[rightKey]));
-          out.push({ ...r, ...l });
-        }
-      } else if (joinType !== 'inner') {
-        out.push({ ...l });
-      }
-    }
-    if (joinType === 'right') {
-      for (const [k, rows] of rightIndex) if (!usedRight.has(k)) out.push(...rows);
-    }
-    await ctx.log('info', `${joinType} join on ${leftKey}=${rightKey} → ${out.length} rows`, node.id);
-    return { out: { rows: out, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: out.length, recordsFailed: 0 };
+    const left = streams[0];
+    const res = joinRows(left, right, node.config);
+    const on = joinPairs(node.config).map((p) => (p.left === p.right ? p.left : `${p.left}=${p.right}`)).join(' + ');
+    await ctx.log('info', `${str(node.config.join_type) || 'left'} join with ${rightName} on ${on}: ${res.matched} matched, ${res.leftOnly} left only, ${res.rightOnly} right only → ${res.rows.length} rows`, node.id);
+    return { out: { rows: res.rows, truncated }, recordsIn: left.length, recordsOut: res.rows.length, recordsFailed: 0, checkpoint: { matched: res.matched, left_only: res.leftOnly, right_only: res.rightOnly } };
   },
 
   enrich_lookup: async (ctx, node, input) => {

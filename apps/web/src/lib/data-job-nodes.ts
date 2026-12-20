@@ -291,7 +291,7 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('filter',               'Filter',          'Transform', 'Keep or remove rows by conditions',                 'filter',          ['where','conditions'], { popular: true, outputs: [{ id: 'match', label: 'Match' }, { id: 'no_match', label: 'No match' }] }),
   n('transform_calculate',  'Calculate',       'Transform', 'Compute new fields with expressions and formulas',  'calculate',       ['formula','math']),
   n('transform_format',     'Format',          'Transform', 'Format dates, numbers, strings, and casing',         'format',          ['date','string','lower']),
-  n('transform_join',       'Join',            'Transform', 'Inner/left/right join two incoming streams',         'join',            ['merge','lookup']),
+  n('transform_join',       'Join',            'Transform', 'Join two streams, or a stream with a schema, on matching columns',         'join',            ['merge','lookup']),
   n('transform_aggregate',  'Aggregate',       'Transform', 'Group by fields with count, sum, avg, min, max',    'aggregate',       ['group','stats']),
   n('transform_dedupe',     'Deduplicate',     'Transform', 'Remove duplicate rows by key fields',               'dedupe',          ['unique','distinct'], { outputs: [{ id: 'unique', label: 'Unique' }, { id: 'duplicates', label: 'Duplicates' }] }),
   n('enrich_lookup',        'Enrich',          'Transform', 'Enrich rows from another schema or API by key',     'enrich',          ['enrich','reference']),
@@ -432,7 +432,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'filter': return { filter_group: { logic: 'and', conditions: [] }, emit_no_match: true };
     case 'transform_calculate': return { output_field: '', expression: '', type: 'string' };
     case 'transform_format': return { field: '', operation: 'lowercase', format_string: '' };
-    case 'transform_join': return { join_type: 'left', left_key: 'id', right_key: 'customer_id', right_schema: '' };
+    case 'transform_join': return { join_type: 'left', join_keys: '', right_schema: '', right_fields: '', on_clash: 'prefix', right_prefix: 'right_', primary_source: '' };
     case 'transform_aggregate': return { group_by: '', metrics_text: '' };
     case 'transform_dedupe': return { keys: '', keep: 'first', max_duplicates: 0, output_duplicates: false };
     case 'enrich_lookup': return { lookup_schema: '', local_key: 'email', lookup_key: 'email', fields: '' };
@@ -551,7 +551,7 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'filter': { const ps = filterStepPaths(config); const ct = ps.reduce((t, p) => t + countRules(p.group), 0); if (!ct) return 'Add rules'; const head = ps.length > 1 ? `${ps.length} paths · ${ct} rules` : `${ct} rule${ct === 1 ? '' : 's'}`; return `${head}${config.emit_no_match === false ? '' : ' · + no match'}`; }
     case 'transform_calculate': return str('expression') || 'Set expression';
     case 'transform_format': return str('operation') || 'Set format';
-    case 'transform_join': return `${str('join_type') || 'left'} join on ${str('left_key') || '?'}`;
+    case 'transform_join': { const on = str('join_keys') || (str('left_key') ? `${str('left_key')}=${str('right_key')}` : ''); return on ? `${str('join_type') || 'left'} join on ${on}` : 'Pick match columns'; }
     case 'transform_aggregate': return str('group_by') ? `Group: ${str('group_by')}` : 'Set group by';
     case 'transform_dedupe': {
       if (!str('keys')) return 'Set dedupe keys';
@@ -1581,7 +1581,6 @@ const REQUIRED_FIELDS: Record<string, ValidationRule[]> = {
   transform_map: [{ key: 'target_schema', label: 'Target schema' }],
   transform_calculate: [{ key: 'output_field', label: 'Output field' }, { key: 'expression', label: 'Expression' }],
   transform_format: [{ key: 'field', label: 'Field' }],
-  transform_join: [{ key: 'left_key', label: 'Left key' }, { key: 'right_key', label: 'Right key' }],
   transform_aggregate: [{ key: 'group_by', label: 'Group by field' }],
   transform_dedupe: [{ key: 'keys', label: 'Dedupe keys' }],
   enrich_lookup: [{ key: 'lookup_schema', label: 'Lookup schema' }, { key: 'local_key', label: 'Local key' }],
