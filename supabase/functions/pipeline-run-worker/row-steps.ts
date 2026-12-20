@@ -188,8 +188,8 @@ const normName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
  */
 export function checkSetInputs(streams: StepRow[][], config: Record<string, unknown>, step: 'Union' | 'Intersection', labels: string[] = []): { keys: string[]; issues: SetIssue[]; columns: string[] } {
   const issues: SetIssue[] = [];
-  // Union always needs the same structure in both inputs; Intersection lets you choose.
-  const strict = step === 'Union' || text(config.column_mode) === 'strict';
+  // Union and Intersection need the same structure in both inputs.
+  const strict = true;
   const name = (i: number) => labels[i] ? `"${labels[i]}"` : `input ${i + 1}`;
   let keys: string[] = [];
   try { keys = setKeyFields(config, streams); } catch (e) {
@@ -222,7 +222,7 @@ export function checkSetInputs(streams: StepRow[][], config: Record<string, unkn
   if (strict) {
     for (const s of live) {
       const missing = columns.filter((c) => !s.prof.has(c));
-      if (missing.length) issues.push({ level: 'error', message: `${name(s.i)} is missing ${missing.slice(0, 8).map((c) => `"${c}"`).join(', ')}${missing.length > 8 ? ` and ${missing.length - 8} more` : ''}. ${step === 'Union' ? 'Union needs the same columns in both inputs.' : 'Strict columns need the same columns in every input (or switch to Flexible).'}` });
+      if (missing.length) issues.push({ level: 'error', message: `${name(s.i)} is missing ${missing.slice(0, 8).map((c) => `"${c}"`).join(', ')}${missing.length > 8 ? ` and ${missing.length - 8} more` : ''}. ${step} needs the same columns in both inputs.` });
     }
   }
   return { keys, issues, columns };

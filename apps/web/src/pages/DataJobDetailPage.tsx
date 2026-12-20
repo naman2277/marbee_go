@@ -1187,8 +1187,9 @@ export function DataJobDetailPage() {
         if (exists) return prev;
         // Merge Streams takes up to 6 incoming links.
         if (nodes.find((n) => n.id === nodeId)?.stepType === 'merge_streams' && prev.filter((e) => e.toId === nodeId).length >= MAX_MERGE_INPUTS) return prev;
-        // Union takes exactly two incoming links.
-        if (nodes.find((n) => n.id === nodeId)?.stepType === 'set_union' && prev.filter((e) => e.toId === nodeId).length >= 2) return prev;
+        // Union and Intersection take exactly two incoming links.
+        const tgtType = nodes.find((n) => n.id === nodeId)?.stepType;
+        if ((tgtType === 'set_union' || tgtType === 'set_intersection') && prev.filter((e) => e.toId === nodeId).length >= 2) return prev;
         const newEdge: CanvasEdge = {
           id: `e-${Date.now().toString(36)}`,
           fromId: drawingEdge.fromId,

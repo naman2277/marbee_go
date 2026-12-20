@@ -10,10 +10,11 @@ const s = (v: unknown) => (v === null || v === undefined ? '' : String(v));
 
 export type SetInput = { source: string; label: string; rows: Record<string, unknown>[] };
 
-/** Union: the primary input first (its row wins when a person is in both). */
+/** The primary input first (Union: its row wins when a person is in both; Intersection: its rows go ahead). */
 function ordered(stepType: 'set_union' | 'set_intersection', config: Record<string, unknown>, inputs: SetInput[]): SetInput[] {
   const p = s(config.primary_source);
-  if (stepType !== 'set_union' || !p || inputs[1]?.source !== p) return inputs;
+  void stepType;
+  if (!p || inputs[1]?.source !== p) return inputs;
   return [inputs[1], inputs[0], ...inputs.slice(2)];
 }
 type Props = {
@@ -28,8 +29,8 @@ const INPUT = 'h-9 w-full rounded-lg border border-gray-200 bg-white px-3 text-x
 function useCheck(stepType: Props['stepType'], config: Record<string, unknown>, raw: SetInput[]) {
   return useMemo(() => {
     const inputs = ordered(stepType, config, raw);
-    if (stepType === 'set_union' && inputs.length !== 2) {
-      return { keys: [] as string[], issues: [{ level: 'error', message: `Union takes exactly 2 incoming links; this step has ${inputs.length}. Connect one primary and one secondary stream.` }] as SetIssue[], columns: [] as string[], empty: false };
+    if (inputs.length !== 2) {
+      return { keys: [] as string[], issues: [{ level: 'error', message: `${stepType === 'set_union' ? 'Union' : 'Intersection'} takes exactly 2 incoming links; this step has ${inputs.length}. Connect one primary and one secondary stream.` }] as SetIssue[], columns: [] as string[], empty: false };
     }
     const streams = inputs.map((i) => i.rows);
     const labels = inputs.map((i) => i.label);
@@ -62,8 +63,7 @@ export function SetStepConfig(props: Props) {
     <div className="rounded-xl border border-gray-200 bg-white">
       <div className="space-y-1.5 px-3 py-2.5 text-xs">
         <Row label="Identity" value={s(config.key_fields) || (check.keys.length ? `${check.keys.join(', ')} (found)` : 'Not set')} warn={!s(config.key_fields) && !check.keys.length} />
-        {isUnion ? <Row label="Primary" value={primaryLabel || 'Connect two streams'} warn={!primaryLabel} />
-          : <Row label="Columns" value={s(config.column_mode) === 'strict' ? 'Strict: same in every input' : 'Flexible: missing ones left empty'} />}
+        <Row label="Primary" value={primaryLabel || 'Connect two streams'} warn={!primaryLabel} />
         {isUnion && <Row label="Duplicates" value={config.remove_duplicates === false ? 'Kept' : 'One row per person'} />}
         <Row label="Inputs" value={`${props.inputs.length} connected${check.empty ? '' : errors ? ` · ${errors} problem(s)` : warns ? ` · ${warns} warning(s)` : ' · line up'}`} warn={errors > 0 || warns > 0} />
       </div>
@@ -80,7 +80,7 @@ export function SetStepConfig(props: Props) {
               <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600"><Icon className="h-4 w-4" /></span>
               <div>
                 <h2 className="text-sm font-semibold text-gray-900">{isUnion ? 'Union' : 'Intersection'}</h2>
-                <p className="text-[11px] text-gray-500">{props.inputs.length} incoming stream(s) · {isUnion ? 'the rows of both inputs clubbed into one stream, one row per person' : 'only the people found in every input'}</p>
+                <p className="text-[11px] text-gray-500">{props.inputs.length} incoming stream(s) · {isUnion ? 'the rows of both inputs clubbed into one stream, one row per person' : 'only the people found in both inputs go ahead, from the primary set'}</p>
               </div>
               <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="ml-auto rounded-md p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700"><X className="h-4 w-4" /></button>
             </div>
@@ -109,7 +109,6 @@ function Row({ label, value, warn }: { label: string; value: string; warn?: bool
 function Editor({ stepType, config, onPatch, inputs: raw, check }: Props & { check: ReturnType<typeof useCheck> }) {
   const isUnion = stepType === 'set_union';
   const inputs = ordered(stepType, config, raw);
-  const strict = s(config.column_mode) === 'strict';
   const profiles = useMemo(() => inputs.map((i) => (i.rows.length ? profileInput(i.rows) : null)), [inputs]);
   const live = profiles.filter(Boolean) as Map<string, Set<string>>[];
   const columns = useMemo(() => {
@@ -126,8 +125,8 @@ function Editor({ stepType, config, onPatch, inputs: raw, check }: Props & { che
 
   return (
     <div className="min-h-0 flex-1 space-y-4 overflow-y-auto bg-gray-50/60 px-6 py-5">
-      {isUnion && (
-        <Card step={++n} title="Primary and secondary set" hint="When a person is in both, the row from the primary set is kept.">
+      {(
+        <Card step={++n} title="Primary and secondary set" hint={isUnion ? 'When a person is in both, the row from the primary set is kept.' : 'The rows that go ahead come from the primary set.'}>
           {raw.length === 2 ? (
             <div className="grid gap-2 md:grid-cols-2">
               {raw.map((inp) => {
@@ -143,7 +142,7 @@ function Editor({ stepType, config, onPatch, inputs: raw, check }: Props & { che
               })}
             </div>
           ) : (
-            <p className="flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-[11px] text-red-800"><XCircle className="h-3.5 w-3.5" /> Union takes exactly 2 incoming links; this step has {raw.length}.</p>
+            <p className="flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-[11px] text-red-800"><XCircle className="h-3.5 w-3.5" /> {isUnion ? 'Union' : 'Intersection'} takes exactly 2 incoming links; this step has {raw.length}.</p>
           )}
         </Card>
       )}
@@ -172,28 +171,8 @@ function Editor({ stepType, config, onPatch, inputs: raw, check }: Props & { che
         </div>
       </Card>
 
-      {isUnion ? (
         <p className="flex items-start gap-1.5 rounded-lg border border-gray-200 bg-white px-4 py-3 text-[11px] leading-relaxed text-gray-600"><Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gray-400" />
-          Union needs the <b className="mx-0.5">same structure</b> in both inputs: the same columns, with the same names and kinds of value. The check below shows anything that differs.</p>
-      ) : (
-      <Card step={++n} title="Columns" hint="What to do when the inputs do not have the same columns.">
-        <div className="grid gap-2 md:grid-cols-2">
-          {([['flexible', 'Flexible', 'Inputs may have different columns. A column an input does not have is left empty for its rows.'],
-            ['strict', 'Strict', 'Every input must have exactly the same columns, names and value types; otherwise the step stops.']] as const).map(([id, title, body]) => {
-            const on = (id === 'strict') === strict;
-            return (
-              <button key={id} type="button" onClick={() => onPatch({ column_mode: id })}
-                className={`rounded-lg border px-3 py-2.5 text-left transition ${on ? 'border-indigo-300 bg-indigo-50/70 ring-1 ring-indigo-200' : 'border-gray-200 bg-white hover:border-gray-300'}`}>
-                <span className="flex items-center gap-2 text-xs font-semibold text-gray-900">
-                  <span className={`h-3.5 w-3.5 rounded-full border-2 ${on ? 'border-indigo-600 bg-indigo-600 shadow-[inset_0_0_0_2px_white]' : 'border-gray-300'}`} />{title}
-                </span>
-                <span className="mt-1 block text-[11px] leading-relaxed text-gray-500">{body}</span>
-              </button>
-            );
-          })}
-        </div>
-      </Card>
-      )}
+          {isUnion ? 'Union' : 'Intersection'} needs the <b className="mx-0.5">same structure</b> in both inputs: the same columns, with the same names and kinds of value. The check below shows anything that differs.</p>
 
       <Card step={++n} title={isUnion ? 'Duplicates' : 'Which values come out'}>
         {isUnion ? (
@@ -203,7 +182,7 @@ function Editor({ stepType, config, onPatch, inputs: raw, check }: Props & { che
           </label>
         ) : (
           <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-gray-600"><Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gray-400" />
-            Rows come from the first input. Values it does not have are filled from the matching rows of the other inputs.</p>
+            Only the people found in both inputs (same identity) go ahead. Their row comes from the primary set; people in only one input are left out.</p>
         )}
       </Card>
 
@@ -237,7 +216,7 @@ function Editor({ stepType, config, onPatch, inputs: raw, check }: Props & { che
                         {profiles.map((p, k) => {
                           if (!p) return <td key={k} className="px-3 py-1.5 text-gray-300">no rows</td>;
                           const kinds = p.get(c);
-                          if (!kinds) return <td key={k} className={`px-3 py-1.5 ${isKey || strict ? 'text-red-600' : 'text-amber-600'}`}>missing</td>;
+                          if (!kinds) return <td key={k} className={`px-3 py-1.5 text-red-600`}>missing</td>;
                           const list = [...kinds];
                           return <td key={k} className="px-3 py-1.5 text-gray-600">{list.length ? list.join(' / ') : <span className="text-gray-300">empty</span>}</td>;
                         })}
