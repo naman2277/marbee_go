@@ -473,7 +473,7 @@ const CUSTOMER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 const SENT_STATUSES = ['queued', 'sent', 'delivered', 'opened', 'clicked'];
 
 /** Checks a Union / Intersection's inputs: errors stop the step (all listed), warnings go to the log. */
-async function checkedSetInputs(ctx: ExecContext, node: GNode, streams: Dataset['rows'][], step: 'Union' | 'Intersection', sources: string[] = []) {
+async function checkedSetInputs(ctx: ExecContext, node: GNode, streams: Dataset['rows'][], step: 'Union' | 'Intersection' | 'Exclusion', sources: string[] = []) {
   const labels = sources.map((src) => ctx.graph?.nodes.find((n) => n.id === src.split(':')[0])?.label ?? '');
   const res = checkSetInputs(streams, node.config, step, labels);
   const errors = res.issues.filter((i) => i.level === 'error');
@@ -1127,10 +1127,17 @@ const EXECUTORS: Record<string, Executor> = {
     await ctx.log('info', `Intersection of ${streams.length} inputs by ${keys.join(', ')}: ${rows.length} of ${streams[0].length} row(s) are in all of them${issues.length ? ` · ${issues.length} warning(s)` : ''}`, node.id);
     return rowsResult(input, rows);
   },
+  // Exclusion: exactly two inputs; the primary set minus anyone found in the exclusion set (same identity columns).
+  // Removed people go to the "excluded" output.
   set_exclusion: async (ctx, node, input) => {
-    const streams = input.streams ?? [input.rows];
-    const { kept, excluded } = excludeStreams(streams, node.config);
-    await ctx.log('info', `Exclusion: kept ${kept.length}, removed ${excluded.length} found in the other input(s)`, node.id);
+    let streams = input.streams ?? [input.rows];
+    let sources = input.streamSources ?? [];
+    if (streams.length !== 2) throw new Error(`Exclusion takes exactly 2 incoming links: the primary set and the exclusion set (it has ${streams.length})`);
+    const primary = str(node.config.primary_source);
+    if (primary && sources[1] === primary) { streams = [streams[1], streams[0]]; sources = [sources[1], sources[0]]; }
+    const { keys } = await checkedSetInputs(ctx, node, streams, 'Exclusion', sources);
+    const { kept, excluded } = excludeStreams(streams, { ...node.config, key_fields: keys });
+    await ctx.log('info', `Exclusion by ${keys.join(' + ')}: kept ${kept.length}, removed ${excluded.length} found in the exclusion set`, node.id);
     return {
       out: { rows: kept, truncated: input.truncated },
       branches: { excluded: { rows: excluded, truncated: input.truncated } },

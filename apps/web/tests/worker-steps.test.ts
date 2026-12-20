@@ -146,7 +146,7 @@ test('Exclusion removes first-input rows found in the others', () => {
   const r = excludeStreams([A, B], { key_fields: 'customer_id' });
   assert.deepEqual(r.kept.map((x) => x.customer_id), ['c1', 'c3']);
   assert.deepEqual(r.excluded.map((x) => x.customer_id), ['c2']);
-  assert.throws(() => excludeStreams([A], {}), /at least 2/);
+  assert.throws(() => excludeStreams([A], {}), /needs 2 incoming links/);
 });
 
 test('set executors use the separate input streams the worker passes', async () => {
@@ -159,7 +159,7 @@ test('set executors use the separate input streams the worker passes', async () 
   assert.deepEqual(inter.out.rows.map((r) => r.customer_id), ['c2']);
   const uni = await getExecutor('set_union')!(noDb(), node('set_union', { key_fields: 'customer_id', remove_duplicates: true }), input);
   assert.equal(uni.out.rows.length, 4);
-  await assert.rejects(getExecutor('set_exclusion')!(noDb(), node('set_exclusion'), ds(A, [A])), /at least 2/);
+  await assert.rejects(getExecutor('set_exclusion')!(noDb(), node('set_exclusion'), ds(A, [A])), /exactly 2 incoming links/);
 });
 
 /* ---------------- Eligibility ---------------- */
@@ -594,4 +594,24 @@ test('Intersection: exactly 2 inputs, same structure, only people in both, prima
   assert.deepEqual((await run({ key_fields: 'customer_id', primary_source: 'b:' }, [A, B])).out.rows, [{ customer_id: 'c1', city: 'Mumbai' }]);
   assert.equal((await run({ key_fields: 'customer_id, city' }, [A, B])).out.rows.length, 0);
   await assert.rejects(run({ key_fields: 'customer_id' }, [A, [{ customer_id: 'c1' }]]), /Intersection needs the same columns in both inputs/);
+});
+
+test('Exclusion: exactly 2 inputs, primary minus exclusion set by identity columns', async () => {
+  const run = (cfg: Record<string, unknown>, streams: Record<string, unknown>[][], sources = ['a:', 'b:']) =>
+    getExecutor('set_exclusion')!(noDb(), node('set_exclusion', cfg), { rows: streams.flat(), truncated: false, streams, streamSources: sources });
+  const A = [{ customer_id: 'c1', email: 'a@x.in', city: 'Pune' }, { customer_id: 'c2', email: 'b@x.in', city: 'Delhi' }, { customer_id: 'c3', email: 'c@x.in', city: 'Goa' }];
+  const X = [{ customer_id: 'c2', email: 'b@x.in' }]; // exclusion set: only identity columns is fine
+  await assert.rejects(run({}, [A, X, X], ['a:', 'b:', 'c:']), /exactly 2 incoming links/);
+  const res = await run({ key_fields: 'customer_id' }, [A, X]);
+  assert.deepEqual(res.out.rows.map((r) => r.customer_id), ['c1', 'c3']);
+  assert.deepEqual(res.out.rows[0], A[0]); // primary rows unchanged
+  assert.deepEqual(res.branches?.excluded.rows.map((r) => r.customer_id), ['c2']);
+  // Primary switched: the exclusion set becomes the input that is kept.
+  const swapped = await run({ key_fields: 'customer_id', primary_source: 'b:' }, [A, X]);
+  assert.equal(swapped.out.rows.length, 0);
+  // Several identity columns: removed only when all match.
+  const multi = await run({ key_fields: 'customer_id, email' }, [A, [{ customer_id: 'c2', email: 'other@x.in' }]]);
+  assert.equal(multi.out.rows.length, 3);
+  // The identity column must be in both inputs.
+  await assert.rejects(run({ key_fields: 'customer_id' }, [A, [{ email: 'b@x.in' }]]), /Exclusion inputs do not line up: .*has no "customer_id"/);
 });

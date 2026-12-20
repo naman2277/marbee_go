@@ -1,24 +1,32 @@
-// Union / Intersection: summary in the side panel + Configure popup. The popup checks the inputs the way the
+// Union / Intersection / Exclusion: summary in the side panel + Configure popup. The popup checks the inputs the way the
 // server does (row-steps checkSetInputs): identity column in every input, field names, value types, strict columns.
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, CheckCircle2, Info, Settings2, X, XCircle } from 'lucide-react';
-import { VennIntersect, VennUnion } from '@/components/icons/VennIcons';
+import { VennExclude, VennIntersect, VennUnion } from '@/components/icons/VennIcons';
 import { checkSetInputs, listSetting, profileInput, type SetIssue } from '@/lib/row-steps';
 
 const s = (v: unknown) => (v === null || v === undefined ? '' : String(v));
 
 export type SetInput = { source: string; label: string; rows: Record<string, unknown>[] };
+type SetStep = 'set_union' | 'set_intersection' | 'set_exclusion';
+const STEP_NAME: Record<SetStep, 'Union' | 'Intersection' | 'Exclusion'> = { set_union: 'Union', set_intersection: 'Intersection', set_exclusion: 'Exclusion' };
+const STEP_ICON = { set_union: VennUnion, set_intersection: VennIntersect, set_exclusion: VennExclude };
+const STEP_BLURB: Record<SetStep, string> = {
+  set_union: 'the rows of both inputs clubbed into one stream, one row per person',
+  set_intersection: 'only the people found in both inputs go ahead, from the primary set',
+  set_exclusion: 'the primary set minus anyone found in the exclusion set',
+};
 
 /** The primary input first (Union: its row wins when a person is in both; Intersection: its rows go ahead). */
-function ordered(stepType: 'set_union' | 'set_intersection', config: Record<string, unknown>, inputs: SetInput[]): SetInput[] {
+function ordered(stepType: SetStep, config: Record<string, unknown>, inputs: SetInput[]): SetInput[] {
   const p = s(config.primary_source);
   void stepType;
   if (!p || inputs[1]?.source !== p) return inputs;
   return [inputs[1], inputs[0], ...inputs.slice(2)];
 }
 type Props = {
-  stepType: 'set_union' | 'set_intersection';
+  stepType: SetStep;
   config: Record<string, unknown>;
   onPatch: (patch: Record<string, unknown>) => void;
   inputs: SetInput[];
@@ -30,13 +38,13 @@ function useCheck(stepType: Props['stepType'], config: Record<string, unknown>, 
   return useMemo(() => {
     const inputs = ordered(stepType, config, raw);
     if (inputs.length !== 2) {
-      return { keys: [] as string[], issues: [{ level: 'error', message: `${stepType === 'set_union' ? 'Union' : 'Intersection'} takes exactly 2 incoming links; this step has ${inputs.length}. Connect one primary and one secondary stream.` }] as SetIssue[], columns: [] as string[], empty: false };
+      return { keys: [] as string[], issues: [{ level: 'error', message: `${STEP_NAME[stepType]} takes exactly 2 incoming links; this step has ${inputs.length}. Connect ${stepType === 'set_exclusion' ? 'the primary set and the exclusion set' : 'one primary and one secondary stream'}.` }] as SetIssue[], columns: [] as string[], empty: false };
     }
     const streams = inputs.map((i) => i.rows);
     const labels = inputs.map((i) => i.label);
     if (!streams.some((r) => r.length)) return { keys: [] as string[], issues: [] as SetIssue[], columns: [] as string[], empty: true };
     try {
-      return { ...checkSetInputs(streams, config, stepType === 'set_union' ? 'Union' : 'Intersection', labels), empty: false };
+      return { ...checkSetInputs(streams, config, STEP_NAME[stepType], labels), empty: false };
     } catch (e) {
       return { keys: [], issues: [{ level: 'error', message: e instanceof Error ? e.message : String(e) }] as SetIssue[], columns: [], empty: false };
     }
@@ -56,7 +64,7 @@ export function SetStepConfig(props: Props) {
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [open]);
-  const Icon = isUnion ? VennUnion : VennIntersect;
+  const Icon = STEP_ICON[stepType];
   const primaryLabel = ordered(stepType, config, props.inputs)[0]?.label;
 
   return (
@@ -75,12 +83,12 @@ export function SetStepConfig(props: Props) {
       </div>
       {open && createPortal(
         <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-slate-900/40 p-4" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div role="dialog" aria-modal="true" aria-label={`Configure ${isUnion ? 'Union' : 'Intersection'}`} className="flex h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+          <div role="dialog" aria-modal="true" aria-label={`Configure ${STEP_NAME[stepType]}`} className="flex h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
             <div className="flex items-center gap-3 border-b border-gray-200 px-6 py-4">
               <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600"><Icon className="h-4 w-4" /></span>
               <div>
-                <h2 className="text-sm font-semibold text-gray-900">{isUnion ? 'Union' : 'Intersection'}</h2>
-                <p className="text-[11px] text-gray-500">{props.inputs.length} incoming stream(s) · {isUnion ? 'the rows of both inputs clubbed into one stream, one row per person' : 'only the people found in both inputs go ahead, from the primary set'}</p>
+                <h2 className="text-sm font-semibold text-gray-900">{STEP_NAME[stepType]}</h2>
+                <p className="text-[11px] text-gray-500">{props.inputs.length} incoming stream(s) · {STEP_BLURB[stepType]}</p>
               </div>
               <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="ml-auto rounded-md p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700"><X className="h-4 w-4" /></button>
             </div>
@@ -108,6 +116,8 @@ function Row({ label, value, warn }: { label: string; value: string; warn?: bool
 
 function Editor({ stepType, config, onPatch, inputs: raw, check }: Props & { check: ReturnType<typeof useCheck> }) {
   const isUnion = stepType === 'set_union';
+  const isExcl = stepType === 'set_exclusion';
+  const name = STEP_NAME[stepType];
   const inputs = ordered(stepType, config, raw);
   const profiles = useMemo(() => inputs.map((i) => (i.rows.length ? profileInput(i.rows) : null)), [inputs]);
   const live = profiles.filter(Boolean) as Map<string, Set<string>>[];
@@ -126,7 +136,7 @@ function Editor({ stepType, config, onPatch, inputs: raw, check }: Props & { che
   return (
     <div className="min-h-0 flex-1 space-y-4 overflow-y-auto bg-gray-50/60 px-6 py-5">
       {(
-        <Card step={++n} title="Primary and secondary set" hint={isUnion ? 'When a person is in both, the row from the primary set is kept.' : 'The rows that go ahead come from the primary set.'}>
+        <Card step={++n} title={isExcl ? 'Primary set and exclusion set' : 'Primary and secondary set'} hint={isUnion ? 'When a person is in both, the row from the primary set is kept.' : isExcl ? 'People in the exclusion set are removed from the primary set.' : 'The rows that go ahead come from the primary set.'}>
           {raw.length === 2 ? (
             <div className="grid gap-2 md:grid-cols-2">
               {raw.map((inp) => {
@@ -134,7 +144,7 @@ function Editor({ stepType, config, onPatch, inputs: raw, check }: Props & { che
                 return (
                   <button key={inp.source} type="button" onClick={() => onPatch({ primary_source: inp.source })}
                     className={`rounded-lg border px-3 py-2.5 text-left transition ${isPrimary ? 'border-indigo-300 bg-indigo-50/70 ring-1 ring-indigo-200' : 'border-gray-200 bg-white hover:border-gray-300'}`}>
-                    <span className={`inline-block rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider ${isPrimary ? 'bg-indigo-600 text-white' : 'bg-gray-100 text-gray-500'}`}>{isPrimary ? 'Primary' : 'Secondary'}</span>
+                    <span className={`inline-block rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider ${isPrimary ? 'bg-indigo-600 text-white' : 'bg-gray-100 text-gray-500'}`}>{isPrimary ? 'Primary' : isExcl ? 'Exclusion set' : 'Secondary'}</span>
                     <span className="mt-1.5 block truncate text-xs font-semibold text-gray-900">{inp.label || 'Input'}</span>
                     <span className="block text-[11px] text-gray-500">{inp.rows.length ? `${inp.rows.length.toLocaleString('en-IN')} row(s) in the last run` : 'No rows yet'}{!isPrimary ? ' · click to make primary' : ''}</span>
                   </button>
@@ -142,7 +152,7 @@ function Editor({ stepType, config, onPatch, inputs: raw, check }: Props & { che
               })}
             </div>
           ) : (
-            <p className="flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-[11px] text-red-800"><XCircle className="h-3.5 w-3.5" /> {isUnion ? 'Union' : 'Intersection'} takes exactly 2 incoming links; this step has {raw.length}.</p>
+            <p className="flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-[11px] text-red-800"><XCircle className="h-3.5 w-3.5" /> {name} takes exactly 2 incoming links; this step has {raw.length}.</p>
           )}
         </Card>
       )}
@@ -172,14 +182,18 @@ function Editor({ stepType, config, onPatch, inputs: raw, check }: Props & { che
       </Card>
 
         <p className="flex items-start gap-1.5 rounded-lg border border-gray-200 bg-white px-4 py-3 text-[11px] leading-relaxed text-gray-600"><Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gray-400" />
-          {isUnion ? 'Union' : 'Intersection'} needs the <b className="mx-0.5">same structure</b> in both inputs: the same columns, with the same names and kinds of value. The check below shows anything that differs.</p>
+          <span>{isExcl ? <>Exclusion needs the <b>identity column(s)</b> in both inputs, with the same kind of value. Other columns may differ: the exclusion set can be just a list of ids or emails.</>
+            : <>{name} needs the <b>same structure</b> in both inputs: the same columns, with the same names and kinds of value. The check below shows anything that differs.</>}</span></p>
 
-      <Card step={++n} title={isUnion ? 'Duplicates' : 'Which values come out'}>
+      <Card step={++n} title={isUnion ? 'Duplicates' : isExcl ? 'What comes out' : 'Which values come out'}>
         {isUnion ? (
           <label className="flex cursor-pointer items-start gap-2.5">
             <input type="checkbox" checked={config.remove_duplicates !== false} onChange={(e) => onPatch({ remove_duplicates: e.target.checked })} className="mt-0.5 h-4 w-4 accent-indigo-600" />
             <span className="text-xs text-gray-700">Keep one row per person <span className="block text-[11px] text-gray-500">When the same identity is in both inputs, the row from the primary set is kept. Off: every row of both inputs is kept.</span></span>
           </label>
+        ) : isExcl ? (
+          <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-gray-600"><Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gray-400" />
+            <span>People in the primary set who are not in the exclusion set (same identity) go ahead on the main output, with their rows unchanged. The people removed go to the <b>Excluded</b> output.</span></p>
         ) : (
           <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-gray-600"><Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gray-400" />
             Only the people found in both inputs (same identity) go ahead. Their row comes from the primary set; people in only one input are left out.</p>
@@ -200,7 +214,7 @@ function Editor({ stepType, config, onPatch, inputs: raw, check }: Props & { che
                 ))}
               </ul>
             ) : (
-              <p className="flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-[11px] text-emerald-800"><CheckCircle2 className="h-3.5 w-3.5" /> The inputs line up: same identity column, field names and value types.</p>
+              <p className="flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-[11px] text-emerald-800"><CheckCircle2 className="h-3.5 w-3.5" /> {isExcl ? 'The inputs line up: both carry the identity column(s) with the same kind of value.' : 'The inputs line up: same identity column, field names and value types.'}</p>
             )}
             <div className="max-h-80 overflow-auto rounded-lg border border-gray-200">
               <table className="w-full text-left text-[11px]">
@@ -216,7 +230,7 @@ function Editor({ stepType, config, onPatch, inputs: raw, check }: Props & { che
                         {profiles.map((p, k) => {
                           if (!p) return <td key={k} className="px-3 py-1.5 text-gray-300">no rows</td>;
                           const kinds = p.get(c);
-                          if (!kinds) return <td key={k} className={`px-3 py-1.5 text-red-600`}>missing</td>;
+                          if (!kinds) return <td key={k} className={`px-3 py-1.5 ${isExcl && !isKey ? 'text-gray-300' : 'text-red-600'}`}>{isExcl && !isKey ? 'not in this input' : 'missing'}</td>;
                           const list = [...kinds];
                           return <td key={k} className="px-3 py-1.5 text-gray-600">{list.length ? list.join(' / ') : <span className="text-gray-300">empty</span>}</td>;
                         })}

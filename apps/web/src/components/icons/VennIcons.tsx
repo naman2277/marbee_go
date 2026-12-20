@@ -27,5 +27,16 @@ const VennIntersectSvg = forwardRef<SVGSVGElement, P>(({ size, ...rest }, ref) =
 ));
 VennIntersectSvg.displayName = 'VennIntersect';
 
+const VennExcludeSvg = forwardRef<SVGSVGElement, P>(({ size, ...rest }, ref) => (
+  <svg ref={ref} xmlns="http://www.w3.org/2000/svg" {...base(size)} {...rest}>
+    {/* The left circle without the overlap (A minus B). */}
+    <path fillRule="evenodd" d="M2.5 12a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0 -13 0Z M12 6.23A6.5 6.5 0 0 1 12 17.77A6.5 6.5 0 0 1 12 6.23Z" fill="currentColor" fillOpacity="0.4" stroke="none" />
+    <circle cx="9" cy="12" r="6.5" />
+    <circle cx="15" cy="12" r="6.5" strokeDasharray="2.2 2" />
+  </svg>
+));
+VennExcludeSvg.displayName = 'VennExclude';
+
+export const VennExclude = VennExcludeSvg as unknown as LucideIcon;
 export const VennUnion = VennUnionSvg as unknown as LucideIcon;
 export const VennIntersect = VennIntersectSvg as unknown as LucideIcon;

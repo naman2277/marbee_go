@@ -1,7 +1,7 @@
 import type { LucideIcon } from 'lucide-react';
 import { filterStepPaths, type FilterCondition, type FilterGroup } from './filter-rules';
 import { splitStreamOutputs } from './row-steps';
-import { VennIntersect, VennUnion } from '@/components/icons/VennIcons';
+import { VennExclude, VennIntersect, VennUnion } from '@/components/icons/VennIcons';
 import {
   Activity,
   ArrowLeftRight,
@@ -165,7 +165,7 @@ export const NODE_ICONS: Record<NodeIconKey, LucideIcon> = {
   merge_transform: Merge,
   set_union: VennUnion,
   set_intersection: VennIntersect,
-  set_exclusion: Ban,
+  set_exclusion: VennExclude,
   // Decisioning
   condition: GitBranch,
   audience_split: Users,
@@ -300,7 +300,7 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('merge_streams',        'Merge Streams',   'Transform', 'Bring 2-6 incoming streams together as one',       'merge_transform', ['union','combine']),
   n('set_union',             'Union',           'Transform', 'Club the rows of two inputs with the same columns, one row per person',  'set_union',       ['combine','distinct','merge'], { popular: true }),
   n('set_intersection',      'Intersection',    'Transform', 'Only the people found in both inputs go ahead',               'set_intersection',['overlap','common','match']),
-  n('set_exclusion',         'Exclusion',       'Transform', 'Keep rows from first input that do NOT appear in other inputs',        'set_exclusion',   ['subtract','diff','except']),
+  n('set_exclusion',         'Exclusion',       'Transform', 'The primary set minus anyone found in the exclusion set',        'set_exclusion',   ['subtract','diff','except']),
 
   // ─── DECISIONING (8) ──────────────────────────────────────────────
   n('decision_condition',    'Condition',       'Decisioning', 'Route rows down true or false branch',              'condition',      ['if','logic'], { outputs: [{ id: 'true', label: 'True' }, { id: 'false', label: 'False' }], popular: true }),
@@ -443,7 +443,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     // Set operations
     case 'set_union': return { key_fields: '', remove_duplicates: true, primary_source: '' };
     case 'set_intersection': return { key_fields: '', primary_source: '' };
-    case 'set_exclusion': return { key_fields: '' };
+    case 'set_exclusion': return { key_fields: '', primary_source: '' };
     // Decisioning
     case 'decision_condition': return { field: '', operator: 'equals', value: '', evaluation_mode: 'workflow', condition_expression: '' };
     case 'decision_audience': return { audience_id: '', check_type: 'is_member' };
@@ -566,7 +566,7 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'transform_expression': return str('expression') || 'Set expression';
     case 'set_union': return str('key_fields') ? `By ${str('key_fields')}` : 'Identity found automatically';
     case 'set_intersection': return str('key_fields') ? `By ${str('key_fields')}` : 'Identity found automatically';
-    case 'set_exclusion': return str('key_fields') ? `Exclude by ${str('key_fields')}` : 'Set key fields';
+    case 'set_exclusion': return str('key_fields') ? `Exclude by ${str('key_fields')}` : 'Identity found automatically';
     // Decisioning
     case 'decision_condition': case 'branch_if': { const ce = str('condition_expression'); if (ce) return ce.length > 30 ? ce.substring(0, 27) + '…' : ce; const mode = str('evaluation_mode') === 'record' ? '⟲ ' : ''; return str('field') ? `${mode}${str('field')} ${str('operator')} ${str('value')}` : 'Set condition'; }
     case 'decision_audience': return str('audience_id') ? 'Audience linked' : 'Pick audience';
