@@ -2080,138 +2080,6 @@ function metaLeadsType(base: string = GRAPH): ConnectorType {
   };
 }
 
-// ---- _shared/connectors/registry.ts ----------------------------------------------------------------
-// Connector type registry + row mapping (D-060). Only types listed here can be tested or run.
-
-const CONNECTOR_TYPES: Record<string, ConnectorType> = {
-  webhook_in: webhookIn,
-  webhook_out: webhookOut,
-  rest_pull: restPullType,
-  rest_push: restPushType,
-  csv_upload: csvUploadType,
-  google_sheets: googleSheetsType(),
-  shopify: shopifyType(),
-  woocommerce: wooType(),
-  razorpay: razorpayType(),
-  zoho_crm: zohoType(),
-  meta_leads: metaLeadsType(),
-  // sftp: needs an SSH transport on the edge runtime — see docs/cpo/connectors/spike-sftp-mysql-deno.md
-};
-
-/** Legacy connector_type values from the old module → SDK keys. */
-const ALIASES: Record<string, string> = {
-  webhook: 'webhook_in', rest_api: 'rest_pull', api_push: 'rest_push', file_upload: 'csv_upload', csv: 'csv_upload', csv_excel: 'csv_upload',
-};
-
-function connectorType(key: string): ConnectorType | null {
-  return CONNECTOR_TYPES[key] ?? CONNECTOR_TYPES[ALIASES[key] ?? ''] ?? null;
-}
-
-type MappingRow = { source_field: string; target_field: string; transform?: string };
-
-const TRANSFORMS: Record<string, (v: unknown) => unknown> = {
-  none: (v) => v,
-  trim: (v) => (typeof v === 'string' ? v.trim() : v),
-  lowercase: (v) => (typeof v === 'string' ? v.trim().toLowerCase() : v),
-  uppercase: (v) => (typeof v === 'string' ? v.trim().toUpperCase() : v),
-  number: (v) => { const n = Number(String(v ?? '').replace(/[, ₹]/g, '')); return v === '' || v === null || v === undefined || !Number.isFinite(n) ? null : n; },
-  phone_in: (v) => { const d = String(v ?? '').replace(/\D/g, ''); return d.length === 10 ? `+91${d}` : d.length === 12 && d.startsWith('91') ? `+${d}` : d ? `+${d}` : null; },
-  date: (v) => { const t = Date.parse(String(v ?? '')); return Number.isFinite(t) ? new Date(t).toISOString() : null; },
-};
-
-/** Apply the saved mapping. With no mapping, rows pass through unchanged (columns must match the schema). */
-function applyMapping(rows: Row[], mapping: MappingRow[] | null | undefined): Row[] {
-  const m = (mapping ?? []).filter((x) => x && str(x.source_field) && str(x.target_field));
-  if (!m.length) return rows;
-  return rows.map((r) => {
-    const out: Row = {};
-    for (const x of m) out[x.target_field] = (TRANSFORMS[str(x.transform) || 'none'] ?? TRANSFORMS.none)(r[x.source_field]);
-    return out;
-  });
-}
-
-// ---- _shared/secret-box.ts ---------------------------------
-// Server-side secret sealing (Phase 0 · SEC-05/SEC-07).
-//
-// Seals tenant secrets (AI provider keys, global-variable secrets) with AES-256-GCM
-// using ONE server-only master key: the edge-function secret MARBEE_SECRETS_KEY
-// (32 random bytes, base64). The database only ever stores the sealed envelope:
-//
-//     mbs1.<base64 12-byte IV>.<base64 ciphertext+tag>
-//
-// The browser never sees the master key or the plaintext. Values written before this
-// existed are plaintext ("legacy"); openSecret() still returns them so nothing breaks,
-// and callers re-seal them on next use.
-//
-// Generate a key:  node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
-// Set it:          Supabase Dashboard → Edge Functions → Secrets → MARBEE_SECRETS_KEY
-
-const PREFIX = 'mbs1';
-const enc = new TextEncoder();
-const dec = new TextDecoder();
-
-let cachedKey: CryptoKey | null = null;
-let cachedFrom: string | null = null;
-
-function b64(bytes: Uint8Array): string {
-  let s = '';
-  for (let i = 0; i < bytes.length; i += 1) s += String.fromCharCode(bytes[i]);
-  return btoa(s);
-}
-function unb64(s: string): Uint8Array<ArrayBuffer> {
-  const bin = atob(s);
-  const out = new Uint8Array(new ArrayBuffer(bin.length));
-  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-function readMasterKey(): string {
-  // deno-lint-ignore no-explicit-any
-  const env = (globalThis as any).Deno?.env;
-  const v = env?.get('MARBEE_SECRETS_KEY')?.trim();
-  if (!v) throw new Error('Server misconfigured: MARBEE_SECRETS_KEY is not set');
-  return v;
-}
-
-async function masterKey(): Promise<CryptoKey> {
-  const material = readMasterKey();
-  if (cachedKey && cachedFrom === material) return cachedKey;
-  const raw = unb64(material);
-  if (raw.length !== 32) throw new Error('MARBEE_SECRETS_KEY must be 32 bytes (base64)');
-  cachedKey = await crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
-  cachedFrom = material;
-  return cachedKey;
-}
-
-function isSealed(value: string | null | undefined): boolean {
-  return typeof value === 'string' && value.startsWith(`${PREFIX}.`);
-}
-
-/** Encrypt a secret for storage. */
-async function sealSecret(plaintext: string): Promise<string> {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await masterKey(), enc.encode(plaintext)));
-  return `${PREFIX}.${b64(iv)}.${b64(ct)}`;
-}
-
-/** Decrypt a stored secret. Legacy plaintext is returned as-is; empty → null. Tampered → throws. */
-async function openSecret(stored: string | null | undefined): Promise<string | null> {
-  if (stored === null || stored === undefined) return null;
-  const v = stored.trim();
-  if (!v) return null;
-  if (!isSealed(v)) return v; // legacy plaintext — caller should re-seal
-  const [, ivB64, ctB64] = v.split('.');
-  if (!ivB64 || !ctB64) throw new Error('Malformed sealed secret');
-  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(ivB64) }, await masterKey(), unb64(ctB64));
-  return dec.decode(pt);
-}
-
-/** "…abcd" for display. Never reveals more than the last 4 characters. */
-function last4(plaintext: string): string {
-  const t = plaintext.trim();
-  return t.length <= 4 ? '' : t.slice(-4);
-}
-
 // ---- _shared/net-guard.ts ----------------------------------
 // Outbound request guard against SSRF (Phase 0 · SEC-08).
 //
@@ -2400,6 +2268,469 @@ const denoResolver: Resolver = async (host) => {
   }
   return out.length ? out : unavailable ? null : [];
 };
+
+// ---- _shared/connectors/sftp.ts --------------------------------------------------------------------
+// SFTP connector (D-060 #6): pull files matching a pattern (CSV / Excel / JSONL) and push export files.
+//
+// The SSH transport is injected (SftpTransport). The connector logic — host-key pinning, file readiness (partial
+// uploads), name patterns with dates, processed-file ledger, size limits, chunked reads, atomic push — is
+// transport-independent and tested with a fixture server. Which transport runs on the Supabase edge runtime
+// (raw TCP + SSH under Deno) is the Phase-2 spike; until it passes, SFTP runs are "live test pending".
+
+
+type SftpEntry = { name: string; size: number; mtimeMs: number; isFile: boolean };
+type SftpSession = {
+  /** SHA-256 fingerprint of the server host key, "SHA256:base64". */
+  hostKeyFingerprint: string;
+  list(dir: string): Promise<SftpEntry[]>;
+  read(path: string, maxBytes: number): Promise<Uint8Array>;
+  write(path: string, data: Uint8Array): Promise<void>;
+  rename(from: string, to: string): Promise<void>;
+  exists(path: string): Promise<boolean>;
+  close(): Promise<void>;
+};
+type SftpConnect = (opts: { address: string; port: number; username: string; password?: string; privateKey?: string; passphrase?: string; timeoutMs: number }) => Promise<SftpSession>;
+type SftpTransport = { connect: SftpConnect; resolve: Resolver };
+
+type SftpCursor = { processed?: Record<string, string> }; // name → "size:mtime" already ingested
+
+/** Turn a pattern with {today:DDMMYYYY}-style dates and * wildcards into a RegExp. */
+function patternToRegex(pattern: string, now: Date, tz = 'Asia/Kolkata'): RegExp {
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
+  const get = (t: string) => parts.find((p) => p.type === t)!.value;
+  const fmt = (spec: string, d: { Y: string; M: string; D: string }) => spec.replace('YYYY', d.Y).replace('YY', d.Y.slice(2)).replace('MM', d.M).replace('DD', d.D);
+  const today = { Y: get('year'), M: get('month'), D: get('day') };
+  const yd = new Date(Date.UTC(+today.Y, +today.M - 1, +today.D) - 86_400_000);
+  const yesterday = { Y: String(yd.getUTCFullYear()), M: String(yd.getUTCMonth() + 1).padStart(2, '0'), D: String(yd.getUTCDate()).padStart(2, '0') };
+  let out = '';
+  for (const tok of pattern.split(/(\{[^}]+\}|\*)/)) {
+    if (!tok) continue;
+    if (tok === '*') out += '.*';
+    else if (tok.startsWith('{')) {
+      const [which, spec = 'YYYYMMDD'] = tok.slice(1, -1).split(':');
+      const d = which === 'yesterday' ? yesterday : today;
+      out += fmt(spec, d).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    } else out += tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${out}$`, 'i');
+}
+
+const isTemp = (n: string) => /\.(part|tmp|filepart|crdownload|uploading)$/i.test(n) || n.startsWith('.');
+
+function remoteDir(ctx: Ctx): string {
+  const d = str(ctx.config.remote_path) || '/';
+  if (d.includes('..')) throw new ConnectorError('config', 'Remote path must not contain ".."');
+  return d.endsWith('/') ? d : `${d}/`;
+}
+
+async function open(ctx: Ctx, t: SftpTransport): Promise<SftpSession> {
+  const host = str(ctx.config.host);
+  const port = Number(ctx.config.port ?? 22) || 22;
+  const username = str(ctx.config.username);
+  if (!host || !username) throw new ConnectorError('config', 'Host and username are required');
+  if (!ctx.secrets.password && !ctx.secrets.private_key) throw new ConnectorError('config', 'Set a password or an SSH private key');
+  const [address] = await resolveHost(host, t.resolve, port); // SSRF guard: connect to the checked address
+  let s: SftpSession;
+  try {
+    s = await t.connect({ address, port, username, password: ctx.secrets.password, privateKey: ctx.secrets.private_key, passphrase: ctx.secrets.passphrase, timeoutMs: ctx.limits.timeoutMs });
+  } catch (e) {
+    if (e instanceof ConnectorError) throw e;
+    const m = e instanceof Error ? e.message : '';
+    if (/auth|permission denied|password/i.test(m)) throw new ConnectorError('auth', 'Login refused (check username, password or key)');
+    if (/timed? ?out/i.test(m)) throw new ConnectorError('timeout', 'Timed out connecting to the SFTP server');
+    throw new ConnectorError('network', 'Could not connect to the SFTP server');
+  }
+  const pinned = str(ctx.config.host_key_fingerprint);
+  if (pinned && pinned !== s.hostKeyFingerprint) {
+    await s.close();
+    throw new ConnectorError('auth', `Host key changed (expected ${pinned.slice(0, 20)}…). Refusing to connect.`);
+  }
+  return s;
+}
+
+/** Files ready to ingest: matching name, not a temp/partial upload, done-marker present if required, size stable. */
+async function readyFiles(ctx: Ctx, s: SftpSession, cursor: SftpCursor, now: number): Promise<SftpEntry[]> {
+  const dir = remoteDir(ctx);
+  const re = patternToRegex(str(ctx.config.file_pattern) || '*.csv', new Date(now));
+  const all = await s.list(dir);
+  const minAgeMs = (Number(ctx.config.min_age_seconds ?? 60) || 0) * 1000;
+  const doneSuffix = str(ctx.config.done_marker_suffix); // e.g. ".done"
+  const names = new Set(all.map((e) => e.name));
+  const out: SftpEntry[] = [];
+  for (const e of all) {
+    if (!e.isFile || isTemp(e.name) || !re.test(e.name)) continue;
+    if (doneSuffix && e.name.endsWith(doneSuffix)) continue;
+    if (doneSuffix && !names.has(e.name + doneSuffix)) continue;          // writer hasn't marked it complete
+    if (!doneSuffix && now - e.mtimeMs < minAgeMs) continue;              // still being written (size may grow)
+    if (cursor.processed?.[e.name] === `${e.size}:${e.mtimeMs}`) continue; // already ingested, unchanged
+    out.push(e);
+  }
+  return out.sort((a, b) => a.mtimeMs - b.mtimeMs || a.name.localeCompare(b.name));
+}
+
+function sftpType(t: SftpTransport): ConnectorType {
+  return {
+    key: 'sftp',
+    version: '1.0.0',
+    directions: ['pull', 'push'],
+    secretKeys: ['password', 'private_key', 'passphrase'],
+    async test(ctx: Ctx): Promise<TestResult> {
+      const checks = [];
+      let s: SftpSession | null = null;
+      try {
+        s = await open(ctx, t);
+        checks.push({ label: 'Login', ok: true, detail: `Host key ${s.hostKeyFingerprint.slice(0, 24)}…` });
+        const files = await s.list(remoteDir(ctx));
+        checks.push({ label: 'Folder readable', ok: true, detail: `${files.filter((f) => f.isFile).length} files in ${remoteDir(ctx)}` });
+        return { ok: true, checks, message: 'Connection test passed' };
+      } catch (e) {
+        const err = e instanceof ConnectorError ? e : new ConnectorError('network', 'Could not connect');
+        checks.push({ label: 'Connection', ok: false, detail: err.message });
+        return { ok: false, checks, message: err.message, code: err.code };
+      } finally {
+        await s?.close().catch(() => {});
+      }
+    },
+    async *pull(ctx: Ctx, cursorIn: unknown): AsyncGenerator<Batch> {
+      const cursor: SftpCursor = { processed: { ...((cursorIn as SftpCursor | null)?.processed ?? {}) } };
+      const s = await open(ctx, t);
+      try {
+        const files = await readyFiles(ctx, s, cursor, ctx.env.now());
+        if (!files.length) { yield { rows: [], rejected: [], cursor, done: true }; return; }
+        for (let i = 0; i < files.length; i += 1) {
+          const f = files[i];
+          if (f.size > MAX_FILE_BYTES) {
+            cursor.processed![f.name] = `${f.size}:${f.mtimeMs}`;
+            yield { rows: [], rejected: [{ index: 0, reason: `${f.name}: larger than 20 MB, skipped` }], cursor: { ...cursor }, done: i === files.length - 1 };
+            continue;
+          }
+          const bytes = await s.read(remoteDir(ctx) + f.name, MAX_FILE_BYTES);
+          const parsed = /\.jsonl?$/i.test(f.name)
+            ? { rows: new TextDecoder().decode(bytes).split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l)), rejected: [] }
+            : parseAny(bytes, f.name, ctx, { sheet: str(ctx.config.sheet) || undefined });
+          cursor.processed![f.name] = `${f.size}:${f.mtimeMs}`;
+          const rows = parsed.rows.map((r: Record<string, unknown>) => ({ ...r, _file: f.name }));
+          yield { rows, rejected: parsed.rejected.map((r) => ({ ...r, reason: `${f.name}: ${r.reason}` })), cursor: { ...cursor }, done: i === files.length - 1 };
+        }
+      } finally {
+        await s.close().catch(() => {});
+      }
+    },
+    async push(ctx: Ctx, rows, idempotencyKey) {
+      const s = await open(ctx, t);
+      try {
+        const name = (str(ctx.config.push_file_name) || 'marbee_export_{today:YYYYMMDD}.csv').replace(/\{today:([^}]+)\}/g, (_m, spec: string) => {
+          const d = new Date(ctx.env.now());
+          return spec.replace('YYYY', String(d.getUTCFullYear())).replace('MM', String(d.getUTCMonth() + 1).padStart(2, '0')).replace('DD', String(d.getUTCDate()).padStart(2, '0'));
+        });
+        if (name.includes('/') || name.includes('..')) throw new ConnectorError('config', 'File name must not contain a path');
+        const final = remoteDir(ctx) + name;
+        if (await s.exists(final) && str(ctx.config.on_exists) !== 'overwrite') {
+          // Idempotent: a re-run of the same export doesn't write a second file.
+          return { sent: 0, failed: [{ index: 0, reason: `${name} already exists (${idempotencyKey}); not overwritten` }] };
+        }
+        const tmp = `${final}.part`;
+        await s.write(tmp, new TextEncoder().encode(toCsv(rows)));
+        await s.rename(tmp, final); // readers never see a half-written file
+        return { sent: rows.length, failed: [] };
+      } finally {
+        await s.close().catch(() => {});
+      }
+    },
+  };
+}
+
+// ---- _shared/connectors/s3.ts ----------------------------------------------------------------------
+// Amazon S3 (and S3-compatible: Cloudflare R2, MinIO, Wasabi) connector (D-060 #7).
+// Pull: list a prefix (ListObjectsV2), pick ready files (pattern, min age, ETag ledger), parse CSV/XLSX/JSONL
+// server-side in ≤1,000-row slices with a resumable cursor. Push: one CSV per run, written with If-None-Match: *
+// so a re-run never overwrites. Requests are signed with AWS Signature V4 via WebCrypto (no SDK).
+// AWS endpoints are built from a validated bucket + region; a custom endpoint must be public HTTPS (SSRF guard).
+
+
+const s3Enc = new TextEncoder();
+const s3Hex = (b: ArrayBuffer | Uint8Array) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, '0')).join('');
+const sha256Hex = async (data: Uint8Array | string) => s3Hex(await crypto.subtle.digest('SHA-256', typeof data === 'string' ? s3Enc.encode(data) : (data as Uint8Array<ArrayBuffer>)));
+async function s3Hmac(key: Uint8Array | string, data: string): Promise<Uint8Array> {
+  const k = await crypto.subtle.importKey('raw', typeof key === 'string' ? s3Enc.encode(key) : (key as Uint8Array<ArrayBuffer>), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return new Uint8Array(await crypto.subtle.sign('HMAC', k, s3Enc.encode(data)));
+}
+/** RFC 3986 encoding as SigV4 wants it (keeps A-Z a-z 0-9 - _ . ~). */
+const uriEncode = (s: string, keepSlash = false) =>
+  Array.from(s3Enc.encode(s), (b) => {
+    const ch = String.fromCharCode(b);
+    if (/[A-Za-z0-9\-_.~]/.test(ch) || (keepSlash && ch === '/')) return ch;
+    return `%${b.toString(16).toUpperCase().padStart(2, '0')}`;
+  }).join('');
+
+type SigV4Input = { method: string; url: string; headers: Record<string, string>; payloadHash: string; region: string; accessKey: string; secretKey: string; amzDate: string; service?: string };
+
+/** AWS Signature Version 4: returns the Authorization header value. */
+async function signV4(i: SigV4Input): Promise<string> {
+  const u = new URL(i.url);
+  const service = i.service ?? 's3';
+  const date = i.amzDate.slice(0, 8);
+  const hdrs = Object.fromEntries(Object.entries({ ...i.headers, host: u.host }).map(([k, v]) => [k.toLowerCase(), String(v).trim().replace(/\s+/g, ' ')]));
+  const names = Object.keys(hdrs).sort();
+  const query = [...u.searchParams.entries()].map(([k, v]) => [uriEncode(k), uriEncode(v)]).sort((a, b) => (a[0] === b[0] ? (a[1] < b[1] ? -1 : 1) : a[0] < b[0] ? -1 : 1)).map(([k, v]) => `${k}=${v}`).join('&');
+  const canonical = [i.method, u.pathname || '/', query, names.map((n) => `${n}:${hdrs[n]}\n`).join(''), names.join(';'), i.payloadHash].join('\n');
+  const scope = `${date}/${i.region}/${service}/aws4_request`;
+  const toSign = ['AWS4-HMAC-SHA256', i.amzDate, scope, await sha256Hex(canonical)].join('\n');
+  let k = await s3Hmac(`AWS4${i.secretKey}`, date);
+  for (const part of [i.region, service, 'aws4_request']) k = await s3Hmac(k, part);
+  return `AWS4-HMAC-SHA256 Credential=${i.accessKey}/${scope}, SignedHeaders=${names.join(';')}, Signature=${s3Hex(await s3Hmac(k, toSign))}`;
+}
+
+type S3Obj = { key: string; size: number; etag: string; lastModified: number };
+const s3XmlText = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_m, d) => String.fromCodePoint(Number(d))).replace(/&amp;/g, '&');
+const s3Tag = (xml: string, t: string) => { const m = xml.match(new RegExp(`<${t}>([\\s\\S]*?)</${t}>`)); return m ? s3XmlText(m[1]) : ''; };
+
+function bucketBase(ctx: Ctx, allowHttp = false): { base: string; region: string } {
+  const bucket = str(ctx.config.bucket);
+  const region = str(ctx.config.region) || 'ap-south-1';
+  if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket) || bucket.includes('..')) throw new ConnectorError('config', 'Bucket name is not valid');
+  if (!/^[a-z]{2}(-[a-z]+)+-\d$|^auto$/.test(region)) throw new ConnectorError('config', 'Region is not valid (e.g. ap-south-1)');
+  const endpoint = str(ctx.config.endpoint).trim();
+  if (!endpoint) return { base: `https://${bucket}.s3.${region}.amazonaws.com`, region };
+  let u: URL;
+  try { u = new URL(endpoint); } catch { throw new ConnectorError('config', 'Endpoint URL is not valid'); }
+  if ((u.protocol !== 'https:' && !(allowHttp && u.protocol === 'http:')) || u.username || u.password || (u.pathname !== '/' && u.pathname !== '')) {
+    throw new ConnectorError('config', 'Endpoint must be https://host with no path or credentials');
+  }
+  return { base: `${u.origin}/${bucket}`, region }; // path-style for S3-compatible stores
+}
+
+/** `allowHttp` exists only so tests can talk to the local mock server. */
+function s3Type(opts: { allowHttp?: boolean } = {}): ConnectorType {
+  const request = async (ctx: Ctx, method: string, path: string, query: Record<string, string> = {}, body?: Uint8Array, extra: Record<string, string> = {}, accept?: (s: number) => boolean) => {
+    const accessKey = ctx.secrets.access_key_id ?? '';
+    const secretKey = ctx.secrets.secret_access_key ?? '';
+    if (!/^[A-Z0-9]{16,128}$/.test(accessKey) || !secretKey) throw new ConnectorError('config', 'Access key ID and secret access key are required');
+    const { base, region } = bucketBase(ctx, opts.allowHttp);
+    const u = new URL(`${base}${path.split('/').map((p) => uriEncode(p)).join('/')}`);
+    for (const [k, v] of Object.entries(query)) u.searchParams.set(k, v);
+    const payloadHash = await sha256Hex(body ?? new Uint8Array(0));
+    const amzDate = new Date(ctx.env.now()).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+    const headers: Record<string, string> = { 'x-amz-content-sha256': payloadHash, 'x-amz-date': amzDate, ...extra };
+    headers.authorization = await signV4({ method, url: u.toString(), headers, payloadHash, region: region === 'auto' ? 'auto' : region, accessKey, secretKey, amzDate });
+    try {
+      return await httpCall(ctx, { url: u.toString(), method, headers, body }, { acceptStatus: accept });
+    } catch (e) {
+      if (e instanceof ConnectorError && e.status === 403) throw new ConnectorError('auth', 'S3 refused the request (wrong keys, signature, or no permission on this bucket)', { status: 403 });
+      if (e instanceof ConnectorError && e.status === 404) throw new ConnectorError('not_found', 'Bucket or object not found', { status: 404 });
+      throw e;
+    }
+  };
+  const prefix = (ctx: Ctx) => { const p = str(ctx.config.prefix).replace(/^\/+/, ''); if (p.includes('..')) throw new ConnectorError('config', 'Prefix must not contain ".."'); return p; };
+  async function listAll(ctx: Ctx, max = 10_000): Promise<S3Obj[]> {
+    const out: S3Obj[] = [];
+    let token = '';
+    do {
+      const q: Record<string, string> = { 'list-type': '2', prefix: prefix(ctx), 'max-keys': '1000' };
+      if (token) q['continuation-token'] = token;
+      const xml = (await request(ctx, 'GET', '/', q)).text;
+      for (const m of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
+        out.push({ key: s3Tag(m[1], 'Key'), size: Number(s3Tag(m[1], 'Size')), etag: s3Tag(m[1], 'ETag').replace(/"/g, ''), lastModified: Date.parse(s3Tag(m[1], 'LastModified')) });
+      }
+      token = s3Tag(xml, 'IsTruncated') === 'true' ? s3Tag(xml, 'NextContinuationToken') : '';
+    } while (token && out.length < max);
+    return out;
+  }
+  type Cursor = { processed?: Record<string, string>; file?: string; offset?: number };
+  return {
+    key: 's3',
+    version: '1.0.0',
+    directions: ['pull', 'push'],
+    secretKeys: ['access_key_id', 'secret_access_key'],
+    async test(ctx: Ctx): Promise<TestResult> {
+      try {
+        const xml = (await request(ctx, 'GET', '/', { 'list-type': '2', prefix: prefix(ctx), 'max-keys': '1' })).text;
+        return { ok: true, checks: [{ label: 'Bucket readable', ok: true, detail: `${s3Tag(xml, 'Name') || str(ctx.config.bucket)}${s3Tag(xml, 'KeyCount') ? ` · ${s3Tag(xml, 'KeyCount')}+ objects under prefix` : ''}` }], message: 'Connection test passed' };
+      } catch (e) {
+        const err = e instanceof ConnectorError ? e : new ConnectorError('network', 'Could not reach S3');
+        return { ok: false, checks: [{ label: 'Bucket readable', ok: false, detail: err.message }], message: err.message, code: err.code };
+      }
+    },
+    async *pull(ctx: Ctx, cursorIn: unknown): AsyncGenerator<Batch> {
+      const cur = (cursorIn ?? {}) as Cursor;
+      const processed = { ...(cur.processed ?? {}) };
+      const now = ctx.env.now();
+      const re = patternToRegex(str(ctx.config.file_pattern) || '*.csv', new Date(now));
+      const minAge = (Number(ctx.config.min_age_seconds ?? 60) || 0) * 1000;
+      const base = prefix(ctx);
+      const files = (await listAll(ctx))
+        .filter((o) => !o.key.endsWith('/') && re.test(o.key.slice(base.length).replace(/^.*\//, '')) && now - o.lastModified >= minAge && processed[o.key] !== o.etag)
+        .sort((a, b) => a.lastModified - b.lastModified || a.key.localeCompare(b.key));
+      if (cur.file) files.sort((a, b) => (a.key === cur.file ? -1 : b.key === cur.file ? 1 : 0)); // finish the interrupted file first
+      if (!files.length) { yield { rows: [], rejected: [], cursor: { processed }, done: true }; return; }
+      for (let fi = 0; fi < files.length; fi += 1) {
+        const f = files[fi];
+        const lastFile = fi === files.length - 1;
+        if (f.size > MAX_FILE_BYTES) {
+          processed[f.key] = f.etag;
+          yield { rows: [], rejected: [{ index: 0, reason: `${f.key}: larger than 20 MB, skipped` }], cursor: { processed }, done: lastFile };
+          continue;
+        }
+        const bytes = (await request(ctx, 'GET', `/${f.key}`)).bytes;
+        const parsed = /\.jsonl?$/i.test(f.key)
+          ? (() => { const rows: Row[] = []; const rejected: Batch['rejected'] = []; new TextDecoder().decode(bytes).split(/\r?\n/).forEach((l, i) => { if (!l.trim()) return; try { const v = JSON.parse(l); if (v && typeof v === 'object') rows.push(v); else rejected.push({ index: i, reason: `line ${i + 1}: not an object` }); } catch { rejected.push({ index: i, reason: `line ${i + 1}: invalid JSON` }); } }); return { rows, rejected }; })()
+          : parseAny(bytes, f.key, ctx, { sheet: str(ctx.config.sheet) || undefined });
+        const start = cur.file === f.key ? cur.offset ?? 0 : 0;
+        const rows = parsed.rows.map((r) => ({ ...r, _file: f.key }));
+        if (start === 0 && !rows.length) { processed[f.key] = f.etag; yield { rows: [], rejected: parsed.rejected, cursor: { processed }, done: lastFile }; continue; }
+        for (let i = start; i < rows.length; i += 1000) {
+          const fileDone = i + 1000 >= rows.length;
+          if (fileDone) processed[f.key] = f.etag;
+          yield { rows: rows.slice(i, i + 1000), rejected: i === start ? parsed.rejected.map((r) => ({ ...r, reason: `${f.key}: ${r.reason}` })) : [],
+            cursor: fileDone ? { processed: { ...processed } } : { processed: { ...processed }, file: f.key, offset: i + 1000 }, done: fileDone && lastFile };
+        }
+      }
+    },
+    async push(ctx: Ctx, rows: Row[], idempotencyKey: string) {
+      const d = new Date(ctx.env.now());
+      const name = (str(ctx.config.push_file_name) || 'marbee_export_{today:YYYYMMDD}.csv').replace(/\{today:([^}]+)\}/g, (_m, spec: string) =>
+        spec.replace('YYYY', String(d.getUTCFullYear())).replace('MM', String(d.getUTCMonth() + 1).padStart(2, '0')).replace('DD', String(d.getUTCDate()).padStart(2, '0')));
+      if (name.includes('/') || name.includes('..') || !name) throw new ConnectorError('config', 'File name must not contain a path');
+      const key = `${prefix(ctx)}${prefix(ctx) && !prefix(ctx).endsWith('/') ? '/' : ''}${name}`;
+      const res = await request(ctx, 'PUT', `/${key}`, {}, s3Enc.encode(toCsv(rows)), { 'content-type': 'text/csv; charset=utf-8', 'if-none-match': '*' }, (s) => s === 412);
+      if (res.status === 412) return { sent: 0, failed: [{ index: 0, reason: `${key} already exists (${idempotencyKey}); not overwritten` }] };
+      return { sent: rows.length, failed: [] };
+    },
+  };
+}
+
+// ---- _shared/connectors/registry.ts ----------------------------------------------------------------
+// Connector type registry + row mapping (D-060). Only types listed here can be tested or run.
+
+const CONNECTOR_TYPES: Record<string, ConnectorType> = {
+  webhook_in: webhookIn,
+  webhook_out: webhookOut,
+  rest_pull: restPullType,
+  rest_push: restPushType,
+  csv_upload: csvUploadType,
+  google_sheets: googleSheetsType(),
+  shopify: shopifyType(),
+  woocommerce: wooType(),
+  razorpay: razorpayType(),
+  zoho_crm: zohoType(),
+  meta_leads: metaLeadsType(),
+  s3: s3Type(),
+  // sftp: needs an SSH transport on the edge runtime — see docs/cpo/connectors/spike-sftp-mysql-deno.md
+};
+
+/** Legacy connector_type values from the old module → SDK keys. */
+const ALIASES: Record<string, string> = {
+  webhook: 'webhook_in', rest_api: 'rest_pull', api_push: 'rest_push', file_upload: 'csv_upload', csv: 'csv_upload', csv_excel: 'csv_upload',
+};
+
+function connectorType(key: string): ConnectorType | null {
+  return CONNECTOR_TYPES[key] ?? CONNECTOR_TYPES[ALIASES[key] ?? ''] ?? null;
+}
+
+type MappingRow = { source_field: string; target_field: string; transform?: string };
+
+const TRANSFORMS: Record<string, (v: unknown) => unknown> = {
+  none: (v) => v,
+  trim: (v) => (typeof v === 'string' ? v.trim() : v),
+  lowercase: (v) => (typeof v === 'string' ? v.trim().toLowerCase() : v),
+  uppercase: (v) => (typeof v === 'string' ? v.trim().toUpperCase() : v),
+  number: (v) => { const n = Number(String(v ?? '').replace(/[, ₹]/g, '')); return v === '' || v === null || v === undefined || !Number.isFinite(n) ? null : n; },
+  phone_in: (v) => { const d = String(v ?? '').replace(/\D/g, ''); return d.length === 10 ? `+91${d}` : d.length === 12 && d.startsWith('91') ? `+${d}` : d ? `+${d}` : null; },
+  date: (v) => { const t = Date.parse(String(v ?? '')); return Number.isFinite(t) ? new Date(t).toISOString() : null; },
+};
+
+/** Apply the saved mapping. With no mapping, rows pass through unchanged (columns must match the schema). */
+function applyMapping(rows: Row[], mapping: MappingRow[] | null | undefined): Row[] {
+  const m = (mapping ?? []).filter((x) => x && str(x.source_field) && str(x.target_field));
+  if (!m.length) return rows;
+  return rows.map((r) => {
+    const out: Row = {};
+    for (const x of m) out[x.target_field] = (TRANSFORMS[str(x.transform) || 'none'] ?? TRANSFORMS.none)(r[x.source_field]);
+    return out;
+  });
+}
+
+// ---- _shared/secret-box.ts ---------------------------------
+// Server-side secret sealing (Phase 0 · SEC-05/SEC-07).
+//
+// Seals tenant secrets (AI provider keys, global-variable secrets) with AES-256-GCM
+// using ONE server-only master key: the edge-function secret MARBEE_SECRETS_KEY
+// (32 random bytes, base64). The database only ever stores the sealed envelope:
+//
+//     mbs1.<base64 12-byte IV>.<base64 ciphertext+tag>
+//
+// The browser never sees the master key or the plaintext. Values written before this
+// existed are plaintext ("legacy"); openSecret() still returns them so nothing breaks,
+// and callers re-seal them on next use.
+//
+// Generate a key:  node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+// Set it:          Supabase Dashboard → Edge Functions → Secrets → MARBEE_SECRETS_KEY
+
+const PREFIX = 'mbs1';
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+let cachedKey: CryptoKey | null = null;
+let cachedFrom: string | null = null;
+
+function b64(bytes: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 1) s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+}
+function unb64(s: string): Uint8Array<ArrayBuffer> {
+  const bin = atob(s);
+  const out = new Uint8Array(new ArrayBuffer(bin.length));
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function readMasterKey(): string {
+  // deno-lint-ignore no-explicit-any
+  const env = (globalThis as any).Deno?.env;
+  const v = env?.get('MARBEE_SECRETS_KEY')?.trim();
+  if (!v) throw new Error('Server misconfigured: MARBEE_SECRETS_KEY is not set');
+  return v;
+}
+
+async function masterKey(): Promise<CryptoKey> {
+  const material = readMasterKey();
+  if (cachedKey && cachedFrom === material) return cachedKey;
+  const raw = unb64(material);
+  if (raw.length !== 32) throw new Error('MARBEE_SECRETS_KEY must be 32 bytes (base64)');
+  cachedKey = await crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+  cachedFrom = material;
+  return cachedKey;
+}
+
+function isSealed(value: string | null | undefined): boolean {
+  return typeof value === 'string' && value.startsWith(`${PREFIX}.`);
+}
+
+/** Encrypt a secret for storage. */
+async function sealSecret(plaintext: string): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await masterKey(), enc.encode(plaintext)));
+  return `${PREFIX}.${b64(iv)}.${b64(ct)}`;
+}
+
+/** Decrypt a stored secret. Legacy plaintext is returned as-is; empty → null. Tampered → throws. */
+async function openSecret(stored: string | null | undefined): Promise<string | null> {
+  if (stored === null || stored === undefined) return null;
+  const v = stored.trim();
+  if (!v) return null;
+  if (!isSealed(v)) return v; // legacy plaintext — caller should re-seal
+  const [, ivB64, ctB64] = v.split('.');
+  if (!ivB64 || !ctB64) throw new Error('Malformed sealed secret');
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(ivB64) }, await masterKey(), unb64(ctB64));
+  return dec.decode(pt);
+}
+
+/** "…abcd" for display. Never reveals more than the last 4 characters. */
+function last4(plaintext: string): string {
+  const t = plaintext.trim();
+  return t.length <= 4 ? '' : t.slice(-4);
+}
 
 // ---- _shared/connectors/runtime.ts -----------------------------------------------------------------
 // Edge-runtime wiring for connectors (D-060): Deno env, sealed secrets, Storage files, SheetJS.
