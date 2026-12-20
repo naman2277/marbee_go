@@ -911,18 +911,20 @@ async function oauthToken(ctx: Ctx, force = false): Promise<string> {
 }
 
 async function authorize(ctx: Ctx, url: URL, headers: Record<string, string>, forceRefresh = false): Promise<void> {
-  const mode = str(ctx.config.auth) || 'none';
+  // `auth_type` / `auth_token` are the names the config panel (connector-meta.ts) uses.
+  const mode = str(ctx.config.auth) || str(ctx.config.auth_type) || 'none';
   if (mode === 'api_key') {
-    const key = ctx.secrets.api_key ?? '';
+    const key = ctx.secrets.api_key ?? ctx.secrets.auth_token ?? '';
     if (!key) throw new ConnectorError('config', 'API key not set');
     if (str(ctx.config.api_key_in) === 'query') url.searchParams.set(str(ctx.config.api_key_name) || 'api_key', key);
     else headers[(str(ctx.config.api_key_name) || 'x-api-key').toLowerCase()] = key;
   } else if (mode === 'bearer') {
-    if (!ctx.secrets.bearer_token) throw new ConnectorError('config', 'Bearer token not set');
-    headers.authorization = `Bearer ${ctx.secrets.bearer_token}`;
+    const bearer = ctx.secrets.bearer_token ?? ctx.secrets.auth_token;
+    if (!bearer) throw new ConnectorError('config', 'Bearer token not set');
+    headers.authorization = `Bearer ${bearer}`;
   } else if (mode === 'basic') {
     if (!str(ctx.config.username)) throw new ConnectorError('config', 'Username not set');
-    headers.authorization = `Basic ${btoa(unescape(encodeURIComponent(`${str(ctx.config.username)}:${ctx.secrets.password ?? ''}`)))}`;
+    headers.authorization = `Basic ${btoa(unescape(encodeURIComponent(`${str(ctx.config.username)}:${ctx.secrets.password ?? ctx.secrets.auth_token ?? ''}`)))}`;
   } else if (mode === 'oauth2_cc') {
     headers.authorization = `Bearer ${await oauthToken(ctx, forceRefresh)}`;
   } else if (mode !== 'none') {
@@ -952,7 +954,7 @@ async function authedCall(ctx: Ctx, rawUrl: string, init: { method?: string; bod
     try {
       return await httpCall(ctx, { url: url.toString(), method: init.method ?? 'GET', headers, body: init.body });
     } catch (e) {
-      if (pass === 0 && e instanceof ConnectorError && e.code === 'auth' && str(ctx.config.auth) === 'oauth2_cc') continue;
+      if (pass === 0 && e instanceof ConnectorError && e.code === 'auth' && (str(ctx.config.auth) || str(ctx.config.auth_type)) === 'oauth2_cc') continue;
       throw e;
     }
   }
@@ -992,7 +994,7 @@ function pageUrl(ctx: Ctx, cur: RestCursor): string {
 }
 
 function extractRows(ctx: Ctx, body: unknown): { rows: Row[]; rejected: RejectedRow[] } {
-  const path = str(ctx.config.records_path);
+  const path = str(ctx.config.records_path) || str(ctx.config.payload_path);
   const v = getPath(body, path);
   if (v === undefined || v === null) {
     if (path) throw new ConnectorError('invalid_data', `No records at "${path}" in the response`);
@@ -1137,7 +1139,7 @@ const restPullType: ConnectorType = {
   key: 'rest_pull',
   version: '1.0.0',
   directions: ['pull'],
-  secretKeys: ['api_key', 'bearer_token', 'password', 'client_secret'],
+  secretKeys: ['api_key', 'bearer_token', 'password', 'client_secret', 'auth_token'],
   test: (ctx) => restTest(ctx, 'pull'),
   async discover(ctx) {
     for await (const b of restPull(ctx, {})) return discoverColumns(b.rows);
@@ -1150,7 +1152,7 @@ const restPushType: ConnectorType = {
   key: 'rest_push',
   version: '1.0.0',
   directions: ['push'],
-  secretKeys: ['api_key', 'bearer_token', 'password', 'client_secret'],
+  secretKeys: ['api_key', 'bearer_token', 'password', 'client_secret', 'auth_token'],
   test: (ctx) => restTest(ctx, 'push'),
   push: restPush,
 };

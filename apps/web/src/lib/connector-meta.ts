@@ -60,9 +60,8 @@ export const CONNECTOR_TYPE_META: ConnectorTypeMeta[] = [
     accentBg: 'bg-emerald-500/10',
     popular: true,
     configFields: [
-      { key: 'endpoint_secret', label: 'Signing secret', kind: 'password', placeholder: 'whsec_…' },
       { key: 'auth_header', label: 'Auth header name', kind: 'text', placeholder: 'X-Webhook-Secret' },
-      { key: 'payload_path', label: 'Records JSON path', kind: 'text', placeholder: 'data.records' },
+      { key: 'records_path', label: 'Records JSON path', kind: 'text', placeholder: 'data.records' },
     ],
   },
   {

@@ -10,7 +10,7 @@ import { getServiceClient } from '../_shared/supabase.ts';
 import { isServiceCaller } from '../_shared/tenant-guard.ts';
 import { constantTimeEqual } from '../_shared/webhook-sig.ts';
 import { connectorType, applyMapping, type MappingRow } from '../_shared/connectors/registry.ts';
-import { recordKey, str } from '../_shared/connectors/core.ts';
+import { recordKey, redact, str } from '../_shared/connectors/core.ts';
 import { deliverOnce } from '../_shared/connectors/webhooks.ts';
 import { buildCtx, CONNECTOR_COLS, sealInbox, type ConnectorRow } from '../_shared/connectors/runtime.ts';
 import { runSync } from '../_shared/connectors/worker-core.ts';
@@ -49,7 +49,7 @@ serve(async (req) => {
         const { data: evs } = await service.from('connector_inbound_events').select('id, event_id, payload')
           .eq('connector_id', c.id).is('processed_at', null).order('id').limit(500);
         const list = (evs ?? []) as Array<{ id: number; event_id: string; payload: unknown }>;
-        const path = str(c.config?.records_path);
+        const path = str(c.config?.records_path) || str(c.config?.payload_path);
         const keyFields = Array.isArray(c.config?.key_fields) ? (c.config.key_fields as string[]) : [];
         const rows = list.flatMap((e) => {
           const v = path ? path.split('.').reduce<unknown>((a, k) => (a && typeof a === 'object' ? (a as Record<string, unknown>)[k] : undefined), e.payload) : e.payload;
@@ -61,15 +61,22 @@ serve(async (req) => {
         const runId = (await service.rpc('connector_start_run', { p_connector: c.id, p_kind: 'inbound', p_trigger: 'webhook' })).data as string;
         let rejected = 0;
         const errors: unknown[] = [];
-        for (let i = 0; i < keyed.length; i += 1000) {
-          const { data: res, error } = await service.rpc('connector_ingest_batch', { p_connector: c.id, p_rows: keyed.slice(i, i + 1000) });
-          if (error) throw new Error(error.message);
-          rejected += (res?.rejected ?? []).length;
-          errors.push(...(res?.rejected ?? []).slice(0, 50));
+        try {
+          for (let i = 0; i < keyed.length; i += 1000) {
+            const { data: res, error } = await service.rpc('connector_ingest_batch', { p_connector: c.id, p_rows: keyed.slice(i, i + 1000) });
+            if (error) throw new Error(error.message);
+            rejected += (res?.rejected ?? []).length;
+            errors.push(...(res?.rejected ?? []).slice(0, 50));
+          }
+        } catch (e) {
+          // Close the run as failed so health reflects it; events stay unprocessed and are retried next job.
+          await service.rpc('connector_finish_run', { p_run: runId, p_ok: false, p_rows_in: rows.length, p_rows_out: 0, p_rejected: rejected, p_bytes: 0, p_code: 'server', p_message: redact(e instanceof Error ? e.message : 'Ingest failed', ctx.secrets).slice(0, 500), p_cursor: null, p_errors: errors });
+          throw e;
         }
         if (list.length) await service.from('connector_inbound_events').update({ processed_at: new Date().toISOString() }).in('id', list.map((e) => e.id));
         await service.rpc('connector_finish_run', { p_run: runId, p_ok: true, p_rows_in: rows.length, p_rows_out: 0, p_rejected: rejected, p_bytes: 0, p_code: null, p_message: `${list.length} events processed`, p_cursor: null, p_errors: errors });
-        await service.rpc('connector_jobs_finish', { p_job: job.id, p_ok: true });
+        // A full page means more events may be waiting: re-queue so the backlog drains without a new webhook.
+        await service.rpc('connector_jobs_finish', { p_job: job.id, p_ok: true, p_requeue: list.length === 500 });
         continue;
       }
       const saved = (c.config?.saved_columns as string[] | undefined) ?? [];
@@ -100,14 +107,21 @@ serve(async (req) => {
     const { data: due } = await service.rpc('connector_outbox_claim', { p_limit: 100 });
     const ctxCache = new Map<string, Awaited<ReturnType<typeof buildCtx>>>();
     for (const o of (due ?? []) as Array<{ id: number; connector_id: string; event_id: string; topic: string; payload: unknown; attempts: number }>) {
-      let ctx = ctxCache.get(o.connector_id);
-      if (!ctx) {
-        const { data: row } = await service.from('connectors').select(CONNECTOR_COLS).eq('id', o.connector_id).maybeSingle();
-        if (!row) { await service.rpc('connector_outbox_complete', { p_id: o.id, p_outcome: 'dead', p_status: null, p_error: 'Connector removed', p_retry_ms: null }); continue; }
-        ctx = await buildCtx(service, row as ConnectorRow);
-        ctxCache.set(o.connector_id, ctx);
+      let r: Awaited<ReturnType<typeof deliverOnce>>;
+      try {
+        let ctx = ctxCache.get(o.connector_id);
+        if (!ctx) {
+          const { data: row } = await service.from('connectors').select(CONNECTOR_COLS).eq('id', o.connector_id).maybeSingle();
+          if (!row) { await service.rpc('connector_outbox_complete', { p_id: o.id, p_outcome: 'dead', p_status: null, p_error: 'Connector removed', p_retry_ms: null }); continue; }
+          ctx = await buildCtx(service, row as ConnectorRow);
+          ctxCache.set(o.connector_id, ctx);
+        }
+        r = await deliverOnce(ctx, { eventId: o.event_id, topic: o.topic, payload: o.payload, attempt: o.attempts });
+      } catch (e) {
+        // One broken connector must not stall every tenant's deliveries: retry this row later, carry on.
+        console.error('outbox row failed', o.id, e instanceof Error ? e.message : e);
+        r = { outcome: 'retry', error: 'Delivery could not be prepared', retryInMs: 60_000 } as Awaited<ReturnType<typeof deliverOnce>>;
       }
-      const r = await deliverOnce(ctx, { eventId: o.event_id, topic: o.topic, payload: o.payload, attempt: o.attempts });
       summary[r.outcome === 'delivered' ? 'delivered' : r.outcome === 'retry' ? 'retried' : 'dead'] += 1;
       await service.rpc('connector_outbox_complete', { p_id: o.id, p_outcome: r.outcome, p_status: r.status ?? null, p_error: r.error ?? null, p_retry_ms: r.retryInMs ?? null });
       if (Date.now() - started > BUDGET_MS) break;

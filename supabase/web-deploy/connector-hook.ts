@@ -965,16 +965,17 @@ serve(async (req) => {
       if (!row || !PROVIDER[row.connector_type]) return null;
       ep = { connectorId: row.connector_id, tenantId: row.tenant_id, provider: PROVIDER[row.connector_type], status: row.status,
         eventIdField: typeof row.config?.event_id_field === 'string' ? row.config.event_id_field : undefined };
+      // Meta's GET handshake is checked before the signing secret is loaded, so the verify token is read here.
+      if (ep.provider === 'meta') {
+        const { data: vt } = await service.from('connector_secrets').select('sealed').eq('connector_id', row.connector_id).eq('key_path', 'verify_token').maybeSingle();
+        ep.verifyToken = vt ? (await openSecret((vt as { sealed: string }).sealed)) ?? '' : '';
+      }
       return ep;
     },
     secret: async (connectorId) => {
       const { data } = await service.from('connector_secrets').select('key_path, sealed').eq('connector_id', connectorId);
       const rows = (data ?? []) as Array<{ key_path: string; sealed: string }>;
       const s = rows.find((r) => r.key_path === 'signing_secret' || r.key_path.endsWith('.signing_secret'));
-      if (ep && ep.provider === 'meta') {
-        const vt = rows.find((r) => r.key_path === 'verify_token');
-        if (vt) ep.verifyToken = (await openSecret(vt.sealed)) ?? '';
-      }
       return s ? (await openSecret(s.sealed)) ?? '' : '';
     },
     allow,

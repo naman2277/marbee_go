@@ -795,18 +795,20 @@ async function oauthToken(ctx: Ctx, force = false): Promise<string> {
 }
 
 async function authorize(ctx: Ctx, url: URL, headers: Record<string, string>, forceRefresh = false): Promise<void> {
-  const mode = str(ctx.config.auth) || 'none';
+  // `auth_type` / `auth_token` are the names the config panel (connector-meta.ts) uses.
+  const mode = str(ctx.config.auth) || str(ctx.config.auth_type) || 'none';
   if (mode === 'api_key') {
-    const key = ctx.secrets.api_key ?? '';
+    const key = ctx.secrets.api_key ?? ctx.secrets.auth_token ?? '';
     if (!key) throw new ConnectorError('config', 'API key not set');
     if (str(ctx.config.api_key_in) === 'query') url.searchParams.set(str(ctx.config.api_key_name) || 'api_key', key);
     else headers[(str(ctx.config.api_key_name) || 'x-api-key').toLowerCase()] = key;
   } else if (mode === 'bearer') {
-    if (!ctx.secrets.bearer_token) throw new ConnectorError('config', 'Bearer token not set');
-    headers.authorization = `Bearer ${ctx.secrets.bearer_token}`;
+    const bearer = ctx.secrets.bearer_token ?? ctx.secrets.auth_token;
+    if (!bearer) throw new ConnectorError('config', 'Bearer token not set');
+    headers.authorization = `Bearer ${bearer}`;
   } else if (mode === 'basic') {
     if (!str(ctx.config.username)) throw new ConnectorError('config', 'Username not set');
-    headers.authorization = `Basic ${btoa(unescape(encodeURIComponent(`${str(ctx.config.username)}:${ctx.secrets.password ?? ''}`)))}`;
+    headers.authorization = `Basic ${btoa(unescape(encodeURIComponent(`${str(ctx.config.username)}:${ctx.secrets.password ?? ctx.secrets.auth_token ?? ''}`)))}`;
   } else if (mode === 'oauth2_cc') {
     headers.authorization = `Bearer ${await oauthToken(ctx, forceRefresh)}`;
   } else if (mode !== 'none') {
@@ -836,7 +838,7 @@ async function authedCall(ctx: Ctx, rawUrl: string, init: { method?: string; bod
     try {
       return await httpCall(ctx, { url: url.toString(), method: init.method ?? 'GET', headers, body: init.body });
     } catch (e) {
-      if (pass === 0 && e instanceof ConnectorError && e.code === 'auth' && str(ctx.config.auth) === 'oauth2_cc') continue;
+      if (pass === 0 && e instanceof ConnectorError && e.code === 'auth' && (str(ctx.config.auth) || str(ctx.config.auth_type)) === 'oauth2_cc') continue;
       throw e;
     }
   }
@@ -876,7 +878,7 @@ function pageUrl(ctx: Ctx, cur: RestCursor): string {
 }
 
 function extractRows(ctx: Ctx, body: unknown): { rows: Row[]; rejected: RejectedRow[] } {
-  const path = str(ctx.config.records_path);
+  const path = str(ctx.config.records_path) || str(ctx.config.payload_path);
   const v = getPath(body, path);
   if (v === undefined || v === null) {
     if (path) throw new ConnectorError('invalid_data', `No records at "${path}" in the response`);
@@ -1021,7 +1023,7 @@ const restPullType: ConnectorType = {
   key: 'rest_pull',
   version: '1.0.0',
   directions: ['pull'],
-  secretKeys: ['api_key', 'bearer_token', 'password', 'client_secret'],
+  secretKeys: ['api_key', 'bearer_token', 'password', 'client_secret', 'auth_token'],
   test: (ctx) => restTest(ctx, 'pull'),
   async discover(ctx) {
     for await (const b of restPull(ctx, {})) return discoverColumns(b.rows);
@@ -1034,7 +1036,7 @@ const restPushType: ConnectorType = {
   key: 'rest_push',
   version: '1.0.0',
   directions: ['push'],
-  secretKeys: ['api_key', 'bearer_token', 'password', 'client_secret'],
+  secretKeys: ['api_key', 'bearer_token', 'password', 'client_secret', 'auth_token'],
   test: (ctx) => restTest(ctx, 'push'),
   push: restPush,
 };
@@ -1736,7 +1738,7 @@ serve(async (req) => {
         const { data: evs } = await service.from('connector_inbound_events').select('id, event_id, payload')
           .eq('connector_id', c.id).is('processed_at', null).order('id').limit(500);
         const list = (evs ?? []) as Array<{ id: number; event_id: string; payload: unknown }>;
-        const path = str(c.config?.records_path);
+        const path = str(c.config?.records_path) || str(c.config?.payload_path);
         const keyFields = Array.isArray(c.config?.key_fields) ? (c.config.key_fields as string[]) : [];
         const rows = list.flatMap((e) => {
           const v = path ? path.split('.').reduce<unknown>((a, k) => (a && typeof a === 'object' ? (a as Record<string, unknown>)[k] : undefined), e.payload) : e.payload;
@@ -1748,15 +1750,22 @@ serve(async (req) => {
         const runId = (await service.rpc('connector_start_run', { p_connector: c.id, p_kind: 'inbound', p_trigger: 'webhook' })).data as string;
         let rejected = 0;
         const errors: unknown[] = [];
-        for (let i = 0; i < keyed.length; i += 1000) {
-          const { data: res, error } = await service.rpc('connector_ingest_batch', { p_connector: c.id, p_rows: keyed.slice(i, i + 1000) });
-          if (error) throw new Error(error.message);
-          rejected += (res?.rejected ?? []).length;
-          errors.push(...(res?.rejected ?? []).slice(0, 50));
+        try {
+          for (let i = 0; i < keyed.length; i += 1000) {
+            const { data: res, error } = await service.rpc('connector_ingest_batch', { p_connector: c.id, p_rows: keyed.slice(i, i + 1000) });
+            if (error) throw new Error(error.message);
+            rejected += (res?.rejected ?? []).length;
+            errors.push(...(res?.rejected ?? []).slice(0, 50));
+          }
+        } catch (e) {
+          // Close the run as failed so health reflects it; events stay unprocessed and are retried next job.
+          await service.rpc('connector_finish_run', { p_run: runId, p_ok: false, p_rows_in: rows.length, p_rows_out: 0, p_rejected: rejected, p_bytes: 0, p_code: 'server', p_message: redact(e instanceof Error ? e.message : 'Ingest failed', ctx.secrets).slice(0, 500), p_cursor: null, p_errors: errors });
+          throw e;
         }
         if (list.length) await service.from('connector_inbound_events').update({ processed_at: new Date().toISOString() }).in('id', list.map((e) => e.id));
         await service.rpc('connector_finish_run', { p_run: runId, p_ok: true, p_rows_in: rows.length, p_rows_out: 0, p_rejected: rejected, p_bytes: 0, p_code: null, p_message: `${list.length} events processed`, p_cursor: null, p_errors: errors });
-        await service.rpc('connector_jobs_finish', { p_job: job.id, p_ok: true });
+        // A full page means more events may be waiting: re-queue so the backlog drains without a new webhook.
+        await service.rpc('connector_jobs_finish', { p_job: job.id, p_ok: true, p_requeue: list.length === 500 });
         continue;
       }
       const saved = (c.config?.saved_columns as string[] | undefined) ?? [];
@@ -1787,14 +1796,21 @@ serve(async (req) => {
     const { data: due } = await service.rpc('connector_outbox_claim', { p_limit: 100 });
     const ctxCache = new Map<string, Awaited<ReturnType<typeof buildCtx>>>();
     for (const o of (due ?? []) as Array<{ id: number; connector_id: string; event_id: string; topic: string; payload: unknown; attempts: number }>) {
-      let ctx = ctxCache.get(o.connector_id);
-      if (!ctx) {
-        const { data: row } = await service.from('connectors').select(CONNECTOR_COLS).eq('id', o.connector_id).maybeSingle();
-        if (!row) { await service.rpc('connector_outbox_complete', { p_id: o.id, p_outcome: 'dead', p_status: null, p_error: 'Connector removed', p_retry_ms: null }); continue; }
-        ctx = await buildCtx(service, row as ConnectorRow);
-        ctxCache.set(o.connector_id, ctx);
+      let r: Awaited<ReturnType<typeof deliverOnce>>;
+      try {
+        let ctx = ctxCache.get(o.connector_id);
+        if (!ctx) {
+          const { data: row } = await service.from('connectors').select(CONNECTOR_COLS).eq('id', o.connector_id).maybeSingle();
+          if (!row) { await service.rpc('connector_outbox_complete', { p_id: o.id, p_outcome: 'dead', p_status: null, p_error: 'Connector removed', p_retry_ms: null }); continue; }
+          ctx = await buildCtx(service, row as ConnectorRow);
+          ctxCache.set(o.connector_id, ctx);
+        }
+        r = await deliverOnce(ctx, { eventId: o.event_id, topic: o.topic, payload: o.payload, attempt: o.attempts });
+      } catch (e) {
+        // One broken connector must not stall every tenant's deliveries: retry this row later, carry on.
+        console.error('outbox row failed', o.id, e instanceof Error ? e.message : e);
+        r = { outcome: 'retry', error: 'Delivery could not be prepared', retryInMs: 60_000 } as Awaited<ReturnType<typeof deliverOnce>>;
       }
-      const r = await deliverOnce(ctx, { eventId: o.event_id, topic: o.topic, payload: o.payload, attempt: o.attempts });
       summary[r.outcome === 'delivered' ? 'delivered' : r.outcome === 'retry' ? 'retried' : 'dead'] += 1;
       await service.rpc('connector_outbox_complete', { p_id: o.id, p_outcome: r.outcome, p_status: r.status ?? null, p_error: r.error ?? null, p_retry_ms: r.retryInMs ?? null });
       if (Date.now() - started > BUDGET_MS) break;
