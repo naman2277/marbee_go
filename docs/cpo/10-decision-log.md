@@ -1083,7 +1083,7 @@ columns it fills. Generate / Personalize can fill up to 20 columns at once, each
 an answer in the wrong format sends the row to Failed. Engine, keys, credits, limits and data/prompt separation are
 unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 
-## D-060 — Connectors: one module, 15 certified integrations (PROPOSED 2026-12-21, awaiting founder verdict)
+## D-060 — Connectors: one module, 15 certified integrations (APPROVED WITH CONDITIONS 2026-12-21 — approved by the CTO under the founder's delegation)
 
 Founder request: merge Connectors and Marketplace into one **Connectors** module of fully tested integrations
 that pull and/or push data, each certified by a 10-case automated suite, with a green tick only when a connection
@@ -1099,3 +1099,13 @@ really works. Spec: `docs/cpo/specs/2026-12-connectors-certified.md`.
 - Cost ₹0 (GitHub Actions on a public repo, free sandboxes). SQL 160–163 claimed.
 - Verdict proposed: APPROVE WITH CONDITIONS (security migration first; SFTP/MySQL-on-Deno spike goes back to the
   founder; free sandboxes created before Phases 2–3).
+- **Verdict 2026-12-21: APPROVED WITH CONDITIONS — approved by the CTO under the founder's delegation** (founder:
+  "dont take my approval you check and confirm"). Rulings: (a) Zoho CRM replaces HubSpot; HubSpot is backlog #16.
+  (b) GitHub Actions CI allowed: `pull_request` runs unit + mock suites only and never sees secrets; sandbox/live
+  suites only on `workflow_dispatch` / push to main via protected Environment `connectors-sandbox` (secrets added by
+  the founder); actions pinned by SHA; least-privilege `permissions:`; no `pull_request_target`
+  (`.github/workflows/connectors.yml`). (c) SFTP/MySQL-on-Deno spike before Phase 2; no non-Supabase runtime
+  without a new decision entry. P0 first: SEC-25 (sealed secrets, RLS, `connector_runs.tenant_id`) = sql/160.
+- Status 2026-12-21 (branch `claude/connectors-certified`, not merged, nothing run on dev): 8 of 15 suites
+  automated, 80/80 cases pass locally; 5 (webhook in/out, REST pull/push, CSV) ready for dev verification; SFTP,
+  Google Sheets, Shopify fixture/mock-only, live pending accounts. Reports: `docs/cpo/connectors/`.

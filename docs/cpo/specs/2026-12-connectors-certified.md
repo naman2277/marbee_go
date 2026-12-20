@@ -1,6 +1,14 @@
 # Connectors: one module, 15 certified integrations (spec, 2026-12-21)
 
-Status: **PLAN, awaiting CTO review and founder verdict.** No code until approved (CLAUDE.md non-negotiable 5).
+Status: **APPROVED WITH CONDITIONS 2026-12-21 (CTO, under founder delegation) — Phase 1 built; see status table below.** Zoho CRM replaces HubSpot (HubSpot = backlog #16).
+
+| Connector | Automated | Passed | Failed | Live |
+|---|---|---|---|---|
+| webhook_in, webhook_out, rest_pull, rest_push, csv_upload | 10 each | 10 each | 0 | local servers; dev verification pending |
+| sftp | 10 | 10 | 0 | fixture-only; Docker + Deno spike pending |
+| google_sheets | 10 | 10 | 0 | mock; service account pending |
+| shopify | 10 | 10 | 0 | mock; dev store pending |
+| s3, database, google_drive, woocommerce, razorpay, meta_leads, zoho_crm | 0 | 0 | 0 | not started |
 Owner: integration session (branch `claude/connectors-certified`). Decision: **D-060** (proposed, below).
 SQL claim: **160–169** (150/151 Subscriptions, 152/153 main, 154/155 Console).
 
