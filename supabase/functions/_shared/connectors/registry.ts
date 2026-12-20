@@ -6,6 +6,7 @@ import { googleSheetsType } from './google-sheets.ts';
 import { shopifyType } from './shopify.ts';
 import { wooType } from './woocommerce.ts';
 import { razorpayType } from './razorpay.ts';
+import { zohoType } from './zoho-crm.ts';
 import { str } from './core.ts';
 import type { ConnectorType, Row } from './core.ts';
 
@@ -19,6 +20,7 @@ export const CONNECTOR_TYPES: Record<string, ConnectorType> = {
   shopify: shopifyType(),
   woocommerce: wooType(),
   razorpay: razorpayType(),
+  zoho_crm: zohoType(),
   // sftp: needs an SSH transport on the edge runtime — see docs/cpo/connectors/spike-sftp-mysql-deno.md
 };
 
