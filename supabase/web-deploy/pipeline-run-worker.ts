@@ -5309,8 +5309,8 @@ const normName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
  */
 function checkSetInputs(streams: StepRow[][], config: Record<string, unknown>, step: 'Union' | 'Intersection', labels: string[] = []): { keys: string[]; issues: SetIssue[]; columns: string[] } {
   const issues: SetIssue[] = [];
-  // Union always needs the same structure in both inputs; Intersection lets you choose.
-  const strict = step === 'Union' || text(config.column_mode) === 'strict';
+  // Union and Intersection need the same structure in both inputs.
+  const strict = true;
   const name = (i: number) => labels[i] ? `"${labels[i]}"` : `input ${i + 1}`;
   let keys: string[] = [];
   try { keys = setKeyFields(config, streams); } catch (e) {
@@ -5343,7 +5343,7 @@ function checkSetInputs(streams: StepRow[][], config: Record<string, unknown>, s
   if (strict) {
     for (const s of live) {
       const missing = columns.filter((c) => !s.prof.has(c));
-      if (missing.length) issues.push({ level: 'error', message: `${name(s.i)} is missing ${missing.slice(0, 8).map((c) => `"${c}"`).join(', ')}${missing.length > 8 ? ` and ${missing.length - 8} more` : ''}. ${step === 'Union' ? 'Union needs the same columns in both inputs.' : 'Strict columns need the same columns in every input (or switch to Flexible).'}` });
+      if (missing.length) issues.push({ level: 'error', message: `${name(s.i)} is missing ${missing.slice(0, 8).map((c) => `"${c}"`).join(', ')}${missing.length > 8 ? ` and ${missing.length - 8} more` : ''}. ${step} needs the same columns in both inputs.` });
     }
   }
   return { keys, issues, columns };
@@ -6912,11 +6912,16 @@ const EXECUTORS: Record<string, Executor> = {
     await ctx.log('info', `Union of ${streams.length} input(s)${keys.length ? ` by ${keys.join(', ')}` : ''}: ${rows.length} row(s)${res.duplicates ? `, ${res.duplicates} duplicate(s) removed` : ''}${issues.length ? ` · ${issues.length} warning(s)` : ''}`, node.id);
     return rowsResult(input, rows);
   },
+  // Intersection: exactly two inputs with the same structure; only the people found in both go ahead, with the
+  // primary input's row.
   set_intersection: async (ctx, node, input) => {
-    const streams = input.streams ?? [input.rows];
-    if (streams.length < 2) throw new Error('Intersection needs at least 2 incoming links');
-    const { keys, issues, columns } = await checkedSetInputs(ctx, node, streams, 'Intersection', input.streamSources ?? []);
-    const rows = alignColumns(fillFromOthers(intersectStreams(streams, { ...node.config, key_fields: keys }), streams, keys), columns);
+    let streams = input.streams ?? [input.rows];
+    let sources = input.streamSources ?? [];
+    if (streams.length !== 2) throw new Error(`Intersection takes exactly 2 incoming links (it has ${streams.length})`);
+    const primary = str(node.config.primary_source);
+    if (primary && sources[1] === primary) { streams = [streams[1], streams[0]]; sources = [sources[1], sources[0]]; }
+    const { keys, issues, columns } = await checkedSetInputs(ctx, node, streams, 'Intersection', sources);
+    const rows = alignColumns(intersectStreams(streams, { ...node.config, key_fields: keys }), columns);
     await ctx.log('info', `Intersection of ${streams.length} inputs by ${keys.join(', ')}: ${rows.length} of ${streams[0].length} row(s) are in all of them${issues.length ? ` · ${issues.length} warning(s)` : ''}`, node.id);
     return rowsResult(input, rows);
   },

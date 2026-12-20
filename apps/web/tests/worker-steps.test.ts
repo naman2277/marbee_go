@@ -539,7 +539,7 @@ test('Union / Intersection check the inputs line up', () => {
   const b = [{ customer_id: 'c2', firstName: 'Ravi', cart_value: '$40', webinar: 'AI' }];
   const flex = checkSetInputs([a, b], { key_fields: 'customer_id' }, 'Intersection', ['Web', 'Email']);
   assert.deepEqual(flex.keys, ['customer_id']);
-  assert.ok(flex.issues.every((i) => i.level === 'warn'));
+  assert.ok(flex.issues.every((i) => i.level === 'error')); // both steps need the same structure
   assert.ok(flex.issues.some((i) => /"first_name" and "firstName"/.test(i.message)));
   assert.ok(flex.issues.some((i) => /"cart_value" holds different kinds/.test(i.message) && /"Web"/.test(i.message)));
   const strict = checkSetInputs([a, b], { key_fields: 'customer_id' }, 'Union', ['Web', 'Email']); // Union is always strict
@@ -582,4 +582,16 @@ test('Union: exactly 2 inputs, same structure, primary row wins, several identit
   // Several identity columns: same person only when all match.
   const multi = await run({ key_fields: 'customer_id, city' }, [A, B]);
   assert.equal(multi.out.rows.length, 4);
+});
+
+test('Intersection: exactly 2 inputs, same structure, only people in both, primary rows go ahead', async () => {
+  const run = (cfg: Record<string, unknown>, streams: Record<string, unknown>[][], sources = ['a:', 'b:']) =>
+    getExecutor('set_intersection')!(noDb(), node('set_intersection', cfg), { rows: streams.flat(), truncated: false, streams, streamSources: sources });
+  const A = [{ customer_id: 'c1', city: 'Pune' }, { customer_id: 'c2', city: 'Delhi' }];
+  const B = [{ customer_id: 'c1', city: 'Mumbai' }, { customer_id: 'c3', city: 'Goa' }];
+  await assert.rejects(run({}, [A, B, B], ['a:', 'b:', 'c:']), /exactly 2 incoming links/);
+  assert.deepEqual((await run({ key_fields: 'customer_id' }, [A, B])).out.rows, [{ customer_id: 'c1', city: 'Pune' }]);
+  assert.deepEqual((await run({ key_fields: 'customer_id', primary_source: 'b:' }, [A, B])).out.rows, [{ customer_id: 'c1', city: 'Mumbai' }]);
+  assert.equal((await run({ key_fields: 'customer_id, city' }, [A, B])).out.rows.length, 0);
+  await assert.rejects(run({ key_fields: 'customer_id' }, [A, [{ customer_id: 'c1' }]]), /Intersection needs the same columns in both inputs/);
 });
