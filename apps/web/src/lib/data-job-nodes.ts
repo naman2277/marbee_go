@@ -452,7 +452,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'decision_audience': return { audience_id: '', check_type: 'is_member' };
     case 'decision_ab_test': return { split_ratio: 50, seed: '', persist_assignment: true };
     case 'decision_eligibility': return { rules: '' };
-    case 'decision_engagement': return { action: 'received', min_count: 1, date_mode: 'last', within: 7, unit: 'days', date_from: '', date_to: '', campaign_ids: [], campaign_text: '', channels: [], match_column: '', save_as: '' };
+    case 'decision_engagement': return { action: 'received', min_count: 1, date_mode: 'last', within: 7, unit: 'days', rel_from: 30, rel_to: 7, rel_unit: 'days', date_from: '', date_to: '', campaign_ids: [], delivery_ids: [], campaign_text: '', channels: [], match_column: '', save_as: '' };
     case 'decision_freq_cap': return { channel: 'all', max_per_day: 3, max_per_week: 10, max_per_month: 30 };
     case 'decision_suppression': return { channel: 'all', require_consent: true };
     case 'decision_engine': return { policy_slug: '', channel: '', customer_field: 'customer_id', cart_value_field: '', propensity_field: '', output_prefix: 'offer_' };

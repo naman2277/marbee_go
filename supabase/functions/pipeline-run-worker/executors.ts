@@ -1261,7 +1261,18 @@ const EXECUTORS: Record<string, Executor> = {
       textMatched = found.length;
       campaigns = Array.from(new Set([...campaigns, ...found]));
     }
-    const noCampaign = (set.campaignIds.length > 0 || set.campaignText !== '') && campaigns.length === 0;
+    // Picked deliveries: their campaign counts only those deliveries; other campaigns count whole.
+    let deliveries: string[] = [];
+    if (set.deliveryIds.length) {
+      const { data, error } = await ctx.supabase.from('deliveries').select('id, campaign_id')
+        .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment).in('id', set.deliveryIds);
+      if (error) throw new Error(`Engagement could not read the picked deliveries: ${error.message}`);
+      const found = (data ?? []) as Row[];
+      deliveries = found.map((d) => str(d.id));
+      const owners = new Set(found.map((d) => str(d.campaign_id)));
+      campaigns = campaigns.filter((c) => !owners.has(c));
+    }
+    const noCampaign = (set.campaignIds.length > 0 || set.campaignText !== '') && campaigns.length === 0 && deliveries.length === 0;
     const counts = new Map<string, number>();
     if (!noCampaign) {
       for (let i = 0; i < known.length; i += 200) {
@@ -1271,7 +1282,9 @@ const EXECUTORS: Record<string, Executor> = {
           .gte('timestamp', set.from).limit(100_000);
         if (set.to) q = q.lte('timestamp', set.to);
         if (set.channels.length) q = q.in('channel', engagementChannelValues(set.channels));
-        if (campaigns.length) q = q.in('campaign_id', campaigns);
+        if (deliveries.length && campaigns.length) q = q.or(`delivery_id.in.(${deliveries.join(',')}),campaign_id.in.(${campaigns.join(',')})`);
+        else if (deliveries.length) q = q.in('delivery_id', deliveries);
+        else if (campaigns.length) q = q.in('campaign_id', campaigns);
         const { data, error } = await q;
         if (error) throw new Error(`Engagement could not read message history: ${error.message}`);
         for (const r of (data ?? []) as Row[]) { const id = str(r.customer_id).toLowerCase(); counts.set(id, (counts.get(id) ?? 0) + 1); }

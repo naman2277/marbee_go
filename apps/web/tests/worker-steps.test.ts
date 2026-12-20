@@ -730,3 +730,32 @@ test('Engagement step: Engaged / Not engaged (complement), campaign by name text
   assert.equal(r3.branches?.not_engaged.rows.length, 3);
   assert.ok(!none.calls.some((c) => c.table === 'customer_delivery_log'));
 });
+
+test('Engagement: from X ago to Y ago, and picked deliveries narrow only their own campaign', async () => {
+  const { engagementSettings, describeEngagement } = await import('../src/lib/row-steps.ts');
+  const now = Date.parse('2026-12-21T06:00:00Z');
+  const r = engagementSettings({ date_mode: 'relative', rel_from: 30, rel_to: 7, rel_unit: 'days' }, now);
+  assert.equal(r.from, new Date(now - 30 * 86_400_000).toISOString());
+  assert.equal(r.to, new Date(now - 7 * 86_400_000).toISOString());
+  assert.equal(engagementSettings({ date_mode: 'relative', rel_from: 3, rel_to: 0, rel_unit: 'hours' }, now).to, null);
+  assert.throws(() => engagementSettings({ date_mode: 'relative', rel_from: 7, rel_to: 30 }, now), /must be further back/);
+  assert.throws(() => engagementSettings({ delivery_ids: ['x'] }, now), /not a delivery id/);
+  assert.equal(describeEngagement({ date_mode: 'relative', rel_from: 30, rel_to: 7, rel_unit: 'days' }), 'Received a message from 30 days ago to 7 days ago');
+
+  const A = '11111111-1111-1111-1111-111111111111';
+  const K1 = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const K2 = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+  const D1 = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+  const db = fakeDb({ deliveries: [{ id: D1, campaign_id: K1 }], customer_delivery_log: [{ customer_id: A, status: 'sent', campaign_id: K1, delivery_id: D1 }] });
+  await getExecutor('decision_engagement')!(ctxWith(db), node('decision_engagement', { campaign_ids: [K1, K2], delivery_ids: [D1], date_mode: 'relative', rel_from: 30, rel_to: 7 }), ds([{ customer_id: A }]));
+  const log = db.calls.filter((c) => c.table === 'customer_delivery_log');
+  const or = log.find((c) => c.op === 'or');
+  assert.equal(or?.args[0], `delivery_id.in.(${D1}),campaign_id.in.(${K2})`);
+  assert.ok(log.some((c) => c.op === 'lte'));
+  assert.ok(db.calls.some((c) => c.table === 'deliveries' && c.op === 'eq' && c.args[0] === 'tenant_id' && c.args[1] === 't1'));
+  // Only deliveries picked (their campaign fully narrowed): filter on delivery_id only.
+  const db2 = fakeDb({ deliveries: [{ id: D1, campaign_id: K1 }], customer_delivery_log: [{ customer_id: A, status: 'sent', delivery_id: D1 }] });
+  const res = await getExecutor('decision_engagement')!(ctxWith(db2), node('decision_engagement', { campaign_ids: [K1], delivery_ids: [D1] }), ds([{ customer_id: A }]));
+  assert.equal(res.out.rows.length, 1);
+  assert.ok(db2.calls.some((c) => c.table === 'customer_delivery_log' && c.op === 'in' && c.args[0] === 'delivery_id'));
+});

@@ -17,7 +17,7 @@ import { GateError, SkipError } from './campaign-send.ts';
 import { cronNext, scheduleNext, scheduleToCron } from './cron.ts';
 
 /** Shown in every run's log so a deploy can be checked (bump with each worker change). */
-const WORKER_BUILD = '2026-12-21.engagement-1';
+const WORKER_BUILD = '2026-12-21.engagement-2';
 const cors = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
