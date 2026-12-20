@@ -814,104 +814,90 @@ export function joinRows(left: StepRow[], right: StepRow[], config: Record<strin
   return { rows, matched, leftOnly, rightOnly, columns };
 }
 
-/* ---------------- Refine Records: contact history (customer_delivery_log) ---------------- */
+/* ---------------- Engagement (customer_delivery_log) ---------------- */
 
-export const CONTACT_UNITS = ['minutes', 'hours', 'days', 'weeks', 'months', 'years'] as const;
-export type ContactUnit = (typeof CONTACT_UNITS)[number];
-export const CONTACT_CONDITIONS = ['at_least', 'at_most', 'none'] as const;
-export type ContactCondition = (typeof CONTACT_CONDITIONS)[number];
-/** Which message states count: sent (queued..clicked), delivered or later, engaged (opened / clicked), failed, any. */
-export const CONTACT_STATUS_GROUPS: Record<string, string[] | null> = {
-  sent: ['queued', 'sent', 'delivered', 'opened', 'clicked'],
-  delivered: ['delivered', 'opened', 'clicked'],
-  engaged: ['opened', 'clicked'],
+export const ENGAGEMENT_UNITS = ['minutes', 'hours', 'days', 'weeks', 'months', 'years'] as const;
+export type EngagementUnit = (typeof ENGAGEMENT_UNITS)[number];
+export const ENGAGEMENT_CHANNELS = ['email', 'sms', 'whatsapp', 'web_push', 'push', 'rcs', 'in_app'] as const;
+/** Message states that count as Received / Clicked. */
+export const ENGAGEMENT_STATUSES: Record<'received' | 'clicked', string[]> = {
+  received: ['sent', 'delivered', 'opened', 'clicked'],
   clicked: ['clicked'],
-  failed: ['failed', 'bounced'],
-  any: null,
 };
-export const CONTACT_CHANNELS = ['email', 'sms', 'whatsapp', 'web_push', 'push', 'rcs', 'in_app'] as const;
-export const MAX_CONTACT_RULES = 5;
-const UNIT_MS: Record<ContactUnit, number> = {
+const ENG_UNIT_MS: Record<EngagementUnit, number> = {
   minutes: 60_000, hours: 3_600_000, days: 86_400_000, weeks: 7 * 86_400_000, months: 30 * 86_400_000, years: 365 * 86_400_000,
 };
-const MAX_WINDOW_MS = 5 * 365 * 86_400_000;
-const SAFE_COLUMN = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
-const CONTACT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ENG_MAX_MS = 5 * 365 * 86_400_000;
+const ENG_COLUMN = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
+const ENG_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ENG_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-export type ContactRule = {
-  condition: ContactCondition;
-  count: number;
-  within: number;
-  unit: ContactUnit;
+export type EngagementSettings = {
+  action: 'received' | 'clicked';
+  minCount: number;
+  /** ISO times; `to` null = now. */
+  from: string;
+  to: string | null;
+  campaignIds: string[];
+  campaignText: string;
   channels: string[];
-  campaign_ids: string[];
-  delivery_ids: string[];
-  status: string;
-  save_as: string;
+  matchColumn: string;
+  saveAs: string;
 };
 
-/** Is the contact check on (Refine Records with at least one rule)? */
-export function contactCheckOn(config: Record<string, unknown>): boolean {
-  return config.contact_check === true && Array.isArray(config.contact_rules) && config.contact_rules.length > 0;
+/** The Engagement step's settings, checked. Dates are India dates (00:00 to 23:59 IST). Throws a readable message. */
+export function engagementSettings(config: Record<string, unknown>, now = Date.now()): EngagementSettings {
+  const action = text(config.action) === 'clicked' ? 'clicked' : 'received';
+  const minCount = Math.floor(Number(config.min_count ?? 1));
+  if (!Number.isFinite(minCount) || minCount < 1 || minCount > 10_000) throw new Error('Engagement: "at least" must be 1-10,000 times');
+  let from: string;
+  let to: string | null = null;
+  if (text(config.date_mode) === 'between') {
+    const f = text(config.date_from).trim();
+    const t = text(config.date_to).trim();
+    if (!ENG_DATE.test(f) || !ENG_DATE.test(t)) throw new Error('Engagement: pick a start and an end date');
+    if (f > t) throw new Error('Engagement: the start date is after the end date');
+    from = new Date(`${f}T00:00:00+05:30`).toISOString();
+    to = new Date(`${t}T23:59:59.999+05:30`).toISOString();
+    if (Number.isNaN(Date.parse(from)) || Number.isNaN(Date.parse(to))) throw new Error('Engagement: a date is not valid');
+    if (now - Date.parse(from) > ENG_MAX_MS) throw new Error('Engagement: dates can go back at most 5 years');
+  } else {
+    const within = Math.floor(Number(config.within ?? 7));
+    const unit = (ENGAGEMENT_UNITS as readonly string[]).includes(text(config.unit)) ? (text(config.unit) as EngagementUnit) : 'days';
+    if (!Number.isFinite(within) || within < 1) throw new Error('Engagement: the time window must be at least 1');
+    if (within * ENG_UNIT_MS[unit] > ENG_MAX_MS) throw new Error('Engagement: the time window can be at most 5 years');
+    from = new Date(now - within * ENG_UNIT_MS[unit]).toISOString();
+  }
+  const campaignIds = listSetting(config.campaign_ids);
+  const badId = campaignIds.find((x) => !ENG_ID.test(x));
+  if (badId) throw new Error(`Engagement: "${badId}" is not a campaign id`);
+  const campaignText = text(config.campaign_text).trim().slice(0, 100);
+  const channels = listSetting(config.channels).map((c) => c.toLowerCase());
+  const badCh = channels.find((c) => !/^[a-z_]{2,20}$/.test(c));
+  if (badCh) throw new Error(`Engagement: "${badCh}" is not a channel`);
+  const matchColumn = text(config.match_column).trim();
+  const saveAs = text(config.save_as).trim();
+  if (saveAs && !ENG_COLUMN.test(saveAs)) throw new Error(`Engagement: "${saveAs}" is not a valid column name (letters, numbers, _)`);
+  return { action, minCount, from, to, campaignIds, campaignText, channels, matchColumn, saveAs };
 }
 
-/** The step's rules, cleaned. Throws a readable message for a rule that cannot run. */
-export function contactRules(config: Record<string, unknown>): ContactRule[] {
-  const raw = Array.isArray(config.contact_rules) ? config.contact_rules : [];
-  if (raw.length > MAX_CONTACT_RULES) throw new Error(`Refine Records: at most ${MAX_CONTACT_RULES} contact rules`);
-  return raw.map((r, i) => {
-    const o = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
-    const n = `Contact rule ${i + 1}`;
-    const condition = (CONTACT_CONDITIONS as readonly string[]).includes(text(o.condition)) ? (text(o.condition) as ContactCondition) : 'at_least';
-    const count = Math.floor(Number(o.count ?? 1));
-    if (condition !== 'none' && (!Number.isFinite(count) || count < (condition === 'at_least' ? 1 : 0) || count > 10_000)) throw new Error(`${n}: the number of messages must be ${condition === 'at_least' ? '1' : '0'}-10,000`);
-    const within = Math.floor(Number(o.within ?? 7));
-    const unit = (CONTACT_UNITS as readonly string[]).includes(text(o.unit)) ? (text(o.unit) as ContactUnit) : 'days';
-    if (!Number.isFinite(within) || within < 1) throw new Error(`${n}: the time window must be at least 1 ${unit.replace(/s$/, '')}`);
-    if (within * UNIT_MS[unit] > MAX_WINDOW_MS) throw new Error(`${n}: the time window can be at most 5 years`);
-    const list = (v: unknown) => (Array.isArray(v) ? v : listSetting(v)).map((x) => text(x).trim()).filter(Boolean);
-    const channels = list(o.channels).map((c) => c.toLowerCase());
-    const bad = channels.find((c) => !/^[a-z_]{2,20}$/.test(c));
-    if (bad) throw new Error(`${n}: "${bad}" is not a channel`);
-    const campaign_ids = list(o.campaign_ids);
-    const delivery_ids = list(o.delivery_ids);
-    const badId = [...campaign_ids, ...delivery_ids].find((x) => !CONTACT_ID_RE.test(x));
-    if (badId) throw new Error(`${n}: "${badId}" is not a campaign or delivery id`);
-    const status = text(o.status) in CONTACT_STATUS_GROUPS ? text(o.status) : 'sent';
-    const save_as = text(o.save_as).trim();
-    if (save_as && !SAFE_COLUMN.test(save_as)) throw new Error(`${n}: "${save_as}" is not a valid column name (letters, numbers, _)`);
-    return { condition, count: condition === 'none' ? 0 : count, within, unit, channels, campaign_ids, delivery_ids, status, save_as };
-  });
+/** Channel names as stored in customer_delivery_log. */
+export function engagementChannelValues(channels: string[]): string[] {
+  return channels.flatMap((c) => (c === 'push' ? ['push', 'app_push'] : c === 'web_push' ? ['web_push', 'webpush'] : [c]));
 }
 
-export function contactWindowMs(rule: Pick<ContactRule, 'within' | 'unit'>): number {
-  return rule.within * UNIT_MS[rule.unit];
-}
-
-/** Does a person with `count` matching messages pass the rule? */
-export function contactRulePasses(rule: ContactRule, count: number): boolean {
-  if (rule.condition === 'none') return count === 0;
-  if (rule.condition === 'at_most') return count <= rule.count;
-  return count >= rule.count;
-}
-
-/** All rules (combine 'all') or any rule ('any'). counts[i] = the person's count for rule i. */
-export function contactPasses(rules: ContactRule[], counts: number[], combine: string): boolean {
-  const res = rules.map((r, i) => contactRulePasses(r, counts[i] ?? 0));
-  return combine === 'any' ? res.some(Boolean) : res.every(Boolean);
-}
-
-const CHANNEL_NAMES: Record<string, string> = { email: 'email', sms: 'SMS', whatsapp: 'WhatsApp', web_push: 'web push', push: 'app push', rcs: 'RCS', in_app: 'in-app' };
-/** "Received at least 2 email or SMS messages from Diwali Sale in the last 7 days" */
-export function describeContactRule(rule: ContactRule, names: Record<string, string> = {}): string {
-  const ch = rule.channels.length ? `${rule.channels.map((c) => CHANNEL_NAMES[c] ?? c).join(' or ')} ` : '';
-  const st = rule.status === 'delivered' ? 'delivered ' : rule.status === 'engaged' ? 'opened or clicked ' : rule.status === 'clicked' ? 'clicked ' : rule.status === 'failed' ? 'failed ' : '';
-  const what = `${st}${ch}message`;
-  const head = rule.condition === 'none' ? `Received no ${what}s`
-    : rule.condition === 'at_most' ? `Received at most ${rule.count} ${what}${rule.count === 1 ? '' : 's'}`
-    : `Received at least ${rule.count} ${what}${rule.count === 1 ? '' : 's'}`;
-  const from = rule.delivery_ids.length ? ` from ${rule.delivery_ids.map((d) => names[d] ?? 'a delivery').join(', ')}`
-    : rule.campaign_ids.length ? ` from ${rule.campaign_ids.map((c) => names[c] ?? 'a campaign').join(', ')}` : '';
-  const unit = rule.within === 1 ? rule.unit.replace(/s$/, '') : rule.unit;
-  return `${head}${from} in the last ${rule.within === 1 ? '' : `${rule.within} `}${unit}`;
+const ENG_CHANNEL_NAMES: Record<string, string> = { email: 'email', sms: 'SMS', whatsapp: 'WhatsApp', web_push: 'web push', push: 'app push', rcs: 'RCS', in_app: 'in-app' };
+/** "Clicked at least 2 email or SMS messages from Diwali Sale or campaigns named "sale" in the last 7 days" */
+export function describeEngagement(config: Record<string, unknown>, names: Record<string, string> = {}): string {
+  const action = text(config.action) === 'clicked' ? 'Clicked' : 'Received';
+  const n = Math.max(1, Math.floor(Number(config.min_count ?? 1)) || 1);
+  const ch = listSetting(config.channels);
+  const what = `${ch.length ? `${ch.map((c) => ENG_CHANNEL_NAMES[c] ?? c).join(' or ')} ` : ''}message`;
+  const ids = listSetting(config.campaign_ids);
+  const txt = text(config.campaign_text).trim();
+  const from = [...ids.map((i) => names[i] ?? 'a campaign'), ...(txt ? [`campaigns named "${txt}"`] : [])];
+  const when = text(config.date_mode) === 'between'
+    ? `between ${text(config.date_from) || '…'} and ${text(config.date_to) || '…'}`
+    : (() => { const w = Math.max(1, Math.floor(Number(config.within ?? 7)) || 1); const u = text(config.unit) || 'days'; return `in the last ${w === 1 ? u.replace(/s$/, '') : `${w} ${u}`}`; })();
+  return `${action} ${n === 1 ? 'a' : `at least ${n}`} ${what}${n === 1 ? '' : 's'}${from.length ? ` from ${from.join(' or ')}` : ''} ${when}`;
 }

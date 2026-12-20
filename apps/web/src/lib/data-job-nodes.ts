@@ -1,11 +1,12 @@
 import type { LucideIcon } from 'lucide-react';
 import { filterStepPaths, type FilterCondition, type FilterGroup } from './filter-rules';
-import { listSetting, splitStreamOutputs } from './row-steps';
+import { describeEngagement, splitStreamOutputs } from './row-steps';
 import { VennExclude, VennIntersect, VennUnion } from '@/components/icons/VennIcons';
 import {
   Activity,
   ArrowLeftRight,
   BarChart3,
+  MousePointerClick,
   Bell,
   BookOpen,
   Boxes,
@@ -96,7 +97,7 @@ export type NodeIconKey =
   | 'aggregate' | 'dedupe' | 'enrich' | 'lookup' | 'split' | 'merge_transform'
   | 'set_union' | 'set_intersection' | 'set_exclusion'
   // Decisioning
-  | 'condition' | 'audience_split' | 'ab_test' | 'eligibility' | 'frequency_cap'
+  | 'condition' | 'audience_split' | 'ab_test' | 'eligibility' | 'frequency_cap' | 'engagement'
   | 'suppression' | 'decisioning' | 'score'
   // AI
   | 'ai_generate' | 'ai_classify' | 'ai_extract' | 'ai_translate' | 'ai_personalize' | 'recommendation'
@@ -172,6 +173,7 @@ export const NODE_ICONS: Record<NodeIconKey, LucideIcon> = {
   ab_test: FlaskConical,
   eligibility: Shield,
   frequency_cap: Clock,
+  engagement: MousePointerClick,
   suppression: Ban,
   decisioning: Brain,
   score: BarChart3,
@@ -285,7 +287,7 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('source_storage',     'Object Storage',   'Sources', 'Read from S3, Azure Blob, or GCS bucket',         'object_storage', ['s3','azure','gcs']),
 
   // ─── TRANSFORM (13) ───────────────────────────────────────────────
-  n('transform_select',     'Refine Records',  'Transform', 'Keep the columns you need and filter people by the messages they received', 'select_fields',   ['columns','pick','select fields','contact history','frequency','received','communication']),
+  n('transform_select',     'Select Fields',   'Transform', 'Pick specific columns from the data stream',       'select_fields',   ['columns','pick']),
   n('transform_map',        'Map Fields',      'Transform', 'Map source fields to target schema columns',        'map',             ['mapping','etl'], { popular: true }),
   n('transform_rename',     'Rename Fields',   'Transform', 'Rename column headers in the data stream',          'rename',          ['alias','column']),
   n('filter',               'Filter',          'Transform', 'Keep or remove rows by conditions',                 'filter',          ['where','conditions'], { popular: true, outputs: [{ id: 'match', label: 'Match' }, { id: 'no_match', label: 'No match' }] }),
@@ -307,6 +309,7 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('decision_audience',     'Audience Split',  'Decisioning', 'Split stream by audience membership',               'audience_split', ['segment','cohort']),
   n('decision_ab_test',      'A/B Test',        'Decisioning', 'Randomly split traffic into experiment variants',    'ab_test',        ['experiment','variant'], { outputs: [{ id: 'a', label: 'Variant A' }, { id: 'b', label: 'Variant B' }] }),
   n('decision_eligibility',  'Eligibility',     'Decisioning', 'Check offer/campaign eligibility rules',             'eligibility',    ['rules','qualify'], { outputs: [{ id: 'eligible', label: 'Eligible' }, { id: 'ineligible', label: 'Ineligible' }] }),
+  n('decision_engagement',   'Engagement',      'Decisioning', 'People who received or clicked messages, by date, campaign and channel', 'engagement', ['received','clicked','contact history','communication','sent','opened'], { popular: true, outputs: [{ id: 'engaged', label: 'Engaged' }, { id: 'not_engaged', label: 'Not engaged' }] }),
   n('decision_freq_cap',     'Frequency Cap',   'Decisioning', 'Suppress contacts who exceeded frequency limits',    'frequency_cap',  ['throttle','limit'], { outputs: [{ id: 'pass', label: 'Pass' }, { id: 'capped', label: 'Capped' }] }),
   n('decision_suppression',  'Suppression',     'Decisioning', 'Remove people on the exclusion list or without consent', 'suppression',    ['exclude','blocklist'], { outputs: [{ id: 'pass', label: 'Pass' }, { id: 'suppressed', label: 'Suppressed' }] }),
   n('decision_engine',       'Decisioning',     'Decisioning', 'Pick the best offer per person with an Offers decision policy',  'decisioning',    ['nba','matrix','offer','best offer'], { outputs: [{ id: 'offer', label: 'Offer' }, { id: 'no_offer', label: 'No offer' }, { id: 'holdout', label: 'Holdout' }] }),
@@ -426,7 +429,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'source_api_graphql': return { url: '', query: '', variables: '{}', pagination: 'cursor', auth_credential: '' };
     case 'source_storage': return { provider: 's3', bucket: '', prefix: '', format: 'csv', recursive: false };
     // Transform
-    case 'transform_select': return { fields: '', exclude: false, contact_check: false, contact_rules: [], contact_combine: 'all', contact_match: '', contact_unknown: 'not_matched', emit_not_matched: false };
+    case 'transform_select': return { fields: '', exclude: false };
     case 'transform_map': return { target_schema: '', mapping_text: '' };
     case 'transform_rename': return { renames: '' };
     case 'filter': return { filter_group: { logic: 'and', conditions: [] }, emit_no_match: true };
@@ -449,6 +452,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'decision_audience': return { audience_id: '', check_type: 'is_member' };
     case 'decision_ab_test': return { split_ratio: 50, seed: '', persist_assignment: true };
     case 'decision_eligibility': return { rules: '' };
+    case 'decision_engagement': return { action: 'received', min_count: 1, date_mode: 'last', within: 7, unit: 'days', date_from: '', date_to: '', campaign_ids: [], campaign_text: '', channels: [], match_column: '', save_as: '' };
     case 'decision_freq_cap': return { channel: 'all', max_per_day: 3, max_per_week: 10, max_per_month: 30 };
     case 'decision_suppression': return { channel: 'all', require_consent: true };
     case 'decision_engine': return { policy_slug: '', channel: '', customer_field: 'customer_id', cart_value_field: '', propensity_field: '', output_prefix: 'offer_' };
@@ -545,12 +549,7 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'source_api_graphql': return str('url') ? 'GraphQL ready' : 'Set endpoint';
     case 'source_storage': return str('bucket') ? `${str('provider')}://${str('bucket')}` : 'Set bucket';
     // Transform
-    case 'transform_select': {
-      const rules = Array.isArray(config.contact_rules) ? config.contact_rules.length : 0;
-      const cols = str('fields') ? `${config.exclude === true ? 'remove' : 'keep'} ${listSetting(config.fields).length} column(s)` : '';
-      const contact = config.contact_check === true && rules ? `${rules} contact rule${rules === 1 ? '' : 's'}` : '';
-      return [contact, cols].filter(Boolean).join(' · ') || 'All columns';
-    }
+    case 'transform_select': return str('fields') || 'Select fields';
     case 'transform_map': return str('target_schema') ? `→ ${str('target_schema')}` : 'Map fields';
     case 'transform_rename': return str('renames') || 'Set renames';
     case 'filter': { const ps = filterStepPaths(config); const ct = ps.reduce((t, p) => t + countRules(p.group), 0); if (!ct) return 'Add rules'; const head = ps.length > 1 ? `${ps.length} paths · ${ct} rules` : `${ct} rule${ct === 1 ? '' : 's'}`; return `${head}${config.emit_no_match === false ? '' : ' · + no match'}`; }
@@ -577,6 +576,7 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'decision_audience': return str('audience_id') ? 'Audience linked' : 'Pick audience';
     case 'decision_ab_test': return `${str('split_ratio') || 50}/${100 - Number(config.split_ratio || 50)} split`;
     case 'decision_eligibility': return 'Eligibility check';
+    case 'decision_engagement': return describeEngagement(config);
     case 'decision_freq_cap': return str('max_per_day') ? `${str('max_per_day')}/day` : 'Set caps';
     case 'decision_suppression': return `${str('channel') && str('channel') !== 'all' ? str('channel') : 'All channels'}${config.require_consent === true ? ' · consent required' : ''}`;
     case 'decision_engine': return str('policy_slug') ? `Policy ${str('policy_slug')}` : 'Pick policy';

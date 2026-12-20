@@ -25,7 +25,7 @@ import {
   filterStepPaths, hasConditions, matchesFilter, pickFields, routeFilterRow, safeColumn, safeSchemaKey, schemaReadable, type FilterGroup,
 } from './read-schema.ts';
 import {
-  aggregateRows, batchRows, dedupeRows, excludeStreams, formatRows, joinPairs, joinRows, contactCheckOn, contactRules, listSetting, contactWindowMs, contactPasses, CONTACT_STATUS_GROUPS, describeContactRule, mergeStreams, refusedUrlReason, splitRows, splitStreamOutputs, alignColumns, checkSetInputs, intersectStreams, loadSuppressionFacts, scoreRows, selectFields, splitEligible, suppressRows,
+  aggregateRows, batchRows, dedupeRows, excludeStreams, formatRows, joinPairs, joinRows, engagementSettings, engagementChannelValues, describeEngagement, ENGAGEMENT_STATUSES, mergeStreams, refusedUrlReason, splitRows, splitStreamOutputs, alignColumns, checkSetInputs, intersectStreams, loadSuppressionFacts, scoreRows, selectFields, splitEligible, suppressRows,
   unionStreams, type LookupClient,
 } from './row-steps.ts';
 
@@ -482,13 +482,13 @@ async function checkedSetInputs(ctx: ExecContext, node: GNode, streams: Dataset[
   return res;
 }
 
-/** Each row's customer id (customers.id) for the contact check, or null. The match column holds a customer id,
+/** Each row's customer id (customers.id) for the Engagement step, or null. The match column holds a customer id,
  *  an email or a mobile number; empty = customer_id, then id, then email. Emails / mobiles are looked up in this
  *  workspace's customers. */
-async function contactCustomerIds(ctx: ExecContext, rows: Row[], column: string): Promise<Array<string | null>> {
+async function engagementCustomerIds(ctx: ExecContext, rows: Row[], column: string): Promise<Array<string | null>> {
   const has = (k: string) => rows.slice(0, 50).some((r) => str(r[k]).trim() !== '');
   const col = column || (has('customer_id') ? 'customer_id' : has('id') ? 'id' : has('email') ? 'email' : '');
-  if (!col) throw new Error('Refine Records: no customer_id, id or email column to find each person. Pick the column in Configure.');
+  if (!col) throw new Error('Engagement: no customer_id, id or email column to find each person. Pick the column in Configure.');
   const vals = rows.map((r) => str(r[col]).trim());
   const sample = vals.filter(Boolean).slice(0, 50);
   const kind = sample.every((v) => CUSTOMER_ID_RE.test(v.toLowerCase())) ? 'id' : sample.some((v) => v.includes('@')) ? 'email' : 'mobile';
@@ -500,7 +500,7 @@ async function contactCustomerIds(ctx: ExecContext, rows: Row[], column: string)
   for (let i = 0; i < wanted.length; i += 200) {
     const { data, error } = await ctx.supabase.from('customers').select(`id, ${field}`)
       .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment).in(field, wanted.slice(i, i + 200)).limit(5000);
-    if (error) throw new Error(`Refine Records could not look up customers by ${field}: ${error.message}`);
+    if (error) throw new Error(`Engagement could not look up customers by ${field}: ${error.message}`);
     for (const r of (data ?? []) as Row[]) { const k = norm(str(r[field]).trim()); if (k && !map.has(k)) map.set(k, str(r.id).toLowerCase()); }
   }
   return vals.map((v) => (v ? map.get(norm(v)) ?? null : null));
@@ -1108,64 +1108,10 @@ const EXECUTORS: Record<string, Executor> = {
 
   /* ---- D-041: steps that were silently passed through before ---- */
 
-  // Refine Records (was Select Fields): optional contact-history check on customer_delivery_log, then the columns.
   transform_select: async (ctx, node, input) => {
-    if (!contactCheckOn(node.config)) {
-      const rows = selectFields(input.rows, node.config);
-      await ctx.log('info', `${node.config.exclude === true ? 'Removed' : 'Kept'} columns on ${rows.length} row(s)`, node.id);
-      return rowsResult(input, rows);
-    }
-    const rules = contactRules(node.config);
-    const ids = await contactCustomerIds(ctx, input.rows, str(node.config.contact_match));
-    const known = Array.from(new Set(ids.filter((x): x is string => Boolean(x))));
-    const now = Date.now();
-    const counts: Array<Map<string, number>> = [];
-    for (const rule of rules) {
-      const per = new Map<string, number>();
-      const since = new Date(now - contactWindowMs(rule)).toISOString();
-      const statuses = CONTACT_STATUS_GROUPS[rule.status];
-      for (let i = 0; i < known.length; i += 200) {
-        let q = ctx.supabase.from('customer_delivery_log').select('customer_id')
-          .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment)
-          .in('customer_id', known.slice(i, i + 200)).gte('timestamp', since).limit(100_000);
-        if (statuses) q = q.in('status', statuses);
-        if (rule.channels.length) q = q.in('channel', rule.channels.flatMap((c) => (c === 'push' ? ['push', 'app_push'] : c === 'web_push' ? ['web_push', 'webpush'] : [c])));
-        if (rule.delivery_ids.length) q = q.in('delivery_id', rule.delivery_ids);
-        else if (rule.campaign_ids.length) q = q.in('campaign_id', rule.campaign_ids);
-        const { data, error } = await q;
-        if (error) throw new Error(`Refine Records could not read message history: ${error.message}`);
-        for (const r of (data ?? []) as Row[]) { const id = str(r.customer_id).toLowerCase(); per.set(id, (per.get(id) ?? 0) + 1); }
-      }
-      counts.push(per);
-    }
-    const combine = str(node.config.contact_combine) === 'any' ? 'any' : 'all';
-    const matched: Row[] = [];
-    const notMatched: Row[] = [];
-    input.rows.forEach((row, i) => {
-      const id = ids[i];
-      const c = rules.map((_, k) => (id ? counts[k].get(id) ?? 0 : 0));
-      const out: Row = { ...row };
-      rules.forEach((r, k) => { if (r.save_as) out[r.save_as] = c[k]; });
-      const pass = id ? contactPasses(rules, c, combine) : str(node.config.contact_unknown) === 'match';
-      (pass ? matched : notMatched).push(out);
-    });
-    const saved = rules.map((r) => r.save_as).filter(Boolean);
-    const shape = (rows: Row[]) => {
-      const sel = selectFields(rows, node.config);
-      // Saved counts stay even when only some columns are kept.
-      return saved.length && node.config.exclude !== true && listSetting(node.config.fields).length
-        ? sel.map((r, i) => { const o = { ...r }; for (const s of saved) o[s] = rows[i][s]; return o; }) : sel;
-    };
-    const outM = shape(matched);
-    const outN = shape(notMatched);
-    const unknown = ids.filter((x) => !x).length;
-    await ctx.log('info', `Contact check (${combine === 'any' ? 'any rule' : 'all rules'}): ${rules.map((r) => describeContactRule(r)).join('; ')} → ${outM.length} matched, ${outN.length} not matched${unknown ? `, ${unknown} row(s) not linked to a customer` : ''}`, node.id);
-    return {
-      out: { rows: outM, truncated: input.truncated },
-      branches: { matched: { rows: outM, truncated: input.truncated }, not_matched: { rows: outN, truncated: input.truncated } },
-      recordsIn: input.rows.length, recordsOut: outM.length, recordsFailed: 0,
-      checkpoint: { matched: outM.length, not_matched: outN.length, unknown },
-    };
+    const rows = selectFields(input.rows, node.config);
+    await ctx.log('info', `${node.config.exclude === true ? 'Removed' : 'Kept'} columns on ${rows.length} row(s)`, node.id);
+    return rowsResult(input, rows);
   },
   transform_format: async (ctx, node, input) => {
     const rows = formatRows(input.rows, node.config);
@@ -1294,6 +1240,57 @@ const EXECUTORS: Record<string, Executor> = {
       recordsOut: pass.length,
       recordsFailed: 0,
       checkpoint: { suppressed: suppressed.length, by_reason: byReason },
+    };
+  },
+
+  // Engagement: people who received / clicked messages (customer_delivery_log) in a time window, by campaign and
+  // channel. Engaged → first output; everyone else → Not engaged (the complement).
+  decision_engagement: async (ctx, node, input) => {
+    const set = engagementSettings(node.config);
+    const ids = await engagementCustomerIds(ctx, input.rows, set.matchColumn);
+    const known = Array.from(new Set(ids.filter((x): x is string => Boolean(x))));
+    // Campaigns: picked ones plus those whose name contains the typed text.
+    let campaigns = [...set.campaignIds];
+    let textMatched = 0;
+    if (set.campaignText) {
+      const like = `%${set.campaignText.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      const { data, error } = await ctx.supabase.from('journeys').select('id, settings')
+        .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment).ilike('name', like).limit(500);
+      if (error) throw new Error(`Engagement could not look up campaigns: ${error.message}`);
+      const found = ((data ?? []) as Row[]).filter((j) => str((j.settings as Row | null)?.journey_type) === 'campaign').map((j) => str(j.id));
+      textMatched = found.length;
+      campaigns = Array.from(new Set([...campaigns, ...found]));
+    }
+    const noCampaign = (set.campaignIds.length > 0 || set.campaignText !== '') && campaigns.length === 0;
+    const counts = new Map<string, number>();
+    if (!noCampaign) {
+      for (let i = 0; i < known.length; i += 200) {
+        let q = ctx.supabase.from('customer_delivery_log').select('customer_id')
+          .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment)
+          .in('customer_id', known.slice(i, i + 200)).in('status', ENGAGEMENT_STATUSES[set.action])
+          .gte('timestamp', set.from).limit(100_000);
+        if (set.to) q = q.lte('timestamp', set.to);
+        if (set.channels.length) q = q.in('channel', engagementChannelValues(set.channels));
+        if (campaigns.length) q = q.in('campaign_id', campaigns);
+        const { data, error } = await q;
+        if (error) throw new Error(`Engagement could not read message history: ${error.message}`);
+        for (const r of (data ?? []) as Row[]) { const id = str(r.customer_id).toLowerCase(); counts.set(id, (counts.get(id) ?? 0) + 1); }
+      }
+    }
+    const engaged: Row[] = [];
+    const notEngaged: Row[] = [];
+    input.rows.forEach((row, i) => {
+      const n = ids[i] ? counts.get(ids[i] as string) ?? 0 : 0;
+      const out: Row = set.saveAs ? { ...row, [set.saveAs]: n } : row;
+      (n >= set.minCount ? engaged : notEngaged).push(out);
+    });
+    const unknown = ids.filter((x) => !x).length;
+    await ctx.log('info', `Engagement: ${describeEngagement(node.config)} → ${engaged.length} engaged, ${notEngaged.length} not engaged${set.campaignText ? ` (${textMatched} campaign(s) named "${set.campaignText}")` : ''}${unknown ? `, ${unknown} row(s) not linked to a customer` : ''}`, node.id);
+    return {
+      out: { rows: engaged, truncated: input.truncated },
+      branches: { engaged: { rows: engaged, truncated: input.truncated }, not_engaged: { rows: notEngaged, truncated: input.truncated } },
+      recordsIn: input.rows.length, recordsOut: engaged.length, recordsFailed: 0,
+      checkpoint: { engaged: engaged.length, not_engaged: notEngaged.length, unknown },
     };
   },
 
