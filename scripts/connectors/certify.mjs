@@ -17,6 +17,7 @@ const SUITES = [
   { key: 'google_sheets', file: 'google-sheets.test.ts', prefix: 'GS-', live: 'PENDING: Google service account + test sheet', fixtureOnly: true },
   { key: 'shopify', file: 'shopify.test.ts', prefix: 'SH-', live: 'PENDING: Shopify Partner dev store', fixtureOnly: true },
   { key: 'woocommerce', file: 'woocommerce.test.ts', prefix: 'WC-', live: 'PENDING: test WordPress + WooCommerce store', fixtureOnly: true },
+  { key: 'razorpay', file: 'razorpay.test.ts', prefix: 'RZ-', live: 'PENDING: Razorpay test-mode account', fixtureOnly: true },
 ];
 const SUITE_VERSION = '1.0.0';
 const args = process.argv.slice(2);

@@ -91,6 +91,10 @@ test('WC-06 resume: stop after page 3, continue from the saved page with no gaps
   const rest = await drain(c(), first.at(-1)!.cursor);
   const ids = [...first, ...rest].flatMap((b) => b.rows.map((r) => r.id));
   assert.equal(ids.length, 1050); assert.equal(new Set(ids).size, 1050);
+  const o1: Batch[] = [];
+  for await (const b of T.pull!(c({ resource: 'orders', }), {})) { o1.push(b); if (o1.length === 1) break; }
+  const o2 = await drain(c({ resource: 'orders' }), o1[0].cursor);
+  assert.equal(new Set([...o1, ...o2].flatMap((b) => b.rows.map((r) => r.id))).size, 250);
 });
 
 test('WC-07 webhook: X-WC-Webhook-Signature (base64 HMAC of raw body) valid accepted, tampered refused [U]', async () => {

@@ -52,7 +52,8 @@ export function wooType(opts: { allowHttp?: boolean } = {}): ConnectorType {
       const resource = str(ctx.config.resource) || 'customers';
       if (!RESOURCES.has(resource)) throw new ConnectorError('config', `Unknown resource "${resource}"`);
       const cur = (cursorIn ?? {}) as { page?: number; since?: string; maxSeen?: string };
-      const since = cur.since ?? cur.maxSeen;
+      // Mid-run cursor (has page): keep the run's own filter. Final cursor: next run starts after the high-water mark.
+      const since = cur.page !== undefined ? cur.since : cur.maxSeen;
       let page = cur.page ?? 1;
       let maxSeen = cur.maxSeen;
       let total = 0;
