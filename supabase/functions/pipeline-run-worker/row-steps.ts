@@ -839,8 +839,8 @@ export type EngagementSettings = {
   from: string;
   to: string | null;
   campaignIds: string[];
-  /** Deliveries picked inside the picked campaigns (that campaign then counts only these). */
-  deliveryIds: string[];
+  /** Only deliveries whose name contains this (inside the picked campaigns, if any). */
+  deliveryText: string;
   campaignText: string;
   channels: string[];
   matchColumn: string;
@@ -883,9 +883,7 @@ export function engagementSettings(config: Record<string, unknown>, now = Date.n
   const campaignIds = listSetting(config.campaign_ids);
   const badId = campaignIds.find((x) => !ENG_ID.test(x));
   if (badId) throw new Error(`Engagement: "${badId}" is not a campaign id`);
-  const deliveryIds = listSetting(config.delivery_ids);
-  const badDel = deliveryIds.find((x) => !ENG_ID.test(x));
-  if (badDel) throw new Error(`Engagement: "${badDel}" is not a delivery id`);
+  const deliveryText = text(config.delivery_text).trim().slice(0, 100);
   const campaignText = text(config.campaign_text).trim().slice(0, 100);
   const channels = listSetting(config.channels).map((c) => c.toLowerCase());
   const badCh = channels.find((c) => !/^[a-z_]{2,20}$/.test(c));
@@ -893,7 +891,7 @@ export function engagementSettings(config: Record<string, unknown>, now = Date.n
   const matchColumn = text(config.match_column).trim();
   const saveAs = text(config.save_as).trim();
   if (saveAs && !ENG_COLUMN.test(saveAs)) throw new Error(`Engagement: "${saveAs}" is not a valid column name (letters, numbers, _)`);
-  return { action, minCount, from, to, campaignIds, deliveryIds, campaignText, channels, matchColumn, saveAs };
+  return { action, minCount, from, to, campaignIds, deliveryText, campaignText, channels, matchColumn, saveAs };
 }
 
 /** Channel names as stored in customer_delivery_log. */
@@ -910,14 +908,14 @@ export function describeEngagement(config: Record<string, unknown>, names: Recor
   const what = `${ch.length ? `${ch.map((c) => ENG_CHANNEL_NAMES[c] ?? c).join(' or ')} ` : ''}message`;
   const ids = listSetting(config.campaign_ids);
   const txt = text(config.campaign_text).trim();
-  const dels = listSetting(config.delivery_ids);
+  const dels = text(config.delivery_text).trim();
   const from = [...ids.map((i) => names[i] ?? 'a campaign'), ...(txt ? [`campaigns named "${txt}"`] : [])];
-  const delText = dels.length ? ` (${dels.length === 1 ? names[dels[0]] ?? '1 delivery' : `${dels.length} deliveries`})` : '';
+  const delText = dels ? ` (deliveries named "${dels}")` : '';
   const ago = (n: number, u: string) => `${n} ${n === 1 ? u.replace(/s$/, '') : u} ago`;
   const when = text(config.date_mode) === 'between'
     ? `between ${text(config.date_from) || '…'} and ${text(config.date_to) || '…'}`
     : text(config.date_mode) === 'relative'
     ? (() => { const u = text(config.rel_unit) || 'days'; const x = Math.floor(Number(config.rel_from ?? 30)) || 0; const y = Math.floor(Number(config.rel_to ?? 0)) || 0; return y > 0 ? `from ${ago(x, u)} to ${ago(y, u)}` : `from ${ago(x, u)} until now`; })()
     : (() => { const w = Math.max(1, Math.floor(Number(config.within ?? 7)) || 1); const u = text(config.unit) || 'days'; return `in the last ${w === 1 ? u.replace(/s$/, '') : `${w} ${u}`}`; })();
-  return `${action} ${n === 1 ? 'a' : `at least ${n}`} ${what}${n === 1 ? '' : 's'}${from.length ? ` from ${from.join(' or ')}${delText}` : ''} ${when}`;
+  return `${action} ${n === 1 ? 'a' : `at least ${n}`} ${what}${n === 1 ? '' : 's'}${from.length ? ` from ${from.join(' or ')}` : ''}${delText} ${when}`;
 }

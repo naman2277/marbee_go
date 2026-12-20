@@ -249,7 +249,14 @@ function CampaignCard({ config, onPatch, campaigns, names }: Props & { campaigns
           )}
         </div>
       )}
-      {ids.length > 0 && <DeliveryPicker campaignIds={ids} names={names} picked={listSetting(config.delivery_ids)} onChange={(d) => onPatch({ delivery_ids: d })} />}
+      {(ids.length > 0 || typed) && (
+        <label className="mt-3 block rounded-lg border border-gray-200 bg-gray-50/70 p-3 text-[11px] font-semibold text-gray-700">
+          Delivery name contains (optional)
+          <input value={s(config.delivery_text)} onChange={(e) => onPatch({ delivery_text: e.target.value.slice(0, 100) })} placeholder="e.g. Reminder, Day 2, Diwali push"
+            className={`${INPUT} mt-1 w-full font-normal`} aria-label="Delivery name contains" />
+          <span className="mt-1 block font-normal text-gray-500">Empty: every delivery of the campaign counts. Text: only deliveries of {ids.length + (typed ? 1 : 0) > 1 ? 'these campaigns' : 'this campaign'} whose name contains it.</span>
+        </label>
+      )}
       <p className="mt-2 text-[11px] text-gray-500">A typed name is matched when the workflow runs, so new campaigns with that name are included.</p>
     </Card>
   );
@@ -310,52 +317,3 @@ function Card({ n, title, hint, icon, children }: { n: number; title: string; hi
   );
 }
 
-type Delivery = { id: string; name: string | null; channel: string; status: string; created_at: string; campaign_id: string };
-
-/** Optional: narrow each picked campaign to some of its deliveries. A campaign with none picked counts whole. */
-function DeliveryPicker({ campaignIds, names, picked, onChange }: { campaignIds: string[]; names: Record<string, string>; picked: string[]; onChange: (ids: string[]) => void }) {
-  const [list, setList] = useState<Delivery[] | null>(null);
-  const key = campaignIds.join(',');
-  useEffect(() => {
-    let live = true;
-    setList(null);
-    void (async () => {
-      const { data } = await supabase.from('deliveries').select('id, name, channel, status, created_at, campaign_id')
-        .in('campaign_id', key.split(',')).order('created_at', { ascending: false }).limit(300);
-      if (live) setList((data ?? []) as Delivery[]);
-    })().catch(() => { if (live) setList([]); });
-    return () => { live = false; };
-  }, [key]);
-  // Drop picks that no longer belong to a picked campaign.
-  useEffect(() => {
-    if (!list) return;
-    const keep = picked.filter((id) => list.some((d) => d.id === id));
-    if (keep.length !== picked.length) onChange(keep);
-  }, [list, picked, onChange]);
-  if (list === null) return <p className="mt-3 text-[11px] text-gray-400">Loading deliveries…</p>;
-  const label = (d: Delivery) => d.name || `${CHANNEL_LABEL[d.channel] ?? d.channel} delivery`;
-  return (
-    <div className="mt-3 rounded-lg border border-gray-200 bg-gray-50/70 p-3">
-      <p className="text-[11px] font-semibold text-gray-700">Deliveries (optional) <span className="font-normal text-gray-500">· leave a campaign on "All deliveries" to count every message it sent</span></p>
-      {campaignIds.map((cid) => {
-        const own = list.filter((d) => d.campaign_id === cid);
-        const mine = own.filter((d) => picked.includes(d.id)).map((d) => d.id);
-        return (
-          <div key={cid} className="mt-2">
-            <p className="mb-1 text-[11px] font-medium text-gray-600">{names[cid] ?? 'Campaign'}</p>
-            {!own.length ? <p className="text-[11px] text-gray-400">No deliveries yet: every message of this campaign counts.</p> : (
-              <div className="flex flex-wrap gap-1.5">
-                <Chip on={!mine.length} onClick={() => onChange(picked.filter((p) => !mine.includes(p)))}>All deliveries</Chip>
-                {own.map((d) => (
-                  <Chip key={d.id} on={picked.includes(d.id)} onClick={() => onChange(picked.includes(d.id) ? picked.filter((p) => p !== d.id) : [...picked, d.id])}>
-                    {label(d)} <span className="font-normal opacity-70">· {CHANNEL_LABEL[d.channel] ?? d.channel} · {new Date(d.created_at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })}</span>
-                  </Chip>
-                ))}
-              </div>
-            )}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
