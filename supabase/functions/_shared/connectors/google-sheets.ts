@@ -51,12 +51,13 @@ export async function signJwt(sa: ServiceAccount, aud: string, scope: string, no
 }
 
 const tokens = new WeakMap<Ctx, { t: string; exp: number }>();
-async function token(ctx: Ctx, h: GoogleHosts): Promise<string> {
+/** Service-account access token for any Google API (Sheets, Drive), cached per run context. */
+export async function googleAccessToken(ctx: Ctx, tokenUrl: string, scope: string): Promise<string> {
   const c = tokens.get(ctx);
   if (c && c.exp > ctx.env.now() + 60_000) return c.t;
   const sa = parseServiceAccount(ctx.secrets.service_account_json);
-  const jwt = await signJwt(sa, h.tokenUrl, SCOPE_RW, Math.floor(ctx.env.now() / 1000));
-  const res = await httpCall(ctx, { url: h.tokenUrl, method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+  const jwt = await signJwt(sa, tokenUrl, scope, Math.floor(ctx.env.now() / 1000));
+  const res = await httpCall(ctx, { url: tokenUrl, method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: jwt }).toString() }, { retries: 2 })
     .catch((e) => { if (e instanceof ConnectorError && e.code === 'client') throw new ConnectorError('auth', 'Google refused the service account key'); throw e; });
   const j = parseJson(res.text, 'token response') as { access_token?: string; expires_in?: number };
@@ -74,7 +75,7 @@ function sheetRef(ctx: Ctx): { id: string; sheet: string } {
 const a1 = (sheet: string, r1: number, r2: number) => `'${sheet.replace(/'/g, "''")}'!A${r1}:ZZ${r2}`;
 
 async function api(ctx: Ctx, h: GoogleHosts, path: string, init: { method?: string; body?: string } = {}) {
-  const t = await token(ctx, h);
+  const t = await googleAccessToken(ctx, h.tokenUrl, SCOPE_RW);
   try {
     return await httpCall(ctx, { url: `${h.sheetsBase}/${path}`, method: init.method ?? 'GET', headers: { authorization: `Bearer ${t}`, 'content-type': 'application/json' }, body: init.body });
   } catch (e) {

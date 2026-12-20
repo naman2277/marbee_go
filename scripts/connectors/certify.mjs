@@ -21,6 +21,7 @@ const SUITES = [
   { key: 'zoho_crm', file: 'zoho-crm.test.ts', prefix: 'ZO-', live: 'PENDING: Zoho CRM free org (India DC) + self-client', fixtureOnly: true },
   { key: 'meta_leads', file: 'meta-leads.test.ts', prefix: 'ML-', live: 'PENDING: Meta developer app + Lead Ads Testing tool', fixtureOnly: true },
   { key: 's3', file: 's3.test.ts', prefix: 'S3-', live: 'PENDING: real bucket (AWS free tier) or MinIO service in CI', fixtureOnly: true },
+  { key: 'google_drive', file: 'google-drive.test.ts', prefix: 'GD-', live: 'PENDING: Google service account + shared test folder', fixtureOnly: true },
 ];
 const SUITE_VERSION = '1.0.0';
 const args = process.argv.slice(2);
