@@ -15,9 +15,9 @@ import { assertSafeUrl, getExecutor, gzip, profileRows, WaitError, type Dataset,
 import { queueDownstreamRuns } from './workflow-chain.ts';
 import { GateError, SkipError } from './campaign-send.ts';
 import { cronNext, scheduleNext, scheduleToCron } from './cron.ts';
-
+
 /** Shown in every run's log so a deploy can be checked (bump with each worker change). */
-const WORKER_BUILD = '2026-12-20.join-2';
+const WORKER_BUILD = '2026-12-21.refine-1';
 const cors = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',

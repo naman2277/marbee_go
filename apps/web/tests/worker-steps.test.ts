@@ -678,3 +678,48 @@ test('joinRows across differently shaped tables (customer schema x imported file
   assert.throws(() => joinRows(customers, file, { join_keys: 'id=customer_ref', join_type: 'inner' }), /right side has no "customer_ref"/);
   assert.throws(() => joinRows(customers, file, { join_keys: 'cust=customer_id', join_type: 'inner' }), /left side has no "cust"/);
 });
+
+test('Refine Records: contact rules parse, describe and decide', async () => {
+  const { contactRules, contactPasses, describeContactRule, contactWindowMs } = await import('../src/lib/row-steps.ts');
+  const [r] = contactRules({ contact_rules: [{ condition: 'at_least', count: 2, within: 7, unit: 'days', channels: ['email', 'sms'], status: 'sent' }] });
+  assert.equal(contactWindowMs(r), 7 * 86_400_000);
+  assert.equal(describeContactRule(r), 'Received at least 2 email or SMS messages in the last 7 days');
+  const none = contactRules({ contact_rules: [{ condition: 'none', within: 24, unit: 'hours' }] })[0];
+  assert.equal(describeContactRule(none), 'Received no messages in the last 24 hours');
+  assert.equal(contactPasses([r, none], [2, 0], 'all'), true);
+  assert.equal(contactPasses([r, none], [1, 0], 'all'), false);
+  assert.equal(contactPasses([r, none], [1, 0], 'any'), true);
+  assert.throws(() => contactRules({ contact_rules: [{ within: 6, unit: 'years' }] }), /at most 5 years/);
+  assert.throws(() => contactRules({ contact_rules: [{ save_as: 'bad name' }] }), /not a valid column name/);
+  assert.throws(() => contactRules({ contact_rules: [{ campaign_ids: ['x'] }] }), /not a campaign or delivery id/);
+});
+
+test('Refine Records step: filters by message history, saves counts, Not matched output, then columns', async () => {
+  const A = '11111111-1111-1111-1111-111111111111';
+  const B = '22222222-2222-2222-2222-222222222222';
+  const C = '33333333-3333-3333-3333-333333333333';
+  const db = fakeDb({
+    customers: [{ id: A, email: 'a@x.in' }, { id: B, email: 'b@x.in' }],
+    customer_delivery_log: [{ customer_id: A, channel: 'email', status: 'delivered' }, { customer_id: A, channel: 'email', status: 'opened' }, { customer_id: B, channel: 'email', status: 'clicked' }, { customer_id: B, channel: 'sms', status: 'delivered' }, { customer_id: C, channel: 'email', status: 'queued' }],
+  });
+  const rows = [{ customer_id: A, name: 'Asha', city: 'Pune' }, { customer_id: B, name: 'Ravi', city: 'Goa' }, { customer_id: C, name: 'Meera', city: 'Kochi' }, { customer_id: '', name: 'Unknown', city: '' }];
+  const cfg = {
+    fields: 'name', contact_check: true, emit_not_matched: true,
+    contact_rules: [{ condition: 'at_most', count: 1, within: 30, unit: 'days', channels: ['email'], status: 'delivered', save_as: 'emails_30d' }],
+  };
+  const res = await getExecutor('transform_select')!(ctxWith(db), node('transform_select', cfg), ds(rows));
+  assert.deepEqual(res.out.rows, [{ name: 'Ravi', emails_30d: 1 }, { name: 'Meera', emails_30d: 0 }]);
+  assert.deepEqual(res.branches?.not_matched.rows, [{ name: 'Asha', emails_30d: 2 }, { name: 'Unknown', emails_30d: 0 }]);
+  const logCalls = db.calls.filter((c) => c.table === 'customer_delivery_log');
+  assert.ok(logCalls.some((c) => c.op === 'eq' && c.args[0] === 'tenant_id' && c.args[1] === 't1'));
+  assert.ok(logCalls.some((c) => c.op === 'in' && c.args[0] === 'channel' && (c.args[1] as string[]).includes('email')));
+  assert.ok(logCalls.some((c) => c.op === 'in' && c.args[0] === 'status' && !(c.args[1] as string[]).includes('queued')));
+  const since = logCalls.find((c) => c.op === 'gte')!.args[1] as string;
+  assert.ok(Math.abs(Date.now() - 30 * 86_400_000 - new Date(since).getTime()) < 60_000);
+  // Email column: people are looked up in customers first.
+  const byEmail = await getExecutor('transform_select')!(ctxWith(fakeDb({ customers: [{ id: A, email: 'a@x.in' }], customer_delivery_log: [{ customer_id: A, channel: 'sms', status: 'sent' }] })),
+    node('transform_select', { contact_check: true, contact_match: 'email', contact_rules: [{ condition: 'none', within: 1, unit: 'days' }] }), ds([{ email: 'A@x.in' }, { email: 'new@x.in' }]));
+  assert.deepEqual(byEmail.out.rows, []); // a@x.in was contacted; new@x.in is not a customer (not matched by default)
+  // Check off: plain column selection, as before.
+  assert.deepEqual((await getExecutor('transform_select')!(noDb(), node('transform_select', { fields: 'name' }), ds(rows))).out.rows[0], { name: 'Asha' });
+});
