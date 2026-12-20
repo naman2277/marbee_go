@@ -1082,3 +1082,20 @@ columns it fills. Generate / Personalize can fill up to 20 columns at once, each
 (text, number, yes/no, date): the model answers one JSON object, values are checked by type (unreadable → empty),
 an answer in the wrong format sends the row to Failed. Engine, keys, credits, limits and data/prompt separation are
 unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
+
+## D-060 — Connectors: one module, 15 certified integrations (PROPOSED 2026-12-21, awaiting founder verdict)
+
+Founder request: merge Connectors and Marketplace into one **Connectors** module of fully tested integrations
+that pull and/or push data, each certified by a 10-case automated suite, with a green tick only when a connection
+really works. Spec: `docs/cpo/specs/2026-12-connectors-certified.md`.
+- Audit (verified on main ba01f95): the UI exists, but no connector sync runs on the server; Test connection only
+  probes HTTP or checks that fields are filled; connection secrets can sit in plaintext `connectors.config`, which
+  every workspace member can read.
+- Proposal: a connector SDK (test / discover / pull / push / verifyInbound) running only in edge functions + pgmq;
+  sealed write-only secrets; server-computed health (green / amber / red); a **Certified** badge that only a
+  service-role function can set after the CI suite passes and the CTO signs the report.
+- 15 connectors in 3 phases: webhooks in/out, REST pull/push, CSV/Excel → SFTP, S3, Postgres/MySQL, Google
+  Sheets, Google Drive → Shopify, WooCommerce, Razorpay, Meta Lead Ads, Zoho CRM (replacing HubSpot).
+- Cost ₹0 (GitHub Actions on a public repo, free sandboxes). SQL 160–163 claimed.
+- Verdict proposed: APPROVE WITH CONDITIONS (security migration first; SFTP/MySQL-on-Deno spike goes back to the
+  founder; free sandboxes created before Phases 2–3).
