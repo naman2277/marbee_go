@@ -654,3 +654,27 @@ test('Join step joins two incoming streams; the primary link is the left side', 
   assert.deepEqual(swapped.out.rows, [{ id: 'c1', points: 50, name: 'Asha' }]);
   await assert.rejects(run({ join_keys: 'id' }, [A, B, B], ['a:', 'b:', 'c:']), /1 or 2 incoming links/);
 });
+
+test('joinRows across differently shaped tables (customer schema x imported file)', async () => {
+  const { joinRows } = await import('../src/lib/row-steps.ts');
+  const customers = [
+    { id: 'u-1', email: 'Priya.Iyer@Gmail.com ', first_name: 'Priya', loyalty_points: 120 },
+    { id: 'u-2', email: 'rohan@outlook.com', first_name: 'Rohan', loyalty_points: 0 },
+    { id: 'u-3', email: '', first_name: 'NoEmail', loyalty_points: 5 },
+  ];
+  const file = [
+    { customer_id: 'C002', email: 'priya.iyer@gmail.com', first_name: 'Priya I', city: 'Chennai' },
+    { customer_id: 'C009', email: 'new@x.in', first_name: 'New', city: 'Pune' },
+    { customer_id: 'C010', email: '', first_name: 'Blank', city: 'Goa' },
+  ];
+  const inner = joinRows(customers, file, { join_keys: 'email', join_type: 'inner' });
+  assert.equal(inner.rows.length, 1); // case / spaces ignored; empty emails never match
+  assert.deepEqual(inner.rows[0], { id: 'u-1', email: 'Priya.Iyer@Gmail.com ', first_name: 'Priya', loyalty_points: 120, customer_id: 'C002', right_first_name: 'Priya I', city: 'Chennai' });
+  const full = joinRows(customers, file, { join_keys: 'email', join_type: 'full' });
+  assert.deepEqual([full.matched, full.leftOnly, full.rightOnly, full.rows.length], [1, 2, 2, 5]);
+  // Numbers and numeric text match.
+  assert.equal(joinRows([{ n: 5 }], [{ n: '5', x: 1 }], { join_keys: 'n', join_type: 'inner' }).rows.length, 1);
+  // A match column one side lacks stops with a clear message.
+  assert.throws(() => joinRows(customers, file, { join_keys: 'id=customer_ref', join_type: 'inner' }), /right side has no "customer_ref"/);
+  assert.throws(() => joinRows(customers, file, { join_keys: 'cust=customer_id', join_type: 'inner' }), /left side has no "cust"/);
+});

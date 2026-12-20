@@ -15,7 +15,9 @@ import { assertSafeUrl, getExecutor, gzip, profileRows, WaitError, type Dataset,
 import { queueDownstreamRuns } from './workflow-chain.ts';
 import { GateError, SkipError } from './campaign-send.ts';
 import { cronNext, scheduleNext, scheduleToCron } from './cron.ts';
-
+
+/** Shown in every run's log so a deploy can be checked (bump with each worker change). */
+const WORKER_BUILD = '2026-12-20.join-2';
 const cors = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -246,7 +248,7 @@ serve(async (req) => {
     if (idx > 0) plan.order = plan.order.slice(idx);
     await log('info', `Resuming run from node '${resumeFromNodeId}' · ${plan.order.length} node(s) remaining`);
   } else if (!restored) {
-    await log('info', `Run started · ${graph.nodes.length} node(s) · mode ${run.run_mode}`);
+    await log('info', `Run started · ${graph.nodes.length} node(s) · mode ${run.run_mode} · worker ${WORKER_BUILD}`);
   }
 
   const noWrites = run.run_mode === 'dry_run' || run.run_mode === 'preview';
@@ -311,6 +313,8 @@ serve(async (req) => {
   };
 
   let runFailed = false;
+  // Why the run failed (shown as the run's reason): one entry per failed step.
+  const runErrors: Array<{ reason: string; message: string; node_id: string }> = [];
   let canceled = false;
   let totalFailed = 0;
   let processed = 0;
@@ -564,6 +568,7 @@ serve(async (req) => {
 
     if (!ok) {
       runFailed = true;
+      runErrors.push({ reason: 'step', message: `${node.label}: ${lastErr}`, node_id: nodeId });
       await supabase
         .from('data_job_node_runs')
         .update({ state: 'failed', error: { message: lastErr }, completed_at: new Date().toISOString() })
@@ -619,6 +624,7 @@ serve(async (req) => {
       records_processed: processed,
       records_failed: totalFailed,
       stats: { duration_ms: durationMs, nodes: plan.order.length, per_node: perNode },
+      ...(runErrors.length ? { error_log: runErrors } : {}),
     })
     .eq('id', runId)
     .eq('status', 'running')

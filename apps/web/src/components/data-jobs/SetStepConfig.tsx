@@ -8,7 +8,8 @@ import { checkSetInputs, listSetting, profileInput, type SetIssue } from '@/lib/
 
 const s = (v: unknown) => (v === null || v === undefined ? '' : String(v));
 
-export type SetInput = { source: string; label: string; rows: Record<string, unknown>[] };
+/** columns: what the link carries, known even before a run (falls back to the rows' keys). */
+export type SetInput = { source: string; label: string; rows: Record<string, unknown>[]; columns?: string[] };
 type SetStep = 'set_union' | 'set_intersection' | 'set_exclusion';
 const STEP_NAME: Record<SetStep, 'Union' | 'Intersection' | 'Exclusion'> = { set_union: 'Union', set_intersection: 'Intersection', set_exclusion: 'Exclusion' };
 const STEP_ICON = { set_union: VennUnion, set_intersection: VennIntersect, set_exclusion: VennExclude };

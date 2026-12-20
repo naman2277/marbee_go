@@ -558,6 +558,24 @@ export function DataJobDetailPage() {
     return [...cols];
   };
 
+  /** Columns one incoming link carries: its rows from the last run, else what is known before a run (the step's saved
+   *  output columns, a Read Schema's fields, a Select step's fields, or the nearest Read Schema before it). */
+  const linkColumns = (fromId: string, fromHandle?: string | null): string[] => {
+    const rows = nodeDataRef.current.get(fromHandle ? `${fromId}:${fromHandle}` : fromId) ?? nodeDataRef.current.get(fromId);
+    const cols: string[] = [];
+    for (const r of (rows ?? []).slice(0, 200)) for (const k of Object.keys(r)) if (!k.startsWith('_') && !cols.includes(k)) cols.push(k);
+    if (cols.length) return cols;
+    const n = nodes.find((x) => x.id === fromId);
+    if (n?.outputColumns?.length) return n.outputColumns.filter((c) => !c.startsWith('_'));
+    if (n?.stepType === 'source') {
+      const picked = Array.isArray(n.config.selected_fields) ? (n.config.selected_fields as unknown[]).filter((k): k is string => typeof k === 'string') : [];
+      return picked.length ? picked : schemaFieldNames?.[String(n.config.schema ?? '')] ?? [];
+    }
+    if (n?.stepType === 'transform_select' && n.config.exclude !== true && String(n.config.fields ?? '').trim()) {
+      return String(n.config.fields).split(',').map((s) => s.trim()).filter(Boolean);
+    }
+    return upstreamSchemaColumns(fromId);
+  };
   const rowsReaching = (stepId: string): DataRow[] => {
     const seen = new Set<string>([stepId]);
     let frontier = edges.filter((e) => e.toId === stepId);
@@ -3007,7 +3025,7 @@ export function DataJobDetailPage() {
                             const from = nodes.find((n) => n.id === e.fromId);
                             const out = from && e.fromHandle ? visibleOutputs(from)?.find((o) => o.id === e.fromHandle)?.label : undefined;
                             const rows = nodeDataRef.current.get(e.fromHandle ? `${e.fromId}:${e.fromHandle}` : e.fromId) ?? nodeDataRef.current.get(e.fromId) ?? [];
-                            return { source: `${e.fromId}:${e.fromHandle ?? ''}`, label: `${from?.label ?? 'Step'}${out ? ` · ${out}` : ''}`, rows: rows.slice(0, 200) as Record<string, unknown>[] };
+                            return { source: `${e.fromId}:${e.fromHandle ?? ''}`, label: `${from?.label ?? 'Step'}${out ? ` · ${out}` : ''}`, rows: rows.slice(0, 200) as Record<string, unknown>[], columns: linkColumns(e.fromId, e.fromHandle) };
                           }) : undefined}
                           incomingLinks={selectedNodeData.stepType === 'merge_streams' ? edges.filter((e) => e.toId === selectedNodeData.id).map((e) => {
                             const from = nodes.find((n) => n.id === e.fromId);

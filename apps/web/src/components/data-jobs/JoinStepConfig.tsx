@@ -43,9 +43,10 @@ function JoinGlyph({ type, className }: { type: JoinType; className?: string }) 
   );
 }
 
-function columnsOf(rows: Record<string, unknown>[]): string[] {
+function columnsOf(rows: Record<string, unknown>[], known: string[] = []): string[] {
   const out: string[] = [];
   for (const r of rows.slice(0, 200)) for (const k of Object.keys(r)) if (!k.startsWith('_') && !out.includes(k)) out.push(k);
+  for (const k of known) if (!k.startsWith('_') && !out.includes(k)) out.push(k);
   return out;
 }
 
@@ -73,11 +74,11 @@ function useSides(config: Record<string, unknown>, inputs: SetInput[], tenantId:
     return () => { live = false; };
   }, [load, two, schema?.table_name, schemaRows?.key, tenantId, environment]);
   const rightRows = two ? rightStream?.rows ?? [] : schemaRows?.key === schema?.table_name ? schemaRows?.rows ?? [] : [];
-  const rightColumns = two ? columnsOf(rightRows) : [...new Set([...(schema?.schema_fields ?? []).map((f) => f.name), ...columnsOf(rightRows)])];
+  const rightColumns = two ? columnsOf(rightRows, rightStream?.columns) : [...new Set([...(schema?.schema_fields ?? []).map((f) => f.name), ...columnsOf(rightRows)])];
   return {
     two, left, rightStream, schemas, schema, rightRows,
     leftRows: left?.rows ?? [],
-    leftColumns: columnsOf(left?.rows ?? []),
+    leftColumns: columnsOf(left?.rows ?? [], left?.columns),
     rightColumns,
     leftLabel: left?.label || 'Left input',
     rightLabel: two ? rightStream?.label || 'Right input' : schema?.name || schemaKey || 'Schema',
@@ -221,10 +222,10 @@ function Editor({ config, inputs, onPatch, sides, pairs, type, problem }: Props 
           </div>
           {editPairs.map((p, i) => (
             <div key={i} className="grid grid-cols-[1fr_auto_1fr_auto] items-center gap-2">
-              <ColumnSelect value={p.left} options={sides.leftColumns} label="Left column"
-                onChange={(v) => setPairs(editPairs.map((x, k) => (k === i ? { left: v, right: x.right || (sides.rightColumns.includes(v) ? v : '') } : x)))} />
+              <ColumnSelect value={p.left} options={sides.leftColumns} other={sides.rightColumns} label="Left column"
+                onChange={(v) => setPairs(editPairs.map((x, k) => (k === i ? { left: v, right: x.right || (sides.rightColumns.find((c) => c.toLowerCase().replace(/[^a-z0-9]/g, '') === v.toLowerCase().replace(/[^a-z0-9]/g, '')) ?? '') } : x)))} />
               <span className="text-xs font-semibold text-gray-400">=</span>
-              <ColumnSelect value={p.right} options={sides.rightColumns} label="Right column"
+              <ColumnSelect value={p.right} options={sides.rightColumns} other={sides.leftColumns} label="Right column"
                 onChange={(v) => setPairs(editPairs.map((x, k) => (k === i ? { ...x, right: v } : x)))} />
               <button type="button" onClick={() => setPairs(editPairs.filter((_, k) => k !== i))} disabled={editPairs.length === 1 && !p.left}
                 aria-label="Remove this pair" className="rounded-md p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30"><Trash2 className="h-3.5 w-3.5" /></button>
@@ -321,13 +322,19 @@ function SideCard({ tag, title, sub, active }: { tag: string; title: string; sub
   );
 }
 
-function ColumnSelect({ value, options, onChange, label }: { value: string; options: string[]; onChange: (v: string) => void; label: string }) {
-  if (!options.length) return <input value={value} onChange={(e) => onChange(e.target.value.trim())} placeholder="column" spellCheck={false} className={`${INPUT} font-mono`} aria-label={label} />;
+/** Columns this side carries; the ones the other side also has come first (likely match columns). */
+function ColumnSelect({ value, options, other, onChange, label }: { value: string; options: string[]; other: string[]; onChange: (v: string) => void; label: string }) {
+  if (!options.length) return <input value={value} onChange={(e) => onChange(e.target.value.trim())} placeholder="column (run once to list them)" spellCheck={false} className={`${INPUT} font-mono`} aria-label={label} />;
+  const norm = (c: string) => c.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const otherNorm = new Set(other.map(norm));
+  const both = options.filter((c) => otherNorm.has(norm(c)));
+  const rest = options.filter((c) => !otherNorm.has(norm(c)));
   return (
     <select value={value} onChange={(e) => onChange(e.target.value)} className={`${INPUT} font-mono`} aria-label={label}>
       <option value="">Pick a column…</option>
       {value && !options.includes(value) && <option value={value}>{value} (not seen)</option>}
-      {options.map((c) => <option key={c} value={c}>{c}</option>)}
+      {both.length > 0 && <optgroup label="Also on the other side">{both.map((c) => <option key={c} value={c}>{c}</option>)}</optgroup>}
+      {rest.length > 0 && <optgroup label={both.length ? 'Only on this side' : 'Columns'}>{rest.map((c) => <option key={c} value={c}>{c}</option>)}</optgroup>}
     </select>
   );
 }
