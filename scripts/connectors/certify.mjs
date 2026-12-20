@@ -22,6 +22,7 @@ const SUITES = [
   { key: 'meta_leads', file: 'meta-leads.test.ts', prefix: 'ML-', live: 'PENDING: Meta developer app + Lead Ads Testing tool', fixtureOnly: true },
   { key: 's3', file: 's3.test.ts', prefix: 'S3-', live: 'PENDING: real bucket (AWS free tier) or MinIO service in CI', fixtureOnly: true },
   { key: 'google_drive', file: 'google-drive.test.ts', prefix: 'GD-', live: 'PENDING: Google service account + shared test folder', fixtureOnly: true },
+  { key: 'database', file: 'database.test.ts', prefix: 'DB-', live: 'PENDING: edge network driver (spike) — Postgres half runs on a real engine (PGlite), MySQL is SQL-shape only', fixtureOnly: true },
 ];
 const SUITE_VERSION = '1.0.0';
 const args = process.argv.slice(2);

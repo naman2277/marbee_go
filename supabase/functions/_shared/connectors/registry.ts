@@ -27,6 +27,7 @@ export const CONNECTOR_TYPES: Record<string, ConnectorType> = {
   meta_leads: metaLeadsType(),
   s3: s3Type(),
   google_drive: googleDriveType(),
+  // database: needs a network driver on the edge runtime (same spike)
   // sftp: needs an SSH transport on the edge runtime — see docs/cpo/connectors/spike-sftp-mysql-deno.md
 };
 
