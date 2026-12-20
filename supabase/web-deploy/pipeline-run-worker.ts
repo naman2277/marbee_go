@@ -5935,6 +5935,108 @@ function joinRows(left: StepRow[], right: StepRow[], config: Record<string, unkn
   return { rows, matched, leftOnly, rightOnly, columns };
 }
 
+/* ---------------- Refine Records: contact history (customer_delivery_log) ---------------- */
+
+const CONTACT_UNITS = ['minutes', 'hours', 'days', 'weeks', 'months', 'years'] as const;
+type ContactUnit = (typeof CONTACT_UNITS)[number];
+const CONTACT_CONDITIONS = ['at_least', 'at_most', 'none'] as const;
+type ContactCondition = (typeof CONTACT_CONDITIONS)[number];
+/** Which message states count: sent (queued..clicked), delivered or later, engaged (opened / clicked), failed, any. */
+const CONTACT_STATUS_GROUPS: Record<string, string[] | null> = {
+  sent: ['queued', 'sent', 'delivered', 'opened', 'clicked'],
+  delivered: ['delivered', 'opened', 'clicked'],
+  engaged: ['opened', 'clicked'],
+  clicked: ['clicked'],
+  failed: ['failed', 'bounced'],
+  any: null,
+};
+const CONTACT_CHANNELS = ['email', 'sms', 'whatsapp', 'web_push', 'push', 'rcs', 'in_app'] as const;
+const MAX_CONTACT_RULES = 5;
+const UNIT_MS: Record<ContactUnit, number> = {
+  minutes: 60_000, hours: 3_600_000, days: 86_400_000, weeks: 7 * 86_400_000, months: 30 * 86_400_000, years: 365 * 86_400_000,
+};
+const MAX_WINDOW_MS = 5 * 365 * 86_400_000;
+const SAFE_COLUMN = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
+const CONTACT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type ContactRule = {
+  condition: ContactCondition;
+  count: number;
+  within: number;
+  unit: ContactUnit;
+  channels: string[];
+  campaign_ids: string[];
+  delivery_ids: string[];
+  status: string;
+  save_as: string;
+};
+
+/** Is the contact check on (Refine Records with at least one rule)? */
+function contactCheckOn(config: Record<string, unknown>): boolean {
+  return config.contact_check === true && Array.isArray(config.contact_rules) && config.contact_rules.length > 0;
+}
+
+/** The step's rules, cleaned. Throws a readable message for a rule that cannot run. */
+function contactRules(config: Record<string, unknown>): ContactRule[] {
+  const raw = Array.isArray(config.contact_rules) ? config.contact_rules : [];
+  if (raw.length > MAX_CONTACT_RULES) throw new Error(`Refine Records: at most ${MAX_CONTACT_RULES} contact rules`);
+  return raw.map((r, i) => {
+    const o = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
+    const n = `Contact rule ${i + 1}`;
+    const condition = (CONTACT_CONDITIONS as readonly string[]).includes(text(o.condition)) ? (text(o.condition) as ContactCondition) : 'at_least';
+    const count = Math.floor(Number(o.count ?? 1));
+    if (condition !== 'none' && (!Number.isFinite(count) || count < (condition === 'at_least' ? 1 : 0) || count > 10_000)) throw new Error(`${n}: the number of messages must be ${condition === 'at_least' ? '1' : '0'}-10,000`);
+    const within = Math.floor(Number(o.within ?? 7));
+    const unit = (CONTACT_UNITS as readonly string[]).includes(text(o.unit)) ? (text(o.unit) as ContactUnit) : 'days';
+    if (!Number.isFinite(within) || within < 1) throw new Error(`${n}: the time window must be at least 1 ${unit.replace(/s$/, '')}`);
+    if (within * UNIT_MS[unit] > MAX_WINDOW_MS) throw new Error(`${n}: the time window can be at most 5 years`);
+    const list = (v: unknown) => (Array.isArray(v) ? v : listSetting(v)).map((x) => text(x).trim()).filter(Boolean);
+    const channels = list(o.channels).map((c) => c.toLowerCase());
+    const bad = channels.find((c) => !/^[a-z_]{2,20}$/.test(c));
+    if (bad) throw new Error(`${n}: "${bad}" is not a channel`);
+    const campaign_ids = list(o.campaign_ids);
+    const delivery_ids = list(o.delivery_ids);
+    const badId = [...campaign_ids, ...delivery_ids].find((x) => !CONTACT_ID_RE.test(x));
+    if (badId) throw new Error(`${n}: "${badId}" is not a campaign or delivery id`);
+    const status = text(o.status) in CONTACT_STATUS_GROUPS ? text(o.status) : 'sent';
+    const save_as = text(o.save_as).trim();
+    if (save_as && !SAFE_COLUMN.test(save_as)) throw new Error(`${n}: "${save_as}" is not a valid column name (letters, numbers, _)`);
+    return { condition, count: condition === 'none' ? 0 : count, within, unit, channels, campaign_ids, delivery_ids, status, save_as };
+  });
+}
+
+function contactWindowMs(rule: Pick<ContactRule, 'within' | 'unit'>): number {
+  return rule.within * UNIT_MS[rule.unit];
+}
+
+/** Does a person with `count` matching messages pass the rule? */
+function contactRulePasses(rule: ContactRule, count: number): boolean {
+  if (rule.condition === 'none') return count === 0;
+  if (rule.condition === 'at_most') return count <= rule.count;
+  return count >= rule.count;
+}
+
+/** All rules (combine 'all') or any rule ('any'). counts[i] = the person's count for rule i. */
+function contactPasses(rules: ContactRule[], counts: number[], combine: string): boolean {
+  const res = rules.map((r, i) => contactRulePasses(r, counts[i] ?? 0));
+  return combine === 'any' ? res.some(Boolean) : res.every(Boolean);
+}
+
+const CHANNEL_NAMES: Record<string, string> = { email: 'email', sms: 'SMS', whatsapp: 'WhatsApp', web_push: 'web push', push: 'app push', rcs: 'RCS', in_app: 'in-app' };
+/** "Received at least 2 email or SMS messages from Diwali Sale in the last 7 days" */
+function describeContactRule(rule: ContactRule, names: Record<string, string> = {}): string {
+  const ch = rule.channels.length ? `${rule.channels.map((c) => CHANNEL_NAMES[c] ?? c).join(' or ')} ` : '';
+  const st = rule.status === 'delivered' ? 'delivered ' : rule.status === 'engaged' ? 'opened or clicked ' : rule.status === 'clicked' ? 'clicked ' : rule.status === 'failed' ? 'failed ' : '';
+  const what = `${st}${ch}message`;
+  const head = rule.condition === 'none' ? `Received no ${what}s`
+    : rule.condition === 'at_most' ? `Received at most ${rule.count} ${what}${rule.count === 1 ? '' : 's'}`
+    : `Received at least ${rule.count} ${what}${rule.count === 1 ? '' : 's'}`;
+  const from = rule.delivery_ids.length ? ` from ${rule.delivery_ids.map((d) => names[d] ?? 'a delivery').join(', ')}`
+    : rule.campaign_ids.length ? ` from ${rule.campaign_ids.map((c) => names[c] ?? 'a campaign').join(', ')}` : '';
+  const unit = rule.within === 1 ? rule.unit.replace(/s$/, '') : rule.unit;
+  return `${head}${from} in the last ${rule.within === 1 ? '' : `${rule.within} `}${unit}`;
+}
+
 // ---- pipeline-run-worker/executors.ts --------------------------------------------------------------------
 // Node executors for the Phase B vertical slice.
 //
@@ -6399,6 +6501,30 @@ async function checkedSetInputs(ctx: ExecContext, node: GNode, streams: Dataset[
   for (const w of res.issues.filter((i) => i.level === 'warn')) await ctx.log('warn', `${step}: ${w.message}`, node.id);
   if (errors.length) throw new Error(`${step} inputs do not line up: ${errors.map((e) => e.message).join(' ')}`);
   return res;
+}
+
+/** Each row's customer id (customers.id) for the contact check, or null. The match column holds a customer id,
+ *  an email or a mobile number; empty = customer_id, then id, then email. Emails / mobiles are looked up in this
+ *  workspace's customers. */
+async function contactCustomerIds(ctx: ExecContext, rows: Row[], column: string): Promise<Array<string | null>> {
+  const has = (k: string) => rows.slice(0, 50).some((r) => str(r[k]).trim() !== '');
+  const col = column || (has('customer_id') ? 'customer_id' : has('id') ? 'id' : has('email') ? 'email' : '');
+  if (!col) throw new Error('Refine Records: no customer_id, id or email column to find each person. Pick the column in Configure.');
+  const vals = rows.map((r) => str(r[col]).trim());
+  const sample = vals.filter(Boolean).slice(0, 50);
+  const kind = sample.every((v) => CUSTOMER_ID_RE.test(v.toLowerCase())) ? 'id' : sample.some((v) => v.includes('@')) ? 'email' : 'mobile';
+  if (kind === 'id') return vals.map((v) => (CUSTOMER_ID_RE.test(v.toLowerCase()) ? v.toLowerCase() : null));
+  const field = kind === 'email' ? 'email' : 'mobile';
+  const norm = (v: string) => (kind === 'email' ? v.toLowerCase() : v);
+  const wanted = Array.from(new Set(vals.filter(Boolean).map(norm)));
+  const map = new Map<string, string>();
+  for (let i = 0; i < wanted.length; i += 200) {
+    const { data, error } = await ctx.supabase.from('customers').select(`id, ${field}`)
+      .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment).in(field, wanted.slice(i, i + 200)).limit(5000);
+    if (error) throw new Error(`Refine Records could not look up customers by ${field}: ${error.message}`);
+    for (const r of (data ?? []) as Row[]) { const k = norm(str(r[field]).trim()); if (k && !map.has(k)) map.set(k, str(r.id).toLowerCase()); }
+  }
+  return vals.map((v) => (v ? map.get(norm(v)) ?? null : null));
 }
 
 const EXECUTORS: Record<string, Executor> = {
@@ -7003,10 +7129,64 @@ const EXECUTORS: Record<string, Executor> = {
 
   /* ---- D-041: steps that were silently passed through before ---- */
 
+  // Refine Records (was Select Fields): optional contact-history check on customer_delivery_log, then the columns.
   transform_select: async (ctx, node, input) => {
-    const rows = selectFields(input.rows, node.config);
-    await ctx.log('info', `${node.config.exclude === true ? 'Removed' : 'Kept'} columns on ${rows.length} row(s)`, node.id);
-    return rowsResult(input, rows);
+    if (!contactCheckOn(node.config)) {
+      const rows = selectFields(input.rows, node.config);
+      await ctx.log('info', `${node.config.exclude === true ? 'Removed' : 'Kept'} columns on ${rows.length} row(s)`, node.id);
+      return rowsResult(input, rows);
+    }
+    const rules = contactRules(node.config);
+    const ids = await contactCustomerIds(ctx, input.rows, str(node.config.contact_match));
+    const known = Array.from(new Set(ids.filter((x): x is string => Boolean(x))));
+    const now = Date.now();
+    const counts: Array<Map<string, number>> = [];
+    for (const rule of rules) {
+      const per = new Map<string, number>();
+      const since = new Date(now - contactWindowMs(rule)).toISOString();
+      const statuses = CONTACT_STATUS_GROUPS[rule.status];
+      for (let i = 0; i < known.length; i += 200) {
+        let q = ctx.supabase.from('customer_delivery_log').select('customer_id')
+          .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment)
+          .in('customer_id', known.slice(i, i + 200)).gte('timestamp', since).limit(100_000);
+        if (statuses) q = q.in('status', statuses);
+        if (rule.channels.length) q = q.in('channel', rule.channels.flatMap((c) => (c === 'push' ? ['push', 'app_push'] : c === 'web_push' ? ['web_push', 'webpush'] : [c])));
+        if (rule.delivery_ids.length) q = q.in('delivery_id', rule.delivery_ids);
+        else if (rule.campaign_ids.length) q = q.in('campaign_id', rule.campaign_ids);
+        const { data, error } = await q;
+        if (error) throw new Error(`Refine Records could not read message history: ${error.message}`);
+        for (const r of (data ?? []) as Row[]) { const id = str(r.customer_id).toLowerCase(); per.set(id, (per.get(id) ?? 0) + 1); }
+      }
+      counts.push(per);
+    }
+    const combine = str(node.config.contact_combine) === 'any' ? 'any' : 'all';
+    const matched: Row[] = [];
+    const notMatched: Row[] = [];
+    input.rows.forEach((row, i) => {
+      const id = ids[i];
+      const c = rules.map((_, k) => (id ? counts[k].get(id) ?? 0 : 0));
+      const out: Row = { ...row };
+      rules.forEach((r, k) => { if (r.save_as) out[r.save_as] = c[k]; });
+      const pass = id ? contactPasses(rules, c, combine) : str(node.config.contact_unknown) === 'match';
+      (pass ? matched : notMatched).push(out);
+    });
+    const saved = rules.map((r) => r.save_as).filter(Boolean);
+    const shape = (rows: Row[]) => {
+      const sel = selectFields(rows, node.config);
+      // Saved counts stay even when only some columns are kept.
+      return saved.length && node.config.exclude !== true && listSetting(node.config.fields).length
+        ? sel.map((r, i) => { const o = { ...r }; for (const s of saved) o[s] = rows[i][s]; return o; }) : sel;
+    };
+    const outM = shape(matched);
+    const outN = shape(notMatched);
+    const unknown = ids.filter((x) => !x).length;
+    await ctx.log('info', `Contact check (${combine === 'any' ? 'any rule' : 'all rules'}): ${rules.map((r) => describeContactRule(r)).join('; ')} → ${outM.length} matched, ${outN.length} not matched${unknown ? `, ${unknown} row(s) not linked to a customer` : ''}`, node.id);
+    return {
+      out: { rows: outM, truncated: input.truncated },
+      branches: { matched: { rows: outM, truncated: input.truncated }, not_matched: { rows: outN, truncated: input.truncated } },
+      recordsIn: input.rows.length, recordsOut: outM.length, recordsFailed: 0,
+      checkpoint: { matched: outM.length, not_matched: outN.length, unknown },
+    };
   },
   transform_format: async (ctx, node, input) => {
     const rows = formatRows(input.rows, node.config);
@@ -7480,7 +7660,7 @@ function cronDescribe(expr: string, tz = 'UTC'): string {
 
 
 /** Shown in every run's log so a deploy can be checked (bump with each worker change). */
-const WORKER_BUILD = '2026-12-20.join-2';
+const WORKER_BUILD = '2026-12-21.refine-1';
 const cors = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',

@@ -1,6 +1,6 @@
 import type { LucideIcon } from 'lucide-react';
 import { filterStepPaths, type FilterCondition, type FilterGroup } from './filter-rules';
-import { splitStreamOutputs } from './row-steps';
+import { listSetting, splitStreamOutputs } from './row-steps';
 import { VennExclude, VennIntersect, VennUnion } from '@/components/icons/VennIcons';
 import {
   Activity,
@@ -285,7 +285,7 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('source_storage',     'Object Storage',   'Sources', 'Read from S3, Azure Blob, or GCS bucket',         'object_storage', ['s3','azure','gcs']),
 
   // ─── TRANSFORM (13) ───────────────────────────────────────────────
-  n('transform_select',     'Select Fields',   'Transform', 'Pick specific columns from the data stream',       'select_fields',   ['columns','pick']),
+  n('transform_select',     'Refine Records',  'Transform', 'Keep the columns you need and filter people by the messages they received', 'select_fields',   ['columns','pick','select fields','contact history','frequency','received','communication']),
   n('transform_map',        'Map Fields',      'Transform', 'Map source fields to target schema columns',        'map',             ['mapping','etl'], { popular: true }),
   n('transform_rename',     'Rename Fields',   'Transform', 'Rename column headers in the data stream',          'rename',          ['alias','column']),
   n('filter',               'Filter',          'Transform', 'Keep or remove rows by conditions',                 'filter',          ['where','conditions'], { popular: true, outputs: [{ id: 'match', label: 'Match' }, { id: 'no_match', label: 'No match' }] }),
@@ -426,7 +426,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'source_api_graphql': return { url: '', query: '', variables: '{}', pagination: 'cursor', auth_credential: '' };
     case 'source_storage': return { provider: 's3', bucket: '', prefix: '', format: 'csv', recursive: false };
     // Transform
-    case 'transform_select': return { fields: '', exclude: false };
+    case 'transform_select': return { fields: '', exclude: false, contact_check: false, contact_rules: [], contact_combine: 'all', contact_match: '', contact_unknown: 'not_matched', emit_not_matched: false };
     case 'transform_map': return { target_schema: '', mapping_text: '' };
     case 'transform_rename': return { renames: '' };
     case 'filter': return { filter_group: { logic: 'and', conditions: [] }, emit_no_match: true };
@@ -545,7 +545,12 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'source_api_graphql': return str('url') ? 'GraphQL ready' : 'Set endpoint';
     case 'source_storage': return str('bucket') ? `${str('provider')}://${str('bucket')}` : 'Set bucket';
     // Transform
-    case 'transform_select': return str('fields') || 'Select fields';
+    case 'transform_select': {
+      const rules = Array.isArray(config.contact_rules) ? config.contact_rules.length : 0;
+      const cols = str('fields') ? `${config.exclude === true ? 'remove' : 'keep'} ${listSetting(config.fields).length} column(s)` : '';
+      const contact = config.contact_check === true && rules ? `${rules} contact rule${rules === 1 ? '' : 's'}` : '';
+      return [contact, cols].filter(Boolean).join(' · ') || 'All columns';
+    }
     case 'transform_map': return str('target_schema') ? `→ ${str('target_schema')}` : 'Map fields';
     case 'transform_rename': return str('renames') || 'Set renames';
     case 'filter': { const ps = filterStepPaths(config); const ct = ps.reduce((t, p) => t + countRules(p.group), 0); if (!ct) return 'Add rules'; const head = ps.length > 1 ? `${ps.length} paths · ${ct} rules` : `${ct} rule${ct === 1 ? '' : 's'}`; return `${head}${config.emit_no_match === false ? '' : ' · + no match'}`; }
