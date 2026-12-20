@@ -7,6 +7,7 @@
     "channel-send":               { "verifyJwt": false, "why": "engine calls with the service key; members checked in code" },
     "chatbot-runtime":            { "verifyJwt": false, "why": "public chat widget" },
     "connector-test":             { "verifyJwt": true,  "why": "signed-in users only" },
+    "connector-spike":            { "verifyJwt": false, "why": "DEV ONLY D-060 spike (SFTP/MySQL on edge); service-role key checked in code; delete after the result is recorded" },
 
     "connector-hook":             { "verifyJwt": false, "why": "public inbound webhooks (D-060): per-endpoint HMAC signature, replay window, rate limits — checked in code" },
 
