@@ -52,6 +52,7 @@ import { SendPushActivityConfigurator } from '@/components/channels/SendPushActi
 import { DedupeConfig } from '@/components/data-jobs/DedupeConfig';
 import { SplitStreamConfig } from '@/components/data-jobs/SplitStreamConfig';
 import { SetStepConfig, type SetInput } from '@/components/data-jobs/SetStepConfig';
+import { JoinStepConfig } from '@/components/data-jobs/JoinStepConfig';
 import { MAX_MERGE_INPUTS, splitStreamOutputs } from '@/lib/row-steps';
 import { FilterConfig } from '@/components/data-jobs/FilterConfig';
 import { FileArrivalConfig } from '@/components/data-jobs/FileArrivalConfig';
@@ -1189,7 +1190,7 @@ export function DataJobDetailPage() {
         if (nodes.find((n) => n.id === nodeId)?.stepType === 'merge_streams' && prev.filter((e) => e.toId === nodeId).length >= MAX_MERGE_INPUTS) return prev;
         // Union and Intersection take exactly two incoming links.
         const tgtType = nodes.find((n) => n.id === nodeId)?.stepType;
-        if ((tgtType === 'set_union' || tgtType === 'set_intersection' || tgtType === 'set_exclusion') && prev.filter((e) => e.toId === nodeId).length >= 2) return prev;
+        if ((tgtType === 'set_union' || tgtType === 'set_intersection' || tgtType === 'set_exclusion' || tgtType === 'transform_join') && prev.filter((e) => e.toId === nodeId).length >= 2) return prev;
         const newEdge: CanvasEdge = {
           id: `e-${Date.now().toString(36)}`,
           fromId: drawingEdge.fromId,
@@ -3002,7 +3003,7 @@ export function DataJobDetailPage() {
                           }}
                           onStudioOpenChange={setIsEmailStudioOpen}
                           sources={selectedNodeData.stepType === 'action_push' ? upstreamSources(selectedNodeData.id, nodes, edges) : undefined}
-                          setInputs={selectedNodeData.stepType === 'set_union' || selectedNodeData.stepType === 'set_intersection' || selectedNodeData.stepType === 'set_exclusion' ? edges.filter((e) => e.toId === selectedNodeData.id).map((e) => {
+                          setInputs={selectedNodeData.stepType === 'set_union' || selectedNodeData.stepType === 'set_intersection' || selectedNodeData.stepType === 'set_exclusion' || selectedNodeData.stepType === 'transform_join' ? edges.filter((e) => e.toId === selectedNodeData.id).map((e) => {
                             const from = nodes.find((n) => n.id === e.fromId);
                             const out = from && e.fromHandle ? visibleOutputs(from)?.find((o) => o.id === e.fromHandle)?.label : undefined;
                             const rows = nodeDataRef.current.get(e.fromHandle ? `${e.fromId}:${e.fromHandle}` : e.fromId) ?? nodeDataRef.current.get(e.fromId) ?? [];
@@ -3915,7 +3916,8 @@ function PipelineInspectorParams({
   const isAi = AI_STEP_TYPES.has(node.stepType);
   const isStreamSplit = node.stepType === 'transform_split' && splitStreamOutputs(node.config) !== null;
   const isSetStep = node.stepType === 'set_union' || node.stepType === 'set_intersection' || node.stepType === 'set_exclusion';
-  const fields = isDedupe || isFilter || isDbWrite || isAi || isStreamSplit || isSetStep ? [] : NODE_CONFIG_FIELDS[node.stepType] ?? [];
+  const isJoin = node.stepType === 'transform_join';
+  const fields = isDedupe || isFilter || isDbWrite || isAi || isStreamSplit || isSetStep || isJoin ? [] : NODE_CONFIG_FIELDS[node.stepType] ?? [];
 
   return (
     <div className="space-y-3">
@@ -3989,6 +3991,12 @@ function PipelineInspectorParams({
       {isStreamSplit && (
         <div className="border-t border-gray-100 pt-3">
           <SplitStreamConfig config={node.config} onPatch={(patch) => onChange({ ...node, config: { ...node.config, ...patch } })} />
+        </div>
+      )}
+
+      {isJoin && (
+        <div className="border-t border-gray-100 pt-3">
+          <JoinStepConfig config={node.config} inputs={setInputs ?? []} tenantId={tenantId ?? ''} environment={environment ?? 'production'} onPatch={(patch) => onChange({ ...node, config: { ...node.config, ...patch } })} />
         </div>
       )}
 

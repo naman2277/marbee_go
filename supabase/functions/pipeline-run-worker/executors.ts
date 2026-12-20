@@ -25,7 +25,7 @@ import {
   filterStepPaths, hasConditions, matchesFilter, pickFields, routeFilterRow, safeColumn, safeSchemaKey, schemaReadable, type FilterGroup,
 } from './read-schema.ts';
 import {
-  aggregateRows, batchRows, dedupeRows, excludeStreams, formatRows, mergeStreams, refusedUrlReason, splitRows, splitStreamOutputs, alignColumns, checkSetInputs, intersectStreams, loadSuppressionFacts, scoreRows, selectFields, splitEligible, suppressRows,
+  aggregateRows, batchRows, dedupeRows, excludeStreams, formatRows, joinPairs, joinRows, mergeStreams, refusedUrlReason, splitRows, splitStreamOutputs, alignColumns, checkSetInputs, intersectStreams, loadSuppressionFacts, scoreRows, selectFields, splitEligible, suppressRows,
   unionStreams, type LookupClient,
 } from './row-steps.ts';
 
@@ -816,40 +816,34 @@ const EXECUTORS: Record<string, Executor> = {
     return { out: { rows: out, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: out.length, recordsFailed: 0 };
   },
 
+  // Join: the left input with a second incoming link (two links; primary_source picks the left one) or, with one
+  // link, with a schema of this workspace. Match on one or more column pairs; inner / left / right / full.
   transform_join: async (ctx, node, input) => {
-    const table = await resolveTable(ctx, node.config.right_schema);
-    const leftKey = str(node.config.left_key) || 'id';
-    const rightKey = str(node.config.right_key) || 'id';
-    const joinType = str(node.config.join_type) || 'left';
-    const { data } = await ctx.supabase
-      .from(table)
-      .select('*')
-      .eq('tenant_id', ctx.tenantId)
-      .eq('environment', ctx.environment)
-      .limit(ctx.rowCap);
-    const rightIndex = new Map<string, Row[]>();
-    for (const r of (data ?? []) as Row[]) {
-      const k = str(r[rightKey]);
-      (rightIndex.get(k) ?? rightIndex.set(k, []).get(k)!).push(r);
+    let streams = input.streams ?? [input.rows];
+    let sources = input.streamSources ?? [];
+    if (streams.length > 2) throw new Error(`Join takes 1 or 2 incoming links (it has ${streams.length})`);
+    let right: Row[];
+    let rightName: string;
+    let truncated = input.truncated;
+    if (streams.length === 2) {
+      const primary = str(node.config.primary_source);
+      if (primary && sources[1] === primary) { streams = [streams[1], streams[0]]; sources = [sources[1], sources[0]]; }
+      right = streams[1];
+      rightName = ctx.graph?.nodes.find((n) => n.id === sources[1]?.split(':')[0])?.label ?? 'the second input';
+    } else {
+      const table = await resolveTable(ctx, node.config.right_schema);
+      const { data, error } = await ctx.supabase.from(table).select('*')
+        .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment).limit(ctx.rowCap);
+      if (error) throw new Error(`Join: could not read ${str(node.config.right_schema)}: ${error.message}`);
+      right = (data ?? []) as Row[];
+      rightName = str(node.config.right_schema);
+      truncated = truncated || right.length >= ctx.rowCap;
     }
-    const out: Row[] = [];
-    const usedRight = new Set<string>();
-    for (const l of input.rows) {
-      const matches = rightIndex.get(str(l[leftKey])) ?? [];
-      if (matches.length) {
-        for (const r of matches) {
-          usedRight.add(str(r[rightKey]));
-          out.push({ ...r, ...l });
-        }
-      } else if (joinType !== 'inner') {
-        out.push({ ...l });
-      }
-    }
-    if (joinType === 'right') {
-      for (const [k, rows] of rightIndex) if (!usedRight.has(k)) out.push(...rows);
-    }
-    await ctx.log('info', `${joinType} join on ${leftKey}=${rightKey} → ${out.length} rows`, node.id);
-    return { out: { rows: out, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: out.length, recordsFailed: 0 };
+    const left = streams[0];
+    const res = joinRows(left, right, node.config);
+    const on = joinPairs(node.config).map((p) => (p.left === p.right ? p.left : `${p.left}=${p.right}`)).join(' + ');
+    await ctx.log('info', `${str(node.config.join_type) || 'left'} join with ${rightName} on ${on}: ${res.matched} matched, ${res.leftOnly} left only, ${res.rightOnly} right only → ${res.rows.length} rows`, node.id);
+    return { out: { rows: res.rows, truncated }, recordsIn: left.length, recordsOut: res.rows.length, recordsFailed: 0, checkpoint: { matched: res.matched, left_only: res.leftOnly, right_only: res.rightOnly } };
   },
 
   enrich_lookup: async (ctx, node, input) => {

@@ -702,3 +702,107 @@ export function refusedUrlReason(raw: string): string {
   }
   return '';
 }
+
+/* ---------------- Join ---------------- */
+
+export const JOIN_TYPES = ['inner', 'left', 'right', 'full'] as const;
+export type JoinType = (typeof JOIN_TYPES)[number];
+export type JoinPair = { left: string; right: string };
+export const MAX_JOIN_PAIRS = 4;
+
+/** Match columns: `join_keys` "left=right, left2=right2" (or one name for the same column on both sides); older
+ *  steps have left_key / right_key. */
+export function joinPairs(config: Record<string, unknown>): JoinPair[] {
+  const pairs: JoinPair[] = [];
+  for (const part of listSetting(config.join_keys)) {
+    const [l, r] = part.split('=').map((s) => s.trim());
+    if (l) pairs.push({ left: l, right: r || l });
+  }
+  if (!pairs.length && (text(config.left_key) || text(config.right_key))) {
+    pairs.push({ left: text(config.left_key) || 'id', right: text(config.right_key) || text(config.left_key) || 'id' });
+  }
+  return pairs.slice(0, MAX_JOIN_PAIRS);
+}
+export function joinKeysSetting(pairs: JoinPair[]): string {
+  return pairs.filter((p) => p.left.trim()).map((p) => (p.right.trim() && p.right.trim() !== p.left.trim() ? `${p.left.trim()}=${p.right.trim()}` : p.left.trim())).join(', ');
+}
+
+/** Values match ignoring case and surrounding spaces; a row with an empty match value never matches. */
+function joinKey(row: StepRow, cols: string[]): string | null {
+  const parts: string[] = [];
+  for (const c of cols) {
+    const v = text(row[c]).trim().toLowerCase();
+    if (!v) return null;
+    parts.push(v);
+  }
+  return parts.join('\u0001');
+}
+
+export type JoinResult = { rows: StepRow[]; matched: number; leftOnly: number; rightOnly: number; columns: string[] };
+
+/**
+ * Join two row sets on one or more column pairs.
+ * inner: only matches · left: every left row · right: every right row · full: every row of both.
+ * Right columns: `right_fields` (empty = all). Name clash: `on_clash` prefix (default, `right_prefix`, "right_") |
+ * left (keep the left value) | right (take the right value). The right match column is dropped when it has the
+ * same name as the left one; right-only rows get the match value in the left column too.
+ */
+export function joinRows(left: StepRow[], right: StepRow[], config: Record<string, unknown>, maxRows = 500_000): JoinResult {
+  const pairs = joinPairs(config);
+  if (!pairs.length) throw new Error('Join: pick the column(s) to match on');
+  const type = (JOIN_TYPES as readonly string[]).includes(text(config.join_type)) ? (text(config.join_type) as JoinType) : 'left';
+  const clash = text(config.on_clash) || 'prefix';
+  const prefix = text(config.right_prefix).trim() || 'right_';
+  const wanted = listSetting(config.right_fields);
+  const lCols = pairs.map((p) => p.left);
+  const rCols = pairs.map((p) => p.right);
+  const sameName = new Set(pairs.filter((p) => p.left === p.right).map((p) => p.right));
+
+  const leftNames = new Set<string>();
+  for (const r of left.slice(0, 200)) for (const k of Object.keys(r)) leftNames.add(k);
+  const rightNames: string[] = [];
+  for (const r of right.slice(0, 200)) for (const k of Object.keys(r)) if (!rightNames.includes(k)) rightNames.push(k);
+  // Right column -> output name (null = left out).
+  const outName = new Map<string, string | null>();
+  for (const c of rightNames) {
+    if (sameName.has(c)) { outName.set(c, null); continue; }
+    if (wanted.length && !wanted.includes(c)) { outName.set(c, null); continue; }
+    if (leftNames.has(c)) outName.set(c, clash === 'left' ? null : clash === 'right' ? c : `${prefix}${c}`);
+    else outName.set(c, c);
+  }
+  const mapRight = (r: StepRow, base: StepRow): StepRow => {
+    const o: StepRow = { ...base };
+    for (const [k, v] of Object.entries(r)) {
+      const n = outName.has(k) ? outName.get(k) : (leftNames.has(k) ? (clash === 'left' ? null : clash === 'right' ? k : `${prefix}${k}`) : k);
+      if (n) o[n] = v;
+    }
+    return o;
+  };
+
+  const index = new Map<string, number[]>();
+  right.forEach((r, i) => { const k = joinKey(r, rCols); if (k !== null) (index.get(k) ?? index.set(k, []).get(k)!).push(i); });
+  const usedRight = new Set<number>();
+  const rows: StepRow[] = [];
+  let matched = 0, leftOnly = 0, rightOnly = 0;
+  const push = (r: StepRow) => { if (rows.length >= maxRows) throw new Error(`Join would make more than ${maxRows.toLocaleString('en-IN')} rows: the match columns repeat too often on both sides. Match on more columns.`); rows.push(r); };
+  for (const l of left) {
+    const k = joinKey(l, lCols);
+    const hits = k === null ? [] : index.get(k) ?? [];
+    if (hits.length) {
+      matched++;
+      for (const i of hits) { usedRight.add(i); push(mapRight(right[i], l)); }
+    } else if (type === 'left' || type === 'full') { leftOnly++; push({ ...l }); }
+  }
+  if (type === 'right' || type === 'full') {
+    right.forEach((r, i) => {
+      if (usedRight.has(i)) return;
+      rightOnly++;
+      const base: StepRow = {};
+      pairs.forEach((p) => { base[p.left] = r[p.right]; });
+      push(mapRight(r, base));
+    });
+  }
+  const columns: string[] = [];
+  for (const r of rows.slice(0, 200)) for (const c of Object.keys(r)) if (!columns.includes(c)) columns.push(c);
+  return { rows, matched, leftOnly, rightOnly, columns };
+}

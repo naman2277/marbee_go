@@ -615,3 +615,42 @@ test('Exclusion: exactly 2 inputs, primary minus exclusion set by identity colum
   // The identity column must be in both inputs.
   await assert.rejects(run({ key_fields: 'customer_id' }, [A, [{ email: 'b@x.in' }]]), /Exclusion inputs do not line up: .*has no "customer_id"/);
 });
+
+test('joinRows: four join types, several match columns, right columns and name clashes', async () => {
+  const { joinRows, joinPairs, joinKeysSetting } = await import('../src/lib/row-steps.ts');
+  const L = [{ id: 'c1', email: 'A@x.in', city: 'Pune' }, { id: 'c2', email: 'b@x.in', city: 'Delhi' }];
+  const R = [{ customer_id: 'c1', email: ' a@x.in', total: 5, city: 'Mumbai' }, { customer_id: 'c3', email: 'c@x.in', total: 9, city: 'Goa' }];
+  const base = { join_keys: 'id=customer_id' };
+  assert.deepEqual(joinPairs({ join_keys: 'id=customer_id, email' }), [{ left: 'id', right: 'customer_id' }, { left: 'email', right: 'email' }]);
+  assert.deepEqual(joinPairs({ left_key: 'id', right_key: 'customer_id' }), [{ left: 'id', right: 'customer_id' }]); // older steps
+  assert.equal(joinKeysSetting([{ left: 'id', right: 'customer_id' }, { left: 'email', right: 'email' }]), 'id=customer_id, email');
+  const inner = joinRows(L, R, { ...base, join_type: 'inner' });
+  assert.equal(inner.rows.length, 1);
+  assert.deepEqual(inner.rows[0], { id: 'c1', email: 'A@x.in', city: 'Pune', customer_id: 'c1', right_email: ' a@x.in', total: 5, right_city: 'Mumbai' });
+  assert.equal(joinRows(L, R, { ...base, join_type: 'left' }).rows.length, 2);
+  const right = joinRows(L, R, { ...base, join_type: 'right' });
+  assert.deepEqual(right.rows.map((r) => r.id), ['c1', 'c3']); // right-only row carries the match value on the left column
+  const full = joinRows(L, R, { ...base, join_type: 'full' });
+  assert.deepEqual([full.matched, full.leftOnly, full.rightOnly, full.rows.length], [1, 1, 1, 3]);
+  // Several match columns, case and spaces ignored; same-named right match column is not repeated.
+  const multi = joinRows(L, R, { join_keys: 'id=customer_id, email', join_type: 'inner' });
+  assert.equal(multi.rows.length, 1);
+  assert.ok(!('right_email' in multi.rows[0]));
+  // Clash options and picked right columns.
+  assert.equal(joinRows(L, R, { ...base, join_type: 'inner', on_clash: 'left' }).rows[0].city, 'Pune');
+  assert.equal(joinRows(L, R, { ...base, join_type: 'inner', on_clash: 'right' }).rows[0].city, 'Mumbai');
+  assert.deepEqual(Object.keys(joinRows(L, R, { ...base, join_type: 'inner', right_fields: 'total' }).rows[0]), ['id', 'email', 'city', 'total']);
+  assert.throws(() => joinRows(L, R, {}), /pick the column/);
+});
+
+test('Join step joins two incoming streams; the primary link is the left side', async () => {
+  const run = (cfg: Record<string, unknown>, streams: Record<string, unknown>[][], sources = ['a:', 'b:']) =>
+    getExecutor('transform_join')!(noDb(), node('transform_join', cfg), { rows: streams.flat(), truncated: false, streams, streamSources: sources });
+  const A = [{ id: 'c1', name: 'Asha' }, { id: 'c2', name: 'Ravi' }];
+  const B = [{ id: 'c1', points: 50 }];
+  const res = await run({ join_keys: 'id', join_type: 'left' }, [A, B]);
+  assert.deepEqual(res.out.rows, [{ id: 'c1', name: 'Asha', points: 50 }, { id: 'c2', name: 'Ravi' }]);
+  const swapped = await run({ join_keys: 'id', join_type: 'left', primary_source: 'b:' }, [A, B]);
+  assert.deepEqual(swapped.out.rows, [{ id: 'c1', points: 50, name: 'Asha' }]);
+  await assert.rejects(run({ join_keys: 'id' }, [A, B, B], ['a:', 'b:', 'c:']), /1 or 2 incoming links/);
+});
