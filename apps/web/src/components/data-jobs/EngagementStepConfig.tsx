@@ -132,14 +132,15 @@ function ActionCard({ config, onPatch }: Props) {
 }
 
 function DateCard({ config, onPatch }: Props) {
-  const mode = s(config.date_mode) === 'between' ? 'between' : 'last';
+  const mode = s(config.date_mode) === 'between' ? 'between' : s(config.date_mode) === 'relative' ? 'relative' : 'last';
+  const relUnit = s(config.rel_unit) || 'days';
   const within = Number(config.within ?? 7);
   const unit = s(config.unit) || 'days';
   const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
   return (
     <Card n={2} title="When" icon={<CalendarRange className="h-3.5 w-3.5" />}>
       <div className="inline-flex rounded-lg border border-gray-200 bg-white p-0.5 text-[11px]">
-        {([['last', 'In the last'], ['between', 'Between dates']] as const).map(([id, l]) => (
+        {([['last', 'In the last'], ['relative', 'Between … ago'], ['between', 'Between dates']] as const).map(([id, l]) => (
           <button key={id} type="button" onClick={() => onPatch({ date_mode: id })} className={`rounded-md px-3 py-1 font-semibold ${mode === id ? 'bg-indigo-600 text-white' : 'text-gray-600 hover:bg-gray-50'}`}>{l}</button>
         ))}
       </div>
@@ -157,6 +158,26 @@ function DateCard({ config, onPatch }: Props) {
                 className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${within === n && unit === u ? 'border-indigo-300 bg-indigo-50 text-indigo-700' : 'border-gray-200 bg-white text-gray-500 hover:border-gray-300'}`}>{l}</button>
             ))}
           </div>
+        </div>
+      ) : mode === 'relative' ? (
+        <div className="mt-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-gray-600">
+            From
+            <input type="number" min={1} value={s(config.rel_from) || '30'} onChange={(e) => onPatch({ rel_from: Math.max(1, Math.floor(Number(e.target.value) || 1)) })} className={`${INPUT} w-20`} aria-label="Start, how long ago" />
+            <select value={relUnit} onChange={(e) => onPatch({ rel_unit: e.target.value })} className={INPUT} aria-label="Unit">
+              {ENGAGEMENT_UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
+            </select>
+            ago to
+            <input type="number" min={0} value={s(config.rel_to) || '0'} onChange={(e) => onPatch({ rel_to: Math.max(0, Math.floor(Number(e.target.value) || 0)) })} className={`${INPUT} w-20`} aria-label="End, how long ago" />
+            {relUnit} ago
+          </div>
+          <div className="mt-2 flex flex-wrap gap-1">
+            {([[14, 7, '7-14 days ago'], [60, 30, '30-60 days ago'], [90, 30, '30-90 days ago'], [180, 90, '3-6 months ago']] as const).map(([x, y, l]) => (
+              <button key={l} type="button" onClick={() => onPatch({ rel_from: x, rel_to: y, rel_unit: 'days' })}
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${Number(config.rel_from) === x && Number(config.rel_to) === y && relUnit === 'days' ? 'border-indigo-300 bg-indigo-50 text-indigo-700' : 'border-gray-200 bg-white text-gray-500 hover:border-gray-300'}`}>{l}</button>
+            ))}
+          </div>
+          <p className="mt-1.5 text-[11px] text-gray-400">Counted back from the moment the workflow runs. 0 = up to now.</p>
         </div>
       ) : (
         <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-gray-600">
@@ -183,8 +204,8 @@ function CampaignCard({ config, onPatch, campaigns, names }: Props & { campaigns
     return () => document.removeEventListener('mousedown', close);
   }, []);
   const shown = (campaigns ?? []).filter((c) => c.name.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 50);
-  const add = (id: string) => { if (!ids.includes(id)) onPatch({ campaign_ids: [...ids, id] }); setQ(''); field.current?.focus(); };
-  const useText = () => { if (q.trim()) { onPatch({ campaign_text: q.trim().slice(0, 100) }); setQ(''); setOpen(false); } };
+  const add = (id: string) => { if (!ids.includes(id)) onPatch({ campaign_ids: [...ids, id] }); setQ(''); field.current?.focus(); setOpen(false); };
+  const applyText = () => { if (q.trim()) { onPatch({ campaign_text: q.trim().slice(0, 100) }); setQ(''); setOpen(false); } };
   const textMatches = typed ? (campaigns ?? []).filter((c) => c.name.toLowerCase().includes(typed.toLowerCase())).length : 0;
 
   return (
@@ -192,12 +213,12 @@ function CampaignCard({ config, onPatch, campaigns, names }: Props & { campaigns
       <div ref={box} className="relative">
         <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-gray-400" />
         <input ref={field} value={q} onChange={(e) => { setQ(e.target.value); setOpen(true); }} onFocus={() => setOpen(true)}
-          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (shown.length === 1 && shown[0].name.toLowerCase() === q.trim().toLowerCase()) add(shown[0].id); else useText(); } }}
+          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (shown.length === 1 && shown[0].name.toLowerCase() === q.trim().toLowerCase()) add(shown[0].id); else applyText(); } }}
           placeholder="Search campaigns, or type part of a name and press Enter" className={`${INPUT} w-full pl-8`} aria-label="Search campaigns" role="combobox" aria-expanded={open} />
         {open && (
           <div className="absolute z-10 mt-1 max-h-64 w-full overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg" role="listbox">
             {q.trim() && (
-              <button type="button" onClick={useText} className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-indigo-700 hover:bg-indigo-50">
+              <button type="button" onClick={applyText} className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-indigo-700 hover:bg-indigo-50">
                 <Search className="h-3.5 w-3.5" /> Any campaign whose name contains “{q.trim()}”
               </button>
             )}
@@ -227,6 +248,14 @@ function CampaignCard({ config, onPatch, campaigns, names }: Props & { campaigns
             </span>
           )}
         </div>
+      )}
+      {(ids.length > 0 || typed) && (
+        <label className="mt-3 block rounded-lg border border-gray-200 bg-gray-50/70 p-3 text-[11px] font-semibold text-gray-700">
+          Delivery name contains (optional)
+          <input value={s(config.delivery_text)} onChange={(e) => onPatch({ delivery_text: e.target.value.slice(0, 100) })} placeholder="e.g. Reminder, Day 2, Diwali push"
+            className={`${INPUT} mt-1 w-full font-normal`} aria-label="Delivery name contains" />
+          <span className="mt-1 block font-normal text-gray-500">Empty: every delivery of the campaign counts. Text: only deliveries of {ids.length + (typed ? 1 : 0) > 1 ? 'these campaigns' : 'this campaign'} whose name contains it.</span>
+        </label>
       )}
       <p className="mt-2 text-[11px] text-gray-500">A typed name is matched when the workflow runs, so new campaigns with that name are included.</p>
     </Card>
@@ -287,3 +316,4 @@ function Card({ n, title, hint, icon, children }: { n: number; title: string; hi
     </section>
   );
 }
+

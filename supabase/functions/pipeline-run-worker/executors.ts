@@ -1261,7 +1261,19 @@ const EXECUTORS: Record<string, Executor> = {
       textMatched = found.length;
       campaigns = Array.from(new Set([...campaigns, ...found]));
     }
-    const noCampaign = (set.campaignIds.length > 0 || set.campaignText !== '') && campaigns.length === 0;
+    const campaignFilter = set.campaignIds.length > 0 || set.campaignText !== '';
+    // Delivery name text: only deliveries whose name contains it (inside the campaigns above, if any).
+    let deliveries: string[] = [];
+    if (set.deliveryText && !(campaignFilter && campaigns.length === 0)) {
+      const like = `%${set.deliveryText.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      let dq = ctx.supabase.from('deliveries').select('id')
+        .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment).ilike('name', like).limit(2000);
+      if (campaigns.length) dq = dq.in('campaign_id', campaigns);
+      const { data, error } = await dq;
+      if (error) throw new Error(`Engagement could not look up deliveries: ${error.message}`);
+      deliveries = ((data ?? []) as Row[]).map((d) => str(d.id));
+    }
+    const noCampaign = (campaignFilter && campaigns.length === 0) || (set.deliveryText !== '' && deliveries.length === 0);
     const counts = new Map<string, number>();
     if (!noCampaign) {
       for (let i = 0; i < known.length; i += 200) {
@@ -1271,7 +1283,8 @@ const EXECUTORS: Record<string, Executor> = {
           .gte('timestamp', set.from).limit(100_000);
         if (set.to) q = q.lte('timestamp', set.to);
         if (set.channels.length) q = q.in('channel', engagementChannelValues(set.channels));
-        if (campaigns.length) q = q.in('campaign_id', campaigns);
+        if (deliveries.length) q = q.in('delivery_id', deliveries);
+        else if (campaigns.length) q = q.in('campaign_id', campaigns);
         const { data, error } = await q;
         if (error) throw new Error(`Engagement could not read message history: ${error.message}`);
         for (const r of (data ?? []) as Row[]) { const id = str(r.customer_id).toLowerCase(); counts.set(id, (counts.get(id) ?? 0) + 1); }
@@ -1285,7 +1298,7 @@ const EXECUTORS: Record<string, Executor> = {
       (n >= set.minCount ? engaged : notEngaged).push(out);
     });
     const unknown = ids.filter((x) => !x).length;
-    await ctx.log('info', `Engagement: ${describeEngagement(node.config)} → ${engaged.length} engaged, ${notEngaged.length} not engaged${set.campaignText ? ` (${textMatched} campaign(s) named "${set.campaignText}")` : ''}${unknown ? `, ${unknown} row(s) not linked to a customer` : ''}`, node.id);
+    await ctx.log('info', `Engagement: ${describeEngagement(node.config)} → ${engaged.length} engaged, ${notEngaged.length} not engaged${set.campaignText ? ` (${textMatched} campaign(s) named "${set.campaignText}")` : ''}${set.deliveryText ? ` (${deliveries.length} deliveries named "${set.deliveryText}")` : ''}${unknown ? `, ${unknown} row(s) not linked to a customer` : ''}`, node.id);
     return {
       out: { rows: engaged, truncated: input.truncated },
       branches: { engaged: { rows: engaged, truncated: input.truncated }, not_engaged: { rows: notEngaged, truncated: input.truncated } },

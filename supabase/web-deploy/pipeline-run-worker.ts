@@ -5960,6 +5960,8 @@ type EngagementSettings = {
   from: string;
   to: string | null;
   campaignIds: string[];
+  /** Only deliveries whose name contains this (inside the picked campaigns, if any). */
+  deliveryText: string;
   campaignText: string;
   channels: string[];
   matchColumn: string;
@@ -5982,6 +5984,16 @@ function engagementSettings(config: Record<string, unknown>, now = Date.now()): 
     to = new Date(`${t}T23:59:59.999+05:30`).toISOString();
     if (Number.isNaN(Date.parse(from)) || Number.isNaN(Date.parse(to))) throw new Error('Engagement: a date is not valid');
     if (now - Date.parse(from) > ENG_MAX_MS) throw new Error('Engagement: dates can go back at most 5 years');
+  } else if (text(config.date_mode) === 'relative') {
+    // From X units ago to Y units ago (X > Y; Y = 0 means now).
+    const unit = (ENGAGEMENT_UNITS as readonly string[]).includes(text(config.rel_unit)) ? (text(config.rel_unit) as EngagementUnit) : 'days';
+    const x = Math.floor(Number(config.rel_from ?? 30));
+    const y = Math.floor(Number(config.rel_to ?? 0));
+    if (!Number.isFinite(x) || !Number.isFinite(y) || y < 0) throw new Error('Engagement: enter how long ago the range starts and ends');
+    if (x <= y) throw new Error(`Engagement: the start (${x} ${unit} ago) must be further back than the end (${y} ${unit} ago)`);
+    if (x * ENG_UNIT_MS[unit] > ENG_MAX_MS) throw new Error('Engagement: the range can go back at most 5 years');
+    from = new Date(now - x * ENG_UNIT_MS[unit]).toISOString();
+    to = y > 0 ? new Date(now - y * ENG_UNIT_MS[unit]).toISOString() : null;
   } else {
     const within = Math.floor(Number(config.within ?? 7));
     const unit = (ENGAGEMENT_UNITS as readonly string[]).includes(text(config.unit)) ? (text(config.unit) as EngagementUnit) : 'days';
@@ -5992,6 +6004,7 @@ function engagementSettings(config: Record<string, unknown>, now = Date.now()): 
   const campaignIds = listSetting(config.campaign_ids);
   const badId = campaignIds.find((x) => !ENG_ID.test(x));
   if (badId) throw new Error(`Engagement: "${badId}" is not a campaign id`);
+  const deliveryText = text(config.delivery_text).trim().slice(0, 100);
   const campaignText = text(config.campaign_text).trim().slice(0, 100);
   const channels = listSetting(config.channels).map((c) => c.toLowerCase());
   const badCh = channels.find((c) => !/^[a-z_]{2,20}$/.test(c));
@@ -5999,7 +6012,7 @@ function engagementSettings(config: Record<string, unknown>, now = Date.now()): 
   const matchColumn = text(config.match_column).trim();
   const saveAs = text(config.save_as).trim();
   if (saveAs && !ENG_COLUMN.test(saveAs)) throw new Error(`Engagement: "${saveAs}" is not a valid column name (letters, numbers, _)`);
-  return { action, minCount, from, to, campaignIds, campaignText, channels, matchColumn, saveAs };
+  return { action, minCount, from, to, campaignIds, deliveryText, campaignText, channels, matchColumn, saveAs };
 }
 
 /** Channel names as stored in customer_delivery_log. */
@@ -6016,11 +6029,16 @@ function describeEngagement(config: Record<string, unknown>, names: Record<strin
   const what = `${ch.length ? `${ch.map((c) => ENG_CHANNEL_NAMES[c] ?? c).join(' or ')} ` : ''}message`;
   const ids = listSetting(config.campaign_ids);
   const txt = text(config.campaign_text).trim();
+  const dels = text(config.delivery_text).trim();
   const from = [...ids.map((i) => names[i] ?? 'a campaign'), ...(txt ? [`campaigns named "${txt}"`] : [])];
+  const delText = dels ? ` (deliveries named "${dels}")` : '';
+  const ago = (n: number, u: string) => `${n} ${n === 1 ? u.replace(/s$/, '') : u} ago`;
   const when = text(config.date_mode) === 'between'
     ? `between ${text(config.date_from) || '…'} and ${text(config.date_to) || '…'}`
+    : text(config.date_mode) === 'relative'
+    ? (() => { const u = text(config.rel_unit) || 'days'; const x = Math.floor(Number(config.rel_from ?? 30)) || 0; const y = Math.floor(Number(config.rel_to ?? 0)) || 0; return y > 0 ? `from ${ago(x, u)} to ${ago(y, u)}` : `from ${ago(x, u)} until now`; })()
     : (() => { const w = Math.max(1, Math.floor(Number(config.within ?? 7)) || 1); const u = text(config.unit) || 'days'; return `in the last ${w === 1 ? u.replace(/s$/, '') : `${w} ${u}`}`; })();
-  return `${action} ${n === 1 ? 'a' : `at least ${n}`} ${what}${n === 1 ? '' : 's'}${from.length ? ` from ${from.join(' or ')}` : ''} ${when}`;
+  return `${action} ${n === 1 ? 'a' : `at least ${n}`} ${what}${n === 1 ? '' : 's'}${from.length ? ` from ${from.join(' or ')}` : ''}${delText} ${when}`;
 }
 
 // ---- pipeline-run-worker/executors.ts --------------------------------------------------------------------
@@ -7268,7 +7286,19 @@ const EXECUTORS: Record<string, Executor> = {
       textMatched = found.length;
       campaigns = Array.from(new Set([...campaigns, ...found]));
     }
-    const noCampaign = (set.campaignIds.length > 0 || set.campaignText !== '') && campaigns.length === 0;
+    const campaignFilter = set.campaignIds.length > 0 || set.campaignText !== '';
+    // Delivery name text: only deliveries whose name contains it (inside the campaigns above, if any).
+    let deliveries: string[] = [];
+    if (set.deliveryText && !(campaignFilter && campaigns.length === 0)) {
+      const like = `%${set.deliveryText.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      let dq = ctx.supabase.from('deliveries').select('id')
+        .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment).ilike('name', like).limit(2000);
+      if (campaigns.length) dq = dq.in('campaign_id', campaigns);
+      const { data, error } = await dq;
+      if (error) throw new Error(`Engagement could not look up deliveries: ${error.message}`);
+      deliveries = ((data ?? []) as Row[]).map((d) => str(d.id));
+    }
+    const noCampaign = (campaignFilter && campaigns.length === 0) || (set.deliveryText !== '' && deliveries.length === 0);
     const counts = new Map<string, number>();
     if (!noCampaign) {
       for (let i = 0; i < known.length; i += 200) {
@@ -7278,7 +7308,8 @@ const EXECUTORS: Record<string, Executor> = {
           .gte('timestamp', set.from).limit(100_000);
         if (set.to) q = q.lte('timestamp', set.to);
         if (set.channels.length) q = q.in('channel', engagementChannelValues(set.channels));
-        if (campaigns.length) q = q.in('campaign_id', campaigns);
+        if (deliveries.length) q = q.in('delivery_id', deliveries);
+        else if (campaigns.length) q = q.in('campaign_id', campaigns);
         const { data, error } = await q;
         if (error) throw new Error(`Engagement could not read message history: ${error.message}`);
         for (const r of (data ?? []) as Row[]) { const id = str(r.customer_id).toLowerCase(); counts.set(id, (counts.get(id) ?? 0) + 1); }
@@ -7292,7 +7323,7 @@ const EXECUTORS: Record<string, Executor> = {
       (n >= set.minCount ? engaged : notEngaged).push(out);
     });
     const unknown = ids.filter((x) => !x).length;
-    await ctx.log('info', `Engagement: ${describeEngagement(node.config)} → ${engaged.length} engaged, ${notEngaged.length} not engaged${set.campaignText ? ` (${textMatched} campaign(s) named "${set.campaignText}")` : ''}${unknown ? `, ${unknown} row(s) not linked to a customer` : ''}`, node.id);
+    await ctx.log('info', `Engagement: ${describeEngagement(node.config)} → ${engaged.length} engaged, ${notEngaged.length} not engaged${set.campaignText ? ` (${textMatched} campaign(s) named "${set.campaignText}")` : ''}${set.deliveryText ? ` (${deliveries.length} deliveries named "${set.deliveryText}")` : ''}${unknown ? `, ${unknown} row(s) not linked to a customer` : ''}`, node.id);
     return {
       out: { rows: engaged, truncated: input.truncated },
       branches: { engaged: { rows: engaged, truncated: input.truncated }, not_engaged: { rows: notEngaged, truncated: input.truncated } },
@@ -7643,7 +7674,7 @@ function cronDescribe(expr: string, tz = 'UTC'): string {
 
 
 /** Shown in every run's log so a deploy can be checked (bump with each worker change). */
-const WORKER_BUILD = '2026-12-21.engagement-1';
+const WORKER_BUILD = '2026-12-21.engagement-2';
 const cors = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
