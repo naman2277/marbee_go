@@ -5,6 +5,7 @@ import { openSecret, sealSecret } from '../secret-box.ts';
 import { ConnectorError, DEFAULT_LIMITS, maskSecret } from './core.ts';
 import type { Ctx, Env, XlsxReader } from './core.ts';
 import { denoResolver, guardUrlWith } from './guard.ts';
+import { isSafeTenantPath } from './files.ts';
 
 export const denoEnv: Env = {
   fetch: (input, init) => fetch(input, init),
@@ -70,7 +71,7 @@ export async function buildCtx(service: SupabaseClient, c: ConnectorRow, opts: {
     xlsx: opts.needsXlsx ? await xlsx() : undefined,
     files: {
       read: async (path: string) => {
-        if (!path.startsWith(`${c.tenant_id}/`) || path.includes('..')) throw new ConnectorError('blocked', 'File is outside this workspace');
+        if (!isSafeTenantPath(c.tenant_id, path)) throw new ConnectorError('blocked', 'File is outside this workspace');
         const { data, error } = await service.storage.from('files').download(path);
         if (error || !data) throw new ConnectorError('not_found', 'File not found in storage');
         if (data.size > DEFAULT_LIMITS.maxBytes) throw new ConnectorError('too_large', 'File larger than 20 MB');

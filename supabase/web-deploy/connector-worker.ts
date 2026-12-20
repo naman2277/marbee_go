@@ -702,10 +702,17 @@ function parseAny(bytes: Uint8Array, fileName: string, ctx: Pick<Ctx, 'xlsx'>, o
   return parseCsv(bytes, opts);
 }
 
+// Storage paths must be "<tenant-uuid>/<plain segments>". Rejects %-encoding (%2e%2e collapses to ".." inside
+// fetch's URL parser and would escape the bucket with the service-role key), backslashes, ?, #, and . / .. segments.
+const SAFE_SEGMENT = /^[A-Za-z0-9 _().,@+=-][A-Za-z0-9 _().,@+=.-]{0,200}$/;
+function isSafeTenantPath(tenantId: string | undefined, path: string): boolean {
+  if (!tenantId || typeof path !== 'string' || path.length > 1024) return false;
+  const parts = path.split('/');
+  if (parts.length < 2 || parts[0] !== tenantId) return false;
+  return parts.slice(1).every((p) => SAFE_SEGMENT.test(p) && p !== '.' && p !== '..' && !p.includes('..'));
+}
 function assertTenantPath(ctx: Ctx, path: string): void {
-  if (!ctx.tenantId || !path.startsWith(`${ctx.tenantId}/`) || path.includes('..')) {
-    throw new ConnectorError('blocked', 'File is outside this workspace');
-  }
+  if (!isSafeTenantPath(ctx.tenantId, path)) throw new ConnectorError('blocked', 'File is outside this workspace');
 }
 
 const csvUploadType: ConnectorType = {
@@ -1618,7 +1625,7 @@ async function buildCtx(service: SupabaseClient, c: ConnectorRow, opts: { needsX
     xlsx: opts.needsXlsx ? await xlsx() : undefined,
     files: {
       read: async (path: string) => {
-        if (!path.startsWith(`${c.tenant_id}/`) || path.includes('..')) throw new ConnectorError('blocked', 'File is outside this workspace');
+        if (!isSafeTenantPath(c.tenant_id, path)) throw new ConnectorError('blocked', 'File is outside this workspace');
         const { data, error } = await service.storage.from('files').download(path);
         if (error || !data) throw new ConnectorError('not_found', 'File not found in storage');
         if (data.size > DEFAULT_LIMITS.maxBytes) throw new ConnectorError('too_large', 'File larger than 20 MB');

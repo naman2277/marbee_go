@@ -126,7 +126,7 @@ test('CS-10 parsing runs server-side from a Storage path; paths outside the work
   const sizes: number[] = [];
   for await (const b of csvUploadType.pull!(fileCtx(store, { file_path: `${TENANT}/u/big.csv` }), null)) sizes.push(b.rows.length);
   assert.deepEqual(sizes, [1000, 1000, 500]);
-  for (const p of ['bbbbbbbb-0000-0000-0000-00000000000b/secret.csv', `${TENANT}/../bbbbbbbb-0000-0000-0000-00000000000b/secret.csv`, 'secret.csv']) {
+  for (const p of ['bbbbbbbb-0000-0000-0000-00000000000b/secret.csv', `${TENANT}/../bbbbbbbb-0000-0000-0000-00000000000b/secret.csv`, 'secret.csv', `${TENANT}/%2e%2e/%2e%2e/auth/v1/admin/users`, `${TENANT}/.%2e/x.csv`, `${TENANT}/a\\..\\x.csv`, `${TENANT}/x.csv?select=*`, `${TENANT}/./x.csv`]) {
     await assert.rejects(async () => { for await (const _ of csvUploadType.pull!(fileCtx(store, { file_path: p }), null)) { /* */ } }, /outside this workspace/, p);
   }
   const t = await csvUploadType.test(fileCtx(store, { file_path: `${TENANT}/u/big.csv` }));
