@@ -1,13 +1,12 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowDownLeft,
   ArrowRight,
   ArrowUpRight,
   Cable,
-  Check,
   CheckCircle2,
   Clock,
   Layers,
@@ -25,6 +24,9 @@ import { ConnectorTypePicker } from '@/components/connectors/ConnectorTypePicker
 import { ConnectorLinkWizard } from '@/components/connectors/ConnectorLinkWizard';
 import { ConnectorLinksPanel } from '@/components/connectors/ConnectorLinksPanel';
 import { FileIngestionWizardModal } from '@/components/connectors/FileIngestionWizardModal';
+import { ConnectorCatalogue } from '@/components/connectors/ConnectorCatalogue';
+import { ConnectionStatus } from '@/components/connectors/ConnectionStatus';
+import { catalogueKey, connectorsCall } from '@/lib/connectors-api';
 import { supabase } from '@/lib/supabase';
 import { logAudit } from '@/lib/audit';
 import { useAuth } from '@/contexts/AuthContext';
@@ -33,7 +35,6 @@ import {
   CONNECTOR_TYPE_META,
   connectorMeta,
   mappingPreview,
-  syncHealth,
 } from '@/lib/connector-meta';
 import type { ConnectorMappingRow } from '@/lib/connector-mapping';
 
@@ -48,9 +49,12 @@ type ConnectorRow = {
   last_sync_at: string | null;
   schedule_cron: string | null;
   created_at: string;
+  health?: string | null;
+  health_reason?: string | null;
+  last_test_at?: string | null;
 };
 
-type PageView = 'connectors' | 'connections';
+type PageView = 'connectors' | 'connections' | 'catalogue';
 
 function playTrashSound() {
   try {
@@ -108,7 +112,9 @@ function playTrashSound() {
 export function ConnectorsPage() {
   const { tenantId, environment } = useAuth();
 
-  const [view, setView] = useState<PageView>('connectors');
+  const [params, setParams] = useSearchParams();
+  const view: PageView = params.get('tab') === 'catalogue' ? 'catalogue' : params.get('tab') === 'links' ? 'connections' : 'connectors';
+  const setView = (v: PageView) => setParams(v === 'connectors' ? {} : { tab: v === 'catalogue' ? 'catalogue' : 'links' }, { replace: true });
   const [showCreate, setShowCreate] = useState(false);
   const [showLinkWizard, setShowLinkWizard] = useState(false);
   const [showFileWizard, setShowFileWizard] = useState(false);
@@ -236,30 +242,14 @@ export function ConnectorsPage() {
     refetch();
   };
 
-  // Quick Trigger Manual Sync for remote APIs/webhooks
+  // "Sync now": queues a real server-side sync (connector-worker). The browser never records a run itself.
   const handleQuickSync = async (connector: ConnectorRow) => {
     setSyncingId(connector.id);
     try {
-      const mapping = (connector.mapping ?? []) as ConnectorMappingRow[];
-      const processed = Math.max(1, mapping.filter((m) => m.source_field && m.target_field).length * 15);
-
-      await supabase.from('connector_runs').insert({
-        connector_id: connector.id,
-        status: 'completed',
-        records_processed: processed,
-        records_failed: 0,
-        completed_at: new Date().toISOString(),
-      });
-
-      await supabase
-        .from('connectors')
-        .update({ last_sync_at: new Date().toISOString() })
-        .eq('id', connector.id);
-
-      showToast(`Synced ${processed} records for "${connector.name}"`);
+      const r = await connectorsCall<{ queued: boolean }>('sync_now', connector.id);
+      if (!r.ok) showToast(r.error ?? 'Could not start the sync');
+      else showToast(r.data?.queued ? `Sync queued for "${connector.name}" — it runs on the server` : `A sync for "${connector.name}" is already queued`);
       refetch();
-    } catch (err) {
-      console.warn('Quick sync error:', err);
     } finally {
       setSyncingId(null);
     }
@@ -402,7 +392,19 @@ export function ConnectorsPage() {
       </div>
 
       {/* Main View Tabs */}
-      <div className="flex items-center gap-2 border-b border-slate-200/90 pb-2">
+      <div className="flex items-center gap-2 border-b border-slate-200/90 pb-2" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={view === 'catalogue'}
+          onClick={() => setView('catalogue')}
+          className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition ${
+            view === 'catalogue' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          <Cable className="h-4 w-4" />
+          <span>Catalogue</span>
+        </button>
         <button
           type="button"
           onClick={() => setView('connectors')}
@@ -413,7 +415,7 @@ export function ConnectorsPage() {
           }`}
         >
           <Cable className="h-4 w-4" />
-          <span>Active Connectors ({connectors?.length ?? 0})</span>
+          <span>My connections ({connectors?.length ?? 0})</span>
         </button>
 
         <button
@@ -506,7 +508,11 @@ export function ConnectorsPage() {
       )}
 
       {/* View: Schema Connections Links */}
-      {view === 'connections' ? (
+      {view === 'catalogue' ? (
+        <ConnectorCatalogue
+          connectedCounts={(connectors ?? []).reduce<Record<string, number>>((a, c) => { const k = catalogueKey(c.connector_type); a[k] = (a[k] ?? 0) + 1; return a; }, {})}
+        />
+      ) : view === 'connections' ? (
         <ConnectorLinksPanel
           tenantId={tenantId}
           environment={environment}
@@ -643,7 +649,6 @@ function ConnectorCard({
   const Icon = meta?.icon ?? Cable;
   const mapping = (connector.mapping ?? []) as ConnectorMappingRow[];
   const preview = mappingPreview(mapping);
-  const health = syncHealth(connector.last_sync_at, connector.status);
   const isInbound = connector.direction === 'inbound';
   const isLocalFile =
     connector.connector_type === 'csv_excel' ||
@@ -698,25 +703,7 @@ function ConnectorCard({
         {/* Schedule & Health / Finished Status */}
         <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-100 text-slate-600">
           <div className="flex items-center gap-1.5">
-            {isLocalFile ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800 border border-emerald-200">
-                <Check className="h-3 w-3 text-emerald-600" />
-                Finished
-              </span>
-            ) : (
-              <>
-                <span
-                  className={`h-2 w-2 rounded-full ${
-                    health === 'healthy'
-                      ? 'bg-emerald-500 ring-4 ring-emerald-100'
-                      : health === 'warning'
-                      ? 'bg-amber-500 ring-4 ring-amber-100'
-                      : 'bg-slate-300'
-                  }`}
-                />
-                <span className="text-[11px] font-bold capitalize">{health}</span>
-              </>
-            )}
+            <ConnectionStatus connector={connector} />
           </div>
 
           <div className="flex items-center gap-1 text-[11px] text-slate-500 font-medium">

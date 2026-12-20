@@ -68,7 +68,6 @@ import { SchedulesPage } from '@/pages/SchedulesPage';
 import { LineagePage } from '@/pages/LineagePage';
 import { SyncMonitorPage } from '@/pages/SyncMonitorPage';
 import { ConnectorsPage } from '@/pages/ConnectorsPage';
-import { ConnectorMarketplacePage } from '@/pages/ConnectorMarketplacePage';
 import { AddConnectorWizardPage } from '@/pages/AddConnectorWizardPage';
 import { ConnectorDetailPage } from '@/pages/ConnectorDetailPage';
 import { DataJobsPage } from '@/pages/DataJobsPage';
@@ -227,7 +226,7 @@ function AppRoutes() {
       <Route path="/data/schemas/:slug" element={<ProtectedRoute><SchemaDetailPage /></ProtectedRoute>} />
       <Route path="/data/explorer" element={<Navigate to="/data/schemas?tab=explorer" replace />} />
       <Route path="/data/connectors" element={<ProtectedRoute><ConnectorsPage /></ProtectedRoute>} />
-      <Route path="/data/connectors/marketplace" element={<ProtectedRoute><ConnectorMarketplacePage /></ProtectedRoute>} />
+      <Route path="/data/connectors/marketplace" element={<Navigate to="/data/connectors?tab=catalogue" replace />} />
       <Route path="/data/connectors/new" element={<ProtectedRoute><AddConnectorWizardPage /></ProtectedRoute>} />
       <Route path="/data/connectors/:id" element={<ProtectedRoute><ConnectorDetailPage /></ProtectedRoute>} />
       <Route path="/data/connectors/:id/monitor" element={<ProtectedRoute><SyncMonitorPage /></ProtectedRoute>} />

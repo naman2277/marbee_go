@@ -233,6 +233,7 @@ export function ConnectorDetailPage() {
             tenantId={tenantId}
             environment={environment}
             mapping={mapping}
+            secretHints={(connector as { secret_hints?: Record<string, string> }).secret_hints ?? {}}
           />
         )}
 
