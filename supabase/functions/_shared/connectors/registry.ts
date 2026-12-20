@@ -4,6 +4,7 @@ import { restPullType, restPushType } from './rest.ts';
 import { webhookIn, webhookOut } from './webhooks.ts';
 import { googleSheetsType } from './google-sheets.ts';
 import { shopifyType } from './shopify.ts';
+import { wooType } from './woocommerce.ts';
 import { str } from './core.ts';
 import type { ConnectorType, Row } from './core.ts';
 
@@ -15,6 +16,7 @@ export const CONNECTOR_TYPES: Record<string, ConnectorType> = {
   csv_upload: csvUploadType,
   google_sheets: googleSheetsType(),
   shopify: shopifyType(),
+  woocommerce: wooType(),
   // sftp: needs an SSH transport on the edge runtime — see docs/cpo/connectors/spike-sftp-mysql-deno.md
 };
 
