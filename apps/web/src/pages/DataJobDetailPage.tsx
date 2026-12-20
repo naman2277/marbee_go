@@ -1988,7 +1988,8 @@ export function DataJobDetailPage() {
 
                   let stroke = '#cbd5e1', marker = 'url(#pa)', sw = 2;
                   if (isExclusion) { stroke = srcDone ? '#ef4444' : '#fca5a5'; marker = 'url(#pa-fail)'; sw = srcDone ? 2.5 : 2; }
-                  else if ((bothExec || carried) && !fromFailed) { stroke = '#22c55e'; marker = 'url(#pa-ok)'; sw = 2.5; }
+                  // A finished step's single output counts as executed even with 0 rows (green, like any other run link).
+                  else if ((bothExec || carried || (srcDone && !edge.fromHandle)) && !fromFailed) { stroke = '#22c55e'; marker = 'url(#pa-ok)'; sw = 2.5; }
                   else if (bothExec && fromFailed) { stroke = '#ef4444'; marker = 'url(#pa-fail)'; sw = 2.5; }
                   if (isHovered) { stroke = '#f59e0b'; sw = 3; }
 
@@ -2024,7 +2025,7 @@ export function DataJobDetailPage() {
                           // Exact count (Indian grouping), so e.g. 9,982 duplicates next to 18 unique adds up to the 10,000 rows in.
                           const label = Number(rows).toLocaleString('en-IN');
                           const red = fromFailed || isExclusion;
-                          const none = !red && rows === 0;
+                          const none = false; // executed links are green, 0 rows included
                           const tw = Math.max(50, label.length * 7 + 26);
                           return (
                             <g className="select-none pointer-events-none">
