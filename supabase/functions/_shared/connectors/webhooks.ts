@@ -22,7 +22,7 @@ export type Provider = 'marbee' | 'shopify' | 'woocommerce' | 'razorpay' | 'meta
 export type InboundRequest = { headers: Headers; rawBody: Uint8Array };
 export type VerifiedEvent = { eventId: string; topic: string; payload: unknown; receivedAt: number };
 
-const dec = new TextDecoder('utf-8', { fatal: true });
+const utf8Fatal = new TextDecoder('utf-8', { fatal: true });
 
 function header(h: Headers, name: string): string {
   return (h.get(name) ?? '').trim();
@@ -48,7 +48,7 @@ export async function verifyInbound(
   if (req.rawBody.byteLength > INBOUND_MAX_BYTES) throw new ConnectorError('too_large', 'Event larger than 1 MB');
   let body: string;
   try {
-    body = dec.decode(req.rawBody);
+    body = utf8Fatal.decode(req.rawBody);
   } catch {
     throw new ConnectorError('invalid_data', 'Body is not valid UTF-8');
   }

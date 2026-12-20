@@ -11,8 +11,8 @@ import { ConnectorError } from './core.ts';
 
 export type Resolver = (host: string) => Promise<string[] | null>; // null = lookup not available here
 
-const BLOCKED_HOSTNAMES = new Set(['localhost', 'metadata', 'metadata.google.internal', 'instance-data']);
-const BLOCKED_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home.arpa', '.intranet', '.corp'];
+const GUARD_BLOCKED_HOSTS = new Set(['localhost', 'metadata', 'metadata.google.internal', 'instance-data']);
+const GUARD_BLOCKED_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home.arpa', '.intranet', '.corp'];
 const BLOCKED_PORTS = new Set([25, 465, 587, 6379, 11211, 2375, 2376, 9200]); // SMTP, Redis, memcached, Docker, ES
 
 const isV4 = (h: string) => /^\d{1,3}(\.\d{1,3}){3}$/.test(h);
@@ -22,7 +22,7 @@ export async function resolveHost(rawHost: string, resolve: Resolver, port?: num
   const host = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   if (!host) throw new ConnectorError('blocked', 'No host given');
   if (port !== undefined && (BLOCKED_PORTS.has(port) || port < 1 || port > 65535)) throw new ConnectorError('blocked', `Port ${port} is not allowed`);
-  if (BLOCKED_HOSTNAMES.has(host) || BLOCKED_SUFFIXES.some((s) => host.endsWith(s))) throw new ConnectorError('blocked', 'Internal hostnames are not allowed');
+  if (GUARD_BLOCKED_HOSTS.has(host) || GUARD_BLOCKED_SUFFIXES.some((s) => host.endsWith(s))) throw new ConnectorError('blocked', 'Internal hostnames are not allowed');
   if (isV4(host) || host.includes(':')) {
     if (isPrivateAddress(host)) throw new ConnectorError('blocked', 'Private or internal IP addresses are not allowed');
     return [host];

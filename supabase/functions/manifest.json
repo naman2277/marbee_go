@@ -7,6 +7,12 @@
     "channel-send":               { "verifyJwt": false, "why": "engine calls with the service key; members checked in code" },
     "chatbot-runtime":            { "verifyJwt": false, "why": "public chat widget" },
     "connector-test":             { "verifyJwt": true,  "why": "signed-in users only" },
+
+    "connector-hook":             { "verifyJwt": false, "why": "public inbound webhooks (D-060): per-endpoint HMAC signature, replay window, rate limits — checked in code" },
+
+    "connector-worker":           { "verifyJwt": false, "why": "pg_cron/pg_net calls it with the worker key or service key (checked in code)" },
+
+    "connectors":                 { "verifyJwt": true,  "why": "signed-in users only (D-060): secrets, test, discover, sync now; connectors.manage checked in code" },
     "create-tenant-user":         { "verifyJwt": false, "why": "auth checked in code (existing setting)" },
     "email-domains":              { "verifyJwt": false, "why": "cron re-check calls it server-to-server" },
     "events-ingest":              { "verifyJwt": false, "why": "website SDK / API keys" },
