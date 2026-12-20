@@ -2,6 +2,8 @@
 import { csvUploadType } from './files.ts';
 import { restPullType, restPushType } from './rest.ts';
 import { webhookIn, webhookOut } from './webhooks.ts';
+import { googleSheetsType } from './google-sheets.ts';
+import { shopifyType } from './shopify.ts';
 import { str } from './core.ts';
 import type { ConnectorType, Row } from './core.ts';
 
@@ -11,11 +13,14 @@ export const CONNECTOR_TYPES: Record<string, ConnectorType> = {
   rest_pull: restPullType,
   rest_push: restPushType,
   csv_upload: csvUploadType,
+  google_sheets: googleSheetsType(),
+  shopify: shopifyType(),
+  // sftp: needs an SSH transport on the edge runtime — see docs/cpo/connectors/spike-sftp-mysql-deno.md
 };
 
 /** Legacy connector_type values from the old module → SDK keys. */
 const ALIASES: Record<string, string> = {
-  webhook: 'webhook_in', rest_api: 'rest_pull', api_push: 'rest_push', file_upload: 'csv_upload', csv: 'csv_upload',
+  webhook: 'webhook_in', rest_api: 'rest_pull', api_push: 'rest_push', file_upload: 'csv_upload', csv: 'csv_upload', csv_excel: 'csv_upload',
 };
 
 export function connectorType(key: string): ConnectorType | null {

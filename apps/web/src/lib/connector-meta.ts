@@ -198,6 +198,39 @@ export const CONNECTOR_TYPE_META: ConnectorTypeMeta[] = [
       { key: 'auth_token', label: 'Credentials', kind: 'password' },
     ],
   },
+  {
+    value: 'google_sheets',
+    label: 'Google Sheets',
+    direction: 'inbound',
+    description: 'Read rows from a Google Sheet shared with your service account',
+    icon: FileSpreadsheet,
+    accent: '#16a34a',
+    accentBg: 'bg-green-600/10',
+    configFields: [
+      { key: 'spreadsheet_url', label: 'Sheet URL or ID', kind: 'text', placeholder: 'https://docs.google.com/spreadsheets/d/…' },
+      { key: 'sheet', label: 'Tab name', kind: 'text', placeholder: 'Sheet1' },
+      { key: 'service_account_json', label: 'Service account key (JSON)', kind: 'password' },
+    ],
+  },
+  {
+    value: 'shopify',
+    label: 'Shopify',
+    direction: 'inbound',
+    description: 'Customers, orders and products from your Shopify store',
+    icon: Link2,
+    accent: '#5e8e3e',
+    accentBg: 'bg-lime-600/10',
+    configFields: [
+      { key: 'shop_domain', label: 'Store domain', kind: 'text', placeholder: 'your-store.myshopify.com' },
+      { key: 'resource', label: 'Data', kind: 'select', options: [
+        { value: 'customers', label: 'Customers' },
+        { value: 'orders', label: 'Orders' },
+        { value: 'products', label: 'Products' },
+      ]},
+      { key: 'access_token', label: 'Admin API access token', kind: 'password' },
+      { key: 'signing_secret', label: 'Webhook signing secret (app API secret)', kind: 'password' },
+    ],
+  },
 ];
 
 export function connectorMeta(type: string): ConnectorTypeMeta | undefined {
