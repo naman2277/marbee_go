@@ -2373,6 +2373,8 @@ function randomSecret(prefix = 'whsec_'): string {
 // One invocation pulls batches until the time budget is spent, saving the cursor after every batch; if the
 // budget runs out the job is re-queued and the same run continues next time (resume, no re-reading from start).
 
+const INGEST_CHUNK = 1000;
+
 type SyncDeps = {
   startRun: () => Promise<string>;
   /** Upsert keyed rows into the target schema (connector_ingest_batch). */
@@ -2399,7 +2401,12 @@ async function runSync(type: ConnectorType, ctx: Ctx, mapping: MappingRow[], sav
       }
       const mapped = applyMapping(b.rows, mapping);
       const keyed = mapped.map((row) => ({ key: recordKey(row, keyFields), row }));
-      const res = keyed.length ? await deps.ingest(keyed) : { inserted: 0, updated: 0, rejected: [] };
+      // connector_ingest_batch takes at most 1,000 rows per call (sql/161); sources may return more per batch.
+      const res = { inserted: 0, updated: 0, rejected: [] as Array<{ key: string; reason: string }> };
+      for (let i = 0; i < keyed.length; i += INGEST_CHUNK) {
+        const r = await deps.ingest(keyed.slice(i, i + INGEST_CHUNK));
+        res.inserted += r.inserted; res.updated += r.updated; res.rejected.push(...r.rejected);
+      }
       st.rows_in = (st.rows_in ?? 0) + b.rows.length;
       st.rejected = (st.rejected ?? 0) + b.rejected.length + res.rejected.length;
       errors.push(...b.rejected.slice(0, 50), ...res.rejected.slice(0, 50).map((r, i) => ({ index: i, reason: `${r.key.slice(0, 60)}: ${r.reason}` })));

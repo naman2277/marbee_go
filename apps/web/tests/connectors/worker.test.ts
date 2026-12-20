@@ -63,3 +63,13 @@ test('WK-03 drift against saved columns is attached to the run; mapping transfor
   assert.deepEqual(runs[0].drift, { added: ['extra'], missing: ['mobile'], renamed: [] });
   assert.deepEqual(applyMapping([{ n: 'abc', d: 'not a date' }], [{ source_field: 'n', target_field: 'n', transform: 'number' }, { source_field: 'd', target_field: 'd', transform: 'date' }]), [{ n: null, d: null }]);
 });
+
+test('WK-04 a source batch larger than 1,000 rows is ingested in chunks of ≤1,000 (sql/161 limit)', async () => {
+  const sink = new Sink(); const sizes: number[] = [];
+  const big = { key: 'big', version: '1', directions: ['pull'] as const, secretKeys: [], test: async () => ({ ok: true, checks: [], message: '' }),
+    async *pull() { yield { rows: Array.from({ length: 2500 }, (_, i) => ({ email: `b${i}@x.in` })), rejected: [], cursor: {}, done: true }; } };
+  const d: SyncDeps = { startRun: async () => 'r', ingest: async (rows) => { sizes.push(rows.length); sink.write(rows); return { inserted: rows.length, updated: 0, rejected: [] }; },
+    saveCursor: async () => {}, finishRun: async () => {}, now: () => 0 };
+  assert.equal(await runSync(big, ctx(env(''), { key_fields: ['email'] }), [], [], {}, d, 60_000), 'done');
+  assert.deepEqual(sizes, [1000, 1000, 500]); assert.equal(sink.rows.size, 2500);
+});
