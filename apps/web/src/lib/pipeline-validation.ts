@@ -4,7 +4,7 @@ import { filterStepPaths, hasConditions } from '@/lib/filter-rules';
 import { scheduleToCron } from '@/lib/cron';
 import { dbWriteSettings } from '../../../../supabase/functions/pipeline-run-worker/db-write';
 import {
-  contactCheckOn, contactRules, formatRows, joinPairs, mergeStreams, parseEligibilityRules, parseMetrics, parseScoreWeights, refusedUrlReason, splitRows, splitStreamOutputs,
+  engagementSettings, formatRows, joinPairs, mergeStreams, parseEligibilityRules, parseMetrics, parseScoreWeights, refusedUrlReason, splitRows, splitStreamOutputs,
 } from '@/lib/row-steps';
 import { MERGED_STEPS, MERGE_TARGET_LABELS, NOT_ON_SERVER_YET, REMOVED_STEPS, stepShowIn, type WorkflowKind } from '@/lib/workflow-catalog';
 
@@ -79,7 +79,7 @@ const CONFIG_CHECKS: Record<string, (cfg: Record<string, unknown>, inputs: numbe
   transform_split: (c) => { if (!splitStreamOutputs(c)) splitRows([], c); },
   transform_format: (c) => { formatRows([], c); },
   merge_streams: (c, n) => { mergeStreams([], c); if (n > 6) throw new Error(`Merge Streams takes up to 6 incoming links (it has ${n})`); },
-  transform_select: (c) => { if (contactCheckOn(c)) contactRules(c); },
+  decision_engagement: (c) => { engagementSettings(c); },
   transform_join: (c, n) => {
     if (n > 2) throw new Error(`Join takes 1 or 2 incoming links (it has ${n})`);
     if (n < 2 && !String(c.right_schema ?? '').trim()) throw new Error('Join: connect a second link or pick a schema to join with');

@@ -24,7 +24,7 @@ function fakeDb(tables: Record<string, Record<string, unknown>[]>) {
     from(table: string) {
       let rows = [...(tables[table] ?? [])];
       const q: Record<string, unknown> = {};
-      for (const op of ['select', 'eq', 'gte', 'gt', 'neq', 'not', 'or', 'limit', 'order', 'range', 'update', 'insert', 'upsert']) {
+      for (const op of ['select', 'eq', 'gte', 'gt', 'lte', 'ilike', 'neq', 'not', 'or', 'limit', 'order', 'range', 'update', 'insert', 'upsert']) {
         q[op] = (...args: unknown[]) => { calls.push({ table, op, args }); return q; };
       }
       q.in = (col: string, vals: unknown[]) => {
@@ -65,7 +65,7 @@ test('every live step runs on the server or is listed as not on the server yet (
   const start = src.indexOf('export const NODE_PALETTE');
   const types = [...src.slice(start, src.indexOf('];', start)).matchAll(/n\('([a-z_]+)'/g)].map((m) => m[1]);
   const live = types.filter((t) => stepAllowedIn(t, 'campaign') || stepAllowedIn(t, 'journey'));
-  assert.equal(live.length, 43); // 45 minus HTTP Request action (hidden, D-045) and Merge Streams (hidden: Union combines inputs); Read Audience added (D-053)
+  assert.equal(live.length, 44); // Engagement added; 45 minus HTTP Request action (hidden, D-045) and Merge Streams (hidden: Union combines inputs); Read Audience added (D-053)
   const missing = live.filter((t) => !getExecutor(t) && !NOT_ON_SERVER_YET.includes(t));
   assert.deepEqual(missing, [], `live steps with no server code and not blocked: ${missing.join(', ')}`);
   const both = NOT_ON_SERVER_YET.filter((t) => getExecutor(t));
@@ -679,47 +679,54 @@ test('joinRows across differently shaped tables (customer schema x imported file
   assert.throws(() => joinRows(customers, file, { join_keys: 'cust=customer_id', join_type: 'inner' }), /left side has no "cust"/);
 });
 
-test('Refine Records: contact rules parse, describe and decide', async () => {
-  const { contactRules, contactPasses, describeContactRule, contactWindowMs } = await import('../src/lib/row-steps.ts');
-  const [r] = contactRules({ contact_rules: [{ condition: 'at_least', count: 2, within: 7, unit: 'days', channels: ['email', 'sms'], status: 'sent' }] });
-  assert.equal(contactWindowMs(r), 7 * 86_400_000);
-  assert.equal(describeContactRule(r), 'Received at least 2 email or SMS messages in the last 7 days');
-  const none = contactRules({ contact_rules: [{ condition: 'none', within: 24, unit: 'hours' }] })[0];
-  assert.equal(describeContactRule(none), 'Received no messages in the last 24 hours');
-  assert.equal(contactPasses([r, none], [2, 0], 'all'), true);
-  assert.equal(contactPasses([r, none], [1, 0], 'all'), false);
-  assert.equal(contactPasses([r, none], [1, 0], 'any'), true);
-  assert.throws(() => contactRules({ contact_rules: [{ within: 6, unit: 'years' }] }), /at most 5 years/);
-  assert.throws(() => contactRules({ contact_rules: [{ save_as: 'bad name' }] }), /not a valid column name/);
-  assert.throws(() => contactRules({ contact_rules: [{ campaign_ids: ['x'] }] }), /not a campaign or delivery id/);
+test('Engagement: settings, dates in India time, description', async () => {
+  const { engagementSettings, describeEngagement } = await import('../src/lib/row-steps.ts');
+  const now = Date.parse('2026-12-21T06:00:00Z');
+  const s = engagementSettings({ action: 'clicked', within: 24, unit: 'hours', channels: ['email'] }, now);
+  assert.equal(s.action, 'clicked');
+  assert.equal(s.from, '2026-12-20T06:00:00.000Z');
+  const b = engagementSettings({ date_mode: 'between', date_from: '2026-12-01', date_to: '2026-12-07' }, now);
+  assert.equal(b.from, '2026-11-30T18:30:00.000Z');
+  assert.equal(b.to, '2026-12-07T18:29:59.999Z');
+  assert.throws(() => engagementSettings({ date_mode: 'between', date_from: '2026-12-08', date_to: '2026-12-07' }, now), /start date is after/);
+  assert.throws(() => engagementSettings({ date_mode: 'between' }, now), /pick a start and an end date/);
+  assert.throws(() => engagementSettings({ within: 6, unit: 'years' }, now), /at most 5 years/);
+  assert.throws(() => engagementSettings({ campaign_ids: ['x'] }, now), /not a campaign id/);
+  assert.throws(() => engagementSettings({ save_as: 'bad name' }, now), /not a valid column name/);
+  assert.equal(describeEngagement({ action: 'received', within: 7, unit: 'days', channels: ['email', 'sms'], campaign_text: 'sale' }),
+    'Received a email or SMS message from campaigns named "sale" in the last 7 days');
+  assert.equal(describeEngagement({ action: 'clicked', min_count: 2, date_mode: 'between', date_from: '2026-12-01', date_to: '2026-12-07' }),
+    'Clicked at least 2 messages between 2026-12-01 and 2026-12-07');
 });
 
-test('Refine Records step: filters by message history, saves counts, Not matched output, then columns', async () => {
+test('Engagement step: Engaged / Not engaged (complement), campaign by name text, saved count', async () => {
   const A = '11111111-1111-1111-1111-111111111111';
   const B = '22222222-2222-2222-2222-222222222222';
-  const C = '33333333-3333-3333-3333-333333333333';
+  const K1 = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
   const db = fakeDb({
-    customers: [{ id: A, email: 'a@x.in' }, { id: B, email: 'b@x.in' }],
-    customer_delivery_log: [{ customer_id: A, channel: 'email', status: 'delivered' }, { customer_id: A, channel: 'email', status: 'opened' }, { customer_id: B, channel: 'email', status: 'clicked' }, { customer_id: B, channel: 'sms', status: 'delivered' }, { customer_id: C, channel: 'email', status: 'queued' }],
+    journeys: [{ id: K1, settings: { journey_type: 'campaign' } }, { id: 'j2', settings: { journey_type: 'journey' } }],
+    customer_delivery_log: [
+      { customer_id: A, channel: 'email', status: 'clicked', campaign_id: K1 },
+      { customer_id: A, channel: 'email', status: 'delivered', campaign_id: K1 },
+      { customer_id: B, channel: 'email', status: 'delivered', campaign_id: K1 },
+    ],
   });
-  const rows = [{ customer_id: A, name: 'Asha', city: 'Pune' }, { customer_id: B, name: 'Ravi', city: 'Goa' }, { customer_id: C, name: 'Meera', city: 'Kochi' }, { customer_id: '', name: 'Unknown', city: '' }];
-  const cfg = {
-    fields: 'name', contact_check: true, emit_not_matched: true,
-    contact_rules: [{ condition: 'at_most', count: 1, within: 30, unit: 'days', channels: ['email'], status: 'delivered', save_as: 'emails_30d' }],
-  };
-  const res = await getExecutor('transform_select')!(ctxWith(db), node('transform_select', cfg), ds(rows));
-  assert.deepEqual(res.out.rows, [{ name: 'Ravi', emails_30d: 1 }, { name: 'Meera', emails_30d: 0 }]);
-  assert.deepEqual(res.branches?.not_matched.rows, [{ name: 'Asha', emails_30d: 2 }, { name: 'Unknown', emails_30d: 0 }]);
-  const logCalls = db.calls.filter((c) => c.table === 'customer_delivery_log');
-  assert.ok(logCalls.some((c) => c.op === 'eq' && c.args[0] === 'tenant_id' && c.args[1] === 't1'));
-  assert.ok(logCalls.some((c) => c.op === 'in' && c.args[0] === 'channel' && (c.args[1] as string[]).includes('email')));
-  assert.ok(logCalls.some((c) => c.op === 'in' && c.args[0] === 'status' && !(c.args[1] as string[]).includes('queued')));
-  const since = logCalls.find((c) => c.op === 'gte')!.args[1] as string;
-  assert.ok(Math.abs(Date.now() - 30 * 86_400_000 - new Date(since).getTime()) < 60_000);
-  // Email column: people are looked up in customers first.
-  const byEmail = await getExecutor('transform_select')!(ctxWith(fakeDb({ customers: [{ id: A, email: 'a@x.in' }], customer_delivery_log: [{ customer_id: A, channel: 'sms', status: 'sent' }] })),
-    node('transform_select', { contact_check: true, contact_match: 'email', contact_rules: [{ condition: 'none', within: 1, unit: 'days' }] }), ds([{ email: 'A@x.in' }, { email: 'new@x.in' }]));
-  assert.deepEqual(byEmail.out.rows, []); // a@x.in was contacted; new@x.in is not a customer (not matched by default)
-  // Check off: plain column selection, as before.
-  assert.deepEqual((await getExecutor('transform_select')!(noDb(), node('transform_select', { fields: 'name' }), ds(rows))).out.rows[0], { name: 'Asha' });
+  const rows = [{ customer_id: A, name: 'Asha' }, { customer_id: B, name: 'Ravi' }, { customer_id: '', name: 'Unknown' }];
+  const res = await getExecutor('decision_engagement')!(ctxWith(db), node('decision_engagement', { action: 'clicked', campaign_text: 'Sale_1', channels: ['email'], save_as: 'clicks' }), ds(rows));
+  assert.deepEqual(res.out.rows, [{ customer_id: A, name: 'Asha', clicks: 1 }]);
+  assert.deepEqual(res.branches?.not_engaged.rows.map((r) => r.name), ['Ravi', 'Unknown']);
+  const like = db.calls.find((c) => c.table === 'journeys' && c.op === 'ilike')!;
+  assert.equal(like.args[1], '%Sale\\_1%');
+  const log = db.calls.filter((c) => c.table === 'customer_delivery_log');
+  assert.ok(log.some((c) => c.op === 'in' && c.args[0] === 'campaign_id' && (c.args[1] as string[]).includes(K1) && !(c.args[1] as string[]).includes('j2')));
+  assert.ok(log.some((c) => c.op === 'eq' && c.args[0] === 'tenant_id' && c.args[1] === 't1'));
+  // Received, at least 2: only Asha has two messages.
+  const rec = await getExecutor('decision_engagement')!(ctxWith(db), node('decision_engagement', { action: 'received', min_count: 2 }), ds(rows));
+  assert.deepEqual(rec.out.rows.map((r) => r.name), ['Asha']);
+  // A name that matches no campaign: nobody is engaged, history is not read.
+  const none = fakeDb({ journeys: [], customer_delivery_log: [{ customer_id: A, channel: 'email', status: 'clicked' }] });
+  const r3 = await getExecutor('decision_engagement')!(ctxWith(none), node('decision_engagement', { campaign_text: 'nothing' }), ds(rows));
+  assert.equal(r3.out.rows.length, 0);
+  assert.equal(r3.branches?.not_engaged.rows.length, 3);
+  assert.ok(!none.calls.some((c) => c.table === 'customer_delivery_log'));
 });

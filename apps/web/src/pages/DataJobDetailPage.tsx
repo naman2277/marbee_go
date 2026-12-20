@@ -53,8 +53,8 @@ import { DedupeConfig } from '@/components/data-jobs/DedupeConfig';
 import { SplitStreamConfig } from '@/components/data-jobs/SplitStreamConfig';
 import { SetStepConfig, type SetInput } from '@/components/data-jobs/SetStepConfig';
 import { JoinStepConfig } from '@/components/data-jobs/JoinStepConfig';
-import { RefineRecordsConfig } from '@/components/data-jobs/RefineRecordsConfig';
-import { MAX_MERGE_INPUTS, contactCheckOn, splitStreamOutputs } from '@/lib/row-steps';
+import { EngagementStepConfig } from '@/components/data-jobs/EngagementStepConfig';
+import { MAX_MERGE_INPUTS, splitStreamOutputs } from '@/lib/row-steps';
 import { FilterConfig } from '@/components/data-jobs/FilterConfig';
 import { FileArrivalConfig } from '@/components/data-jobs/FileArrivalConfig';
 import { DatabaseWriteConfig } from '@/components/data-jobs/DatabaseWriteConfig';
@@ -153,10 +153,6 @@ function visibleOutputs(node: CanvasNode): { id: string; label: string }[] | und
   // Split Stream: one output per named stream (2-6); an older column split keeps Match / Other.
   if (node.stepType === 'transform_split') {
     return splitStreamOutputs(node.config) ?? [{ id: 'match', label: 'Match' }, { id: 'other', label: 'Other' }];
-  }
-  // Refine Records: Matched / Not matched when the contact check is on and the second output is switched on.
-  if (node.stepType === 'transform_select') {
-    return contactCheckOn(node.config) && node.config.emit_not_matched === true ? [{ id: 'matched', label: 'Matched' }, { id: 'not_matched', label: 'Not matched' }] : undefined;
   }
   const outs = paletteItem(node.stepType)?.outputs;
   if (!outs || outs.length < 2) return outs;
@@ -2355,7 +2351,7 @@ export function DataJobDetailPage() {
                       effectiveOutputs!.map((out, i) => {
                         const frac = (i + 1) / (effectiveOutputs!.length + 1);
                         const hasConn = edges.some((e) => e.fromId === node.id && e.fromHandle === out.id);
-                        const isPositive = out.id === 'true' || out.id === 'match' || out.id.startsWith('path_') || out.id.startsWith('stream_') || out.id === 'unique' || out.id === 'pass' || out.id === 'eligible' || out.id === 'matched';
+                        const isPositive = out.id === 'true' || out.id === 'match' || out.id.startsWith('path_') || out.id.startsWith('stream_') || out.id === 'unique' || out.id === 'pass' || out.id === 'eligible' || out.id === 'engaged';
                         return (
                           <div key={out.id} className="absolute right-0 translate-x-1/2 -translate-y-1/2 z-10 flex items-center" style={{ top: `${frac * 100}%` }}>
                             {/* Output name, inside the step beside its handle */}
@@ -3018,7 +3014,7 @@ export function DataJobDetailPage() {
                             if (updated.stepType === 'transform_dedupe' && !updated.config.output_duplicates) {
                               setEdges((prev) => prev.filter((e) => !(e.fromId === updated.id && e.fromHandle === 'duplicates')));
                             }
-                            if (updated.stepType === 'filter' || updated.stepType === 'transform_split' || updated.stepType === 'transform_select') {
+                            if (updated.stepType === 'filter' || updated.stepType === 'transform_split') {
                               // A removed path / stream (or No match switched off) takes its links with it.
                               const ids = new Set((visibleOutputs(updated) ?? []).map((o) => o.id));
                               setEdges((prev) => prev.filter((e) => !(e.fromId === updated.id && e.fromHandle && !ids.has(e.fromHandle))));
@@ -3037,7 +3033,7 @@ export function DataJobDetailPage() {
                             const out = from && e.fromHandle ? visibleOutputs(from)?.find((o) => o.id === e.fromHandle)?.label : undefined;
                             return `${from?.label ?? 'Step'}${out ? ` · ${out}` : ''}`;
                           }) : undefined}
-                          inboundRows={selectedNodeData.stepType === 'action_push' || selectedNodeData.stepType === 'filter' || selectedNodeData.stepType === 'transform_select' || selectedNodeData.stepType === 'action_db_write' || AI_STEP_TYPES.has(selectedNodeData.stepType) ? rowsReaching(selectedNodeData.id) : undefined}
+                          inboundRows={selectedNodeData.stepType === 'action_push' || selectedNodeData.stepType === 'filter' || selectedNodeData.stepType === 'action_db_write' || AI_STEP_TYPES.has(selectedNodeData.stepType) ? rowsReaching(selectedNodeData.id) : undefined}
                           inboundColumns={(() => {
                             const parentEdges = edges.filter((e) => e.toId === selectedNodeData.id);
                             const cols = new Set<string>();
@@ -3940,8 +3936,8 @@ function PipelineInspectorParams({
   const isStreamSplit = node.stepType === 'transform_split' && splitStreamOutputs(node.config) !== null;
   const isSetStep = node.stepType === 'set_union' || node.stepType === 'set_intersection' || node.stepType === 'set_exclusion';
   const isJoin = node.stepType === 'transform_join';
-  const isRefine = node.stepType === 'transform_select';
-  const fields = isDedupe || isFilter || isDbWrite || isAi || isStreamSplit || isSetStep || isJoin || isRefine ? [] : NODE_CONFIG_FIELDS[node.stepType] ?? [];
+  const isEngagement = node.stepType === 'decision_engagement';
+  const fields = isDedupe || isFilter || isDbWrite || isAi || isStreamSplit || isSetStep || isJoin || isEngagement ? [] : NODE_CONFIG_FIELDS[node.stepType] ?? [];
 
   return (
     <div className="space-y-3">
@@ -4018,9 +4014,9 @@ function PipelineInspectorParams({
         </div>
       )}
 
-      {isRefine && (
+      {isEngagement && (
         <div className="border-t border-gray-100 pt-3">
-          <RefineRecordsConfig config={node.config} columns={inboundColumns ?? []} rows={inboundRows ?? []} tenantId={tenantId ?? ''} environment={environment ?? 'production'} onPatch={(patch) => onChange({ ...node, config: { ...node.config, ...patch } })} />
+          <EngagementStepConfig config={node.config} columns={inboundColumns ?? []} tenantId={tenantId ?? ''} environment={environment ?? 'production'} onPatch={(patch) => onChange({ ...node, config: { ...node.config, ...patch } })} />
         </div>
       )}
 
