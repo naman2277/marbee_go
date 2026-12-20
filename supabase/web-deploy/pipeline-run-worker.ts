@@ -5883,6 +5883,13 @@ function joinRows(left: StepRow[], right: StepRow[], config: Record<string, unkn
   for (const r of left.slice(0, 200)) for (const k of Object.keys(r)) leftNames.add(k);
   const rightNames: string[] = [];
   for (const r of right.slice(0, 200)) for (const k of Object.keys(r)) if (!rightNames.includes(k)) rightNames.push(k);
+  // A match column one side does not have would silently join nothing: stop and say which.
+  const missL = left.length ? lCols.filter((c) => !leftNames.has(c)) : [];
+  const missR = right.length ? rCols.filter((c) => !rightNames.includes(c)) : [];
+  if (missL.length || missR.length) {
+    const parts = [...(missL.length ? [`the left side has no ${missL.map((c) => `"${c}"`).join(', ')}`] : []), ...(missR.length ? [`the right side has no ${missR.map((c) => `"${c}"`).join(', ')}`] : [])];
+    throw new Error(`Join: ${parts.join(' and ')} column. Pick match columns that exist on each side.`);
+  }
   // Right column -> output name (null = left out).
   const outName = new Map<string, string | null>();
   for (const c of rightNames) {
@@ -7472,6 +7479,8 @@ function cronDescribe(expr: string, tz = 'UTC'): string {
 // so concurrent invocations are idempotent.
 
 
+/** Shown in every run's log so a deploy can be checked (bump with each worker change). */
+const WORKER_BUILD = '2026-12-20.join-2';
 const cors = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -7702,7 +7711,7 @@ serve(async (req) => {
     if (idx > 0) plan.order = plan.order.slice(idx);
     await log('info', `Resuming run from node '${resumeFromNodeId}' · ${plan.order.length} node(s) remaining`);
   } else if (!restored) {
-    await log('info', `Run started · ${graph.nodes.length} node(s) · mode ${run.run_mode}`);
+    await log('info', `Run started · ${graph.nodes.length} node(s) · mode ${run.run_mode} · worker ${WORKER_BUILD}`);
   }
 
   const noWrites = run.run_mode === 'dry_run' || run.run_mode === 'preview';
@@ -7767,6 +7776,8 @@ serve(async (req) => {
   };
 
   let runFailed = false;
+  // Why the run failed (shown as the run's reason): one entry per failed step.
+  const runErrors: Array<{ reason: string; message: string; node_id: string }> = [];
   let canceled = false;
   let totalFailed = 0;
   let processed = 0;
@@ -8020,6 +8031,7 @@ serve(async (req) => {
 
     if (!ok) {
       runFailed = true;
+      runErrors.push({ reason: 'step', message: `${node.label}: ${lastErr}`, node_id: nodeId });
       await supabase
         .from('data_job_node_runs')
         .update({ state: 'failed', error: { message: lastErr }, completed_at: new Date().toISOString() })
@@ -8075,6 +8087,7 @@ serve(async (req) => {
       records_processed: processed,
       records_failed: totalFailed,
       stats: { duration_ms: durationMs, nodes: plan.order.length, per_node: perNode },
+      ...(runErrors.length ? { error_log: runErrors } : {}),
     })
     .eq('id', runId)
     .eq('status', 'running')

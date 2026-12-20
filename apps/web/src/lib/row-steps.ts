@@ -762,6 +762,13 @@ export function joinRows(left: StepRow[], right: StepRow[], config: Record<strin
   for (const r of left.slice(0, 200)) for (const k of Object.keys(r)) leftNames.add(k);
   const rightNames: string[] = [];
   for (const r of right.slice(0, 200)) for (const k of Object.keys(r)) if (!rightNames.includes(k)) rightNames.push(k);
+  // A match column one side does not have would silently join nothing: stop and say which.
+  const missL = left.length ? lCols.filter((c) => !leftNames.has(c)) : [];
+  const missR = right.length ? rCols.filter((c) => !rightNames.includes(c)) : [];
+  if (missL.length || missR.length) {
+    const parts = [...(missL.length ? [`the left side has no ${missL.map((c) => `"${c}"`).join(', ')}`] : []), ...(missR.length ? [`the right side has no ${missR.map((c) => `"${c}"`).join(', ')}`] : [])];
+    throw new Error(`Join: ${parts.join(' and ')} column. Pick match columns that exist on each side.`);
+  }
   // Right column -> output name (null = left out).
   const outName = new Map<string, string | null>();
   for (const c of rightNames) {
