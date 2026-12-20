@@ -2017,7 +2017,10 @@ export function DataJobDetailPage() {
                         const isMetadataOnly = fromNode.stepType.startsWith('trigger_') || fromNode.stepType === 'flow_wait' || fromNode.stepType === 'flow_end';
                         // Named outputs only count once the worker reported them (an older run has no branch_counts).
                         const knownBranch = !edge.fromHandle || !(out?.branch_counts) ? !isExclusion : (out.branch_counts as Record<string, number>)[edge.fromHandle] != null;
-                        if ((bothExec || carried || (srcDone && (isExclusion || branchRows != null))) && knownBranch && rows != null && !(isMetadataOnly && rows <= 1)) {
+                        // A finished step's single output always shows its count, 0 included (e.g. an Exclusion that removed
+                        // everyone before a paused End), so an empty result is visible instead of a blank link.
+                        const finishedSingle = srcDone && !fromFailed && !edge.fromHandle;
+                        if ((bothExec || carried || finishedSingle || (srcDone && (isExclusion || branchRows != null))) && knownBranch && rows != null && !(isMetadataOnly && rows <= 1)) {
                           // Exact count (Indian grouping), so e.g. 9,982 duplicates next to 18 unique adds up to the 10,000 rows in.
                           const label = Number(rows).toLocaleString('en-IN');
                           const red = fromFailed || isExclusion;
