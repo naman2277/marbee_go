@@ -150,8 +150,13 @@ function Row({ label, value, warn }: { label: string; value: string; warn?: bool
 }
 
 function Editor({ config, inputs, onPatch, sides, pairs, type, problem }: Props & { sides: ReturnType<typeof useSides>; pairs: JoinPair[]; type: JoinType; problem: string }) {
-  const editPairs = pairs.length ? pairs : [{ left: '', right: '' }];
-  const setPairs = (next: JoinPair[]) => onPatch({ join_keys: joinKeysSetting(next), left_key: '', right_key: '' });
+  // A pair being added has no left column yet, so it cannot be saved: it stays here until its columns are picked.
+  const [draft, setDraft] = useState<JoinPair | null>(null);
+  const editPairs = pairs.length || draft ? [...pairs, ...(draft ? [draft] : [])] : [{ left: '', right: '' }];
+  const setPairs = (next: JoinPair[]) => {
+    onPatch({ join_keys: joinKeysSetting(next), left_key: '', right_key: '' });
+    setDraft(next.find((x) => !x.left.trim()) ?? null);
+  };
   const wanted = listSetting(config.right_fields);
   const clash = s(config.on_clash) || 'prefix';
   const prefix = s(config.right_prefix) || 'right_';
@@ -232,7 +237,7 @@ function Editor({ config, inputs, onPatch, sides, pairs, type, problem }: Props 
             </div>
           ))}
           {editPairs.length < MAX_JOIN_PAIRS && (
-            <button type="button" onClick={() => setPairs([...editPairs.filter((x) => x.left), { left: '', right: '' }])} disabled={!editPairs.every((x) => x.left)}
+            <button type="button" onClick={() => setDraft({ left: '', right: '' })} disabled={!editPairs.every((x) => x.left)}
               className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold text-indigo-600 hover:bg-indigo-50 disabled:opacity-40">
               <Plus className="h-3.5 w-3.5" /> Add a column pair
             </button>
