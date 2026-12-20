@@ -33,7 +33,7 @@ const b64url = (b: Uint8Array | string) => {
 
 async function importPkcs8(pem: string): Promise<CryptoKey> {
   const body = pem.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
-  let der: Uint8Array;
+  let der: Uint8Array<ArrayBuffer>;
   try { der = Uint8Array.from(atob(body), (ch) => ch.charCodeAt(0)); } catch { throw new ConnectorError('config', 'Service account private key is not valid'); }
   try {
     return await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);

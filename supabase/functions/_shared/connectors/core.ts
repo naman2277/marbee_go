@@ -168,7 +168,7 @@ async function httpOnce(ctx: Ctx, req: HttpRequest, acceptStatus?: (s: number) =
     if (/abort|timeout/i.test(msg)) throw new ConnectorError('timeout', `Timed out after ${Math.round(ctx.limits.timeoutMs / 1000)}s`);
     throw new ConnectorError('network', 'Could not connect');
   }
-  let bytes = new Uint8Array(0);
+  let bytes: Uint8Array = new Uint8Array(0);
   try {
     bytes = await readCapped(res, ctx.limits.maxBytes);
   } catch (e) {

@@ -519,7 +519,7 @@ async function httpOnce(ctx: Ctx, req: HttpRequest, acceptStatus?: (s: number) =
     if (/abort|timeout/i.test(msg)) throw new ConnectorError('timeout', `Timed out after ${Math.round(ctx.limits.timeoutMs / 1000)}s`);
     throw new ConnectorError('network', 'Could not connect');
   }
-  let bytes = new Uint8Array(0);
+  let bytes: Uint8Array = new Uint8Array(0);
   try {
     bytes = await readCapped(res, ctx.limits.maxBytes);
   } catch (e) {
@@ -1397,7 +1397,7 @@ const b64url = (b: Uint8Array | string) => {
 
 async function importPkcs8(pem: string): Promise<CryptoKey> {
   const body = pem.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
-  let der: Uint8Array;
+  let der: Uint8Array<ArrayBuffer>;
   try { der = Uint8Array.from(atob(body), (ch) => ch.charCodeAt(0)); } catch { throw new ConnectorError('config', 'Service account private key is not valid'); }
   try {
     return await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
