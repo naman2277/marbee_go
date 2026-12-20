@@ -54,7 +54,18 @@ export type Ctx = {
   config: Record<string, unknown>;
   secrets: Record<string, string>;
   limits: Limits;
+  /** The workspace this run belongs to (from the connector row, never from a request). */
+  tenantId?: string;
+  /** Server-side file access (Storage), for file connectors. Paths must start with `<tenantId>/`. */
+  files?: { read(path: string): Promise<Uint8Array>; write?(path: string, data: Uint8Array): Promise<void> };
+  /** Spreadsheet reader (SheetJS), injected: node tests pass the npm package, the edge passes esm.sh. */
+  xlsx?: XlsxReader;
   log?: (msg: string) => void; // must never be given secrets
+};
+
+export type XlsxReader = {
+  read(data: Uint8Array, opts: { type: 'array'; cellDates?: boolean; dense?: boolean }): { SheetNames: string[]; Sheets: Record<string, unknown> };
+  utils: { sheet_to_json(sheet: unknown, opts: { header: 1; raw?: boolean; defval?: unknown; blankrows?: boolean }): unknown[][] };
 };
 
 export type Limits = { maxRowsPerRun: number; maxBytes: number; timeoutMs: number; maxRetries: number };
