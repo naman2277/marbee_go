@@ -45,3 +45,17 @@ Also: SQL 160 → 30/30, 161 → 64/64, worker tests 4/4, `npm run build` clean.
 **Do not merge without the founder's explicit OK.**
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+### Dev verification (2026-12-21, project uqffhyaftlwetqigfenp, run by the CTO in the founder's signed-in browser)
+| Check | Result |
+|---|---|
+| Catalogue from DB (15 types) | pass |
+| REST pull test / discover | pass (connected, 8 columns) |
+| SSRF 169.254.169.254 | blocked, health failing |
+| Secret save: masked hint only, not in config; browser read of sealed store | pass; denied 42501 |
+| Inbound webhook: no / bad / wrong-key signature | 401 ×3 |
+| Sync now → pg_cron → worker → ingest into a published schema (mapping + lowercase) | 10 rows, success |
+| Re-sync idempotency | 10 rows, 10 distinct (no duplicates) |
+| Outbound webhook signed test delivery | HTTP 200, connected |
+| Not run: correctly signed inbound event (tool redacts secrets), CSV upload, outbox retry/DLQ (no enqueue path yet), vendor connectors (no accounts) | pending |
+Test connectors and the throwaway schema were deleted afterwards.
