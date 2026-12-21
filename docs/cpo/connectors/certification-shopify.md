@@ -1,6 +1,6 @@
 # Certification — Shopify (`shopify`)
 
-Suite version 1.0.0 · run 2026-12-21 · commit `837815f` (branch `claude/connectors-certified`) · D-060
+Suite version 1.0.0 · run 2026-12-21 · commit `7b51535` (branch `claude/connectors-certified`) · D-060
 
 **Result: 10/10 automated cases PASS locally (Node v26.7.0).**
 **Status: NOT certifiable yet — fixture/mock only; live pending.** Do not run `certify_connector_type` for this type.
@@ -21,7 +21,7 @@ Tiers: U = unit (pure logic) · L = against a local HTTP server with fault injec
 | SH-10 | incremental: re-run from updated_at high-water mark fetches only changed rows; 0 duplicates | L mock | PASS |
 
 ## Live / sandbox
-**MOCK-ONLY — live test pending account.** Shopify Admin REST mocked locally. Needs a Shopify Partner dev store + Admin token in `connectors-sandbox`. Not in the runtime registry yet.
+**MOCK-ONLY — live test pending account.** Shopify Admin REST mocked locally. Needs a Shopify Partner dev store + Admin token in `connectors-sandbox`. In the runtime registry since aaf28a3.
 
 ## Code
 `_shared/connectors/shopify.ts`. Shared: `core.ts` (errors → health), `guard.ts` (SSRF: resolve DNS, then block private/link-local/metadata).

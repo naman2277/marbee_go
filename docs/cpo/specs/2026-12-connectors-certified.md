@@ -5,10 +5,8 @@ Status: **APPROVED WITH CONDITIONS 2026-12-21 (CTO, under founder delegation) â€
 | Connector | Automated | Passed | Failed | Live |
 |---|---|---|---|---|
 | webhook_in, webhook_out, rest_pull, rest_push, csv_upload | 10 each | 10 each | 0 | local servers; dev verification pending |
-| sftp | 10 | 10 | 0 | fixture-only; Docker + Deno spike pending |
-| google_sheets | 10 | 10 | 0 | mock; service account pending |
-| shopify | 10 | 10 | 0 | mock; dev store pending |
-| s3, database, google_drive, woocommerce, razorpay, meta_leads, zoho_crm | 0 | 0 | 0 | not started |
+| google_sheets, shopify, woocommerce, razorpay, zoho_crm, meta_leads, s3, google_drive | 10 each | 10 each | 0 | mock; sandbox accounts pending |
+| sftp, database | 10 each | 10 each | 0 | fixture / PGlite; edge driver pending spike |
 Owner: integration session (branch `claude/connectors-certified`). Decision: **D-060** (proposed, below).
 SQL claim: **160â€“169** (150/151 Subscriptions, 152/153 main, 154/155 Console).
 

@@ -1109,3 +1109,9 @@ really works. Spec: `docs/cpo/specs/2026-12-connectors-certified.md`.
 - Status 2026-12-21 (branch `claude/connectors-certified`, not merged, nothing run on dev): 8 of 15 suites
   automated, 80/80 cases pass locally; 5 (webhook in/out, REST pull/push, CSV) ready for dev verification; SFTP,
   Google Sheets, Shopify fixture/mock-only, live pending accounts. Reports: `docs/cpo/connectors/`.
+- Status update 2026-12-21 (night): **all 15 suites automated, 150/150 cases pass locally** (`node scripts/connectors/certify.mjs`).
+  Runtime registry (run in `connector-worker` once deployed): webhook in/out, REST pull/push, CSV, Google Sheets, Shopify,
+  WooCommerce, Razorpay, Zoho CRM, Meta Lead Ads, S3, Google Drive. Logic-only until the edge spike passes: SFTP, Database.
+  Live/sandbox runs: 0 of 15 (accounts pending). Security review fixed a Storage path traversal (`%2e%2e`) that could have
+  reached other Supabase APIs with the service key; code review fixed 5 worker/UI bugs. Nothing certified yet.
+

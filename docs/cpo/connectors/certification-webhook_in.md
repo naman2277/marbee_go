@@ -1,6 +1,6 @@
 # Certification — Inbound webhook (`webhook_in`)
 
-Suite version 1.0.0 · run 2026-12-21 · commit `837815f` (branch `claude/connectors-certified`) · D-060
+Suite version 1.0.0 · run 2026-12-21 · commit `7b51535` (branch `claude/connectors-certified`) · D-060
 
 **Result: 10/10 automated cases PASS locally (Node v26.7.0).**
 **Status: ready to certify after dev verification** (deploy + SQL on dev, then CTO sign-off below).

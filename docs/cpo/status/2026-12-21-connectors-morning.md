@@ -6,14 +6,13 @@ Do the steps in order, on **dev** (`uqffhyaftlwetqigfenp`) only. Each step is co
 ## What's done (exact numbers, all run locally)
 | Connector | Automated | Passed | Failed | Pending live |
 |---|---|---|---|---|
-| Webhook in / Webhook out / REST pull / REST push / CSV-Excel | 10 each | 10 each | 0 | dev verification after steps below |
-| SFTP | 10 | 10 | 0 | **fixture-only** — Docker + Deno spike |
-| Google Sheets | 10 | 10 | 0 | **mock-only** — needs service account |
-| Shopify | 10 | 10 | 0 | **mock-only** — needs dev store |
-| S3, Postgres/MySQL, Drive, WooCommerce, Razorpay, Meta Leads, Zoho CRM | 0 | 0 | 0 | not started |
+| Webhook in / out, REST pull / push, CSV-Excel | 10 each | 10 each | 0 | dev verification after the steps below |
+| Google Sheets, Shopify, WooCommerce, Razorpay, Zoho CRM, Meta Lead Ads, S3, Google Drive | 10 each | 10 each | 0 | **mock-only** — sandbox accounts (step 7) |
+| SFTP, Postgres/MySQL | 10 each | 10 each | 0 | **fixture-only** — edge spike (step 6b) |
 
-80 of 150 cases automated and passing; SQL tests 160 → 30/30, 161 → 64/64; `npm run build` clean.
-**Nothing has been run on dev, no function is deployed, no connector is certified.** Not yet done: `/code-review`, `/security-review`.
+**150 of 150 cases automated and passing**; SQL tests 160 → 30/30, 161 → 64/64; worker tests 4/4; `npm run build` clean.
+`/security-review` and `/code-review` (medium) run; all findings fixed. **Nothing has been run on dev, no function is
+deployed, no connector is certified, 0 of 15 live runs.**
 
 ## 1. Read-only: do real secrets sit in plaintext on dev? (run FIRST)
 Supabase SQL editor (dev), paste `supabase/sql/tools/connectors_secret_scan.sql`. It shows counts only, never values.
@@ -50,18 +49,27 @@ select vault.create_secret('<the CONNECTOR_WORKER_SECRET from step 3>', 'connect
 ```
 Until this exists the tick is a no-op (safe).
 
+## 6b. SFTP / MySQL spike (3 minutes, dev only)
+Follow `docs/cpo/connectors/spike-sftp-mysql-deno.md`: deploy `supabase/web-deploy/connector-spike.ts` as `connector-spike`
+(Enforce JWT OFF), call it once with the service-role key, paste the JSON result to the CTO, delete the function.
+
 ## 6. Tell the CTO "dev ready" → CTO verifies on dev
 Test each Phase 1 connector end to end, then records the suite runs. Certification SQL is printed by
 `node scripts/connectors/certify.mjs --sql`; `certify_connector_type` runs only after the CTO signs `docs/cpo/connectors/certification-*.md`.
 
-## 7. Vendor sandbox accounts (₹0; you create, CTO never sees the passwords)
-- Shopify Partner account + development store; Admin API token with read customers/orders/products, write customers.
-- Google Cloud project → service account JSON key; share one test sheet with its email.
-- Later (Phase 3): Razorpay test mode, Meta developer app (Lead Ads test), Zoho CRM free (India DC).
+## 7. Vendor sandbox accounts (₹0; you create them, the CTO never sees passwords)
+- Shopify Partner account + development store; Admin API token (read customers/orders/products, write customers).
+- Google Cloud project → one service account JSON key; share a test Sheet and a test Drive folder with its email.
+- WooCommerce: a free test WordPress site (e.g. InstaWP) with WooCommerce; REST key (Read/Write).
+- Razorpay test mode keys (rzp_test_…).
+- Zoho CRM free edition (India DC) + API console self-client refresh token (scope ZohoCRM.modules.ALL, ZohoCRM.org.READ).
+- Meta developer app + test Page + Lead Ads Testing tool; page token with leads_retrieval.
+- AWS free tier: one bucket + IAM user with read/write on it (or skip: CI can use MinIO).
 
 ## 8. GitHub (repo Settings → Environments)
 Create environment `connectors-sandbox` (required reviewer: you). Secrets: `SHOPIFY_DEV_STORE`, `SHOPIFY_DEV_TOKEN`,
-`GOOGLE_SA_JSON`, `GOOGLE_TEST_SHEET_ID`. PR runs never receive these (`.github/workflows/connectors.yml`).
+`GOOGLE_SA_JSON`, `GOOGLE_TEST_SHEET_ID`, `GOOGLE_TEST_FOLDER_ID`, `WOO_STORE_URL`, `WOO_KEY`, `WOO_SECRET`, `RAZORPAY_KEY_ID`,
+`RAZORPAY_KEY_SECRET`, `ZOHO_CLIENT_ID`, `ZOHO_CLIENT_SECRET`, `ZOHO_REFRESH_TOKEN`, `META_PAGE_TOKEN`, `META_FORM_ID`, `S3_BUCKET`, `S3_KEY_ID`, `S3_SECRET`. PR runs never receive these (`.github/workflows/connectors.yml`).
 
 ## 9. Merge
 Only after you read the PR and say OK. The CTO will not merge.
