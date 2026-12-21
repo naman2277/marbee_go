@@ -12,6 +12,7 @@ import {
   type JobCenterFilters,
   type JobRow,
 } from '@/lib/job-center';
+import { fromHere, jobFactoryHref } from '@/lib/job-factory';
 
 const STATUS_TABS: { key: JobCenterFilters['status']; label: string }[] = [
   { key: 'all', label: 'All' },
@@ -159,7 +160,7 @@ export function JobCenterPage({ embedded = false }: { embedded?: boolean } = {})
           loading={isLoading || isFetching}
           hasMore={data?.hasMore}
           onLoadMore={() => setPages((p) => p + 1)}
-          onRowClick={(r) => navigate(r.refRoute)}
+          onRowClick={(r) => navigate(r.refRoute, { state: fromHere(jobFactoryHref('runs'), 'Job Factory › Runs') })}
           selectable
           bulkActions={[
             {

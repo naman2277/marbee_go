@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { NavLink, Link, useLocation } from 'react-router-dom';
 import { useBreadcrumbOverride } from '@/lib/breadcrumb-override';
+import { JOB_FACTORY_TAB_LABEL, jobFactoryHref, jobFactoryTab } from '@/lib/job-factory';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   LayoutDashboard, TrendingUp, Sparkles, Users, Activity, Bell, Target,
@@ -201,6 +202,15 @@ function useBreadcrumbs() {
   const override = useBreadcrumbOverride();
   const crumbs: { label: string; path?: string }[] = [];
   if (override && override.path === path) return override.crumbs;
+
+  // Monitoring › Job Factory › Jobs | Runs | Schedules (› one job / one run). Every crumb stays inside the module.
+  if (path === '/monitoring' || path.startsWith('/monitoring/')) {
+    const factory = [{ label: 'Monitoring', path: jobFactoryHref('jobs') }, { label: 'Job Factory', path: jobFactoryHref('jobs') }];
+    if (path.startsWith('/monitoring/jobs/')) return [...factory, { label: 'Jobs', path: jobFactoryHref('jobs') }, { label: 'Job history' }];
+    if (path.startsWith('/monitoring/runs/')) return [...factory, { label: 'Runs', path: jobFactoryHref('runs') }, { label: 'Run' }];
+    const tab = jobFactoryTab(new URLSearchParams(location.search).get('tab'));
+    return [...factory, { label: JOB_FACTORY_TAB_LABEL[tab] }];
+  }
 
   // The most specific nav item wins (e.g. /customers/audiences over /customers).
   let best: { section: string; label: string; path: string } | null = null;

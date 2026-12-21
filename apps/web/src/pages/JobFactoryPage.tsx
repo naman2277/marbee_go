@@ -2,29 +2,26 @@ import { Navigate, useLocation, useParams, useSearchParams } from 'react-router-
 import { Activity, Clock, Workflow } from 'lucide-react';
 import { PageHeader } from '@/components/ui';
 import { cn } from '@/lib/utils';
-import { runHref } from '@/lib/job-factory';
+import { JOB_FACTORY_TAB_LABEL, jobFactoryTab, runHref, type JobFactoryTab } from '@/lib/job-factory';
 import { MonitoringJobsPage } from '@/pages/MonitoringJobsPage';
 import { JobCenterPage } from '@/pages/JobCenterPage';
 import { SchedulesPage } from '@/pages/SchedulesPage';
 
 /**
  * Monitoring › Job Factory — one place for everything that runs:
- *  - Workflows: each workflow's run health (was Monitoring › Jobs)
+ *  - Jobs:      each workflow's run health (was Monitoring › Jobs)
  *  - Runs:      every connector / workflow run (was Data › Job Center)
  *  - Schedules: every cron-triggered workflow (was Data › Schedules)
  */
-type JobFactoryTab = 'workflows' | 'runs' | 'schedules';
-
-const TABS: { key: JobFactoryTab; label: string; icon: typeof Activity }[] = [
-  { key: 'workflows', label: 'Workflows', icon: Workflow },
-  { key: 'runs', label: 'Runs', icon: Activity },
-  { key: 'schedules', label: 'Schedules', icon: Clock },
+const TABS: { key: JobFactoryTab; icon: typeof Activity }[] = [
+  { key: 'jobs', icon: Workflow },
+  { key: 'runs', icon: Activity },
+  { key: 'schedules', icon: Clock },
 ];
 
 export function JobFactoryPage() {
   const [params, setParams] = useSearchParams();
-  const raw = params.get('tab');
-  const tab: JobFactoryTab = raw === 'runs' || raw === 'schedules' ? raw : 'workflows';
+  const tab = jobFactoryTab(params.get('tab'));
 
   return (
     <div className="space-y-4">
@@ -50,13 +47,13 @@ export function JobFactoryPage() {
               )}
             >
               <Icon className="h-4 w-4" aria-hidden />
-              {t.label}
+              {JOB_FACTORY_TAB_LABEL[t.key]}
             </button>
           );
         })}
       </div>
       <div role="tabpanel">
-        {tab === 'workflows' && <MonitoringJobsPage embedded />}
+        {tab === 'jobs' && <MonitoringJobsPage embedded />}
         {tab === 'runs' && <JobCenterPage embedded />}
         {tab === 'schedules' && <SchedulesPage embedded />}
       </div>

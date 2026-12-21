@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useLocation, useParams } from 'react-router-dom';
+import { backTarget, jobFactoryHref } from '@/lib/job-factory';
 import { runFailureReasons } from '@/lib/error-log';
 import { ExecutionLogTable } from '@/components/data-jobs/ExecutionLogTable';
 import { useQuery } from '@tanstack/react-query';
@@ -15,6 +16,7 @@ import { DataTable, type Column } from '@/components/data/DataTable';
 import { usePipelineRunLive } from '@/lib/pipeline-run-live';
 
 export function RunDetailPage() {
+  const location = useLocation();
   const { runId } = useParams<{ runId: string }>();
   const { data, isLoading, isError } = usePipelineRunLive(runId);
   const run = data?.run ?? null;
@@ -98,6 +100,11 @@ export function RunDetailPage() {
     );
   }
 
+  // Opened from Job Factory → back goes there; opened from a campaign → back to that campaign.
+  const back = backTarget(location.state)
+    ?? (ctx.data?.campaign
+      ? { to: `/campaigns/${ctx.data.campaign.id}`, title: `Back to ${ctx.data.campaign.name}` }
+      : { to: jobFactoryHref('runs'), title: 'Back to Job Factory › Runs' });
   const failureReasons = runFailureReasons(run.error_log, 5);
   const errorEntries = Array.isArray(run.error_log) ? (run.error_log as Array<Record<string, unknown>>) : [];
   const stats = (run.stats ?? {}) as { duration_ms?: number; nodes?: number };
@@ -107,8 +114,8 @@ export function RunDetailPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <Link
-            to={ctx.data?.campaign ? `/campaigns/${ctx.data.campaign.id}` : '/monitoring?tab=runs'}
-            title={ctx.data?.campaign ? `Back to ${ctx.data.campaign.name}` : 'Back to Job Factory'}
+            to={back.to}
+            title={back.title}
             className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
           >
             <ArrowLeft className="h-5 w-5" />

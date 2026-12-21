@@ -231,7 +231,7 @@ function AppRoutes() {
       <Route path="/data/connectors/:id/monitor" element={<ProtectedRoute><SyncMonitorPage /></ProtectedRoute>} />
       {/* Monitoring › Job Factory: workflows, runs and schedules in one module. Old addresses forward. */}
       <Route path="/monitoring" element={<ProtectedRoute><JobFactoryPage /></ProtectedRoute>} />
-      <Route path="/monitoring/jobs" element={<JobFactoryRedirect tab="workflows" />} />
+      <Route path="/monitoring/jobs" element={<JobFactoryRedirect tab="jobs" />} />
       <Route path="/monitoring/jobs/:id" element={<ProtectedRoute><MonitoringJobDetailPage /></ProtectedRoute>} />
       <Route path="/monitoring/runs/:runId" element={<ProtectedRoute><RunDetailPage /></ProtectedRoute>} />
       <Route path="/data/runs" element={<JobFactoryRedirect tab="runs" />} />

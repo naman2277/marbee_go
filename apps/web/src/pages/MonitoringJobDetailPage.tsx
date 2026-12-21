@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useLocation } from 'react-router-dom';
+import { fromHere, jobFactoryHref } from '@/lib/job-factory';
 import { ArrowLeft, ChevronDown, ExternalLink, GitCommit, History, PlayCircle, User } from 'lucide-react';
 import { Card } from '@/components/ui';
 import { StatusPill } from '@/components/data/StatusPill';
@@ -61,7 +62,7 @@ export function MonitoringJobDetailPage() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <button onClick={() => navigate('/monitoring')} className="mb-1 inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800">
+          <button onClick={() => navigate(jobFactoryHref('jobs'))} className="mb-1 inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800">
             <ArrowLeft className="h-3.5 w-3.5" /> Jobs
           </button>
           <h1 className="text-xl font-semibold text-slate-900">{data.job.name}</h1>
@@ -167,6 +168,7 @@ export function MonitoringJobDetailPage() {
 }
 
 function RunRow({ run, people, open, onToggle }: { run: JobRun; people: Parameters<typeof personLabel>[0]; open: boolean; onToggle: () => void }) {
+  const location = useLocation();
   const reasons = run.status === 'failed' ? runFailureReasons(run.error_log) : [];
   const failedRows = run.records_failed ?? run.steps.reduce((a, s) => a + (s.records_failed ?? 0), 0);
   return (
@@ -192,7 +194,7 @@ function RunRow({ run, people, open, onToggle }: { run: JobRun; people: Paramete
               <span>Mode: {run.run_mode}</span>
               <span>Trigger: {run.trigger_source}</span>
               <span>Environment: {run.environment}</span>
-              <Link to={`/monitoring/runs/${run.id}`} className="ml-auto inline-flex items-center gap-1 font-medium text-brand-600 hover:underline">
+              <Link to={`/monitoring/runs/${run.id}`} state={fromHere(location.pathname, 'Job history')} className="ml-auto inline-flex items-center gap-1 font-medium text-brand-600 hover:underline">
                 Open run with canvas <ExternalLink className="h-3 w-3" />
               </Link>
             </div>
