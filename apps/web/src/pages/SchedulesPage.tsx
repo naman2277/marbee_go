@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle, CalendarClock, History, Play } from 'lucide-react';
 import { PageHeader, Card } from '@/components/ui';
+import { jobFactoryHref } from '@/lib/job-factory';
 import { useAuth } from '@/contexts/AuthContext';
 import { cn } from '@/lib/utils';
 import { cronDescribe } from '@/lib/cron';
@@ -9,7 +10,7 @@ import { DataTable, type Column } from '@/components/data/DataTable';
 import { StatusPill } from '@/components/data/StatusPill';
 import { usePipelineSchedules, useToggleSchedule, useBackfillPipeline, type ScheduleRow } from '@/lib/schedules';
 
-export function SchedulesPage() {
+export function SchedulesPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { tenantId, environment } = useAuth();
   const { data, isLoading, isError, refetch } = usePipelineSchedules(tenantId, environment);
   const toggle = useToggleSchedule();
@@ -110,19 +111,21 @@ export function SchedulesPage() {
 
   return (
     <div>
-      <PageHeader
-        title="Schedules"
-        description="Every pipeline with a cron trigger — next run, last run, and backfill in one place."
-        action={
-          <Link
-            to="/data/runs"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50"
-          >
-            <Play className="h-4 w-4" />
-            Job Center
-          </Link>
-        }
-      />
+      {!embedded && (
+        <PageHeader
+          title="Schedules"
+          description="Every pipeline with a cron trigger — next run, last run, and backfill in one place."
+          action={
+            <Link
+              to={jobFactoryHref('runs')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50"
+            >
+              <Play className="h-4 w-4" />
+              All runs
+            </Link>
+          }
+        />
+      )}
 
       {isError ? (
         <Card className="flex items-center gap-3 p-6 text-sm text-red-700">

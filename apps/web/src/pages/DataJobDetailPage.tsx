@@ -1596,7 +1596,7 @@ export function DataJobDetailPage() {
   const _logNotices: ExecutionNotice[] = [
     ...(latestRun?.status === 'failed' && !isRunActive(latestRun)
       ? (runFailureReasons(latestRun.error_log).length ? runFailureReasons(latestRun.error_log) : ['No reason was recorded; open the run for details'])
-          .map((m) => ({ tone: 'error' as const, label: 'Last run', message: m, onClick: () => navigate(`/data/runs/${latestRun.id}`) }))
+          .map((m) => ({ tone: 'error' as const, label: 'Last run', message: m, onClick: () => navigate(`/monitoring/runs/${latestRun.id}`) }))
       : []),
     ...issues.map((iss) => ({
       tone: iss.level === 'error' ? ('error' as const) : ('warn' as const),
@@ -1645,13 +1645,13 @@ export function DataJobDetailPage() {
           {hasTriggerStep && (() => {
             const listenText = nodes.some((n) => n.stepType === 'trigger_schedule') ? 'Scheduled' : 'Watching for its trigger';
             const title = lastRunFailed && latestRun
-              ? `The last run failed (${new Date(latestRun.queued_at).toLocaleString()}). The workflow is still started and watches for new files. Open Monitoring › Jobs or the run for the error.`
+              ? `The last run failed (${new Date(latestRun.queued_at).toLocaleString()}). The workflow is still started and watches for new files. Open Monitoring › Job Factory or the run for the error.`
               : serverRunActive ? 'A run is going or paused: see the controls on the right'
               : liveStatus === 'started' ? `${listenText}${scheduledNextRun ? ` · next ${scheduledNextRun.toLocaleString()}` : ''}`
               : undefined;
             const chip = <StatusBadge liveStatus={liveStatus} override={badgeOverride} title={title} />;
             return lastRunFailed && latestRun
-              ? <Link to={`/data/runs/${latestRun.id}`} className="hover:opacity-80">{chip}</Link>
+              ? <Link to={`/monitoring/runs/${latestRun.id}`} className="hover:opacity-80">{chip}</Link>
               : chip;
           })()}
 
@@ -3344,7 +3344,7 @@ export function DataJobDetailPage() {
           </div>
           <div className="mt-4 flex items-center gap-3">
             <Button size="sm" onClick={() => saveWorkflow.mutate()}>Save</Button>
-            <Link to="/data/schedules" className="text-xs font-medium text-brand-600 hover:text-brand-700">All schedules →</Link>
+            <Link to="/monitoring?tab=schedules" className="text-xs font-medium text-brand-600 hover:text-brand-700">All schedules →</Link>
           </div>
         </div>
       </div>

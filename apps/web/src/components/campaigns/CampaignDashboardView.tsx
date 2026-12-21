@@ -455,7 +455,7 @@ export function ActivitiesAndJobs({ journeyId, exec }: { journeyId: string; exec
                 return (
                   <tr key={r.id} className="hover:bg-slate-50">
                     <td className="py-2.5 pl-5 pr-3">
-                      <Link to={`/data/runs/${r.id}`} className="font-mono font-medium text-indigo-700 hover:underline">
+                      <Link to={`/monitoring/runs/${r.id}`} className="font-mono font-medium text-indigo-700 hover:underline">
                         RUN-{r.id.replace(/-/g, '').slice(0, 6).toUpperCase()}
                       </Link>
                     </td>

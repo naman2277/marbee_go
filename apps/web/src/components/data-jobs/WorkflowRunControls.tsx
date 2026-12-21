@@ -149,7 +149,7 @@ export function WorkflowRunControls({
         </span>
       ) : null}
       {run && (chip || finished || awaitingSend) && (
-        <Link to={`/data/runs/${run.id}`} className="inline-flex items-center text-slate-400 hover:text-indigo-600" title="Open this run (steps, rows, logs)">
+        <Link to={`/monitoring/runs/${run.id}`} className="inline-flex items-center text-slate-400 hover:text-indigo-600" title="Open this run (steps, rows, logs)">
           <ExternalLink className="h-3.5 w-3.5" />
         </Link>
       )}

@@ -6,9 +6,10 @@ import { StatusPill } from '@/components/data/StatusPill';
 import { useAuth } from '@/contexts/AuthContext';
 import { durationMs, formatDuration, formatStamp, useMonitoredJobs } from '@/lib/job-monitoring';
 import { cn } from '@/lib/utils';
+import { fromHere, jobFactoryHref } from '@/lib/job-factory';
 
-/** Monitoring › Jobs: every workflow with how it has been running. Click one for its full history. */
-export function MonitoringJobsPage() {
+/** Monitoring › Job Factory › Workflows: every workflow with how it has been running. Click one for its full history. */
+export function MonitoringJobsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { tenantId, environment } = useAuth();
   const navigate = useNavigate();
   const { data, isLoading, error } = useMonitoredJobs(tenantId, environment);
@@ -32,7 +33,7 @@ export function MonitoringJobsPage() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Jobs" description="How every workflow has run: each run, each step, who started it and what changed." />
+      {!embedded && <PageHeader title="Jobs" description="How every workflow has run: each run, each step, who started it and what changed." />}
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {[
@@ -74,7 +75,7 @@ export function MonitoringJobsPage() {
             </thead>
             <tbody>
               {rows.map((j) => (
-                <tr key={j.id} onClick={() => navigate(`/monitoring/jobs/${j.id}`)} className="cursor-pointer border-t border-slate-50 hover:bg-slate-50">
+                <tr key={j.id} onClick={() => navigate(`/monitoring/jobs/${j.id}`, { state: fromHere(jobFactoryHref('jobs'), 'Job Factory › Jobs') })} className="cursor-pointer border-t border-slate-50 hover:bg-slate-50">
                   <td className="px-4 py-2 font-medium text-slate-800">{j.name}</td>
                   <td className="px-4 py-2">{j.lastRun ? <StatusPill status={j.lastRun.status} /> : <span className="text-xs text-slate-400">Never ran</span>}</td>
                   <td className="px-4 py-2 text-xs text-slate-600">{formatStamp(j.lastRun?.started_at ?? j.lastRun?.queued_at)}</td>

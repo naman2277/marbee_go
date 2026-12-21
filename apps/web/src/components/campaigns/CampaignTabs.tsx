@@ -79,7 +79,7 @@ export function pipelineHref(pipelineId: string, campaignId: string) {
 }
 
 function deliveryOpenHref(d: CampaignDelivery, campaignId: string) {
-  return d.lastRunId ? `/data/runs/${d.lastRunId}` : pipelineHref(d.jobId, campaignId);
+  return d.lastRunId ? `/monitoring/runs/${d.lastRunId}` : pipelineHref(d.jobId, campaignId);
 }
 
 function EmptyNote({ icon: Icon = GitBranch, title, hint, action }: { icon?: typeof GitBranch; title: string; hint: string; action?: React.ReactNode }) {
@@ -479,7 +479,7 @@ function WorkflowLinks({ w, campaignId }: { w: CampaignWorkflow; campaignId: str
         <ExternalLink className="h-3.5 w-3.5" /> Open
       </Link>
       {w.lastRun && (
-        <Link to={`/data/runs/${w.lastRun.id}`} className="font-semibold text-slate-600 hover:text-slate-900">
+        <Link to={`/monitoring/runs/${w.lastRun.id}`} className="font-semibold text-slate-600 hover:text-slate-900">
           View execution
         </Link>
       )}
