@@ -7,8 +7,8 @@ import { useAuth } from '@/contexts/AuthContext';
 import { durationMs, formatDuration, formatStamp, useMonitoredJobs } from '@/lib/job-monitoring';
 import { cn } from '@/lib/utils';
 
-/** Monitoring › Jobs: every workflow with how it has been running. Click one for its full history. */
-export function MonitoringJobsPage() {
+/** Monitoring › Job Factory › Workflows: every workflow with how it has been running. Click one for its full history. */
+export function MonitoringJobsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { tenantId, environment } = useAuth();
   const navigate = useNavigate();
   const { data, isLoading, error } = useMonitoredJobs(tenantId, environment);
@@ -32,7 +32,7 @@ export function MonitoringJobsPage() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Jobs" description="How every workflow has run: each run, each step, who started it and what changed." />
+      {!embedded && <PageHeader title="Jobs" description="How every workflow has run: each run, each step, who started it and what changed." />}
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {[

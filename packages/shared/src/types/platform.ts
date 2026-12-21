@@ -95,9 +95,6 @@ export const NAV_SECTIONS = [
       { label: 'Marketplace', path: '/data/connectors/marketplace', icon: 'LayoutGrid' },
       { label: 'Pipelines', path: '/data/jobs', icon: 'Workflow' },
       { label: 'Automations', path: '/data/automations', icon: 'Cpu' },
-      { subheader: 'Execute' },
-      { label: 'Job Center', path: '/data/runs', icon: 'Activity' },
-      { label: 'Schedules', path: '/data/schedules', icon: 'Clock' },
     ],
   },
   {
@@ -113,7 +110,7 @@ export const NAV_SECTIONS = [
   {
     title: 'Monitoring',
     items: [
-      { label: 'Jobs', path: '/monitoring/jobs', icon: 'Activity' },
+      { label: 'Job Factory', path: '/monitoring', icon: 'Activity' },
     ],
   },
   {

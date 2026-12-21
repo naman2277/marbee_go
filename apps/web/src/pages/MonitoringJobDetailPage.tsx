@@ -61,7 +61,7 @@ export function MonitoringJobDetailPage() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <button onClick={() => navigate('/monitoring/jobs')} className="mb-1 inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800">
+          <button onClick={() => navigate('/monitoring')} className="mb-1 inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800">
             <ArrowLeft className="h-3.5 w-3.5" /> Jobs
           </button>
           <h1 className="text-xl font-semibold text-slate-900">{data.job.name}</h1>
@@ -192,7 +192,7 @@ function RunRow({ run, people, open, onToggle }: { run: JobRun; people: Paramete
               <span>Mode: {run.run_mode}</span>
               <span>Trigger: {run.trigger_source}</span>
               <span>Environment: {run.environment}</span>
-              <Link to={`/data/runs/${run.id}`} className="ml-auto inline-flex items-center gap-1 font-medium text-brand-600 hover:underline">
+              <Link to={`/monitoring/runs/${run.id}`} className="ml-auto inline-flex items-center gap-1 font-medium text-brand-600 hover:underline">
                 Open run with canvas <ExternalLink className="h-3 w-3" />
               </Link>
             </div>

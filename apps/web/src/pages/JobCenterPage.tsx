@@ -22,7 +22,7 @@ const STATUS_TABS: { key: JobCenterFilters['status']; label: string }[] = [
   { key: 'idle', label: 'Queued' },
 ];
 
-export function JobCenterPage() {
+export function JobCenterPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { tenantId, environment } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -113,10 +113,12 @@ export function JobCenterPage() {
 
   return (
     <div>
-      <PageHeader
-        title="Job Center"
-        description="Every import, export, and sync run — tracked, filterable, and resumable from one place."
-      />
+      {!embedded && (
+        <PageHeader
+          title="Runs"
+          description="Every import, export, and sync run — tracked, filterable, and resumable from one place."
+        />
+      )}
 
       {/* status tabs */}
       <div className="mb-4 flex flex-wrap items-center gap-1">

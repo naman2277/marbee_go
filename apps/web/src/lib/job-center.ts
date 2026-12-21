@@ -113,7 +113,7 @@ async function fetchJobs(
       source: 'workflow' as const,
       kind: j?.job_type ? j.job_type.charAt(0).toUpperCase() + j.job_type.slice(1) : 'Workflow',
       name: j?.name ?? 'Untitled workflow',
-      refRoute: `/data/runs/${r.id as string}`,
+      refRoute: `/monitoring/runs/${r.id as string}`,
       status: (r.status as string) ?? 'unknown',
       tone: toneForStatus(r.status as string).tone,
       recordsProcessed: Math.max(0, (r.records_processed as number) ?? 0),

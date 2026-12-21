@@ -60,11 +60,9 @@ import { PlaceholderPage } from '@/pages/PlaceholderPage';
 import { SubscriptionsPage } from '@/pages/SubscriptionsPage';
 import { SubscriptionDetailPage } from '@/pages/SubscriptionDetailPage';
 import { DataOverviewPage } from '@/pages/DataOverviewPage';
-import { JobCenterPage } from '@/pages/JobCenterPage';
-import { MonitoringJobsPage } from '@/pages/MonitoringJobsPage';
 import { MonitoringJobDetailPage } from '@/pages/MonitoringJobDetailPage';
+import { JobFactoryPage, JobFactoryRedirect, RunDetailRedirect } from '@/pages/JobFactoryPage';
 import { RunDetailPage } from '@/pages/RunDetailPage';
-import { SchedulesPage } from '@/pages/SchedulesPage';
 import { LineagePage } from '@/pages/LineagePage';
 import { SyncMonitorPage } from '@/pages/SyncMonitorPage';
 import { ConnectorsPage } from '@/pages/ConnectorsPage';
@@ -231,16 +229,18 @@ function AppRoutes() {
       <Route path="/data/connectors/new" element={<ProtectedRoute><AddConnectorWizardPage /></ProtectedRoute>} />
       <Route path="/data/connectors/:id" element={<ProtectedRoute><ConnectorDetailPage /></ProtectedRoute>} />
       <Route path="/data/connectors/:id/monitor" element={<ProtectedRoute><SyncMonitorPage /></ProtectedRoute>} />
-      <Route path="/data/runs" element={<ProtectedRoute><JobCenterPage /></ProtectedRoute>} />
-      <Route path="/monitoring" element={<Navigate to="/monitoring/jobs" replace />} />
-      <Route path="/monitoring/jobs" element={<ProtectedRoute><MonitoringJobsPage /></ProtectedRoute>} />
+      {/* Monitoring › Job Factory: workflows, runs and schedules in one module. Old addresses forward. */}
+      <Route path="/monitoring" element={<ProtectedRoute><JobFactoryPage /></ProtectedRoute>} />
+      <Route path="/monitoring/jobs" element={<JobFactoryRedirect tab="workflows" />} />
       <Route path="/monitoring/jobs/:id" element={<ProtectedRoute><MonitoringJobDetailPage /></ProtectedRoute>} />
-      <Route path="/data/runs/:runId" element={<ProtectedRoute><RunDetailPage /></ProtectedRoute>} />
+      <Route path="/monitoring/runs/:runId" element={<ProtectedRoute><RunDetailPage /></ProtectedRoute>} />
+      <Route path="/data/runs" element={<JobFactoryRedirect tab="runs" />} />
+      <Route path="/data/runs/:runId" element={<RunDetailRedirect />} />
       <Route path="/data/jobs" element={<ProtectedRoute><DataJobsPage /></ProtectedRoute>} />
       <Route path="/data/jobs/:id" element={<ProtectedRoute><DataJobDetailPage /></ProtectedRoute>} />
       <Route path="/data/automations" element={<ProtectedRoute><AutomationsPage /></ProtectedRoute>} />
       <Route path="/data/automations/:id" element={<ProtectedRoute><AutomationEditorPage /></ProtectedRoute>} />
-      <Route path="/data/schedules" element={<ProtectedRoute><SchedulesPage /></ProtectedRoute>} />
+      <Route path="/data/schedules" element={<JobFactoryRedirect tab="schedules" />} />
       <Route path="/data/lineage" element={<ProtectedRoute><LineagePage /></ProtectedRoute>} />
       <Route path="/data/quality" element={<ProtectedRoute><DataQualityPage /></ProtectedRoute>} />
       <Route path="/data/*" element={<ProtectedRoute><PlaceholderPage title="Data Platform" /></ProtectedRoute>} />

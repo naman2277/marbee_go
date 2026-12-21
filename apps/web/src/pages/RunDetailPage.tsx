@@ -81,8 +81,8 @@ export function RunDetailPage() {
       <Card className="m-1 flex items-center gap-3 p-6 text-sm text-red-700">
         <AlertCircle className="h-5 w-5 shrink-0" />
         <span>Couldn&apos;t load this run.</span>
-        <Link to="/data/runs" className="underline">
-          Back to Job Center
+        <Link to="/monitoring?tab=runs" className="underline">
+          Back to Job Factory
         </Link>
       </Card>
     );
@@ -107,8 +107,8 @@ export function RunDetailPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <Link
-            to={ctx.data?.campaign ? `/campaigns/${ctx.data.campaign.id}` : '/data/runs'}
-            title={ctx.data?.campaign ? `Back to ${ctx.data.campaign.name}` : 'Back to Job Center'}
+            to={ctx.data?.campaign ? `/campaigns/${ctx.data.campaign.id}` : '/monitoring?tab=runs'}
+            title={ctx.data?.campaign ? `Back to ${ctx.data.campaign.name}` : 'Back to Job Factory'}
             className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
           >
             <ArrowLeft className="h-5 w-5" />
