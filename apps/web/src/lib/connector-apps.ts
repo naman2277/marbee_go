@@ -213,16 +213,23 @@ const SYNONYMS: Record<string, string[]> = {
   city: ['city', 'town'],
 };
 
-/** Suggest a target field for a source column: exact name, then known synonyms, then contains. */
-export function suggestTarget(source: string, targets: string[]): string {
-  const s = norm(source);
-  const exact = targets.find((t) => norm(t) === s);
-  if (exact) return exact;
-  for (const t of targets) {
-    const syn = SYNONYMS[t.toLowerCase()] ?? SYNONYMS[norm(t)];
-    if (syn?.includes(s)) return t;
+/** Suggest a target per source column. Exact names win first, then synonyms, then "contains"; a target is used once. */
+export function suggestMapping(sources: string[], targets: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  const taken = new Set<string>();
+  const passes: Array<(s: string, t: string) => boolean> = [
+    (s, t) => norm(t) === s,
+    (s, t) => Object.entries(SYNONYMS).some(([k, g]) => { const all = [norm(k), ...g]; return all.includes(s) && all.includes(norm(t)); }),
+    (s, t) => norm(t).length > 3 && (s.includes(norm(t)) || norm(t).includes(s)),
+  ];
+  for (const match of passes) {
+    for (const src of sources) {
+      if (out[src]) continue;
+      const t = targets.find((x) => !taken.has(x) && match(norm(src), x));
+      if (t) { out[src] = t; taken.add(t); }
+    }
   }
-  return targets.find((t) => norm(t).length > 3 && (s.includes(norm(t)) || norm(t).includes(s))) ?? '';
+  return out;
 }
 
 export const SCHEDULES = [

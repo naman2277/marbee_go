@@ -1126,3 +1126,18 @@ really works. Spec: `docs/cpo/specs/2026-12-connectors-certified.md`.
   /feature-planning. "Sync now" stays on the connection page until Automations nodes exist (it is the only way to
   exercise a pull end to end).
 
+## D-063 · Connectors app list + simple 4-step setup (2026-12-22) — supersedes the D-062 proposal
+- **CEO decision:** Connectors offers exactly: Gmail, Google Sheets, Google Ads, Google Drive, Meta Lead Ads, Shopify,
+  WooCommerce (coming soon), SFTP, Slack, Webhook, REST API, CSV/Excel upload. One left-nav item, "Connectors"
+  (Marketplace entry removed; old link redirects). Setup redesigned with proper field mapping.
+- **Built:** 4 steps — Choose app (+ what it should do) → Connect & test (server test must pass) → Map fields
+  (published schema, auto-suggested matches used once each, clean-up transform, key fields for de-duplication) →
+  Schedule & save. Leaving discards the draft. New connectors Gmail, Google Ads, Slack (10 mock cases each).
+  "Connect with Google" (connector-oauth: HMAC-signed state, 10-min expiry, refresh token sealed server-side,
+  redirect back only to allowlisted/https origins) for Gmail, Sheets, Drive, Ads; service-account keys still work.
+- **CEO actions (₹0):** Google Cloud OAuth client (web) with redirect URI
+  `https://<project>.supabase.co/functions/v1/connector-oauth/callback`; Gmail scopes need Google verification before
+  non-test users can connect (test users work immediately). Google Ads needs a developer token (apply in the Ads API
+  Center; test-account access is immediate). Slack: create an app with chat:write and paste its bot token.
+- **Not yet:** live vendor runs (0 of 12), Automations using the connections, scheduled runs for uncertified types.
+

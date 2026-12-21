@@ -10,7 +10,7 @@ import { supabase } from '@/lib/supabase';
 import { invokeFunction } from '@/lib/functions';
 import { fetchSchemasWithFields } from '@/lib/fetch-schemas';
 import { cn } from '@/lib/utils';
-import { CONNECTOR_APPS, SCHEDULES, appById, suggestTarget, visible, type AppField, type ConnectorApp } from '@/lib/connector-apps';
+import { CONNECTOR_APPS, SCHEDULES, appById, suggestMapping, visible, type AppField, type ConnectorApp } from '@/lib/connector-apps';
 
 type TestResult = { ok: boolean; message: string; checks?: Array<{ label: string; ok: boolean; detail?: string }> };
 type MapRow = { source: string; target: string; transform: string; key: boolean };
@@ -59,8 +59,9 @@ export default function ConnectorSetupPage() {
   // Re-suggest the mapping whenever the columns or the chosen schema change.
   useEffect(() => {
     if (!columns.length) return;
+    const guess = inboundDir ? suggestMapping(columns, targetFields) : {};
     setRows(columns.map((c) => {
-      const t = inboundDir ? suggestTarget(c, targetFields) : c;
+      const t = inboundDir ? guess[c] ?? '' : c;
       return { source: c, target: t, transform: /email/i.test(t) ? 'lowercase' : /phone|mobile/i.test(t) ? 'phone_in' : 'none', key: false };
     }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -178,11 +179,17 @@ export default function ConnectorSetupPage() {
     } catch (e) { setErr(e instanceof Error ? e.message : 'Could not save'); } finally { setBusy(null); }
   }
 
+  /** Leaving without saving removes the draft row (and its sealed secrets, by cascade). */
+  async function leave() {
+    if (connectorId) await supabase.from('connectors').delete().eq('id', connectorId).eq('status', 'draft');
+    navigate('/data/connectors');
+  }
+
   const canNext = [Boolean(app && mode), Boolean(test?.ok), !inboundDir || Boolean(schemaId && rows.some((r) => r.target)), true][step];
 
   return (
     <div className="mx-auto max-w-5xl space-y-5 p-6">
-      <button type="button" onClick={() => navigate('/data/connectors')} className="inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800"><ArrowLeft className="h-4 w-4" />Connectors</button>
+      <button type="button" onClick={() => void leave()} className="inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800"><ArrowLeft className="h-4 w-4" />Connectors</button>
       <div>
         <h1 className="text-2xl font-semibold text-slate-900">Add a connector</h1>
         <p className="text-sm text-slate-500">Connect an app, test it, and decide where its data goes.</p>
@@ -350,7 +357,7 @@ export default function ConnectorSetupPage() {
       </section>
 
       <div className="flex items-center justify-between">
-        <button type="button" onClick={() => (step ? setStep(step - 1) : navigate('/data/connectors'))} className="rounded-xl px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100">{step ? 'Back' : 'Cancel'}</button>
+        <button type="button" onClick={() => (step ? setStep(step - 1) : void leave())} className="rounded-xl px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100">{step ? 'Back' : 'Cancel'}</button>
         {step < 3 ? (
           <button type="button" disabled={!canNext} onClick={() => setStep(step + 1)} className="rounded-xl bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-40">Continue</button>
         ) : (

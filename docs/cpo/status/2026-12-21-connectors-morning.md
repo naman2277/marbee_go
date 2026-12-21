@@ -73,3 +73,19 @@ Create environment `connectors-sandbox` (required reviewer: you). Secrets: `SHOP
 
 ## 9. Merge
 Only after you read the PR and say OK. The CTO will not merge.
+
+## 2026-12-22 additions (D-063: new app list + setup flow)
+1. **SQL 162** (dev): paste `supabase/sql/162_connectors_apps.sql` in the SQL editor → Run. Adds Gmail, Google Ads, Slack.
+2. **Redeploy** from `supabase/web-deploy/`: `connectors`, `connector-worker`, `connector-hook` (same JWT settings as
+   before) and **new** `connector-oauth` with **Enforce JWT OFF** (Google calls it back without a login).
+3. **Google sign-in (for Gmail / Sheets / Drive / Ads):** Google Cloud Console → APIs & Services →
+   - enable Gmail API, Google Sheets API, Google Drive API, Google Ads API;
+   - OAuth consent screen: External, add yourself as a test user;
+   - Credentials → Create OAuth client ID → Web application → Authorized redirect URI:
+     `https://uqffhyaftlwetqigfenp.supabase.co/functions/v1/connector-oauth/callback`;
+   - Supabase → Edge Functions → Secrets: `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`,
+     and `APP_ORIGINS` = `http://localhost:5186` (comma-separate your real app URL later).
+4. **Google Ads (optional now):** Ads API Center → developer token → Supabase secret `GOOGLE_ADS_DEVELOPER_TOKEN`.
+5. **Slack (optional now):** api.slack.com/apps → Create app → OAuth scopes: chat:write → Install → copy the Bot token
+   and paste it in Connectors → Slack (never in chat).
+
