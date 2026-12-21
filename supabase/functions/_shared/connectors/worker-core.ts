@@ -53,7 +53,9 @@ export async function runSync(type: ConnectorType, ctx: Ctx, mapping: MappingRow
     await deps.finishRun(st.run_id!, { ok: true, rowsIn: st.rows_in ?? 0, rejected: st.rejected ?? 0, code: null, message: `${st.rows_in ?? 0} rows read`, cursor: { final: st.inner }, errors, drift: st.drift ?? null });
     return 'done';
   } catch (e) {
-    const err = e instanceof ConnectorError ? e : new ConnectorError('network', e instanceof Error ? e.message : 'Sync failed');
+    const msg = e instanceof Error ? e.message : 'Sync failed';
+    // Database refusals about setup (no target schema, unmapped columns) are configuration errors, not network faults.
+    const err = e instanceof ConnectorError ? e : new ConnectorError(/target schema|mapping|not mapped|no such column/i.test(msg) ? 'config' : 'network', msg);
     // Keep the resume point: the next run continues from the last good batch.
     await deps.finishRun(st.run_id!, { ok: false, rowsIn: st.rows_in ?? 0, rejected: st.rejected ?? 0, code: err.code, message: redact(err.message, ctx.secrets), cursor: { final: st.inner }, errors, drift: st.drift ?? null });
     return 'failed';
