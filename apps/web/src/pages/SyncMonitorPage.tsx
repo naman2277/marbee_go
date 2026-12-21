@@ -1,5 +1,7 @@
 import { useEffect } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useLocation, useParams } from 'react-router-dom';
+import { backTarget, jobFactoryHref } from '@/lib/job-factory';
+import { setBreadcrumbOverride } from '@/lib/breadcrumb-override';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
@@ -26,6 +28,20 @@ export function SyncMonitorPage() {
   const { tenantId } = useAuth();
   const qc = useQueryClient();
   const { data, isLoading, isError, refetch } = useSyncMonitor(id);
+  // Opened from Monitoring › Job Factory › Runs: back and the top bar stay in Job Factory.
+  const location = useLocation();
+  const fromFactory = backTarget(location.state);
+  const fromFactoryTo = fromFactory?.to;
+  useEffect(() => {
+    if (!fromFactoryTo) return;
+    setBreadcrumbOverride({ path: location.pathname, crumbs: [
+      { label: 'Monitoring', path: jobFactoryHref('jobs') },
+      { label: 'Job Factory', path: jobFactoryHref('jobs') },
+      { label: 'Runs', path: jobFactoryHref('runs') },
+      { label: 'Connector sync' },
+    ] });
+    return () => setBreadcrumbOverride(null);
+  }, [fromFactoryTo, location.pathname]);
 
   // Live: refetch on any run change for this connector.
   useEffect(() => {
@@ -109,7 +125,8 @@ export function SyncMonitorPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <Link
-            to={`/data/connectors/${connector.id}`}
+            to={fromFactory?.to ?? `/data/connectors/${connector.id}`}
+            title={fromFactory?.title ?? 'Back to connector'}
             className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
           >
             <ArrowLeft className="h-5 w-5" />
