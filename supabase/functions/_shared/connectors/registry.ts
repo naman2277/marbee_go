@@ -10,6 +10,9 @@ import { zohoType } from './zoho-crm.ts';
 import { metaLeadsType } from './meta-leads.ts';
 import { s3Type } from './s3.ts';
 import { googleDriveType } from './google-drive.ts';
+import { gmailType } from './gmail.ts';
+import { googleAdsType } from './google-ads.ts';
+import { slackType } from './slack.ts';
 import { str } from './core.ts';
 import type { ConnectorType, Row } from './core.ts';
 
@@ -27,6 +30,9 @@ export const CONNECTOR_TYPES: Record<string, ConnectorType> = {
   meta_leads: metaLeadsType(),
   s3: s3Type(),
   google_drive: googleDriveType(),
+  gmail: gmailType(),
+  google_ads: googleAdsType(),
+  slack: slackType(),
   // database: needs a network driver on the edge runtime (same spike)
   // sftp: needs an SSH transport on the edge runtime — see docs/cpo/connectors/spike-sftp-mysql-deno.md
 };

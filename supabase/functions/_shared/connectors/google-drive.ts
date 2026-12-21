@@ -5,7 +5,7 @@
 import { ConnectorError, httpCall, parseJson, str } from './core.ts';
 import type { Batch, ConnectorType, Ctx, Row, TestResult } from './core.ts';
 import { MAX_FILE_BYTES, parseAny, toCsv } from './files.ts';
-import { googleAccessToken, parseServiceAccount } from './google-sheets.ts';
+import { googleAccessToken, googleWho } from './google-sheets.ts';
 import { patternToRegex } from './sftp.ts';
 
 export type DriveHosts = { tokenUrl: string; api: string; upload: string };
@@ -28,7 +28,7 @@ export function googleDriveType(h: DriveHosts = DRIVE): ConnectorType {
       return await httpCall(ctx, { url, method: init.method ?? 'GET', body: init.body, headers: { authorization: `Bearer ${t}`, ...init.headers } });
     } catch (e) {
       if (e instanceof ConnectorError && (e.status === 403 || e.status === 404)) {
-        const email = (() => { try { return parseServiceAccount(ctx.secrets.service_account_json).client_email; } catch { return 'the service account'; } })();
+        const email = googleWho(ctx);
         throw new ConnectorError(e.status === 404 ? 'not_found' : 'auth', e.status === 404 ? `Folder or file not found — share the folder with ${email}` : `No access — share the folder with ${email}`, { status: e.status });
       }
       throw e;
@@ -52,7 +52,7 @@ export function googleDriveType(h: DriveHosts = DRIVE): ConnectorType {
     key: 'google_drive',
     version: '1.0.0',
     directions: ['pull', 'push'],
-    secretKeys: ['service_account_json'],
+    secretKeys: ['service_account_json', 'refresh_token'],
     async test(ctx: Ctx): Promise<TestResult> {
       try {
         const j = parseJson((await call(ctx, `${h.api}/files/${folderId(ctx)}?fields=id,name,mimeType&supportsAllDrives=true`)).text) as { name?: string; mimeType?: string };

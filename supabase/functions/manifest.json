@@ -11,6 +11,8 @@
 
     "connector-hook":             { "verifyJwt": false, "why": "public inbound webhooks (D-060): per-endpoint HMAC signature, replay window, rate limits — checked in code" },
 
+    "connector-oauth":            { "verifyJwt": false, "why": "Google redirects to /callback without a JWT; state is HMAC-signed + 10-min expiry; start checks the user JWT in code" },
+
     "connector-worker":           { "verifyJwt": false, "why": "pg_cron/pg_net calls it with the worker key or service key (checked in code)" },
 
     "connectors":                 { "verifyJwt": true,  "why": "signed-in users only (D-060): secrets, test, discover, sync now; connectors.manage checked in code" },

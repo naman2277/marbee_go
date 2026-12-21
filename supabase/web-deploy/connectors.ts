@@ -1419,6 +1419,7 @@ const tokens = new WeakMap<Ctx, { t: string; exp: number }>();
 async function googleAccessToken(ctx: Ctx, tokenUrl: string, scope: string): Promise<string> {
   const c = tokens.get(ctx);
   if (c && c.exp > ctx.env.now() + 60_000) return c.t;
+  if (ctx.secrets.refresh_token) return googleRefresh(ctx, tokenUrl);
   const sa = parseServiceAccount(ctx.secrets.service_account_json);
   const jwt = await signJwt(sa, tokenUrl, scope, Math.floor(ctx.env.now() / 1000));
   const res = await httpCall(ctx, { url: tokenUrl, method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -1428,6 +1429,25 @@ async function googleAccessToken(ctx: Ctx, tokenUrl: string, scope: string): Pro
   if (!j?.access_token) throw new ConnectorError('auth', 'Google returned no access token');
   tokens.set(ctx, { t: j.access_token, exp: ctx.env.now() + (Number(j.expires_in) || 3600) * 1000 });
   return j.access_token;
+}
+
+/** "Connect with Google" (OAuth): the stored refresh token + Marbee's OAuth client (injected by the runtime). */
+async function googleRefresh(ctx: Ctx, tokenUrl: string): Promise<string> {
+  const id = ctx.secrets.oauth_client_id, secret = ctx.secrets.oauth_client_secret;
+  if (!id || !secret) throw new ConnectorError('config', 'Google sign-in is not set up on this server yet');
+  const res = await httpCall(ctx, { url: tokenUrl, method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: ctx.secrets.refresh_token, client_id: id, client_secret: secret }).toString() }, { retries: 2 })
+    .catch((e) => { if (e instanceof ConnectorError && (e.code === 'client' || e.code === 'auth')) throw new ConnectorError('auth', 'Google access was removed or expired — connect with Google again'); throw e; });
+  const j = parseJson(res.text, 'token response') as { access_token?: string; expires_in?: number };
+  if (!j?.access_token) throw new ConnectorError('auth', 'Google returned no access token');
+  tokens.set(ctx, { t: j.access_token, exp: ctx.env.now() + (Number(j.expires_in) || 3600) * 1000 });
+  return j.access_token;
+}
+
+/** Who to tell the user to share a file with: the service account, or the signed-in Google account. */
+function googleWho(ctx: Ctx): string {
+  if (ctx.secrets.refresh_token) return str(ctx.config.google_email) || 'the Google account you connected';
+  try { return parseServiceAccount(ctx.secrets.service_account_json).client_email; } catch { return 'the service account'; }
 }
 
 function sheetRef(ctx: Ctx): { id: string; sheet: string } {
@@ -1444,7 +1464,7 @@ async function api(ctx: Ctx, h: GoogleHosts, path: string, init: { method?: stri
     return await httpCall(ctx, { url: `${h.sheetsBase}/${path}`, method: init.method ?? 'GET', headers: { authorization: `Bearer ${t}`, 'content-type': 'application/json' }, body: init.body });
   } catch (e) {
     if (e instanceof ConnectorError && (e.status === 403 || e.status === 404)) {
-      const email = (() => { try { return parseServiceAccount(ctx.secrets.service_account_json).client_email; } catch { return 'the service account'; } })();
+      const email = googleWho(ctx);
       throw new ConnectorError(e.status === 404 ? 'not_found' : 'auth', e.status === 404 ? 'Spreadsheet or sheet not found' : `No access — share the sheet with ${email}`, { status: e.status });
     }
     throw e;
@@ -1479,12 +1499,11 @@ function googleSheetsType(h: GoogleHosts = GOOGLE): ConnectorType {
     key: 'google_sheets',
     version: '1.0.0',
     directions: ['pull', 'push'],
-    secretKeys: ['service_account_json'],
+    secretKeys: ['service_account_json', 'refresh_token'],
     async test(ctx: Ctx): Promise<TestResult> {
       const checks = [];
       try {
-        const sa = parseServiceAccount(ctx.secrets.service_account_json);
-        checks.push({ label: 'Service account', ok: true, detail: sa.client_email });
+        checks.push({ label: ctx.secrets.refresh_token ? 'Google account' : 'Service account', ok: true, detail: googleWho(ctx) });
         const { id } = sheetRef(ctx);
         const res = await api(ctx, h, `${id}?fields=properties.title,sheets.properties.title`);
         const meta = parseJson(res.text) as { properties?: { title?: string }; sheets?: Array<{ properties?: { title?: string } }> };
@@ -2626,7 +2645,7 @@ function googleDriveType(h: DriveHosts = DRIVE): ConnectorType {
       return await httpCall(ctx, { url, method: init.method ?? 'GET', body: init.body, headers: { authorization: `Bearer ${t}`, ...init.headers } });
     } catch (e) {
       if (e instanceof ConnectorError && (e.status === 403 || e.status === 404)) {
-        const email = (() => { try { return parseServiceAccount(ctx.secrets.service_account_json).client_email; } catch { return 'the service account'; } })();
+        const email = googleWho(ctx);
         throw new ConnectorError(e.status === 404 ? 'not_found' : 'auth', e.status === 404 ? `Folder or file not found — share the folder with ${email}` : `No access — share the folder with ${email}`, { status: e.status });
       }
       throw e;
@@ -2650,7 +2669,7 @@ function googleDriveType(h: DriveHosts = DRIVE): ConnectorType {
     key: 'google_drive',
     version: '1.0.0',
     directions: ['pull', 'push'],
-    secretKeys: ['service_account_json'],
+    secretKeys: ['service_account_json', 'refresh_token'],
     async test(ctx: Ctx): Promise<TestResult> {
       try {
         const j = parseJson((await call(ctx, `${h.api}/files/${folderId(ctx)}?fields=id,name,mimeType&supportsAllDrives=true`)).text) as { name?: string; mimeType?: string };
@@ -2715,6 +2734,384 @@ function googleDriveType(h: DriveHosts = DRIVE): ConnectorType {
   };
 }
 
+// ---- _shared/connectors/gmail.ts -------------------------------------------------------------------
+// Gmail connector (D-063). Login: "Connect with Google" (refresh token, scopes gmail.readonly + gmail.send).
+// Pull: messages matching a Gmail search become rows (incremental by date, paged). Push: send one plain-text email
+// per record from the connected address. Hosts pinned; header injection refused; bodies capped.
+
+
+type GmailHosts = { tokenUrl: string; api: string };
+const GMAIL: GmailHosts = { tokenUrl: 'https://oauth2.googleapis.com/token', api: 'https://gmail.googleapis.com/gmail/v1/users/me' };
+const GMAIL_PAGE = 50;
+const GMAIL_BODY_MAX = 10_000;
+const GMAIL_MAX_SEND = 100;
+const EMAIL_RE = /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[^\s@<>"',;]+$/;
+
+type Part = { mimeType?: string; body?: { data?: string }; parts?: Part[] };
+type Msg = { id: string; threadId?: string; snippet?: string; internalDate?: string; labelIds?: string[]; payload?: Part & { headers?: Array<{ name: string; value: string }> } };
+type Cursor = { pageToken?: string; since?: number; maxSeen?: number };
+
+const gmailEnc = new TextEncoder();
+function gmailB64url(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function fromB64url(s: string): string {
+  const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/'));
+  return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+}
+function findPart(p: Part | undefined, mime: string): string {
+  if (!p) return '';
+  if (p.mimeType === mime && p.body?.data) return fromB64url(p.body.data);
+  for (const c of p.parts ?? []) { const t = findPart(c, mime); if (t) return t; }
+  return '';
+}
+/** Prefer text/plain anywhere in the tree; fall back to text/html with tags stripped. */
+function plainText(p: Part | undefined): string {
+  return findPart(p, 'text/plain') || findPart(p, 'text/html').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+/** "Asha Rao <asha@x.in>" → { name, email } */
+function parseAddress(v: string): { name: string; email: string } {
+  const m = v.match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/);
+  return m ? { name: m[1].trim(), email: m[2].trim().toLowerCase() } : { name: '', email: v.trim().toLowerCase() };
+}
+function messageToRow(m: Msg): Row {
+  const h = Object.fromEntries((m.payload?.headers ?? []).map((x) => [x.name.toLowerCase(), x.value]));
+  const from = parseAddress(str(h.from));
+  return {
+    id: m.id, thread_id: str(m.threadId), from: str(h.from), from_email: from.email, from_name: from.name, to: str(h.to),
+    subject: str(h.subject), date: new Date(Number(m.internalDate) || Date.parse(str(h.date)) || 0).toISOString(),
+    snippet: str(m.snippet), body_text: plainText(m.payload).slice(0, GMAIL_BODY_MAX), labels: (m.labelIds ?? []).join(','),
+  };
+}
+
+/** Plain-text RFC 2822 message; every header value checked for CR/LF (header injection). */
+function buildMime(to: string, subject: string, body: string, fromName?: string, fromEmail?: string): string {
+  for (const v of [to, subject, fromName ?? '']) if (/[\r\n]/.test(v)) throw new ConnectorError('client', 'Line breaks are not allowed in email headers');
+  if (!EMAIL_RE.test(to)) throw new ConnectorError('client', 'Recipient is not a valid email');
+  const word = (s: string) => `=?UTF-8?B?${btoa(String.fromCharCode(...gmailEnc.encode(s)))}?=`;
+  const lines = [
+    ...(fromName && fromEmail ? [`From: ${word(fromName)} <${fromEmail}>`] : []),
+    `To: ${to}`, `Subject: ${word(subject)}`, 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '',
+    gmailB64url(gmailEnc.encode(body)).replace(/-/g, '+').replace(/_/g, '/').replace(/(.{76})/g, '$1\r\n'),
+  ];
+  return lines.join('\r\n');
+}
+
+function gmailType(h: GmailHosts = GMAIL): ConnectorType {
+  async function call(ctx: Ctx, path: string, init: { method?: string; body?: string } = {}) {
+    if (!ctx.secrets.refresh_token) throw new ConnectorError('config', 'Connect with Google first');
+    const t = await googleAccessToken(ctx, h.tokenUrl, 'https://www.googleapis.com/auth/gmail.readonly');
+    return httpCall(ctx, { url: `${h.api}/${path}`, method: init.method ?? 'GET', headers: { authorization: `Bearer ${t}`, 'content-type': 'application/json' }, body: init.body })
+      .catch((e) => {
+        if (e instanceof ConnectorError && e.status === 403) throw new ConnectorError('auth', 'Gmail access was not granted — connect with Google again and allow Gmail', { status: 403 });
+        throw e;
+      });
+  }
+  return {
+    key: 'gmail',
+    version: '1.0.0',
+    directions: ['pull', 'push'],
+    secretKeys: ['refresh_token'],
+    async test(ctx: Ctx): Promise<TestResult> {
+      const checks = [];
+      try {
+        const p = parseJson((await call(ctx, 'profile')).text) as { emailAddress?: string; messagesTotal?: number };
+        checks.push({ label: 'Gmail account', ok: true, detail: str(p.emailAddress) });
+        if (str(ctx.config.mode) !== 'send') {
+          const q = str(ctx.config.query);
+          const l = parseJson((await call(ctx, `messages?maxResults=1&q=${encodeURIComponent(q)}`)).text) as { resultSizeEstimate?: number };
+          checks.push({ label: 'Search', ok: true, detail: `${q || 'all mail'} · about ${Number(l.resultSizeEstimate ?? 0)} matching` });
+        }
+        return { ok: true, checks, message: 'Connection test passed' };
+      } catch (e) {
+        const err = e instanceof ConnectorError ? e : new ConnectorError('network', 'Could not reach Gmail');
+        checks.push({ label: 'Connection', ok: false, detail: err.message });
+        return { ok: false, checks, message: err.message, code: err.code };
+      }
+    },
+    async discover(ctx: Ctx): Promise<SourceColumn[]> {
+      if (str(ctx.config.mode) === 'send') return ['to', 'subject', 'body'].map((name) => ({ name, type: 'text' as const }));
+      return ['id', 'thread_id', 'from', 'from_email', 'from_name', 'to', 'subject', 'date', 'snippet', 'body_text', 'labels']
+        .map((name) => ({ name, type: name === 'date' ? 'date' as const : 'text' as const }));
+    },
+    async *pull(ctx: Ctx, cursorIn: unknown): AsyncGenerator<Batch> {
+      const cur = (cursorIn ?? {}) as Cursor;
+      // Mid-run resume keeps the run's own lower bound; a fresh run starts after the newest message seen last time.
+      const since = cur.pageToken !== undefined ? cur.since : cur.maxSeen ?? cur.since;
+      let maxSeen = cur.maxSeen ?? since ?? 0;
+      let token = cur.pageToken;
+      const q = [str(ctx.config.query), since ? `after:${Math.floor(since / 1000)}` : ''].filter(Boolean).join(' ');
+      do {
+        const l = parseJson((await call(ctx, `messages?maxResults=${GMAIL_PAGE}&q=${encodeURIComponent(q)}${token ? `&pageToken=${encodeURIComponent(token)}` : ''}`)).text) as { messages?: Array<{ id: string }>; nextPageToken?: string };
+        const rows: Row[] = [];
+        const rejected: RejectedRow[] = [];
+        for (const [i, m] of (l.messages ?? []).entries()) {
+          try {
+            const full = parseJson((await call(ctx, `messages/${encodeURIComponent(m.id)}?format=full`)).text) as Msg;
+            const t = Number(full.internalDate) || 0;
+            if (since && t <= since) continue;
+            maxSeen = Math.max(maxSeen, t);
+            rows.push(messageToRow(full));
+          } catch (e) {
+            if (e instanceof ConnectorError && e.code === 'not_found') { rejected.push({ index: i, reason: 'message deleted' }); continue; }
+            throw e;
+          }
+        }
+        token = l.nextPageToken;
+        yield { rows, rejected, cursor: token ? { pageToken: token, since, maxSeen } : { maxSeen }, done: !token };
+      } while (token);
+    },
+    async push(ctx: Ctx, rows: Row[]): Promise<PushResult> {
+      const failed: RejectedRow[] = [];
+      let sent = 0;
+      const fromName = str(ctx.config.from_name).trim();
+      const fromEmail = fromName ? str((parseJson((await call(ctx, 'profile')).text) as { emailAddress?: string }).emailAddress) : '';
+      for (const [i, r] of rows.entries()) {
+        if (i >= GMAIL_MAX_SEND) { failed.push({ index: i, reason: 'over the per-run limit; sent next run' }); continue; }
+        try {
+          const raw = gmailB64url(gmailEnc.encode(buildMime(str(r.to).trim(), str(r.subject), str(r.body ?? r.text), fromName || undefined, fromEmail || undefined)));
+          await call(ctx, 'messages/send', { method: 'POST', body: JSON.stringify({ raw }) });
+          sent += 1;
+        } catch (e) {
+          if (e instanceof ConnectorError && (e.code === 'auth' || e.code === 'config')) throw e;
+          failed.push({ index: i, reason: e instanceof Error ? e.message : 'failed' });
+        }
+      }
+      return { sent, failed };
+    },
+  };
+}
+
+// ---- _shared/connectors/google-ads.ts --------------------------------------------------------------
+// Google Ads connector (D-063). Login: "Connect with Google" (scope adwords) + Marbee's developer token (server env).
+// Pull (mode "report"): daily campaign performance via GAQL search, paged; re-reads the last 3 days each run because
+// conversions settle late. Push (mode "audience"): Customer Match upload through an offline user data job, with
+// emails/phones normalised and SHA-256 hashed on our server (Google never receives plain PII from us).
+
+
+type AdsHosts = { tokenUrl: string; api: string };
+const ADS: AdsHosts = { tokenUrl: 'https://oauth2.googleapis.com/token', api: 'https://googleads.googleapis.com/v18' };
+const ADS_SETTLE_DAYS = 3;
+const ADS_MAX_UPLOAD = 1000;
+
+const adsCustomerId = (v: unknown) => str(v).replace(/[\s-]/g, '');
+const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+async function adsSha256Hex(s: string): Promise<string> {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+/** Google's Customer Match rules: trim + lowercase; for gmail.com/googlemail.com drop dots before @. */
+function normEmail(v: unknown): string {
+  const e = str(v).trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) return '';
+  const [local, domain] = e.split('@');
+  return /^(gmail|googlemail)\.com$/.test(domain) ? `${local.replace(/\./g, '')}@${domain}` : e;
+}
+/** E.164; bare 10-digit numbers are taken as Indian (+91). */
+function normPhone(v: unknown): string {
+  const raw = str(v).trim();
+  const d = raw.replace(/\D/g, '');
+  if (!d) return '';
+  if (raw.startsWith('+')) return d.length >= 8 && d.length <= 15 ? `+${d}` : '';
+  if (d.length === 10) return `+91${d}`;
+  if (d.length === 12 && d.startsWith('91')) return `+${d}`;
+  return '';
+}
+
+function googleAdsType(h: AdsHosts = ADS): ConnectorType {
+  function ids(ctx: Ctx) {
+    const cid = adsCustomerId(ctx.config.customer_id);
+    if (!/^\d{10}$/.test(cid)) throw new ConnectorError('config', 'Ads account ID should be 10 digits, like 123-456-7890');
+    const login = adsCustomerId(ctx.config.login_customer_id);
+    if (login && !/^\d{10}$/.test(login)) throw new ConnectorError('config', 'Manager account ID should be 10 digits');
+    return { cid, login };
+  }
+  async function call(ctx: Ctx, path: string, body: unknown) {
+    if (!ctx.secrets.refresh_token) throw new ConnectorError('config', 'Connect with Google first');
+    if (!ctx.secrets.ads_developer_token) throw new ConnectorError('config', 'Google Ads is not enabled on this server yet (developer token missing)');
+    const { login } = ids(ctx);
+    const t = await googleAccessToken(ctx, h.tokenUrl, 'https://www.googleapis.com/auth/adwords');
+    const res = await httpCall(ctx, {
+      url: `${h.api}/${path}`, method: 'POST', body: JSON.stringify(body),
+      headers: { authorization: `Bearer ${t}`, 'developer-token': ctx.secrets.ads_developer_token, 'content-type': 'application/json', ...(login ? { 'login-customer-id': login } : {}) },
+    }).catch((e) => {
+      if (e instanceof ConnectorError && (e.status === 401 || e.status === 403)) throw new ConnectorError('auth', 'This Google account cannot access that Ads account', { status: e.status });
+      if (e instanceof ConnectorError && e.status === 400) throw new ConnectorError('config', 'Google Ads rejected the request — check the account and audience IDs', { status: 400 });
+      throw e;
+    });
+    return parseJson(res.text, 'Google Ads response') as Record<string, unknown>;
+  }
+  const search = (ctx: Ctx, query: string, pageToken?: string) =>
+    call(ctx, `customers/${ids(ctx).cid}/googleAds:search`, { query, ...(pageToken ? { pageToken } : {}) }) as Promise<{ results?: Array<Record<string, any>>; nextPageToken?: string }>;
+
+  return {
+    key: 'google_ads',
+    version: '1.0.0',
+    directions: ['pull', 'push'],
+    secretKeys: ['refresh_token'],
+    async test(ctx: Ctx): Promise<TestResult> {
+      const checks = [];
+      try {
+        const r = await search(ctx, 'SELECT customer.id, customer.descriptive_name, customer.currency_code FROM customer LIMIT 1');
+        const cu = r.results?.[0]?.customer ?? {};
+        checks.push({ label: 'Ads account', ok: true, detail: `${str(cu.descriptiveName) || ids(ctx).cid} (${str(cu.currencyCode)})` });
+        if (str(ctx.config.mode) === 'audience') {
+          const list = adsCustomerId(ctx.config.user_list_id);
+          if (!/^\d+$/.test(list)) throw new ConnectorError('config', 'Audience (user list) ID should be a number');
+          const u = await search(ctx, `SELECT user_list.name, user_list.type FROM user_list WHERE user_list.id = ${list}`);
+          const ul = u.results?.[0]?.userList;
+          if (!ul) throw new ConnectorError('not_found', 'Audience not found in this Ads account');
+          if (str(ul.type) !== 'CRM_BASED') throw new ConnectorError('config', 'That audience is not a Customer Match (customer list) audience');
+          checks.push({ label: 'Audience', ok: true, detail: str(ul.name) });
+        }
+        return { ok: true, checks, message: 'Connection test passed' };
+      } catch (e) {
+        const err = e instanceof ConnectorError ? e : new ConnectorError('network', 'Could not reach Google Ads');
+        checks.push({ label: 'Connection', ok: false, detail: err.message });
+        return { ok: false, checks, message: err.message, code: err.code };
+      }
+    },
+    async discover(ctx: Ctx): Promise<SourceColumn[]> {
+      if (str(ctx.config.mode) === 'audience') return [{ name: 'email', type: 'text' }, { name: 'phone', type: 'text' }];
+      return [['date', 'date'], ['campaign_id', 'text'], ['campaign_name', 'text'], ['status', 'text'], ['impressions', 'number'], ['clicks', 'number'], ['cost', 'number'], ['conversions', 'number'], ['conversion_value', 'number']]
+        .map(([name, type]) => ({ name, type: type as SourceColumn['type'] }));
+    },
+    async *pull(ctx: Ctx, cursorIn: unknown): AsyncGenerator<Batch> {
+      const cur = (cursorIn ?? {}) as { pageToken?: string; from?: string; to?: string; last?: string };
+      const now = ctx.env.now();
+      const look = Math.min(Math.max(Number(ctx.config.lookback_days) || 30, 1), 365);
+      const from = cur.pageToken ? cur.from! : cur.last ? day(Date.parse(cur.last) - ADS_SETTLE_DAYS * 86_400_000) : day(now - look * 86_400_000);
+      const to = cur.pageToken ? cur.to! : day(now);
+      let token = cur.pageToken;
+      const q = `SELECT segments.date, campaign.id, campaign.name, campaign.status, metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions, metrics.conversions_value FROM campaign WHERE segments.date BETWEEN '${from}' AND '${to}' ORDER BY segments.date`;
+      do {
+        const r = await search(ctx, q, token);
+        const rows: Row[] = (r.results ?? []).map((x) => ({
+          date: str(x.segments?.date), campaign_id: str(x.campaign?.id), campaign_name: str(x.campaign?.name), status: str(x.campaign?.status),
+          impressions: Number(x.metrics?.impressions ?? 0), clicks: Number(x.metrics?.clicks ?? 0),
+          cost: Math.round(Number(x.metrics?.costMicros ?? 0) / 10_000) / 100,
+          conversions: Number(x.metrics?.conversions ?? 0), conversion_value: Number(x.metrics?.conversionsValue ?? 0),
+          row_key: `${str(x.segments?.date)}:${str(x.campaign?.id)}`,
+        }));
+        token = r.nextPageToken || undefined;
+        yield { rows, rejected: [], cursor: token ? { pageToken: token, from, to } : { last: to }, done: !token };
+      } while (token);
+    },
+    async push(ctx: Ctx, rows: Row[]): Promise<PushResult> {
+      const { cid } = ids(ctx);
+      const list = adsCustomerId(ctx.config.user_list_id);
+      if (!/^\d+$/.test(list)) throw new ConnectorError('config', 'Audience (user list) ID should be a number');
+      const failed: RejectedRow[] = [];
+      const ops: unknown[] = [];
+      for (const [i, r] of rows.entries()) {
+        if (i >= ADS_MAX_UPLOAD) { failed.push({ index: i, reason: 'over the per-run limit; sent next run' }); continue; }
+        const e = normEmail(r.email), p = normPhone(r.phone);
+        if (!e && !p) { failed.push({ index: i, reason: 'no valid email or phone' }); continue; }
+        const userIdentifiers = [...(e ? [{ hashedEmail: await adsSha256Hex(e) }] : []), ...(p ? [{ hashedPhoneNumber: await adsSha256Hex(p) }] : [])];
+        ops.push({ create: { userIdentifiers } });
+      }
+      if (!ops.length) return { sent: 0, failed };
+      const job = await call(ctx, `customers/${cid}/offlineUserDataJobs:create`, {
+        job: { type: 'CUSTOMER_MATCH_USER_LIST', customerMatchUserListMetadata: { userList: `customers/${cid}/userLists/${list}` } },
+      }) as { resourceName?: string };
+      const rn = str(job.resourceName);
+      if (!new RegExp(`^customers/${cid}/offlineUserDataJobs/\\d+$`).test(rn)) throw new ConnectorError('server', 'Google Ads did not return a job');
+      await call(ctx, `${rn}:addOperations`, { operations: ops, enablePartialFailure: true });
+      await call(ctx, `${rn}:run`, {});
+      return { sent: ops.length, failed };
+    },
+  };
+}
+
+// ---- _shared/connectors/slack.ts -------------------------------------------------------------------
+// Slack connector (D-063): post one message per record to a channel with a bot token (scope chat:write).
+// Host pinned to slack.com. Slack answers HTTP 200 with {ok:false,error} for most failures; those are mapped to
+// connector error codes. Record values are escaped so a record can't @-mention a channel or inject links.
+
+
+const SLACK_API = 'https://slack.com/api';
+const SLACK_MAX_PER_PUSH = 50;
+const SLACK_AUTH_ERRORS = new Set(['invalid_auth', 'not_authed', 'account_inactive', 'token_revoked', 'token_expired', 'missing_scope', 'no_permission']);
+const SLACK_CONFIG_ERRORS = new Set(['channel_not_found', 'not_in_channel', 'is_archived', 'msg_too_long', 'no_text', 'restricted_action']);
+
+/** Escape for Slack mrkdwn: & < > are the only control characters (they start mentions and links). */
+const slackEscape = (v: unknown) => str(typeof v === 'object' && v !== null ? JSON.stringify(v) : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/** "New lead: {{name}} ({{email}})" → values from the record (escaped); no template → "key: value" lines. */
+function renderSlack(template: string, row: Row): string {
+  if (!template.trim()) return Object.entries(row).slice(0, 20).map(([k, v]) => `*${slackEscape(k)}*: ${slackEscape(v)}`).join('\n');
+  return template.replace(/\{\{\s*([\w.-]+)\s*\}\}/g, (_, k: string) => slackEscape(row[k]));
+}
+
+function slackType(base = SLACK_API): ConnectorType {
+  async function call(ctx: Ctx, method: string, body?: Record<string, unknown>) {
+    const token = str(ctx.secrets.bot_token);
+    if (!/^xox[bp]-/.test(token)) throw new ConnectorError('config', 'Bot token should start with xoxb-');
+    const res = await httpCall(ctx, {
+      url: `${base}/${method}`, method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json; charset=utf-8' },
+      body: JSON.stringify(body ?? {}),
+    });
+    const j = parseJson(res.text, 'Slack response') as { ok?: boolean; error?: string; [k: string]: unknown };
+    if (!j?.ok) {
+      const e = str(j?.error) || 'unknown_error';
+      if (SLACK_AUTH_ERRORS.has(e)) throw new ConnectorError('auth', `Slack refused the token (${e})`);
+      if (SLACK_CONFIG_ERRORS.has(e)) throw new ConnectorError('config', e === 'not_in_channel' ? 'Invite the app to the channel first (/invite @your-app)' : `Slack: ${e.replace(/_/g, ' ')}`);
+      throw new ConnectorError('client', `Slack: ${e.replace(/_/g, ' ')}`);
+    }
+    return { j, scopes: res.headers.get('x-oauth-scopes') ?? '' };
+  }
+  const channel = (ctx: Ctx) => {
+    const c = str(ctx.config.channel).trim();
+    if (!/^(#?[a-z0-9._-]{1,80}|[CGD][A-Z0-9]{6,})$/.test(c)) throw new ConnectorError('config', 'Channel should look like #leads or a channel ID');
+    return c;
+  };
+
+  return {
+    key: 'slack',
+    version: '1.0.0',
+    directions: ['push'],
+    secretKeys: ['bot_token'],
+    async test(ctx: Ctx): Promise<TestResult> {
+      const checks = [];
+      try {
+        const { j, scopes } = await call(ctx, 'auth.test');
+        checks.push({ label: 'Workspace', ok: true, detail: `${str(j.team)} as ${str(j.user)}` });
+        if (scopes && !scopes.split(',').includes('chat:write')) throw new ConnectorError('auth', 'The app is missing the chat:write scope');
+        const ch = channel(ctx);
+        checks.push({ label: 'Channel', ok: true, detail: ch });
+        return { ok: true, checks, message: 'Connection test passed' };
+      } catch (e) {
+        const err = e instanceof ConnectorError ? e : new ConnectorError('network', 'Could not reach Slack');
+        checks.push({ label: 'Connection', ok: false, detail: err.message });
+        return { ok: false, checks, message: err.message, code: err.code };
+      }
+    },
+    async push(ctx: Ctx, rows: Row[]): Promise<PushResult> {
+      const ch = channel(ctx);
+      const failed: RejectedRow[] = [];
+      let sent = 0;
+      const slice = rows.slice(0, SLACK_MAX_PER_PUSH);
+      rows.slice(SLACK_MAX_PER_PUSH).forEach((_, i) => failed.push({ index: SLACK_MAX_PER_PUSH + i, reason: 'over the per-run limit; sent next run' }));
+      for (let i = 0; i < slice.length; i += 1) {
+        const text = renderSlack(str(ctx.config.message), slice[i]).slice(0, 3900);
+        try {
+          await call(ctx, 'chat.postMessage', { channel: ch, text, unfurl_links: false, unfurl_media: false });
+          sent += 1;
+        } catch (e) {
+          if (e instanceof ConnectorError && (e.code === 'auth' || e.code === 'config')) throw e; // whole run is wrong
+          failed.push({ index: i, reason: e instanceof Error ? e.message : 'failed' });
+        }
+        if (i < slice.length - 1) await ctx.env.sleep(1100); // Slack: ~1 message per second per channel
+      }
+      return { sent, failed };
+    },
+  };
+}
+
 // ---- _shared/connectors/registry.ts ----------------------------------------------------------------
 // Connector type registry + row mapping (D-060). Only types listed here can be tested or run.
 
@@ -2732,6 +3129,10 @@ const CONNECTOR_TYPES: Record<string, ConnectorType> = {
   meta_leads: metaLeadsType(),
   s3: s3Type(),
   google_drive: googleDriveType(),
+  gmail: gmailType(),
+  google_ads: googleAdsType(),
+  slack: slackType(),
+  // database: needs a network driver on the edge runtime (same spike)
   // sftp: needs an SSH transport on the edge runtime — see docs/cpo/connectors/spike-sftp-mysql-deno.md
 };
 
@@ -2907,11 +3308,23 @@ async function xlsx(): Promise<XlsxReader> {
   return xlsxMod;
 }
 
+/** Marbee-level credentials an app login needs (env only, never stored per tenant). Redaction covers them too. */
+function withPlatformSecrets(s: Record<string, string>): Record<string, string> {
+  const out = { ...s };
+  if (s.refresh_token) {
+    const id = Deno.env.get('GOOGLE_OAUTH_CLIENT_ID'), secret = Deno.env.get('GOOGLE_OAUTH_CLIENT_SECRET');
+    if (id && secret) { out.oauth_client_id = id; out.oauth_client_secret = secret; }
+    const dev = Deno.env.get('GOOGLE_ADS_DEVELOPER_TOKEN');
+    if (dev) out.ads_developer_token = dev;
+  }
+  return out;
+}
+
 async function buildCtx(service: SupabaseClient, c: ConnectorRow, opts: { needsXlsx?: boolean } = {}): Promise<Ctx> {
   return {
     env: denoEnv,
     config: c.config ?? {},
-    secrets: await loadSecrets(service, c.id),
+    secrets: withPlatformSecrets(await loadSecrets(service, c.id)),
     limits: DEFAULT_LIMITS,
     tenantId: c.tenant_id,
     xlsx: opts.needsXlsx ? await xlsx() : undefined,

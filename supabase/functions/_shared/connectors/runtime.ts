@@ -61,11 +61,23 @@ async function xlsx(): Promise<XlsxReader> {
   return xlsxMod;
 }
 
+/** Marbee-level credentials an app login needs (env only, never stored per tenant). Redaction covers them too. */
+function withPlatformSecrets(s: Record<string, string>): Record<string, string> {
+  const out = { ...s };
+  if (s.refresh_token) {
+    const id = Deno.env.get('GOOGLE_OAUTH_CLIENT_ID'), secret = Deno.env.get('GOOGLE_OAUTH_CLIENT_SECRET');
+    if (id && secret) { out.oauth_client_id = id; out.oauth_client_secret = secret; }
+    const dev = Deno.env.get('GOOGLE_ADS_DEVELOPER_TOKEN');
+    if (dev) out.ads_developer_token = dev;
+  }
+  return out;
+}
+
 export async function buildCtx(service: SupabaseClient, c: ConnectorRow, opts: { needsXlsx?: boolean } = {}): Promise<Ctx> {
   return {
     env: denoEnv,
     config: c.config ?? {},
-    secrets: await loadSecrets(service, c.id),
+    secrets: withPlatformSecrets(await loadSecrets(service, c.id)),
     limits: DEFAULT_LIMITS,
     tenantId: c.tenant_id,
     xlsx: opts.needsXlsx ? await xlsx() : undefined,

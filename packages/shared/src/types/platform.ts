@@ -92,7 +92,6 @@ export const NAV_SECTIONS = [
       { subheader: 'Model' },
       { label: 'Schemas', path: '/data/schemas', icon: 'Database' },
       { label: 'Connectors', path: '/data/connectors', icon: 'Plug' },
-      { label: 'Marketplace', path: '/data/connectors/marketplace', icon: 'LayoutGrid' },
       { label: 'Pipelines', path: '/data/jobs', icon: 'Workflow' },
       { label: 'Automations', path: '/data/automations', icon: 'Cpu' },
       { subheader: 'Execute' },

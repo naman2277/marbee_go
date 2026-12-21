@@ -68,7 +68,6 @@ import { SchedulesPage } from '@/pages/SchedulesPage';
 import { LineagePage } from '@/pages/LineagePage';
 import { SyncMonitorPage } from '@/pages/SyncMonitorPage';
 import { ConnectorsPage } from '@/pages/ConnectorsPage';
-import { AddConnectorWizardPage } from '@/pages/AddConnectorWizardPage';
 import { ConnectorDetailPage } from '@/pages/ConnectorDetailPage';
 import { DataJobsPage } from '@/pages/DataJobsPage';
 import { DataJobDetailPage } from '@/pages/DataJobDetailPage';
@@ -93,6 +92,8 @@ import { DevRunControlsPage } from '@/pages/dev/DevRunControlsPage';
 import { DevWorkspaceUnavailablePage } from '@/pages/dev/DevWorkspaceUnavailablePage';
 import { DevRtmConsolePage } from '@/pages/dev/DevRtmConsolePage';
 import AutomationsPage from '@/pages/data/AutomationsPage';
+import ConnectorSetupPage from '@/pages/ConnectorSetupPage';
+import ConnectorOAuthDonePage from '@/pages/ConnectorOAuthDonePage';
 import AutomationEditorPage from '@/pages/data/AutomationEditorPage';
 
 const queryClient = new QueryClient({
@@ -227,7 +228,8 @@ function AppRoutes() {
       <Route path="/data/explorer" element={<Navigate to="/data/schemas?tab=explorer" replace />} />
       <Route path="/data/connectors" element={<ProtectedRoute><ConnectorsPage /></ProtectedRoute>} />
       <Route path="/data/connectors/marketplace" element={<Navigate to="/data/connectors?tab=catalogue" replace />} />
-      <Route path="/data/connectors/new" element={<ProtectedRoute><AddConnectorWizardPage /></ProtectedRoute>} />
+      <Route path="/data/connectors/oauth-done" element={<ConnectorOAuthDonePage />} />
+      <Route path="/data/connectors/new" element={<ProtectedRoute><ConnectorSetupPage /></ProtectedRoute>} />
       <Route path="/data/connectors/:id" element={<ProtectedRoute><ConnectorDetailPage /></ProtectedRoute>} />
       <Route path="/data/connectors/:id/monitor" element={<ProtectedRoute><SyncMonitorPage /></ProtectedRoute>} />
       <Route path="/data/runs" element={<ProtectedRoute><JobCenterPage /></ProtectedRoute>} />

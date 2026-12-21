@@ -55,6 +55,7 @@ const tokens = new WeakMap<Ctx, { t: string; exp: number }>();
 export async function googleAccessToken(ctx: Ctx, tokenUrl: string, scope: string): Promise<string> {
   const c = tokens.get(ctx);
   if (c && c.exp > ctx.env.now() + 60_000) return c.t;
+  if (ctx.secrets.refresh_token) return googleRefresh(ctx, tokenUrl);
   const sa = parseServiceAccount(ctx.secrets.service_account_json);
   const jwt = await signJwt(sa, tokenUrl, scope, Math.floor(ctx.env.now() / 1000));
   const res = await httpCall(ctx, { url: tokenUrl, method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -64,6 +65,25 @@ export async function googleAccessToken(ctx: Ctx, tokenUrl: string, scope: strin
   if (!j?.access_token) throw new ConnectorError('auth', 'Google returned no access token');
   tokens.set(ctx, { t: j.access_token, exp: ctx.env.now() + (Number(j.expires_in) || 3600) * 1000 });
   return j.access_token;
+}
+
+/** "Connect with Google" (OAuth): the stored refresh token + Marbee's OAuth client (injected by the runtime). */
+async function googleRefresh(ctx: Ctx, tokenUrl: string): Promise<string> {
+  const id = ctx.secrets.oauth_client_id, secret = ctx.secrets.oauth_client_secret;
+  if (!id || !secret) throw new ConnectorError('config', 'Google sign-in is not set up on this server yet');
+  const res = await httpCall(ctx, { url: tokenUrl, method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: ctx.secrets.refresh_token, client_id: id, client_secret: secret }).toString() }, { retries: 2 })
+    .catch((e) => { if (e instanceof ConnectorError && (e.code === 'client' || e.code === 'auth')) throw new ConnectorError('auth', 'Google access was removed or expired — connect with Google again'); throw e; });
+  const j = parseJson(res.text, 'token response') as { access_token?: string; expires_in?: number };
+  if (!j?.access_token) throw new ConnectorError('auth', 'Google returned no access token');
+  tokens.set(ctx, { t: j.access_token, exp: ctx.env.now() + (Number(j.expires_in) || 3600) * 1000 });
+  return j.access_token;
+}
+
+/** Who to tell the user to share a file with: the service account, or the signed-in Google account. */
+export function googleWho(ctx: Ctx): string {
+  if (ctx.secrets.refresh_token) return str(ctx.config.google_email) || 'the Google account you connected';
+  try { return parseServiceAccount(ctx.secrets.service_account_json).client_email; } catch { return 'the service account'; }
 }
 
 function sheetRef(ctx: Ctx): { id: string; sheet: string } {
@@ -80,7 +100,7 @@ async function api(ctx: Ctx, h: GoogleHosts, path: string, init: { method?: stri
     return await httpCall(ctx, { url: `${h.sheetsBase}/${path}`, method: init.method ?? 'GET', headers: { authorization: `Bearer ${t}`, 'content-type': 'application/json' }, body: init.body });
   } catch (e) {
     if (e instanceof ConnectorError && (e.status === 403 || e.status === 404)) {
-      const email = (() => { try { return parseServiceAccount(ctx.secrets.service_account_json).client_email; } catch { return 'the service account'; } })();
+      const email = googleWho(ctx);
       throw new ConnectorError(e.status === 404 ? 'not_found' : 'auth', e.status === 404 ? 'Spreadsheet or sheet not found' : `No access — share the sheet with ${email}`, { status: e.status });
     }
     throw e;
@@ -115,12 +135,11 @@ export function googleSheetsType(h: GoogleHosts = GOOGLE): ConnectorType {
     key: 'google_sheets',
     version: '1.0.0',
     directions: ['pull', 'push'],
-    secretKeys: ['service_account_json'],
+    secretKeys: ['service_account_json', 'refresh_token'],
     async test(ctx: Ctx): Promise<TestResult> {
       const checks = [];
       try {
-        const sa = parseServiceAccount(ctx.secrets.service_account_json);
-        checks.push({ label: 'Service account', ok: true, detail: sa.client_email });
+        checks.push({ label: ctx.secrets.refresh_token ? 'Google account' : 'Service account', ok: true, detail: googleWho(ctx) });
         const { id } = sheetRef(ctx);
         const res = await api(ctx, h, `${id}?fields=properties.title,sheets.properties.title`);
         const meta = parseJson(res.text) as { properties?: { title?: string }; sheets?: Array<{ properties?: { title?: string } }> };
