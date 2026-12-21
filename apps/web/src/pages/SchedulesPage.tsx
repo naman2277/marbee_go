@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle, CalendarClock, History, Play } from 'lucide-react';
 import { PageHeader, Card } from '@/components/ui';
-import { jobFactoryHref } from '@/lib/job-factory';
+import { fromHere, jobFactoryHref } from '@/lib/job-factory';
 import { useAuth } from '@/contexts/AuthContext';
 import { cn } from '@/lib/utils';
 import { cronDescribe } from '@/lib/cron';
@@ -24,7 +24,7 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean } = {})
         header: 'Pipeline',
         width: 220,
         render: (r) => (
-          <Link to={`/data/jobs/${r.id}`} className="font-medium text-slate-900 hover:text-brand-700">
+          <Link to={`/monitoring/jobs/${r.id}`} state={fromHere(jobFactoryHref('schedules'), 'Job Factory › Schedules')} className="font-medium text-slate-900 hover:text-brand-700">
             {r.name}
           </Link>
         ),

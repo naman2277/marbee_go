@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useLocation } from 'react-router-dom';
-import { fromHere, jobFactoryHref } from '@/lib/job-factory';
+import { backTarget, fromHere, jobFactoryHref } from '@/lib/job-factory';
 import { ArrowLeft, ChevronDown, ExternalLink, GitCommit, History, PlayCircle, User } from 'lucide-react';
 import { Card } from '@/components/ui';
 import { StatusPill } from '@/components/data/StatusPill';
@@ -17,6 +17,7 @@ type Tab = 'runs' | 'changes';
 export function MonitoringJobDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const back = backTarget(useLocation().state) ?? { to: jobFactoryHref('jobs'), title: 'Back to Job Factory › Jobs' };
   const [limit, setLimit] = useState(50);
   const { data, isLoading, error } = useJobActivity(id, limit);
   const [tab, setTab] = useState<Tab>('runs');
@@ -62,8 +63,8 @@ export function MonitoringJobDetailPage() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <button onClick={() => navigate(jobFactoryHref('jobs'))} className="mb-1 inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800">
-            <ArrowLeft className="h-3.5 w-3.5" /> Jobs
+          <button onClick={() => navigate(back.to)} title={back.title} className="mb-1 inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800">
+            <ArrowLeft className="h-3.5 w-3.5" /> {back.to.includes('tab=schedules') ? 'Schedules' : 'Jobs'}
           </button>
           <h1 className="text-xl font-semibold text-slate-900">{data.job.name}</h1>
           <p className="text-xs text-slate-500">Created {formatStamp(data.job.created_at)} · Last modified {formatStamp(data.job.updated_at)}</p>

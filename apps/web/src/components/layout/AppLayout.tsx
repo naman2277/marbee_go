@@ -206,7 +206,10 @@ function useBreadcrumbs() {
   // Monitoring › Job Factory › Jobs | Runs | Schedules (› one job / one run). Every crumb stays inside the module.
   if (path === '/monitoring' || path.startsWith('/monitoring/')) {
     const factory = [{ label: 'Monitoring', path: jobFactoryHref('jobs') }, { label: 'Job Factory', path: jobFactoryHref('jobs') }];
-    if (path.startsWith('/monitoring/jobs/')) return [...factory, { label: 'Jobs', path: jobFactoryHref('jobs') }, { label: 'Job history' }];
+    if (path.startsWith('/monitoring/jobs/')) {
+      const viaSchedules = backTarget(location.state)?.to === jobFactoryHref('schedules');
+      return [...factory, viaSchedules ? { label: 'Schedules', path: jobFactoryHref('schedules') } : { label: 'Jobs', path: jobFactoryHref('jobs') }, { label: 'Job history' }];
+    }
     if (path.startsWith('/monitoring/runs/')) {
       // Opened from a job's history (or straight from a link): show the Jobs path; from the Runs tab: the Runs path.
       const from = backTarget(location.state)?.to;
