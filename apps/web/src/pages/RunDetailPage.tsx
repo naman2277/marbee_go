@@ -100,10 +100,10 @@ export function RunDetailPage() {
     );
   }
 
-  // Opened from Job Factory → back goes there; opened from a campaign → back to that campaign.
+    // Back never leaves Job Factory: to the list it was opened from, else this run's job history, else Runs.
   const back = backTarget(location.state)
-    ?? (ctx.data?.campaign
-      ? { to: `/campaigns/${ctx.data.campaign.id}`, title: `Back to ${ctx.data.campaign.name}` }
+    ?? (run.job_id
+      ? { to: `/monitoring/jobs/${run.job_id}`, title: 'Back to Job Factory › Jobs' }
       : { to: jobFactoryHref('runs'), title: 'Back to Job Factory › Runs' });
   const failureReasons = runFailureReasons(run.error_log, 5);
   const errorEntries = Array.isArray(run.error_log) ? (run.error_log as Array<Record<string, unknown>>) : [];
