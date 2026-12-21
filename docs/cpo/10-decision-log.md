@@ -1141,3 +1141,16 @@ really works. Spec: `docs/cpo/specs/2026-12-connectors-certified.md`.
   Center; test-account access is immediate). Slack: create an app with chat:write and paste its bot token.
 - **Not yet:** live vendor runs (0 of 12), Automations using the connections, scheduled runs for uncertified types.
 
+## D-064 · One-click sign-in for Slack, Meta Lead Ads and Shopify (2026-12-22)
+- **CEO ask:** customers connect apps in one click, never pasting tokens.
+- **Decision (CTO):** Marbee registers ONE app per vendor (Google, Slack, Meta, Shopify); customers click
+  Connect with Google / Add to Slack / Continue with Facebook / Install on Shopify and approve. Paste-a-token stays as
+  a fallback ("Use a token instead"). REST API and SFTP stay manual (the customer's own systems; nothing to register).
+- **Design:** `connector-oauth` handles all four: HMAC-signed state (provider, connector, user, origin, shop,
+  10-min expiry); provider must match the connector type; Shopify callback hmac verified and shop pinned to
+  *.myshopify.com; tokens sealed server-side. Meta: long-lived user token sealed, customer picks a Page + lead forms;
+  the Page token is sealed and calls carry appsecret_proof with Marbee's app secret.
+- **Limits:** vendor app review before non-test customers can connect (Meta: leads_retrieval etc., ~1–4 weeks;
+  Google: Gmail restricted scopes; Shopify: public app review for listing). Instant webhooks for Meta/Shopify via
+  Marbee's app are not wired yet — scheduled/manual pulls work. Cost ₹0.
+

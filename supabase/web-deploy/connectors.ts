@@ -3309,8 +3309,11 @@ async function xlsx(): Promise<XlsxReader> {
 }
 
 /** Marbee-level credentials an app login needs (env only, never stored per tenant). Redaction covers them too. */
-function withPlatformSecrets(s: Record<string, string>): Record<string, string> {
+function withPlatformSecrets(s: Record<string, string>, config: Record<string, unknown> = {}): Record<string, string> {
   const out = { ...s };
+  // Connected through Marbee's own Meta / Shopify app: that app's secret signs API calls and webhooks.
+  if (config.connected_via === 'meta' && !s.signing_secret) { const k = Deno.env.get('META_APP_SECRET'); if (k) out.signing_secret = k; }
+  if (config.connected_via === 'shopify' && !s.signing_secret) { const k = Deno.env.get('SHOPIFY_CLIENT_SECRET'); if (k) out.signing_secret = k; }
   if (s.refresh_token) {
     const id = Deno.env.get('GOOGLE_OAUTH_CLIENT_ID'), secret = Deno.env.get('GOOGLE_OAUTH_CLIENT_SECRET');
     if (id && secret) { out.oauth_client_id = id; out.oauth_client_secret = secret; }
@@ -3324,7 +3327,7 @@ async function buildCtx(service: SupabaseClient, c: ConnectorRow, opts: { needsX
   return {
     env: denoEnv,
     config: c.config ?? {},
-    secrets: withPlatformSecrets(await loadSecrets(service, c.id)),
+    secrets: withPlatformSecrets(await loadSecrets(service, c.id), c.config ?? {}),
     limits: DEFAULT_LIMITS,
     tenantId: c.tenant_id,
     xlsx: opts.needsXlsx ? await xlsx() : undefined,

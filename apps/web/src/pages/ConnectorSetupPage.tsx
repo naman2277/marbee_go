@@ -1,6 +1,6 @@
 // Add a connector (D-063): 4 simple steps — choose app → connect & test → map fields → schedule & save.
 // Secrets go only to the `connectors` edge function (sealed server-side). Google apps use "Connect with Google"
-// (connector-oauth). Nothing shows as connected until the server test passes.
+// Google, Slack, Meta and Shopify use one-click sign-in (connector-oauth), with a paste-a-token fallback. Nothing shows as connected until the server test passes.
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -10,7 +10,7 @@ import { supabase } from '@/lib/supabase';
 import { invokeFunction } from '@/lib/functions';
 import { fetchSchemasWithFields } from '@/lib/fetch-schemas';
 import { cn } from '@/lib/utils';
-import { CONNECTOR_APPS, SCHEDULES, appById, suggestMapping, visible, type AppField, type ConnectorApp } from '@/lib/connector-apps';
+import { CONNECTOR_APPS, OAUTH_LABEL, SCHEDULES, appById, suggestMapping, visible, type AppField, type ConnectorApp } from '@/lib/connector-apps';
 
 type TestResult = { ok: boolean; message: string; checks?: Array<{ label: string; ok: boolean; detail?: string }> };
 type MapRow = { source: string; target: string; transform: string; key: boolean };
@@ -29,7 +29,7 @@ export default function ConnectorSetupPage() {
   const [step, setStep] = useState(0);
   const [app, setApp] = useState<ConnectorApp | undefined>(() => appById(params.get('app')));
   const [modeId, setModeId] = useState<string>(() => appById(params.get('app'))?.modes[0]?.id ?? '');
-  const [name, setName] = useState('');
+  const [name, setName] = useState(() => appById(params.get('app'))?.name ?? '');
   const [values, setValues] = useState<Record<string, string>>({});
   const [connectorId, setConnectorId] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -41,11 +41,18 @@ export default function ConnectorSetupPage() {
   const [schemaId, setSchemaId] = useState('');
   const [rows, setRows] = useState<MapRow[]>([]);
   const [every, setEvery] = useState('');
+  const [manual, setManual] = useState(false);          // paste a token instead of one-click sign-in
+  const [signedIn, setSignedIn] = useState(false);
+  const [metaPages, setMetaPages] = useState<Array<{ id: string; name: string }> | null>(null);
+  const [metaPage, setMetaPage] = useState('');
+  const [metaForms, setMetaForms] = useState<Array<{ id: string; name: string; status: string }> | null>(null);
 
   const mode = app?.modes.find((m) => m.id === modeId) ?? app?.modes[0];
   const inboundDir = mode?.direction === 'inbound';
   const vals = useMemo(() => ({ ...values, __mode: mode?.id ?? '' }), [values, mode]);
-  const fields = app ? [...app.auth, ...app.data].filter((f) => visible(f, vals)) : [];
+  const oneClick = Boolean(app?.oauth) && !manual;
+  // One-click: secrets come from the vendor, and Meta's forms come from the picker.
+  const fields = app ? [...app.auth, ...app.data].filter((f) => visible(f, vals) && !(oneClick && (f.kind === 'password' || (app.oauth === 'meta' && f.key === 'form_ids')))) : [];
 
   const { data: schemas = [] } = useQuery({
     queryKey: ['connector-setup-schemas', tenantId, environment],
@@ -71,6 +78,7 @@ export default function ConnectorSetupPage() {
     if (a.status !== 'ready') return;
     setApp(a); setModeId(a.modes[0]?.id ?? ''); setName(`${a.name}`); setValues({}); setTest(null); setConnectorId(null);
     setInbound(null); setColumns([]); setRows([]); setErr(null);
+    setManual(false); setSignedIn(false); setMetaPages(null); setMetaPage(''); setMetaForms(null);
   }
 
   const missing = fields.filter((f) => f.required && !values[f.key]?.trim()).map((f) => f.label);
@@ -118,10 +126,13 @@ export default function ConnectorSetupPage() {
         if (up.error) throw new Error(up.error.message);
         await supabase.from('connectors').update({ config: { ...config, file_path: path, file_name: file.name } }).eq('id', id);
       }
-      if (app.oauth === 'google') {
-        const ok = await googleConsent(id!);
+      if (oneClick && !signedIn) {
+        const ok = await vendorConsent(id!);
         if (!ok) return;
+        setSignedIn(true);
+        if (app.oauth === 'meta') { await loadMetaPages(id!); return; }   // pick a Page + forms, then test
       }
+      if (oneClick && app.oauth === 'meta' && !values.form_ids) throw new Error('Pick at least one lead form');
       if (mode.type === 'webhook_in') {
         const r = await invokeFunction<{ secret: string; endpoint_url: string }>('connectors', { action: 'rotate_inbound_secret', connector_id: id });
         if (!r.ok || !r.data) throw new Error(r.error ?? 'Could not create the endpoint');
@@ -138,14 +149,14 @@ export default function ConnectorSetupPage() {
     } finally { setBusy(null); }
   }
 
-  /** Opens Google's consent screen in a popup; resolves when the server has stored the account. */
-  async function googleConsent(id: string): Promise<boolean> {
+  /** Opens the vendor's consent screen in a popup; resolves when the server has stored the access. */
+  async function vendorConsent(id: string): Promise<boolean> {
     const r = await invokeFunction<{ url: string }>('connector-oauth', { action: 'start', connector_id: id, origin: window.location.origin });
-    if (!r.ok || !r.data?.url) { setErr(r.error ?? 'Google sign-in is not set up yet'); return false; }
-    const popup = window.open(r.data.url, 'marbee-google', 'width=520,height=680');
+    if (!r.ok || !r.data?.url) { setErr(r.error ?? 'Sign-in is not set up yet'); return false; }
+    const popup = window.open(r.data.url, 'marbee-oauth', 'width=560,height=720');
     if (!popup) { setErr('Allow pop-ups for this site, then try again'); return false; }
     return new Promise((resolve) => {
-      const done = (ok: boolean, msg?: string) => { window.removeEventListener('message', onMsg); clearInterval(timer); if (!ok) setErr(msg ?? 'Google sign-in was cancelled'); resolve(ok); };
+      const done = (ok: boolean, msg?: string) => { window.removeEventListener('message', onMsg); clearInterval(timer); if (!ok) setErr(msg ?? 'Sign-in was cancelled'); resolve(ok); };
       const onMsg = (e: MessageEvent) => {
         if (e.origin !== window.location.origin || e.source !== popup) return;
         const d = e.data as { marbee_oauth?: string; message?: string };
@@ -153,6 +164,31 @@ export default function ConnectorSetupPage() {
       };
       window.addEventListener('message', onMsg);
       const timer = setInterval(() => { if (popup.closed) done(false); }, 800);
+    });
+  }
+
+  async function loadMetaPages(id: string) {
+    const r = await invokeFunction<{ pages: Array<{ id: string; name: string }> }>('connector-oauth', { action: 'meta_pages', connector_id: id });
+    if (!r.ok || !r.data) throw new Error(r.error ?? 'Could not list your Facebook Pages');
+    setMetaPages(r.data.pages);
+    if (!r.data.pages.length) throw new Error('This Facebook account manages no Pages');
+    if (r.data.pages.length === 1) await chooseMetaPage(r.data.pages[0].id, id);
+  }
+
+  async function chooseMetaPage(pageId: string, id = connectorId) {
+    if (!id) return;
+    setMetaPage(pageId); setMetaForms(null); setValues((v) => ({ ...v, form_ids: '' })); setErr(null);
+    const r = await invokeFunction<{ forms: Array<{ id: string; name: string; status: string }> }>('connector-oauth', { action: 'meta_select', connector_id: id, page_id: pageId });
+    if (!r.ok || !r.data) { setErr(r.error ?? 'Could not load lead forms'); return; }
+    setMetaForms(r.data.forms);
+    if (r.data.forms.length === 1) setValues((v) => ({ ...v, form_ids: r.data!.forms[0].id }));
+  }
+
+  function toggleForm(formId: string) {
+    setValues((v) => {
+      const cur = new Set((v.form_ids ?? '').split(',').filter(Boolean));
+      if (cur.has(formId)) cur.delete(formId); else cur.add(formId);
+      return { ...v, form_ids: [...cur].join(',') };
     });
   }
 
@@ -246,9 +282,41 @@ export default function ConnectorSetupPage() {
           <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
             <div className="space-y-4">
               <Field label="Connector name"><input value={name} onChange={(e) => setName(e.target.value)} className={INPUT} /></Field>
-              {app.oauth === 'google' && (
-                <p className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600"><KeyRound className="mt-0.5 h-4 w-4 shrink-0" />
-                  You'll sign in with Google in a pop-up. Marbee stores the access on the server only; you can remove it any time.</p>
+              {app.oauth && (
+                <div className="flex items-start justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+                  <p className="flex items-start gap-2"><KeyRound className="mt-0.5 h-4 w-4 shrink-0" />
+                    {oneClick ? `You'll sign in with ${app.oauth === 'meta' ? 'Facebook' : app.oauth[0].toUpperCase() + app.oauth.slice(1)} in a pop-up and approve access. Marbee keeps the access on its server only; you can remove it any time.`
+                      : 'Paste a token you created yourself. It is encrypted on our server and never shown again.'}</p>
+                  {!signedIn && (
+                    <button type="button" onClick={() => { setManual((m) => !m); setTest(null); setErr(null); }} className="shrink-0 font-semibold text-indigo-700 hover:underline">
+                      {manual ? 'Use one-click sign-in' : 'Use a token instead'}
+                    </button>
+                  )}
+                </div>
+              )}
+              {oneClick && app.oauth === 'meta' && metaPages && (
+                <div className="space-y-3 rounded-xl border border-slate-200 p-3">
+                  <Field label="Facebook Page">
+                    <select value={metaPage} onChange={(e) => void chooseMetaPage(e.target.value)} className={INPUT}>
+                      <option value="">Choose a Page…</option>
+                      {metaPages.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    </select>
+                  </Field>
+                  {metaForms && (
+                    <div>
+                      <p className="mb-1 text-sm font-medium text-slate-800">Lead forms</p>
+                      {!metaForms.length && <p className="text-xs text-slate-500">This Page has no lead forms yet.</p>}
+                      <div className="max-h-48 space-y-1 overflow-auto">
+                        {metaForms.map((fm) => (
+                          <label key={fm.id} className="flex items-center gap-2 text-sm text-slate-700">
+                            <input type="checkbox" checked={(values.form_ids ?? '').split(',').includes(fm.id)} onChange={() => toggleForm(fm.id)} />
+                            {fm.name} <span className="text-xs text-slate-400">{fm.status.toLowerCase()}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
               )}
               {app.id === 'csv' && (
                 <Field label="File" help="CSV, TSV or Excel, up to 20 MB. The first row must hold the column names.">
@@ -272,7 +340,7 @@ export default function ConnectorSetupPage() {
               <button type="button" disabled={busy !== null || missing.length > 0 || (app.id === 'csv' && !file)} onClick={connectAndTest}
                 className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50">
                 {busy === 'test' ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
-                {app.oauth === 'google' ? 'Connect with Google & test' : mode.type === 'webhook_in' ? 'Create endpoint' : 'Save & test connection'}
+                {oneClick && !signedIn ? OAUTH_LABEL[app.oauth!] : oneClick && app.oauth === 'meta' ? 'Test connection' : mode.type === 'webhook_in' ? 'Create endpoint' : 'Save & test connection'}
               </button>
               {missing.length > 0 && <p className="text-xs text-slate-500">Fill in: {missing.join(', ')}</p>}
               {test && (

@@ -89,3 +89,17 @@ Only after you read the PR and say OK. The CTO will not merge.
 5. **Slack (optional now):** api.slack.com/apps → Create app → OAuth scopes: chat:write → Install → copy the Bot token
    and paste it in Connectors → Slack (never in chat).
 
+## One-time Marbee app registrations (D-064) — redirect URL for ALL vendors:
+`https://uqffhyaftlwetqigfenp.supabase.co/functions/v1/connector-oauth/callback`
+Put each value in Supabase → Edge Functions → Secrets. Never in chat.
+- **Slack** — api.slack.com/apps → Create New App → From scratch. OAuth & Permissions → Redirect URLs: add the URL above;
+  Bot Token Scopes: chat:write, chat:write.public, channels:read. Basic Information → `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`.
+  (Manage Distribution → Activate Public Distribution so other workspaces can install.)
+- **Meta** — developers.facebook.com → My Apps → Create app → Business type. Add "Facebook Login for Business";
+  Valid OAuth Redirect URIs: the URL above. Settings → Basic → `META_APP_ID`, `META_APP_SECRET`.
+  Permissions needed: pages_show_list, pages_read_engagement, pages_manage_metadata, pages_manage_ads, leads_retrieval,
+  business_management (work for app admins/testers now; App Review for customers).
+- **Shopify** — partners.shopify.com → Apps → Create app manually. Allowed redirection URL: the URL above.
+  Scopes asked: read_customers, write_customers, read_orders, read_products. `SHOPIFY_CLIENT_ID`, `SHOPIFY_CLIENT_SECRET`.
+- Then redeploy `connector-oauth` (JWT OFF), `connectors`, `connector-worker` from supabase/web-deploy/.
+

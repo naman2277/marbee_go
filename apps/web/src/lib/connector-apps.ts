@@ -22,6 +22,9 @@ export type AppMode = {
   direction: 'inbound' | 'outbound';
 };
 
+export type OAuthProvider = 'google' | 'slack' | 'meta' | 'shopify';
+export const OAUTH_LABEL: Record<OAuthProvider, string> = { google: 'Connect with Google', slack: 'Add to Slack', meta: 'Continue with Facebook', shopify: 'Install on Shopify' };
+
 export type ConnectorApp = {
   id: string;
   name: string;
@@ -32,8 +35,9 @@ export type ConnectorApp = {
   status: 'ready' | 'coming_soon';
   note?: string;                      // shown on the tile (e.g. a limitation)
   modes: AppMode[];
-  /** 'google' → "Connect with Google" button (OAuth). Fields below are then only the non-secret settings. */
-  oauth?: 'google';
+  /** One-click sign-in through Marbee's own app with that vendor (connector-oauth). Password fields stay available
+   *  under "Use a token instead". Meta also picks a Page and lead forms after sign-in. */
+  oauth?: OAuthProvider;
   auth: AppField[];                   // credentials (secrets: kind 'password')
   data: AppField[];                   // what to read / send
   docs?: string;                      // where the user finds the credential
@@ -94,7 +98,7 @@ export const CONNECTOR_APPS: ConnectorApp[] = [
     ],
   },
   {
-    id: 'meta_leads', name: 'Meta Lead Ads', group: 'Ads & commerce', color: '#0866ff', initials: 'Me', status: 'ready',
+    id: 'meta_leads', name: 'Meta Lead Ads', group: 'Ads & commerce', color: '#0866ff', initials: 'Me', status: 'ready', oauth: 'meta',
     blurb: 'Leads from Facebook and Instagram lead forms, as they arrive.',
     modes: [{ id: 'read', label: 'Import leads', hint: 'New leads from your forms', type: 'meta_leads', direction: 'inbound' }],
     auth: [
@@ -104,7 +108,7 @@ export const CONNECTOR_APPS: ConnectorApp[] = [
     data: [{ key: 'form_ids', label: 'Lead form IDs', kind: 'text', placeholder: '1234567890123, 9876543210987', required: true }],
   },
   {
-    id: 'shopify', name: 'Shopify', group: 'Ads & commerce', color: '#5e8e3e', initials: 'Sp', status: 'ready',
+    id: 'shopify', name: 'Shopify', group: 'Ads & commerce', color: '#5e8e3e', initials: 'Sp', status: 'ready', oauth: 'shopify',
     blurb: 'Customers, orders and products from your store.',
     modes: [
       { id: 'read', label: 'Import store data', hint: 'Customers, orders or products', type: 'shopify', direction: 'inbound' },
@@ -121,7 +125,7 @@ export const CONNECTOR_APPS: ConnectorApp[] = [
     blurb: 'Customers and orders from your WooCommerce store.', modes: [], auth: [], data: [],
   },
   {
-    id: 'slack', name: 'Slack', group: 'Team', color: '#4a154b', initials: 'Sl', status: 'ready',
+    id: 'slack', name: 'Slack', group: 'Team', color: '#4a154b', initials: 'Sl', status: 'ready', oauth: 'slack',
     blurb: 'Post a message to a channel for every new record, such as a new lead.',
     modes: [{ id: 'post', label: 'Post messages', hint: 'One message per record', type: 'slack', direction: 'outbound' }],
     auth: [{ key: 'bot_token', label: 'Bot token', kind: 'password', placeholder: 'xoxb-…', required: true, help: 'api.slack.com/apps → your app → OAuth & Permissions → Bot User OAuth Token (scope chat:write).' }],
