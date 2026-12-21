@@ -6,6 +6,13 @@ import { ArrowDownToLine, ArrowUpFromLine, Search, Loader2 } from 'lucide-react'
 import { useConnectorTypes } from '@/lib/connectors-api';
 import { CertifiedBadge } from './ConnectionStatus';
 
+// Types the server worker can run today (mirror of supabase/functions/_shared/connectors/registry.ts). SFTP and
+// Postgres/MySQL stay off until the Deno driver spike passes (D-060 ruling c).
+const RUNTIME_READY = new Set(['webhook_in', 'webhook_out', 'rest_pull', 'rest_push', 'csv_upload', 'google_sheets', 'shopify',
+  'woocommerce', 'razorpay', 'zoho_crm', 'meta_leads', 's3', 'google_drive']);
+// Catalogue key -> the wizard's connector type value (older names kept for existing rows).
+const WIZARD_TYPE: Record<string, string> = { webhook_in: 'webhook', rest_pull: 'rest_api', rest_push: 'api_push' };
+
 export function ConnectorCatalogue({ connectedCounts }: { connectedCounts: Record<string, number> }) {
   const { data: types, isLoading, error } = useConnectorTypes();
   const [q, setQ] = useState('');
@@ -64,9 +71,9 @@ export function ConnectorCatalogue({ connectedCounts }: { connectedCounts: Recor
                 </div>
               </div>
               <div className="mt-3 flex items-center justify-between">
-                <span className="text-[11px] text-slate-500">{connectedCounts[t.key] ? `${connectedCounts[t.key]} in this workspace` : t.phase > 1 ? 'Coming in phase ' + t.phase : ''}</span>
-                {t.phase === 1 ? (
-                  <Link to={`/data/connectors/new?type=${t.key}`} className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700">Connect</Link>
+                <span className="text-[11px] text-slate-500">{connectedCounts[t.key] ? `${connectedCounts[t.key]} in this workspace` : !RUNTIME_READY.has(t.key) ? 'Waiting on driver check' : ''}</span>
+                {RUNTIME_READY.has(t.key) ? (
+                  <Link to={`/data/connectors/new?type=${WIZARD_TYPE[t.key] ?? t.key}`} className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700">Connect</Link>
                 ) : (
                   <span className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-400" aria-disabled>Not yet available</span>
                 )}

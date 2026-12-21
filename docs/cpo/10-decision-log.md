@@ -1115,3 +1115,14 @@ really works. Spec: `docs/cpo/specs/2026-12-connectors-certified.md`.
   Live/sandbox runs: 0 of 15 (accounts pending). Security review fixed a Storage path traversal (`%2e%2e`) that could have
   reached other Supabase APIs with the service key; code review fixed 5 worker/UI bugs. Nothing certified yet.
 
+## D-061 · Connectors = connection setup; Automations use the connections (2026-12-21)
+- **CEO direction:** the Connectors module only sets up, configures (type-specific options) and tests integrations.
+  Using a connection (triggers such as "new lead/order", actions such as "push to CRM / append to sheet / send webhook",
+  schedules and field mapping) belongs in Automations, alongside Campaigns and Journeys.
+- **CTO verdict: APPROVE WITH CONDITIONS.** (1) Automation steps that use a connection run server-side on the
+  connector worker; the browser designs and previews only, never holds credentials. (2) A connection is usable only
+  by automations in the same workspace, enforced in the database. (3) Only connections with a passing test can be picked.
+- **Order:** finish, test and merge the Connectors PR (D-060) first; Automations integration is planned later via
+  /feature-planning. "Sync now" stays on the connection page until Automations nodes exist (it is the only way to
+  exercise a pull end to end).
+
