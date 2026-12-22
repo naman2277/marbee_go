@@ -21,6 +21,7 @@ import {
   countAudience,
   deleteBroadcast,
   deleteCampaignFolder,
+  describeAudience,
   fetchCampaignFolders,
   fetchPushSites,
   filterFor,
@@ -37,6 +38,8 @@ import {
   type FolderContents,
 } from '@/lib/web-push-broadcasts';
 import { ChannelDraftComposer } from '@/components/campaigns/broadcast/ChannelDraftComposer';
+import { ExclusionEditor, Note, PlainSummary, WaterfallTable } from '@/components/campaigns/broadcast/TargetingParts';
+import { describeExclusion, excludedPeople, fetchAudienceOptions, targetingProblems, type Exclusion } from '@/lib/broadcast-targeting';
 import { ChannelBadge } from '@/components/campaigns/broadcast/ChannelBadge';
 import { NewCampaignDialog } from '@/components/campaigns/broadcast/NewCampaignDialog';
 import { deleteDraft, draftSummary, listDrafts, moveDraft, type DraftChannel, type DraftRow } from '@/lib/broadcast-drafts';
@@ -507,6 +510,7 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
   const [filter, setFilter] = useState<BroadcastFilter>({ linked: 'any' });
   const [audienceId, setAudienceId] = useState('');
   const [siteIds, setSiteIds] = useState<string[]>([]);
+  const [exclusions, setExclusions] = useState<Exclusion[]>([]);
   const [when, setWhen] = useState<'now' | 'later'>('now');
   const [at, setAt] = useState('');
   const [confirming, setConfirming] = useState(false);
@@ -524,6 +528,13 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
     queryFn: () => fetchAudiences(tenantId, environment),
     enabled: Boolean(tenantId) && kind === 'audience',
   });
+  // Only audiences made of customer profiles can be targeted (D-065).
+  const linkedAudiences = useQuery({
+    queryKey: ['broadcast-audiences', tenantId, environment],
+    queryFn: () => fetchAudienceOptions(tenantId, environment),
+    enabled: Boolean(tenantId) && kind === 'audience',
+  });
+  const linkedIds = useMemo(() => new Set(linkedAudiences.data?.audiences.map((a) => a.id)), [linkedAudiences.data]);
   const subscribers = useQuery({
     queryKey: ['web-push-subscribers', tenantId, environment, 'broadcast-test'],
     queryFn: () => fetchWebPushSubscribers(tenantId, environment),
@@ -556,20 +567,26 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
   );
   const customerIds = kind === 'audience' ? audienceIds.data?.ids ?? null : null;
   const effectiveFilter: BroadcastFilter = useMemo(
-    () => ({ ...filterFor(choice), ...(siteIds.length ? { sites: siteIds } : {}) }),
-    [choice, siteIds],
+    () => ({
+      ...filterFor(choice),
+      ...(siteIds.length ? { sites: siteIds } : {}),
+      ...(exclusions.length ? { exclusions: exclusions.map((x) => ({ kind: x.kind, channels: x.channels, window: x.window })) } : {}),
+    }),
+    [choice, siteIds, exclusions],
   );
-  const countReady = kind !== 'audience' || Boolean(audienceIds.data);
+  const exclusionProblems = targetingProblems({ kind: 'all', exclusions });
+  const countReady = (kind !== 'audience' || Boolean(audienceIds.data)) && exclusionProblems.length === 0;
 
   const scheduledAt = when === 'later' && at && !Number.isNaN(new Date(at).getTime()) ? new Date(at).toISOString() : null;
   const capDay = scheduledAt ? scheduledAt.slice(0, 10) : null;
 
   // Debounced live count (cap room is for the day the push goes out).
+  const currentKey = JSON.stringify([effectiveFilter, customerIds?.length ?? null, audienceId, capDay]);
   const [countKey, setCountKey] = useState('');
   useEffect(() => {
-    const t = setTimeout(() => setCountKey(JSON.stringify([effectiveFilter, customerIds?.length ?? null, audienceId, capDay])), 350);
+    const t = setTimeout(() => setCountKey(currentKey), 350);
     return () => clearTimeout(t);
-  }, [effectiveFilter, customerIds, audienceId, capDay]);
+  }, [currentKey]);
   const count = useQuery({
     queryKey: ['broadcast-count', tenantId, environment, countKey],
     queryFn: () => countAudience(tenantId, environment, effectiveFilter, customerIds, scheduledAt),
@@ -577,6 +594,10 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
   });
 
   const payload = toPushPayload(content);
+  // An older database ignores exclusions: never send as if they had been applied.
+  const exclusionsApplied = !exclusions.length || count.data?.removed?.length === exclusions.length;
+  const counted = countReady && countKey === currentKey && !count.isFetching && count.data && exclusionsApplied ? count.data : null;
+  const removed = (counted?.removed ?? []).reduce((a, b) => a + b, 0);
   const reach = count.data ? Math.min(count.data.devices - count.data.excluded, count.data.cap_remaining) : 0;
   const problems = [
     !name.trim() && 'Give the campaign a name',
@@ -584,14 +605,17 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
     when === 'later' && (!at || new Date(at).getTime() <= Date.now()) && 'Pick a future date and time',
     kind === 'audience' && !audienceId && 'Pick an audience',
     kind === 'audience' && audienceIds.data?.truncated && 'This audience is too large for audience targeting today — use All subscribers or filters',
+    ...exclusionProblems,
+    count.data && countKey === currentKey && !exclusionsApplied && 'Exclusions are not switched on for this database yet. Run SQL 173 first',
     hasTokens(payload) && 'Remove personalisation like {{first_name}} (title, text, buttons and links) — one message goes to every subscriber, including anonymous ones',
     count.data && count.data.devices === 0 && 'Nobody matches this audience yet',
+    counted && counted.devices > 0 && reach === 0 && 'Nobody is left to send to after opt-outs, exclusions and the daily limit',
   ].filter(Boolean) as string[];
 
   const send = useMutation({
     mutationFn: () => sendBroadcast({
       tenantId, environment, clientKey, name: name.trim(), content: payload,
-      audience: { ...choice, ...(siteIds.length ? { sites: siteIds, siteNames: siteIds.map((id) => knownSites.find((x) => x.site_id === id)?.name || id) } : {}) },
+      audience: { ...choice, ...(exclusions.length ? { exclusions: effectiveFilter.exclusions } : {}), ...(siteIds.length ? { sites: siteIds, siteNames: siteIds.map((id) => knownSites.find((x) => x.site_id === id)?.name || id) } : {}) },
       filter: effectiveFilter, customerIds, scheduledAt, folderPath,
     }),
     onSuccess: (r) => {
@@ -708,30 +732,41 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
               <div className="space-y-2 rounded-lg bg-slate-50 p-3">
                 <select value={audienceId} onChange={(e) => setAudienceId(e.target.value)} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">
                   <option value="">Pick an audience…</option>
-                  {(audiences.data ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                  {(audiences.data ?? []).filter((a) => !linkedAudiences.data || linkedIds.has(a.id)).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                 </select>
                 {audienceIds.isFetching && <p className="text-[11px] text-slate-500">Working out who is in this audience…</p>}
                 {audienceIds.error && <p className="text-[11px] text-red-700">{(audienceIds.error as Error).message}</p>}
                 {audienceIds.data?.truncated && (
                   <p className="text-[11px] text-amber-700">This workspace has more customers than audience targeting can check today (1,000), so it would only reach part of the audience. Use “All subscribers” or filters instead.</p>
                 )}
-                <p className="text-[11px] text-slate-500">Only subscribers linked to a customer can be reached this way. A scheduled send uses the audience as it is now.</p>
+                <p className="text-[11px] text-slate-500">Only audiences linked to customer profiles are listed, and only their subscribed devices can be reached. A scheduled send uses the audience as it is now.</p>
               </div>
             )}
-            <div className="rounded-lg border border-slate-200 px-3 py-2 text-xs" aria-live="polite">
-              {count.isFetching || !count.data ? (
-                <span className="text-slate-500">Counting…</span>
-              ) : (
-                <span className="text-slate-700">
-                  Will reach <strong className="text-slate-900">{reach.toLocaleString()}</strong> device{reach === 1 ? '' : 's'}
-                  {' '}({count.data.linked.toLocaleString()} known customers, {count.data.anonymous.toLocaleString()} anonymous
-                  {count.data.excluded ? `, ${count.data.excluded} excluded` : ''}).
-                  {count.data.devices - count.data.excluded > count.data.cap_remaining && (
-                    <span className="text-amber-700"> Daily cap: {count.data.cap_remaining.toLocaleString()} left {scheduledAt ? 'on that day' : 'today'} — the rest will be held.</span>
-                  )}
-                </span>
+            <ExclusionEditor value={exclusions} onChange={setExclusions}
+              always="Customers who opted out of Web push, or are on the do-not-contact list, are always removed." />
+            {exclusionProblems.length > 0 ? <Note>{exclusionProblems[0]} to see how many devices you can reach.</Note>
+              : kind === 'audience' && !audienceId ? <Note>Pick an audience to see how many devices you can reach.</Note>
+              : count.error ? <Note error>{(count.error as Error).message}</Note>
+              : !counted ? <Note>{exclusionsApplied || countKey !== currentKey || count.isFetching ? 'Counting…' : 'Exclusions are not switched on for this database yet. Run SQL 173 first.'}</Note>
+              : (
+                <WaterfallTable total={counted.devices + removed} unit="Devices left" finalLabel="Targetable devices"
+                  start={kind === 'audience' ? 'Subscribed devices of customers in this audience' : kind === 'filter' ? 'Subscribed devices matching your filters' : 'All subscribed devices'}
+                  steps={[
+                    { label: 'Opted out of Web push, or on the do-not-contact list', removed: counted.excluded },
+                    ...exclusions.map((x, i) => ({ label: describeExclusion(x, channelLabel), removed: counted.removed?.[i] ?? 0 })),
+                    ...(counted.devices - counted.excluded > counted.cap_remaining
+                      ? [{ label: `Over the daily limit (${counted.cap_remaining.toLocaleString('en-IN')} left ${scheduledAt ? 'on that day' : 'today'})`, removed: counted.devices - counted.excluded - counted.cap_remaining }] : []),
+                  ]}
+                  note={`${(counted.linked - counted.excluded).toLocaleString('en-IN')} of these devices belong to known customers and ${counted.anonymous.toLocaleString('en-IN')} are anonymous. Each device is counted at the first step that removes it.`} />
               )}
-            </div>
+            <PlainSummary
+              targeting={`${kind === 'all' ? 'Everyone who subscribed to web push'
+                : kind === 'audience' ? (selectedAudience ? `Subscribed customers in the audience “${selectedAudience.name}”` : 'No audience picked yet')
+                : describeAudience({ kind, filter }).replace(/^Filtered: /, 'Subscribers matching: ')}${siteIds.length ? `, on ${siteIds.map((id) => knownSites.find((x) => x.site_id === id)?.name || id).join(', ')}` : ''}.`}
+              excluding={['Customers who opted out of Web push, or are on the do-not-contact list', ...exclusions.map((x) => excludedPeople(x, channelLabel))]}
+              final={exclusionProblems.length ? `${exclusionProblems[0]} to see the number.` : kind === 'audience' && !audienceId ? 'Pick an audience to see the number.'
+                : counted ? `${reach.toLocaleString('en-IN')} device${reach === 1 ? '' : 's'} out of ${(counted.devices + removed).toLocaleString('en-IN')}.${scheduledAt && exclusions.length ? ' Exclusions are applied when you schedule, not again at the send time.' : ''}`
+                : count.error || !exclusionsApplied ? 'Not available.' : 'Counting…'} />
           </Card>
 
           <Card className="space-y-3 p-4">
@@ -766,7 +801,7 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
           {notice && <p className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700" role="status">{notice}</p>}
           {problems.length > 0 && <ul className="list-disc pl-5 text-[11px] text-slate-500">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
           {!confirming ? (
-            <Button className="w-full" disabled={problems.length > 0 || !count.data} onClick={() => setConfirming(true)}>
+            <Button className="w-full" disabled={problems.length > 0 || !counted || reach === 0} onClick={() => setConfirming(true)}>
               <Megaphone className="mr-1.5 h-4 w-4" /> {when === 'later' ? 'Schedule campaign' : 'Send campaign'}
             </Button>
           ) : (
@@ -776,7 +811,7 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
                 {scheduledAt ? ` on ${new Date(scheduledAt).toLocaleString()}` : ' now'}?
               </p>
               <div className="flex gap-2">
-                <Button size="sm" className="flex-1" disabled={send.isPending} onClick={() => send.mutate()}>{send.isPending ? 'Sending…' : 'Yes, send'}</Button>
+                <Button size="sm" className="flex-1" disabled={send.isPending || problems.length > 0 || !counted || reach === 0} onClick={() => send.mutate()}>{send.isPending ? 'Sending…' : 'Yes, send'}</Button>
                 <Button size="sm" variant="secondary" onClick={() => setConfirming(false)}>Back</Button>
               </div>
             </Card>

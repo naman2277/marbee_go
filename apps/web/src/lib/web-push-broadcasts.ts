@@ -5,6 +5,7 @@ import { supabase } from './supabase';
 import type { WebPushContent } from './content-templates';
 import { evaluateAudienceMembers, fetchServerAudienceMemberIds, type Audience } from './audiences';
 import { fetchSchemasWithFields } from './fetch-schemas';
+import type { Exclusion } from './broadcast-targeting';
 
 export type BroadcastFilter = {
   browsers?: string[];
@@ -15,6 +16,8 @@ export type BroadcastFilter = {
   subscribed_within_days?: number;
   active_within_days?: number;
   linked?: 'any' | 'linked' | 'anonymous';
+  /** Devices to leave out (SQL 173); applied by the server in both the count and the send. */
+  exclusions?: Pick<Exclusion, 'kind' | 'channels' | 'window'>[];
 };
 
 export type AudienceChoice =
@@ -29,6 +32,9 @@ export type AudienceCount = {
   excluded: number;
   daily_cap: number;
   cap_remaining: number;
+  /** SQL 173: devices removed by each exclusion, in order, and distinct known customers left. Missing before it is run. */
+  removed?: number[];
+  customers?: number;
 };
 
 export type BroadcastRow = {
@@ -71,7 +77,8 @@ export function filterFor(choice: AudienceChoice): BroadcastFilter {
 
 export function describeAudience(a: Record<string, unknown>): string {
   const siteNames = Array.isArray(a.siteNames) ? (a.siteNames as string[]) : [];
-  const base = describeWho(a);
+  const left = Array.isArray(a.exclusions) ? a.exclusions.length : 0;
+  const base = `${describeWho(a)}${left ? ` · ${left} exclusion${left === 1 ? '' : 's'}` : ''}`;
   return siteNames.length ? `${base} · on ${siteNames.join(', ')}` : base;
 }
 

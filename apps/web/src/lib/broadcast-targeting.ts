@@ -135,12 +135,43 @@ export function targetingProblems(t: Targeting): string[] {
 
 const niceDay = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'}`;
-export function describeExclusion(x: Exclusion, channelName: (c: TouchChannel) => string): string {
-  const where = x.channels.length ? x.channels.map(channelName).join(', ') : 'any channel';
-  if (x.kind === 'opted_out') return `Opted out of ${where}`;
-  const w = x.window;
-  const when = w.kind === 'last' ? `in the last ${plural(Number(w.value), w.unit)}`
-    : w.kind === 'between' ? `from ${niceDay(dayOf(w.start))} to ${niceDay(shiftDay(dayOf(w.end), -1))}`
-    : w.kind === 'before' ? `before ${niceDay(dayOf(w.date))}` : w.kind === 'after' ? `since ${niceDay(dayOf(w.date))}` : 'at any time';
-  return `${x.kind === 'received' ? 'Received a message on' : 'Clicked on'} ${where} ${when}`;
+type ChannelName = (c: TouchChannel) => string;
+const orList = (items: string[]) => (items.length > 1 ? `${items.slice(0, -1).join(', ')} or ${items[items.length - 1]}` : items[0]);
+const whereText = (x: Exclusion, name: ChannelName) => (x.channels.length ? orList(x.channels.map(name)) : x.pick ? '(pick a channel)' : 'any channel');
+
+function whenText(w: ExclusionWindow): string {
+  if (w.kind === 'last') return `in the last ${plural(Number(w.value) || 0, w.unit)}`;
+  if (w.kind === 'between') return w.start && w.end ? `from ${niceDay(dayOf(w.start))} to ${niceDay(shiftDay(dayOf(w.end), -1))}` : '(pick the dates)';
+  if (w.kind === 'all_time') return 'at any time';
+  return w.date ? `${w.kind === 'before' ? 'before' : 'since'} ${niceDay(dayOf(w.date))}` : '(pick a date)';
+}
+
+/** A waterfall row. */
+export function describeExclusion(x: Exclusion, channelName: ChannelName): string {
+  if (x.kind === 'opted_out') return `Opted out of ${whereText(x, channelName)}`;
+  return `${x.kind === 'received' ? 'Received a message on' : 'Clicked on'} ${whereText(x, channelName)} ${whenText(x.window)}`;
+}
+
+/** The same exclusion as a line of the plain-English summary. */
+export function excludedPeople(x: Exclusion, channelName: ChannelName): string {
+  if (x.kind === 'opted_out') return `Anyone who opted out of ${whereText(x, channelName)}`;
+  return `Anyone who ${x.kind === 'received' ? 'received a message' : 'clicked'} on ${whereText(x, channelName)} ${whenText(x.window)}`;
+}
+
+/** "Customers whose city is “Mumbai” and orders count is at least 3." */
+export function describeConditions(g: ConditionGroup, fields: CustomerField[]): string {
+  if (!g.children.length) return 'No condition added yet.';
+  const parts = g.children.map((c) => {
+    const f = fields.find((x) => x.key === c.property);
+    if (!c.property) return '(pick a customer field)';
+    const o = OPERATORS[f?.type ?? 'text'].find((x) => x.key === c.operator);
+    const isDate = f?.type === 'date' || f?.type === 'timestamp';
+    const show = (v?: string) => (!String(v ?? '').trim() ? '(add a value)' : isDate ? niceDay(dayOf(String(v))) : f?.type === 'number' ? String(v) : `“${v}”`);
+    const input = o?.input ?? 'none';
+    const value = input === 'one' ? ` ${show(c.value)}` : input === 'two' ? ` ${show(c.value)} and ${show(c.value2)}`
+      : input === 'period' ? ` ${c.value ? plural(Number(c.value), c.unit ?? 'day') : '(add a number)'}` : '';
+    const verb = f?.type === 'number' || isDate ? (input === 'none' ? '' : 'is ') : '';
+    return `${f?.label ?? fieldLabel(c.property)} ${verb}${(o?.label ?? c.operator).replace(/^equals$/, '')}${value}`.replace(/ {2,}/g, ' ');
+  });
+  return `Customers where ${parts.join(g.operator === 'and' ? ' and ' : ' or ')}.`;
 }

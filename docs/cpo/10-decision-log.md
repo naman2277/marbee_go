@@ -1123,3 +1123,14 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **"All"** is the default folder: it cannot be renamed or deleted, on screen or on the server.
 - **Risk:** a deleted campaign and its report cannot be restored. **Cost:** none.
 - **List:** the Campaign column shows the name only; the path line above the page title is removed.
+
+## D-067 · Web Push campaigns: exclusions, waterfall and a plain-English summary (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). Reopens the frozen Web Push composer for targeting only.
+- **Exclusions** are the ones of D-065. SQL 173 applies them where devices are picked, which both the count and
+  the send use, so what is counted is what is sent. Anonymous browsers are matched by device.
+- **Units:** Web Push counts devices, not customers: one customer can have several, and some are anonymous.
+- **Safety:** a bad exclusion stops the send. If SQL 173 is missing, the app refuses to send with exclusions.
+- **Scheduled sends:** the audience and exclusions are fixed when the campaign is scheduled, not at send time.
+- **Summary box** in "Who" on every channel: who is targeted, who is left out, final targetable audience.
+- **Cost:** none. **Rollback:** revert the merge and run the two functions of SQL 97 again.
