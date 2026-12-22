@@ -128,7 +128,8 @@ export function TargetingCard({ tenantId, environment, channel, value, onChange 
   );
 }
 
-function Conditions({ tenantId, environment, group, onChange }: { tenantId: string; environment: string; group: ConditionGroup; onChange: (g: ConditionGroup) => void }) {
+/** Custom conditions on customer fields: also used by the Web Push composer. */
+export function Conditions({ tenantId, environment, group, onChange }: { tenantId: string; environment: string; group: ConditionGroup; onChange: (g: ConditionGroup) => void }) {
   const fields = useQuery(customerFieldsQuery(tenantId, environment));
   return (
     <>

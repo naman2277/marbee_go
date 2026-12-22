@@ -5,7 +5,7 @@ import { supabase } from './supabase';
 import type { WebPushContent } from './content-templates';
 import { evaluateAudienceMembers, fetchServerAudienceMemberIds, type Audience } from './audiences';
 import { fetchSchemasWithFields } from './fetch-schemas';
-import type { Exclusion } from './broadcast-targeting';
+import type { ConditionGroup, Exclusion } from './broadcast-targeting';
 
 export type BroadcastFilter = {
   browsers?: string[];
@@ -16,6 +16,8 @@ export type BroadcastFilter = {
   subscribed_within_days?: number;
   active_within_days?: number;
   linked?: 'any' | 'linked' | 'anonymous';
+  /** Customer-field rules, nested AND / OR (SQL 174); only devices linked to a customer can match. */
+  conditions?: ConditionGroup;
   /** Devices to leave out (SQL 173); applied by the server in both the count and the send. */
   exclusions?: Pick<Exclusion, 'kind' | 'channels' | 'window'>[];
 };
@@ -23,7 +25,8 @@ export type BroadcastFilter = {
 export type AudienceChoice =
   | { kind: 'all' }
   | { kind: 'filter'; filter: BroadcastFilter }
-  | { kind: 'audience'; audienceId: string; audienceName: string };
+  | { kind: 'audience'; audienceId: string; audienceName: string }
+  | { kind: 'custom'; conditions: ConditionGroup };
 
 export type AudienceCount = {
   devices: number;
@@ -34,6 +37,8 @@ export type AudienceCount = {
   cap_remaining: number;
   /** SQL 173: devices removed by each exclusion, in order, and distinct known customers left. Missing before it is run. */
   removed?: number[];
+  /** SQL 174: this database applies custom conditions. */
+  conditions?: boolean;
   customers?: number;
 };
 
@@ -72,6 +77,7 @@ export function toPushPayload(c: WebPushContent): Record<string, unknown> {
 }
 
 export function filterFor(choice: AudienceChoice): BroadcastFilter {
+  if (choice.kind === 'custom') return { conditions: choice.conditions };
   return choice.kind === 'filter' ? choice.filter : {};
 }
 
@@ -99,6 +105,7 @@ export function describePushFilter(f: BroadcastFilter): string {
 
 function describeWho(a: Record<string, unknown>): string {
   if (a.kind === 'audience') return `Audience: ${String(a.audienceName ?? 'audience')}`;
+  if (a.kind === 'custom') return 'Custom conditions';
   if (a.kind === 'filter') {
     const f = (a.filter ?? {}) as BroadcastFilter;
     const parts: string[] = [];
@@ -176,7 +183,7 @@ export async function countAudience(
     p_customer_ids: customerIds,
     p_send_at: sendAt,
   });
-  if (error) throw new Error(error.message);
+  if (error) throw new Error(error.message.replace(/^AUD_\w+: /, ''));
   return data as AudienceCount;
 }
 

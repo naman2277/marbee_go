@@ -34,7 +34,7 @@ DECLARE
   v_linked   TEXT := coalesce(f->>'linked', 'any');
   v_by_customer BOOLEAN := p_customer_ids IS NOT NULL;
   xs JSONB := coalesce(f->'exclusions', '[]'::jsonb);
-  x JSONB; v_i INT := 0; v_chans TEXT; v_win TEXT; v_hit TEXT; v_device TEXT;
+  v_x JSONB; v_i INT := 0; v_chans TEXT; v_win TEXT; v_hit TEXT; v_device TEXT;
   n INT;
 BEGIN
   IF jsonb_typeof(f) <> 'object' THEN RAISE EXCEPTION 'audience filter must be an object' USING ERRCODE = 'check_violation'; END IF;
@@ -96,25 +96,25 @@ BEGIN
       WHERE e.tenant_id = p_tenant_id AND e.customer_id = t.customer_id
         AND (e.channel IS NULL OR e.channel = 'web_push')
         AND e.start_date <= CURRENT_DATE AND (e.end_date IS NULL OR e.end_date >= CURRENT_DATE));
-    FOR x IN SELECT * FROM jsonb_array_elements(xs) LOOP
+    FOR v_x IN SELECT * FROM jsonb_array_elements(xs) LOOP
       v_i := v_i + 1;
       -- Known customers: anything the customer received or clicked, on any of their devices.
       v_hit := 'EXISTS (SELECT 1 FROM public.customers c WHERE c.id = t.customer_id AND c.tenant_id = $1 AND c.environment = $2 AND '
-        || public.broadcast__exclusion(x, 'exclusion:' || (v_i - 1)) || ')';
+        || public.broadcast__exclusion(v_x, 'exclusion:' || (v_i - 1)) || ')';
       -- Anonymous browsers have no customer: their own web pushes are matched by device.
-      v_chans := public.broadcast__channels(x->'channels', 'exclusion:' || (v_i - 1));
-      IF x->>'kind' IN ('received', 'clicked') AND (v_chans IS NULL OR position('''web_push''' IN v_chans) > 0) THEN
+      v_chans := public.broadcast__channels(v_x->'channels', 'exclusion:' || (v_i - 1));
+      IF v_x->>'kind' IN ('received', 'clicked') AND (v_chans IS NULL OR position('''web_push''' IN v_chans) > 0) THEN
         v_device := 'SELECT 1 FROM public.engagement_log d WHERE d.channel = ''web_push'' AND d.metadata->>''subscriber_id'' = t.subscriber_id::text'
           || ' AND d.tenant_id = $1 AND d.environment = $2 AND d.event = ''delivered''';
-        IF x->>'kind' = 'received' THEN
-          v_win := public.audience__window(x->'window', 'd."timestamp"', 'exclusion:' || (v_i - 1));
+        IF v_x->>'kind' = 'received' THEN
+          v_win := public.audience__window(v_x->'window', 'd."timestamp"', 'exclusion:' || (v_i - 1));
           v_hit := v_hit || ' OR EXISTS (' || v_device || coalesce(' AND ' || v_win, '') || ')';
         ELSE
           v_hit := v_hit || ' OR EXISTS (' || v_device || ' AND (EXISTS (SELECT 1 FROM public.engagement_log g'
             || ' WHERE g.tenant_id = $1 AND g.message_id = d.message_id AND g.event = ''clicked'''
-            || coalesce(' AND ' || public.audience__window(x->'window', 'g."timestamp"', 'exclusion:' || (v_i - 1)), '') || ')'
+            || coalesce(' AND ' || public.audience__window(v_x->'window', 'g."timestamp"', 'exclusion:' || (v_i - 1)), '') || ')'
             || ' OR EXISTS (SELECT 1 FROM public.engagement_hits h WHERE h.tenant_id = $1 AND h.message_id = d.message_id AND h.event = ''clicked'''
-            || coalesce(' AND ' || public.audience__window(x->'window', 'h.occurred_at', 'exclusion:' || (v_i - 1)), '') || ')))';
+            || coalesce(' AND ' || public.audience__window(v_x->'window', 'h.occurred_at', 'exclusion:' || (v_i - 1)), '') || ')))';
         END IF;
       END IF;
       EXECUTE 'DELETE FROM pg_temp._wp_targets t WHERE NOT t.excluded AND (' || v_hit || ')' USING p_tenant_id, p_environment;

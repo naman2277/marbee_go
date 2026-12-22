@@ -1137,3 +1137,14 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Nested AND / OR (same day):** custom conditions can hold groups inside groups, five levels deep and 60 rules and
   groups (the engine's limits). The summary spells out every AND / OR with brackets, also for a saved audience's
   own rules, following the server's joining order.
+
+## D-068 · Web Push campaigns: custom conditions with nested AND / OR (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). Same builder, limits and wording as the other channels.
+- **How:** SQL 174 applies the conditions where devices are picked, so the count and the send match. Only subscribers
+  linked to a customer can match; anonymous browsers never do. Empty or bad conditions stop the send.
+- **Safety:** without SQL 174 the app refuses to send with custom conditions.
+- **Bug fixed on the way:** SQL 173 as first merged broke the count and send for every browser, device, system or
+  website filter ("column reference x is ambiguous"). It failed closed: nothing wrong was sent. 174 contains the fix,
+  173 is corrected too, and its test now covers every filter.
+- **Cost:** none. **Rollback:** run the corrected 173 again and revert the merge.

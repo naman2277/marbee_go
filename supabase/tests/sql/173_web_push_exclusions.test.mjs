@@ -75,6 +75,11 @@ const ex = (kind, channels, window) => ({ exclusions: [{ kind, channels, window 
 
 let r = await count(UA, {});
 ok(r.devices === 5 && r.excluded === 1 && r.removed.length === 0 && r.customers === 3, 'no exclusions: same count as before', r);
+await db.exec(`UPDATE web_push_subscribers SET site_id = 'site-a' WHERE id = '${sub(3)}'`);
+for (const [f, n] of [[{ browsers: ['Chrome'] }, 3], [{ os: ['Windows'] }, 3], [{ devices: ['mobile'] }, 1], [{ sites: ['site-a'] }, 1], [{ browsers: ['Chrome'], os: ['Windows'], devices: ['desktop'] }, 2]]) {
+  const plain = await count(UA, f).catch((e) => ({ error: e.message })), withEx = await count(UA, { ...f, ...ex('opted_out', ['email']) }).catch((e) => ({ error: e.message }));
+  ok(plain.devices === n && withEx.devices === n, `filter ${JSON.stringify(f)} works, alone and with an exclusion`, [plain, withEx]);
+}
 r = await count(UA, ex('received', [], last(24, 'hour')));
 ok(r.removed[0] === 1 && r.devices === 4 && r.excluded === 1, 'received in the last 24 hours removes the anonymous browser; the opted-out customer counts as opted out', r);
 r = await count(UA, ex('received', [], last(1, 'month')));
