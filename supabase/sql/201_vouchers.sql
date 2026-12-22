@@ -51,6 +51,10 @@ CREATE TABLE IF NOT EXISTS public.voucher_redemptions (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_voucher_one_use ON public.voucher_redemptions (code_id) WHERE code_id IS NOT NULL AND reversed_at IS NULL AND problem IS NULL;
 CREATE INDEX IF NOT EXISTS idx_voucher_red_customer ON public.voucher_redemptions (customer_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_voucher_red_campaign ON public.voucher_redemptions (campaign_id);
+CREATE INDEX IF NOT EXISTS idx_voucher_red_order ON public.voucher_redemptions (tenant_id, environment, order_ref);
+
+-- What an offer has promised to customers but not spent yet (kept by the decision engine, 202).
+ALTER TABLE public.loyalty_offers ADD COLUMN IF NOT EXISTS budget_reserved NUMERIC(14, 2) NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS reserved_count INT NOT NULL DEFAULT 0;
 
 ALTER TABLE public.voucher_redemptions ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS voucher_redemptions_read ON public.voucher_redemptions;
@@ -141,6 +145,7 @@ END $$;
 CREATE OR REPLACE FUNCTION public.voucher__redeem(p_tenant UUID, p_env TEXT, p_code TEXT, p_order TEXT, p_cart NUMERIC, p_customer UUID, p_source TEXT)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE d public.coupon_codes%ROWTYPE; k public.coupon_campaigns%ROWTYPE; r public.voucher_redemptions%ROWTYPE; v_c UUID; v_code TEXT := upper(btrim(p_code)); v_who UUID; why TEXT; v_disc NUMERIC;
+  o public.loyalty_offers%ROWTYPE; v_held NUMERIC := 0; v_holds INT := 0;
 BEGIN
   IF coalesce(v_code, '') = '' OR coalesce(btrim(p_order), '') = '' THEN RAISE EXCEPTION 'A code and an order number are needed' USING ERRCODE = 'check_violation'; END IF;
   SELECT x.campaign_id INTO v_c FROM public.coupon_codes x WHERE x.tenant_id = p_tenant AND x.environment = p_env AND upper(x.code) = v_code;
@@ -155,6 +160,12 @@ BEGIN
   v_who := coalesce(p_customer, d.claimed_by_customer_id);
   IF v_who IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.customers c WHERE c.id = v_who AND c.tenant_id = p_tenant) THEN v_who := NULL; END IF;
   v_disc := round(CASE k.discount_type WHEN 'percentage' THEN least(p_cart * k.discount_value / 100, k.max_discount_cap) WHEN 'fixed_amount' THEN least(k.discount_value, p_cart) END, 2);
+  -- The offer behind this voucher: what others were promised stays theirs. What this customer was promised is theirs to use.
+  SELECT * INTO o FROM public.loyalty_offers WHERE voucher_campaign_id = v_c;
+  IF o.id IS NOT NULL AND to_regclass('public.customer_decisions') IS NOT NULL THEN
+    SELECT x.held_cost, 1 INTO v_held, v_holds FROM public.customer_decisions x WHERE x.offer_id = o.id AND x.arm <> 'none' AND x.status IN ('reserved', 'confirmed')
+      AND (x.voucher_code_id = d.id OR (d.id IS NULL AND x.voucher_code_id IS NULL AND x.customer_id = v_who)) ORDER BY x.decided_at DESC LIMIT 1;
+  END IF;
   why := CASE
     WHEN k.status IN ('draft', 'paused', 'exhausted') OR k.starts_at > now() THEN 'not_live'
     WHEN d.voided_at IS NOT NULL THEN 'cancelled'
@@ -166,6 +177,8 @@ BEGIN
     WHEN v_who IS NOT NULL AND (SELECT count(*) FROM public.voucher_redemptions x WHERE x.campaign_id = v_c AND x.customer_id = v_who AND x.reversed_at IS NULL) >= k.max_redemptions_per_customer THEN 'customer_limit'
     WHEN k.max_total_redemptions IS NOT NULL AND (SELECT count(*) FROM public.voucher_redemptions x WHERE x.campaign_id = v_c AND x.reversed_at IS NULL) >= k.max_total_redemptions THEN 'used_up'
     WHEN k.budget_cap IS NOT NULL AND coalesce(v_disc, 0) + (SELECT coalesce(sum(x.discount), 0) FROM public.voucher_redemptions x WHERE x.campaign_id = v_c AND x.reversed_at IS NULL) > k.budget_cap THEN 'budget'
+    WHEN o.budget_total IS NOT NULL AND coalesce(v_disc, v_held, 0) > o.budget_total - o.budget_spent - o.budget_reserved + coalesce(v_held, 0) THEN 'budget'
+    WHEN o.max_redemptions IS NOT NULL AND o.max_redemptions - o.redemption_count - o.reserved_count + coalesce(v_holds, 0) <= 0 THEN 'used_up'
   END;
   IF why IS NOT NULL AND p_source <> 'event' THEN
     RETURN jsonb_build_object('ok', FALSE, 'reason', why, 'message', CASE why WHEN 'not_live' THEN 'This voucher is not live' WHEN 'cancelled' THEN 'This code was cancelled'
@@ -183,7 +196,7 @@ CREATE OR REPLACE FUNCTION public.voucher_redeem(p_tenant_id UUID, p_environment
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 BEGIN
   PERFORM public.loyalty__guard(p_tenant_id, p_environment, 'loyalty.write');
-  IF p_cart_value < 0 THEN RAISE EXCEPTION 'The order value cannot be negative' USING ERRCODE = 'check_violation'; END IF;
+  IF p_cart_value NOT BETWEEN 0 AND 999999999 THEN RAISE EXCEPTION 'The order value must be a normal number of 0 or more' USING ERRCODE = 'check_violation'; END IF;
   RETURN public.voucher__redeem(p_tenant_id, p_environment, p_code, p_order_ref, p_cart_value, p_customer_id, 'hand');
 END $$;
 
@@ -212,14 +225,14 @@ DECLARE r RECORD; n INT := 0; b INT := 0;
 BEGIN
   IF NOT pg_try_advisory_xact_lock(hashtext('voucher_tick')) THEN RETURN jsonb_build_object('skipped', 'already running'); END IF;
   FOR r IN
-    SELECT e.tenant_id, e.environment, e.customer_id, upper(btrim(cd.c)) AS code, public.loyalty__order_ref(e.properties, e.id) AS ref, public.audience_num(e.properties ->> s.amount_property) AS amt
+    SELECT e.tenant_id, e.environment, e.customer_id, cd.c AS code, public.loyalty__order_ref(e.properties, e.id) AS ref, public.loyalty__amount(e.properties ->> s.amount_property) AS amt
     FROM public.audience_semantic_roles s
     JOIN public.events e ON e.tenant_id = s.tenant_id AND e.environment = s.environment AND e.event_type = s.event_type AND e.timestamp > now() - interval '35 days'
-    CROSS JOIN LATERAL (SELECT coalesce(e.properties ->> 'coupon_code', e.properties ->> 'discount_code', e.properties ->> 'voucher_code', e.properties ->> 'promo_code', e.properties ->> 'coupon') AS c) cd
-    WHERE s.role = 'purchase' AND nullif(btrim(cd.c), '') IS NOT NULL
-      AND (EXISTS (SELECT 1 FROM public.coupon_codes d WHERE d.tenant_id = e.tenant_id AND d.environment = e.environment AND upper(d.code) = upper(btrim(cd.c)))
-        OR EXISTS (SELECT 1 FROM public.coupon_campaigns k WHERE k.tenant_id = e.tenant_id AND k.environment = e.environment AND k.is_generic AND upper(k.code_pattern) = upper(btrim(cd.c))))
-      AND NOT EXISTS (SELECT 1 FROM public.voucher_redemptions v WHERE v.tenant_id = e.tenant_id AND v.environment = e.environment AND v.code = upper(btrim(cd.c))
+    CROSS JOIN LATERAL (SELECT public.loyalty__order_code(e.properties) AS c) cd
+    WHERE s.role = 'purchase' AND cd.c IS NOT NULL
+      AND (EXISTS (SELECT 1 FROM public.coupon_codes d WHERE d.tenant_id = e.tenant_id AND d.environment = e.environment AND upper(d.code) = cd.c)
+        OR EXISTS (SELECT 1 FROM public.coupon_campaigns k WHERE k.tenant_id = e.tenant_id AND k.environment = e.environment AND k.is_generic AND upper(k.code_pattern) = cd.c))
+      AND NOT EXISTS (SELECT 1 FROM public.voucher_redemptions v WHERE v.tenant_id = e.tenant_id AND v.environment = e.environment AND v.code = cd.c
         AND v.order_ref = public.loyalty__order_ref(e.properties, e.id))
     ORDER BY e.timestamp LIMIT p_max
   LOOP
@@ -230,7 +243,7 @@ BEGIN
     SELECT v.id, v.tenant_id, v.environment FROM public.audience_semantic_roles s
     JOIN public.events e ON e.tenant_id = s.tenant_id AND e.environment = s.environment AND e.event_type = s.event_type AND e.timestamp > now() - interval '120 days'
     JOIN public.voucher_redemptions v ON v.tenant_id = s.tenant_id AND v.environment = s.environment AND v.order_ref = public.loyalty__order_ref(e.properties, e.id) AND v.reversed_at IS NULL
-    WHERE s.role = 'refund' AND coalesce(public.audience_num(coalesce(e.properties ->> s.amount_property, e.properties ->> 'refund_amount', e.properties ->> 'amount')) >= v.cart_value, TRUE) LIMIT p_max
+    WHERE s.role = 'refund' AND coalesce(public.loyalty__refund_amount(e.properties, s.amount_property) >= v.cart_value, public.loyalty__refund_amount(e.properties, s.amount_property) IS NULL OR public.loyalty__refund_amount(e.properties, s.amount_property) > 0) LIMIT p_max
   LOOP
     PERFORM public.voucher_redemption_reverse(r.tenant_id, r.environment, r.id, FALSE);
     b := b + 1;
@@ -262,6 +275,8 @@ BEGIN
   k.name := btrim(coalesce(k.name, '')); k.code_pattern := upper(btrim(k.code_pattern)); k.updated_at := now();
   IF k.name = '' THEN RAISE EXCEPTION 'Give the voucher a name' USING ERRCODE = 'check_violation'; END IF;
   IF k.discount_value < 0 OR (k.discount_type = 'percentage' AND k.discount_value > 100) THEN RAISE EXCEPTION 'The discount must be between 0 and 100%%' USING ERRCODE = 'check_violation'; END IF;
+  IF NOT (k.discount_value < 1000000000 AND coalesce(k.max_discount_cap, 0) BETWEEN 0 AND 999999999 AND coalesce(k.min_cart_value, 0) BETWEEN 0 AND 999999999 AND coalesce(k.budget_cap, 0) BETWEEN 0 AND 99999999999) THEN
+    RAISE EXCEPTION 'Amounts must be normal numbers of 0 or more' USING ERRCODE = 'check_violation'; END IF;
   IF k.expires_at <= k.starts_at THEN RAISE EXCEPTION 'The end date must be after the start date' USING ERRCODE = 'check_violation'; END IF;
   IF k.max_redemptions_per_customer < 1 OR k.max_total_redemptions < 1 OR k.budget_cap < 0 THEN RAISE EXCEPTION 'Limits must be 1 or more' USING ERRCODE = 'check_violation'; END IF;
   IF k.is_generic AND k.code_pattern !~ '^[A-Z0-9_-]{3,40}$' THEN RAISE EXCEPTION 'The shared code needs 3 to 40 letters, digits or dashes' USING ERRCODE = 'check_violation'; END IF;

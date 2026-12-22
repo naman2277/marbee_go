@@ -72,7 +72,7 @@ export function PolicyForm({ policy: p, onClose }: { policy: Policy | null; onCl
           </div>
           <details className="mt-4"><summary className="cursor-pointer text-sm font-medium text-slate-700">Advanced</summary>
             <div className="mt-3 grid gap-4 sm:grid-cols-2">
-              <NumberField label="An order counts within" suffix="days" {...field('window_days')} placeholder="7" /><NumberField label="Keep budget and code for" suffix="days" {...field('reserve_days')} placeholder="14" />
+              <NumberField label="An order counts within" suffix="days" {...field('window_days')} placeholder="7" /><NumberField label="Keep the budget for" suffix="days" {...field('reserve_days')} placeholder="14" hint="Personal codes keep it until the code ends" />
               <NumberField label="Smallest expected gain" prefix="₹" {...field('min_gain')} placeholder="0" hint="Below this, do nothing" />
             </div></details>
         </section>

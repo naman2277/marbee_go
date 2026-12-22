@@ -10,7 +10,9 @@
 -- Job: decision_expire_tick() every 10 minutes gives unused budget and codes back.
 -- Rollback: SELECT cron.unschedule('marbee-decision-expire'); DROP TABLE public.customer_decisions, public.decision_stats, public.decision_models CASCADE;
 --   DROP FUNCTION public.decide_actions, public.decision__run (and the other decision__* / decision_* functions listed at the bottom);
+--   UPDATE public.loyalty_offers SET budget_reserved = 0, reserved_count = 0;      (nothing is promised any more)
 --   GRANT EXECUTE ON FUNCTION public.decide_best_offer(uuid,text,text,uuid,jsonb), public.upsert_offer_decision_policy(uuid,text,uuid,text,text,text,text,text,text,text,uuid,jsonb,uuid[]) TO authenticated;
+--   Older engine tables, only if an old screen needs them: GRANT ALL ON public.decision_items, public.decision_placements, public.decision_policies, public.decision_guardrails, public.decision_events TO authenticated;
 -- =============================================================================
 
 -- ---- Policies (same table as before, so workflows keep their policy) ---------------------------------------
@@ -236,13 +238,14 @@ CREATE OR REPLACE FUNCTION public.decision__run(p_tenant UUID, p_env TEXT, p_pol
 RETURNS INT LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE
   pol public.offer_decision_policies%ROWTYPE; s JSONB := '{}'; ctx JSONB := coalesce(p_ctx, '{}');
-  v_ch TEXT := coalesce(nullif(lower(ctx ->> 'channel'), ''), 'any'); v_place TEXT; v_fixed UUID := nullif(ctx ->> 'offer_id', '')::uuid;
+  v_ch TEXT := coalesce(nullif(lower(btrim(ctx ->> 'channel')), ''), 'any'); v_place TEXT; v_fixed UUID := nullif(ctx ->> 'offer_id', '')::uuid;
   v_msg TEXT[] := ARRAY['web_push', 'email', 'whatsapp', 'sms', 'rcs'];
   v_buy TEXT; v_amt TEXT; v_aov NUMERIC; v_typical NUMERIC; v_margin NUMERIC; v_floor NUMERIC; v_ship NUMERIC; v_eps DOUBLE PRECISION; v_hold NUMERIC; v_win INT; v_keep INT;
   v_max INT; v_period INT; v_gap NUMERIC; v_cool INT; v_mingain NUMERIC; v_goal TEXT := 'margin'; v_acts TEXT[]; v_links BOOLEAN := FALSE;
   v_models JSONB; r RECORD; n INT; v_round INT := 0; k CONSTANT DOUBLE PRECISION := 40;
 BEGIN
-  IF cardinality(p_customers) IS NULL THEN RETURN 0; END IF;
+  p_customers := array_remove(p_customers, NULL);
+  IF coalesce(cardinality(p_customers), 0) = 0 THEN RETURN 0; END IF;
   IF cardinality(p_customers) > 5000 THEN RAISE EXCEPTION 'at most 5,000 customers at a time' USING ERRCODE = 'check_violation'; END IF;
   IF p_policy IS NOT NULL THEN
     SELECT * INTO pol FROM public.offer_decision_policies WHERE id = p_policy AND tenant_id = p_tenant AND environment = p_env;
@@ -253,6 +256,8 @@ BEGIN
   END IF;
   IF v_ch = 'any' THEN v_ch := coalesce(nullif(lower(pol.channel), ''), 'any'); END IF;
   IF v_ch IN ('all', 'journey') THEN v_ch := 'any'; ELSIF v_ch = 'push' THEN v_ch := 'web_push'; END IF;
+  IF NOT (v_ch = 'any' OR v_ch = ANY (v_msg) OR v_ch IN ('web', 'website', 'landing_page', 'pwa', 'app', 'in_app', 'form', 'pos')) THEN      -- a misspelled channel would skip the permission check
+    RAISE EXCEPTION 'The channel "%" is not known', left(v_ch, 40) USING ERRCODE = 'check_violation'; END IF;
   v_place := coalesce(nullif(nullif(lower(ctx ->> 'placement'), ''), 'any'), nullif(lower(pol.placement), ''), 'any');
   v_acts := coalesce(pol.allowed_actions, ARRAY['offer', 'voucher', 'points_bonus']);
   IF ctx ->> 'only_offers' = 'true' THEN v_acts := ARRAY(SELECT unnest(v_acts) EXCEPT SELECT unnest(ARRAY['tier_nudge', 'expiry_nudge'])); END IF;    -- a message about an offer cannot carry a reminder
@@ -278,7 +283,7 @@ BEGIN
   IF p_live THEN PERFORM 1 FROM public.customers c WHERE c.id = ANY (p_customers) AND c.tenant_id = p_tenant ORDER BY c.id FOR NO KEY UPDATE; END IF;
 
   SELECT x.event_type, x.amount_property INTO v_buy, v_amt FROM public.audience_semantic_roles x WHERE x.tenant_id = p_tenant AND x.environment = p_env AND x.role = 'purchase';
-  SELECT round(sum(revenue) / nullif(sum(orders), 0), 2) INTO v_aov FROM public.customer_metrics WHERE tenant_id = p_tenant AND environment = p_env AND orders > 0 AND revenue > 0
+  SELECT round(sum(revenue) / nullif(sum(orders), 0), 2) INTO v_aov FROM public.customer_metrics WHERE tenant_id = p_tenant AND environment = p_env AND orders > 0 AND revenue > 0 AND revenue <= 9999999999
     AND (SELECT count(*) FROM (SELECT 1 FROM public.customer_metrics WHERE tenant_id = p_tenant AND environment = p_env AND orders > 0 AND revenue > 0 LIMIT 20) z) >= 20;
   v_aov := coalesce(v_aov, v_typical);
 
@@ -307,9 +312,9 @@ BEGIN
   LEFT JOIN public.customers c ON c.id = x.id AND c.tenant_id = p_tenant AND c.environment = p_env
   LEFT JOIN public.customer_metrics m ON m.tenant_id = p_tenant AND m.environment = p_env AND m.customer_id = c.id
   CROSS JOIN LATERAL (SELECT CASE WHEN jsonb_typeof(ctx -> 'carts') = 'object' THEN decision__num(ctx -> 'carts', x.id::text, NULL, 0, 100000000) ELSE decision__num(ctx, 'cart_value', NULL, 0, 100000000) END AS cart) crt
-  LEFT JOIN LATERAL (SELECT count(*)::int AS n, coalesce(sum(public.audience_num(e.properties ->> v_amt)), 0) AS amt, max(e.timestamp) AS last FROM public.events e      -- orders after the last nightly count
+  LEFT JOIN LATERAL (SELECT count(*)::int AS n, coalesce(sum(public.loyalty__amount(e.properties ->> v_amt)), 0) AS amt, max(e.timestamp) AS last FROM public.events e      -- orders after the last nightly count
     WHERE v_buy IS NOT NULL AND e.tenant_id = p_tenant AND e.environment = p_env AND e.customer_id = c.id AND e.event_type = v_buy AND e.timestamp > coalesce(m.computed_at, p_now - interval '3 days') AND e.timestamp <= p_now) nw ON TRUE
-  CROSS JOIN LATERAL (SELECT CASE WHEN m.customer_id IS NOT NULL OR nw.n > 0 THEN coalesce(m.orders, 0) + nw.n END AS orders, coalesce(m.revenue, 0) + nw.amt AS revenue,
+  CROSS JOIN LATERAL (SELECT CASE WHEN m.customer_id IS NOT NULL OR nw.n > 0 THEN coalesce(m.orders, 0) + nw.n END AS orders, CASE WHEN m.revenue BETWEEN 0 AND 9999999999 THEN m.revenue ELSE 0 END + nw.amt AS revenue,
     p_now::date - greatest(m.last_purchase_at, nw.last::date) AS days, coalesce(m.first_purchase_at, nw.last::date) AS first, greatest(m.last_purchase_at, nw.last::date) AS last) b0
   CROSS JOIN LATERAL (SELECT b0.orders, b0.revenue, b0.days, CASE WHEN b0.orders >= 2 AND b0.last > b0.first THEN (b0.last - b0.first)::numeric / (b0.orders - 1) END AS gap) b1
   CROSS JOIN LATERAL (SELECT b1.*, CASE WHEN b1.gap IS NOT NULL THEN (1 - exp(-7 / greatest(b1.gap, 1)::float8)) * exp(-greatest(b1.days - 2 * b1.gap, 0)::float8 / greatest(2 * b1.gap, 1)::float8) END AS usual) b
@@ -355,13 +360,14 @@ BEGIN
       WHEN NOT (CASE WHEN o.offer_type IN ('points_bonus', 'tier_upgrade') THEN 'points_bonus' WHEN o.voucher_campaign_id IS NOT NULL THEN 'voucher' ELSE 'offer' END = ANY (v_acts)) THEN 'not_allowed'
       WHEN v_place <> 'any' AND o.placement NOT IN ('any', v_place) THEN 'other_place'
       WHEN o.voucher_campaign_id IS NOT NULL AND (k.id IS NULL OR k.status <> 'active' OR k.starts_at > p_now OR k.expires_at <= p_now) THEN 'voucher_not_live'
-      WHEN o.budget_total - o.budget_spent - o.budget_reserved <= 0 THEN 'budget' WHEN o.max_redemptions - o.redemption_count - o.reserved_count <= 0 THEN 'stock'
+      WHEN least(o.budget_total - o.budget_spent, vb.room) - o.budget_reserved <= 0 THEN 'budget' WHEN o.max_redemptions - o.redemption_count - o.reserved_count <= 0 THEN 'stock'
       WHEN vs.room <= 0 THEN 'voucher_stock' END,
-    o.budget_total - o.budget_spent - o.budget_reserved, least(o.max_redemptions - o.redemption_count - o.reserved_count, vs.room), least(o.max_per_customer, CASE WHEN k.id IS NOT NULL THEN k.max_redemptions_per_customer END)
+    least(o.budget_total - o.budget_spent, vb.room) - o.budget_reserved, least(o.max_redemptions - o.redemption_count - o.reserved_count, vs.room), least(o.max_per_customer, CASE WHEN k.id IS NOT NULL THEN k.max_redemptions_per_customer END)
   FROM public.loyalty_offers o LEFT JOIN public.coupon_campaigns k ON k.id = o.voucher_campaign_id
   LEFT JOIN LATERAL (SELECT least(CASE WHEN k.code_source = 'uploaded' AND NOT k.is_generic THEN (SELECT count(*) FROM public.coupon_codes d WHERE d.campaign_id = k.id AND NOT d.is_claimed AND NOT d.is_redeemed AND d.voided_at IS NULL) END,
       CASE WHEN k.max_total_redemptions IS NOT NULL THEN k.max_total_redemptions - CASE WHEN k.is_generic THEN (SELECT count(*) FROM public.voucher_redemptions v WHERE v.campaign_id = k.id AND v.reversed_at IS NULL)
         ELSE (SELECT count(*) FROM public.coupon_codes d WHERE d.campaign_id = k.id AND d.voided_at IS NULL AND (d.is_redeemed OR (d.is_claimed AND (d.expires_at IS NULL OR d.expires_at > p_now)))) END END)::int AS room) vs ON k.id IS NOT NULL
+  LEFT JOIN LATERAL (SELECT k.budget_cap - coalesce(sum(v.discount), 0) AS room FROM public.voucher_redemptions v WHERE v.campaign_id = k.id AND v.reversed_at IS NULL) vb ON k.budget_cap IS NOT NULL      -- the voucher's own budget
   WHERE o.tenant_id = p_tenant AND o.environment = p_env AND CASE WHEN v_fixed IS NOT NULL THEN o.id = v_fixed
     WHEN v_links THEN EXISTS (SELECT 1 FROM public.offer_policy_links l WHERE l.policy_id = pol.id AND l.offer_id = o.id) ELSE o.status IN ('active', 'scheduled') END;
   IF v_fixed IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_temp._dc_o) THEN RAISE EXCEPTION 'Offer not found in this workspace' USING ERRCODE = 'P0002'; END IF;
@@ -490,7 +496,8 @@ BEGIN
       c.f || CASE WHEN a.depth IS NOT NULL THEN jsonb_build_object('depth', round(a.depth::numeric, 4)) ELSE '{}' END,
       (SELECT jsonb_object_agg(z.arm, coalesce(z.problem, CASE WHEN z.ev <= v_mingain THEN 'loss' WHEN c.intended = 'none' AND NOT c.explored THEN 'unsure' ELSE 'less_gain' END)) FROM pg_temp._dc_a z WHERE z.customer_id = c.customer_id AND z.arm <> c.intended),
       CASE WHEN c.arm <> 'none' THEN coalesce(a.cost, 0) ELSE 0 END, CASE WHEN c.arm = 'none' THEN 'done' ELSE 'reserved' END,
-      CASE WHEN c.arm <> 'none' THEN least(c.code_expires, (w.o).ends_at, greatest(p_now, coalesce((ctx ->> 'send_at')::timestamptz, p_now)) + make_interval(days => v_keep)) END, v_win
+      CASE WHEN c.arm <> 'none' THEN CASE WHEN c.code_id IS NOT NULL THEN c.code_expires      -- the hold lasts as long as the customer's own code can be used (NULL = no end)
+        ELSE least(c.code_expires, (w.o).ends_at, greatest(p_now, coalesce((ctx ->> 'send_at')::timestamptz, p_now)) + make_interval(days => v_keep)) END END, v_win
     FROM pg_temp._dc_c c LEFT JOIN pg_temp._dc_a a ON a.customer_id = c.customer_id AND a.arm = c.intended LEFT JOIN pg_temp._dc_o w ON w.id = a.offer_id
     WHERE NOT c.repeat;
   IF NOT p_live THEN RETURN (SELECT count(*) FROM pg_temp._dc_c); END IF;
@@ -526,7 +533,7 @@ DECLARE o public.loyalty_offers%ROWTYPE; i public.loyalty_offers%ROWTYPE; f JSON
 BEGIN
   SELECT * INTO o FROM public.loyalty_offers WHERE id = d.offer_id;
   IF d.intended_arm LIKE 'offer:%' THEN SELECT * INTO i FROM public.loyalty_offers WHERE id = substr(d.intended_arm, 7)::uuid AND tenant_id = d.tenant_id; END IF;
-  SELECT * INTO v_code FROM public.coupon_codes WHERE id = d.voucher_code_id;
+  SELECT * INTO v_code FROM public.coupon_codes WHERE id = d.voucher_code_id AND d.status NOT IN ('released', 'void');
   why := array_remove(ARRAY[
     CASE WHEN d.reason = 'customer_missing' THEN NULL WHEN f ->> 'orders' IS NULL THEN 'Purchase history is unknown' WHEN f ->> 'orders' = '0' THEN 'Has not bought yet'
       ELSE (f ->> 'orders') || CASE f ->> 'orders' WHEN '1' THEN ' order' ELSE ' orders' END || coalesce(', the last one ' || (f ->> 'days_since_order') || ' days ago', '') END,
@@ -574,13 +581,13 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 #variable_conflict use_column
 DECLARE v_policy UUID := public.decision__open(p_tenant_id, p_environment, p_policy, p_context, p_request_key, p_preview);
 BEGIN
-  IF coalesce(cardinality(p_customer_ids), 0) = 0 THEN RETURN; END IF;
+  IF coalesce(cardinality(array_remove(p_customer_ids, NULL)), 0) = 0 THEN RETURN; END IF;
   PERFORM public.decision__run(p_tenant_id, p_environment, v_policy, p_customer_ids, p_context, NOT p_preview, btrim(p_request_key));
   RETURN QUERY
   WITH r AS (SELECT * FROM pg_temp._dc_r UNION ALL SELECT d.* FROM pg_temp._dc_c c JOIN public.customer_decisions d ON d.id = c.decision_id WHERE c.repeat)
   SELECT r.customer_id, CASE WHEN p_preview OR r.reason = 'customer_missing' THEN NULL ELSE r.id END, r.action, r.offer_id, o.name, o.offer_type, o.offer_value, CASE WHEN o.id IS NOT NULL THEN decision__offer_text(o) END,
-    coalesce(k.code, CASE WHEN NOT p_preview AND g.is_generic THEN g.code_pattern END), coalesce(k.expires_at, g.expires_at), r.channel, r.reason, decision__why(r.reason), r.level, r.expected_gain, r.is_control, r.status
-  FROM r LEFT JOIN public.loyalty_offers o ON o.id = r.offer_id LEFT JOIN public.coupon_campaigns g ON g.id = o.voucher_campaign_id LEFT JOIN public.coupon_codes k ON k.id = r.voucher_code_id;
+    coalesce(k.code, CASE WHEN NOT p_preview AND g.is_generic AND r.status NOT IN ('released', 'void') THEN g.code_pattern END), coalesce(k.expires_at, g.expires_at), r.channel, r.reason, decision__why(r.reason), r.level, r.expected_gain, r.is_control, r.status
+  FROM r LEFT JOIN public.loyalty_offers o ON o.id = r.offer_id LEFT JOIN public.coupon_campaigns g ON g.id = o.voucher_campaign_id LEFT JOIN public.coupon_codes k ON k.id = r.voucher_code_id AND r.status NOT IN ('released', 'void');
 END $$;
 
 CREATE OR REPLACE FUNCTION public.decide_action(p_tenant_id UUID, p_environment TEXT, p_policy TEXT, p_customer_id UUID, p_context JSONB DEFAULT '{}', p_request_key TEXT DEFAULT NULL, p_preview BOOLEAN DEFAULT FALSE)
@@ -623,14 +630,19 @@ BEGIN
   PERFORM 1 FROM public.loyalty_offers WHERE id = ANY (v_offers) ORDER BY id FOR UPDATE;
   PERFORM 1 FROM public.coupon_campaigns k JOIN public.loyalty_offers o ON o.voucher_campaign_id = k.id WHERE o.id = ANY (v_offers) ORDER BY k.id FOR UPDATE OF k;
   WITH u AS (UPDATE public.customer_decisions SET status = CASE WHEN p_request_key IS NOT NULL THEN 'void' ELSE 'released' END
-    WHERE tenant_id = p_tenant_id AND environment = p_environment AND (id = ANY (p_decision_ids) OR request_key = p_request_key) AND (status IN ('reserved', 'confirmed') OR (p_request_key IS NOT NULL AND status = 'done')) RETURNING voucher_code_id)
+    WHERE tenant_id = p_tenant_id AND environment = p_environment AND (id = ANY (p_decision_ids) OR request_key = p_request_key) AND (status IN ('reserved', 'confirmed', 'replaced') OR (p_request_key IS NOT NULL AND status = 'done')) RETURNING voucher_code_id)
   SELECT count(*), array_agg(voucher_code_id) FILTER (WHERE voucher_code_id IS NOT NULL) INTO n, v_codes FROM u;
   UPDATE public.coupon_codes k SET voided_at = now() WHERE k.id = ANY (v_codes) AND NOT k.is_redeemed AND k.voided_at IS NULL
     AND EXISTS (SELECT 1 FROM public.customer_decisions d WHERE d.voucher_code_id = k.id AND k.issue_key = d.dedupe_key AND d.status IN ('released', 'void'))
     AND NOT EXISTS (SELECT 1 FROM public.customer_decisions d WHERE d.voucher_code_id = k.id AND d.status NOT IN ('released', 'void'));
+  -- Codes from the shop's own list go back to the list when no customer has seen them; Marbee's own codes are simply cancelled.
+  WITH back AS (UPDATE public.coupon_codes k SET voided_at = NULL, is_claimed = FALSE, claimed_by_customer_id = NULL, claimed_at = NULL, issue_key = NULL, issued_for = '{}', expires_at = NULL FROM public.coupon_campaigns c
+    WHERE k.id = ANY (v_codes) AND c.id = k.campaign_id AND c.code_source = 'uploaded' AND k.voided_at IS NOT NULL AND NOT k.is_redeemed
+      AND NOT EXISTS (SELECT 1 FROM public.customer_decisions d WHERE d.voucher_code_id = k.id AND (d.shown_at IS NOT NULL OR d.status NOT IN ('released', 'void'))) RETURNING k.id)
+  UPDATE public.customer_decisions d SET voucher_code_id = NULL FROM back WHERE d.voucher_code_id = back.id;
   -- An older promise of the same offer that this one had taken over is valid again (the customer still has it).
-  UPDATE public.customer_decisions o SET status = 'confirmed' FROM (
-    SELECT DISTINCT ON (r.customer_id, r.arm) p.id FROM public.customer_decisions r JOIN public.customer_decisions p ON p.customer_id = r.customer_id AND p.arm = r.arm AND p.status = 'replaced' AND p.expires_at > now()
+  UPDATE public.customer_decisions o SET status = 'confirmed', held_cost = least(o.held_cost, q.held) FROM (      -- not more than was held a moment ago: the rest may be promised to others
+    SELECT DISTINCT ON (r.customer_id, r.arm) p.id, r.held_cost AS held FROM public.customer_decisions r JOIN public.customer_decisions p ON p.customer_id = r.customer_id AND p.arm = r.arm AND p.status = 'replaced' AND coalesce(p.expires_at > now(), TRUE)
     WHERE r.tenant_id = p_tenant_id AND r.environment = p_environment AND (r.id = ANY (p_decision_ids) OR r.request_key = p_request_key) AND r.status IN ('released', 'void') AND r.arm LIKE 'offer:%'
       AND NOT EXISTS (SELECT 1 FROM public.customer_decisions z WHERE z.customer_id = r.customer_id AND z.arm = r.arm AND z.status IN ('reserved', 'confirmed')) ORDER BY r.customer_id, r.arm, p.decided_at DESC) q WHERE o.id = q.id;
   PERFORM public.decision__recount(p_tenant_id, v_offers);
@@ -657,12 +669,13 @@ BEGIN
   IF TG_OP = 'INSERT' THEN
     SELECT * INTO d FROM public.customer_decisions x WHERE x.offer_id = v_offer AND x.arm <> 'none' AND x.status IN ('reserved', 'confirmed', 'expired')
       AND (x.voucher_code_id = NEW.code_id OR (NEW.code_id IS NULL AND x.voucher_code_id IS NULL AND x.customer_id = NEW.customer_id)) ORDER BY x.decided_at DESC LIMIT 1 FOR UPDATE;
-    UPDATE public.customer_decisions SET status = 'redeemed', redemption_id = NEW.id, converted_at = coalesce(converted_at, NEW.created_at), revenue = coalesce(NEW.cart_value, revenue) WHERE id = d.id;
+    UPDATE public.customer_decisions SET status = 'redeemed', redemption_id = NEW.id,       converted_at = CASE WHEN NEW.customer_id IS DISTINCT FROM d.customer_id AND NEW.customer_id IS NOT NULL THEN converted_at ELSE coalesce(converted_at, NEW.created_at) END,      -- someone else used the code: a cost, not an order of this customer
+      revenue = CASE WHEN NEW.customer_id IS DISTINCT FROM d.customer_id AND NEW.customer_id IS NOT NULL THEN revenue ELSE coalesce(NEW.cart_value, revenue) END WHERE id = d.id;
     v_cost := coalesce(NEW.discount, d.held_cost, 0);
     UPDATE public.loyalty_offers SET budget_spent = budget_spent + v_cost, redemption_count = redemption_count + 1 WHERE id = v_offer;
   ELSIF OLD.reversed_at IS NULL AND NEW.reversed_at IS NOT NULL THEN
     SELECT * INTO d FROM public.customer_decisions x WHERE x.redemption_id = NEW.id FOR UPDATE;
-    UPDATE public.customer_decisions SET status = CASE WHEN expires_at > now() AND outcome IS NULL THEN 'confirmed' ELSE 'expired' END, redemption_id = NULL, converted_at = CASE WHEN outcome IS NOT NULL THEN converted_at END, revenue = CASE WHEN outcome IS NOT NULL THEN revenue END WHERE id = d.id;      -- a finished result stays: refunds of the control group are not seen either
+    UPDATE public.customer_decisions SET status = CASE WHEN coalesce(expires_at > now(), TRUE) AND outcome IS NULL THEN 'confirmed' ELSE 'expired' END, redemption_id = NULL, converted_at = CASE WHEN outcome IS NOT NULL THEN converted_at END, revenue = CASE WHEN outcome IS NOT NULL THEN revenue END WHERE id = d.id;      -- a finished result stays: refunds of the control group are not seen either
     v_cost := coalesce(NEW.discount, d.held_cost, 0);
     UPDATE public.loyalty_offers SET budget_spent = greatest(budget_spent - v_cost, 0), redemption_count = greatest(redemption_count - 1, 0) WHERE id = v_offer;
   ELSE RETURN NULL;
@@ -682,6 +695,10 @@ BEGIN
       u AS (UPDATE public.customer_decisions d SET status = 'expired' FROM due WHERE d.id = due.id RETURNING d.tenant_id, d.offer_id)
     SELECT tenant_id, array_agg(DISTINCT offer_id) FILTER (WHERE offer_id IS NOT NULL) AS offers, count(*) AS c FROM u GROUP BY 1 LOOP
     PERFORM public.decision__recount(r.tenant_id, r.offers); n := n + r.c;
+  END LOOP;
+  FOR r IN SELECT o.tenant_id, array_agg(o.id) AS offers FROM public.loyalty_offers o WHERE (o.reserved_count > 0 OR o.budget_reserved > 0)      -- a customer was deleted for good
+      AND o.reserved_count <> (SELECT count(*) FROM public.customer_decisions d WHERE d.offer_id = o.id AND d.status IN ('reserved', 'confirmed')) GROUP BY 1 LOOP
+    PERFORM public.decision__recount(r.tenant_id, r.offers);
   END LOOP;
   UPDATE public.customer_decisions SET features = NULL, rejected = NULL WHERE id IN (SELECT id FROM public.customer_decisions WHERE features IS NOT NULL AND decided_at < now() - interval '180 days' LIMIT p_max);
   RETURN n;
@@ -775,6 +792,12 @@ BEGIN
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', f.sig);
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', f.sig);
     IF f.n !~ '^decision__' AND f.n <> 'decision_expire_tick' THEN EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO authenticated', f.sig); END IF;
+  END LOOP;
+  -- Tables of the older engines: nobody writes them from the browser any more (their rules only looked at the workspace, not at the person's permissions).
+  FOR f IN SELECT c.oid::regclass AS sig FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace WHERE s.nspname = 'public' AND c.relkind IN ('r', 'p')
+      AND c.relname IN ('decision_items', 'decision_placements', 'decision_policies', 'decision_guardrails', 'decision_traces', 'decision_events', 'decision_model_versions', 'decision_traces_v3', 'decision_feature_snapshots', 'decision_outcomes', 'decision_rfm_snapshots') LOOP
+    EXECUTE format('REVOKE ALL ON %s FROM anon, authenticated', f.sig);
+    EXECUTE format('GRANT SELECT ON %s TO authenticated', f.sig);
   END LOOP;
   -- The three older engines: closed for the browser. Kept for the workflow step until its new version is deployed.
   FOR f IN SELECT p.oid::regprocedure AS sig FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace WHERE s.nspname = 'public'

@@ -68,6 +68,8 @@ END $$;
 CREATE OR REPLACE FUNCTION public.web_push_offer__vars(p_content JSONB, p_name TEXT, p_text TEXT, p_value NUMERIC, p_code TEXT, p_until TIMESTAMPTZ, p_first TEXT, p_tz TEXT) RETURNS JSONB LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
 DECLARE v JSONB := jsonb_strip_nulls(jsonb_build_object('offer_name', p_name, 'offer_text', p_text, 'offer_value', trim_scale(p_value)::text, 'voucher_code', p_code, 'voucher_expires', to_char(timezone(coalesce(nullif(p_tz, ''), 'UTC'), p_until), 'FMDD Mon YYYY'), 'first_name', nullif(btrim(p_first), '')));
 BEGIN
+  -- a token may be written in capitals
+  SELECT v || coalesce(jsonb_object_agg(x[1], v -> lower(x[1])), '{}') INTO v FROM regexp_matches(concat_ws(' ', p_content ->> 'title', p_content ->> 'body', p_content ->> 'click_url'), '\{\{\s*([A-Za-z_]+)', 'g') x WHERE v ? lower(x[1]);
   IF EXISTS (SELECT 1 FROM regexp_matches(concat_ws(' ', p_content ->> 'title', p_content ->> 'body', p_content ->> 'click_url'), '\{\{\s*([A-Za-z_]+)\s*\}\}', 'g') x WHERE NOT v ? lower(x[1])) THEN RETURN NULL; END IF;
   RETURN v;
 END $$;

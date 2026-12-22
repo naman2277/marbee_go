@@ -62,13 +62,16 @@ BEGIN
     FOR r IN
       SELECT * FROM (SELECT DISTINCT ON (d.id) d.id, d.decided_at, d.kind, d.customer_id, d.offer_id, d.held_cost, o.offer_type, o.offer_value, o.name, o.program_id, x.ref, x.at, x.a
       FROM public.customer_decisions d JOIN public.loyalty_offers o ON o.id = d.offer_id AND o.voucher_campaign_id IS NULL
-      CROSS JOIN LATERAL (SELECT public.loyalty__order_ref(e.properties, e.id) AS ref, e.timestamp AS at, public.audience_num(e.properties ->> s.amount_property) AS a
+      CROSS JOIN LATERAL (SELECT public.loyalty__order_ref(e.properties, e.id) AS ref, e.timestamp AS at, public.loyalty__amount(e.properties ->> s.amount_property) AS a, public.loyalty__order_code(e.properties) AS code
         FROM public.audience_semantic_roles s JOIN public.events e ON e.tenant_id = s.tenant_id AND e.environment = s.environment AND e.event_type = s.event_type
         WHERE s.tenant_id = w.t AND s.environment = w.e AND s.role = 'purchase' AND e.customer_id = d.customer_id AND e.timestamp > d.decided_at AND e.timestamp <= least(p_now, coalesce(d.expires_at, p_now))) x
       WHERE d.tenant_id = w.t AND d.environment = w.e AND d.arm <> 'none' AND d.used_order IS NULL AND d.redemption_id IS NULL
         AND (d.status IN ('reserved', 'confirmed') OR (d.status = 'expired' AND d.expires_at > p_now - interval '3 days'))
         AND (coalesce(o.min_purchase, 0) = 0 OR x.a >= o.min_purchase)
         AND NOT EXISTS (SELECT 1 FROM public.customer_decisions y WHERE y.customer_id = d.customer_id AND y.used_order = x.ref AND y.kind = d.kind)
+        AND NOT (d.kind = 'discount' AND (EXISTS (SELECT 1 FROM public.voucher_redemptions v WHERE v.tenant_id = w.t AND v.environment = w.e AND v.order_ref = x.ref AND v.reversed_at IS NULL)      -- that order already used a voucher
+          OR EXISTS (SELECT 1 FROM public.coupon_codes v WHERE v.tenant_id = w.t AND v.environment = w.e AND upper(v.code) = x.code)
+          OR EXISTS (SELECT 1 FROM public.coupon_campaigns v WHERE v.tenant_id = w.t AND v.environment = w.e AND v.is_generic AND upper(v.code_pattern) = x.code)))
       ORDER BY d.id, x.at LIMIT p_max) z ORDER BY z.decided_at DESC, z.id
     LOOP
       BEGIN
@@ -97,7 +100,7 @@ BEGIN
           WHERE d.tenant_id = w.t AND d.environment = w.e AND d.outcome IS NULL AND d.status <> 'void' AND (d.arm <> 'none' OR d.is_control OR d.explored OR d.probability < 0.9999)
             AND d.decided_at + make_interval(days => greatest(d.window_days, 7)) < least(v_last, p_now - interval '6 hours') AND d.decided_at > p_now - interval '120 days' ORDER BY d.decided_at LIMIT p_max),
       found AS (SELECT due.id, x.first, x.total FROM due CROSS JOIN LATERAL (
-          SELECT min(e.timestamp) AS first, sum(public.audience_num(e.properties ->> s.amount_property)) FILTER (WHERE e.timestamp <= due.decided_at + make_interval(days => due.window_days)) AS total
+          SELECT min(e.timestamp) AS first, sum(public.loyalty__amount(e.properties ->> s.amount_property)) FILTER (WHERE e.timestamp <= due.decided_at + make_interval(days => due.window_days)) AS total
           FROM public.audience_semantic_roles s JOIN public.events e ON e.tenant_id = s.tenant_id AND e.environment = s.environment AND e.event_type = s.event_type
           WHERE s.tenant_id = w.t AND s.environment = w.e AND s.role = 'purchase' AND e.customer_id = due.customer_id AND e.timestamp > due.decided_at AND e.timestamp <= due.decided_at + make_interval(days => greatest(due.window_days, 7))) x)
       UPDATE public.customer_decisions d SET outcome_at = p_now, converted_at = f.first, revenue = f.total,      -- purchase events only, the same source for both groups

@@ -155,6 +155,9 @@ BEGIN
   IF coalesce(o.name, '') = '' OR coalesce(o.slug, '') = '' THEN RAISE EXCEPTION 'Give the offer a name' USING ERRCODE = 'check_violation'; END IF;
   IF o.offer_value < 0 OR (o.offer_type = 'discount_percent' AND o.offer_value > 100) THEN
     RAISE EXCEPTION 'The discount must be between 0 and 100%%' USING ERRCODE = 'check_violation'; END IF;
+  IF NOT (o.offer_value < 1000000000 AND coalesce(o.max_discount, 0) BETWEEN 0 AND 999999999 AND coalesce(o.min_purchase, 0) BETWEEN 0 AND 999999999 AND coalesce(o.budget_total, 0) BETWEEN 0 AND 99999999999      -- also refuses "NaN", which counts as larger than any number
+      AND coalesce(o.cost_per_use, 0) BETWEEN 0 AND 999999999 AND coalesce(o.max_redemptions, 0) >= 0 AND coalesce(o.max_per_customer, 1) >= 1) THEN
+    RAISE EXCEPTION 'Amounts and limits of the offer must be normal numbers of 0 or more' USING ERRCODE = 'check_violation'; END IF;
   IF o.ends_at <= o.starts_at THEN RAISE EXCEPTION 'The end date must be after the start date' USING ERRCODE = 'check_violation'; END IF;
   IF o.status = 'active' THEN PERFORM public.loyalty__guard(p_tenant_id, p_environment, 'loyalty.publish'); END IF;
   IF o.program_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.loyalty_programs x WHERE x.id = o.program_id AND x.tenant_id = p_tenant_id) THEN
@@ -306,6 +309,18 @@ CREATE OR REPLACE FUNCTION public.loyalty__order_ref(p JSONB, p_event UUID) RETU
     nullif(btrim(p ->> 'transaction_id'), ''), 'event ' || p_event);
 $$;
 
+-- An order amount from an event. Impossible values (negative, or a billion and more) are "unknown": one bad row must never stop a job for everyone.
+CREATE OR REPLACE FUNCTION public.loyalty__amount(p TEXT) RETURNS NUMERIC LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE WHEN public.audience_num(p) >= 0 AND public.audience_num(p) < 1000000000 THEN public.audience_num(p) END;
+$$;
+-- The refund amount: nothing said = NULL (the whole order). Some shops send it as a negative number.
+CREATE OR REPLACE FUNCTION public.loyalty__refund_amount(p JSONB, p_prop TEXT) RETURNS NUMERIC LANGUAGE sql IMMUTABLE AS $$
+  SELECT abs(public.audience_num(coalesce(p ->> p_prop, p ->> 'refund_amount', p ->> 'amount')));
+$$;
+CREATE OR REPLACE FUNCTION public.loyalty__order_code(p JSONB) RETURNS TEXT LANGUAGE sql IMMUTABLE AS $$
+  SELECT nullif(upper(btrim(coalesce(p ->> 'coupon_code', p ->> 'discount_code', p ->> 'voucher_code', p ->> 'promo_code', p ->> 'coupon'))), '');
+$$;
+
 CREATE OR REPLACE FUNCTION public.loyalty_tick(p_max INT DEFAULT 5000) RETURNS JSONB
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE r RECORD; n_earn INT := 0; n_back INT := 0; n_exp INT := 0; n_tier INT := 0; n_fail INT := 0; v INT;
@@ -321,7 +336,7 @@ BEGIN
       AND e.timestamp > now() - interval '35 days' AND e.timestamp <= now() AND e.customer_id IS NOT NULL
     JOIN public.loyalty_members m ON m.program_id = p.id AND m.customer_id = e.customer_id AND m.status = 'active' AND e.timestamp >= m.enrolled_at
     LEFT JOIN public.loyalty_tiers t ON t.id = m.tier_id
-    CROSS JOIN LATERAL (SELECT public.audience_num(e.properties ->> s.amount_property) AS a) amt
+    CROSS JOIN LATERAL (SELECT public.loyalty__amount(e.properties ->> s.amount_property) AS a) amt
     WHERE p.status = 'active' AND (p.settings ->> 'auto_earn')::boolean IS TRUE AND floor(amt.a * p.earn_rate * coalesce(t.points_multiplier, 1)) BETWEEN 1 AND 10000000
       AND NOT EXISTS (SELECT 1 FROM public.loyalty_points_ledger l WHERE l.tenant_id = p.tenant_id AND l.environment = p.environment
         AND l.idempotency_key = 'order:' || p.id || ':' || public.loyalty__order_ref(e.properties, e.id))
@@ -336,22 +351,24 @@ BEGIN
   END LOOP;
   -- Refunds: take back the order's points in proportion; without an amount, all of them.
   FOR r IN
-    SELECT l.id AS lot, l.member_id AS member, l.points AS earned, l.qualifying > 0 AS counts, l.program_id AS program, e.id AS event, l.reference AS ref,
-           (l.metadata ->> 'amount')::numeric AS paid, public.audience_num(coalesce(e.properties ->> s.amount_property, e.properties ->> 'refund_amount', e.properties ->> 'amount')) AS back
+    SELECT l.id AS lot, l.member_id AS member, l.points AS earned, l.qualifying > 0 AS counts, l.program_id AS program, e.id AS event, 'refund:' || l.id || ':' || rf.id AS key, l.reference AS ref,
+           (l.metadata ->> 'amount')::numeric AS paid, rf.back
     FROM public.audience_semantic_roles s
     JOIN public.events e ON e.tenant_id = s.tenant_id AND e.environment = s.environment AND e.event_type = s.event_type AND e.timestamp > now() - interval '120 days'
     JOIN public.loyalty_points_ledger l ON l.tenant_id = s.tenant_id AND l.environment = s.environment AND (l.entry_type = 'earn' OR (l.entry_type = 'bonus' AND l.metadata ? 'decision_id'))
       AND l.reference = public.loyalty__order_ref(e.properties, e.id)
-    WHERE s.role = 'refund' AND NOT EXISTS (SELECT 1 FROM public.loyalty_points_ledger x WHERE x.tenant_id = s.tenant_id AND x.environment = s.environment
-      AND x.idempotency_key = 'refund:' || l.id || ':' || e.id)
+    CROSS JOIN LATERAL (SELECT public.loyalty__refund_amount(e.properties, s.amount_property) AS back, coalesce(nullif(btrim(e.properties ->> 'refund_id'), ''), nullif(btrim(e.properties ->> 'refundId'), ''), e.id::text) AS id) rf      -- the same refund sent twice is one refund
+    WHERE s.role = 'refund' AND coalesce(rf.back, 1) > 0 AND NOT EXISTS (SELECT 1 FROM public.loyalty_points_ledger x WHERE x.tenant_id = s.tenant_id AND x.environment = s.environment
+      AND x.idempotency_key = 'refund:' || l.id || ':' || rf.id)
     ORDER BY e.timestamp LIMIT p_max
   LOOP
     PERFORM 1 FROM public.loyalty_members WHERE id = r.member FOR UPDATE;
+    CONTINUE WHEN EXISTS (SELECT 1 FROM public.loyalty_points_ledger x WHERE x.member_id = r.member AND x.idempotency_key = r.key);
     SELECT r.earned + coalesce(sum(x.points), 0) INTO v FROM public.loyalty_points_ledger x
     WHERE x.member_id = r.member AND x.entry_type = 'refund_reversal' AND x.metadata ->> 'earn_id' = r.lot::text;
-    v := least(v, CASE WHEN r.back IS NULL OR r.back <= 0 OR coalesce(r.paid, 0) <= 0 THEN r.earned ELSE ceil(r.earned * least(r.back / r.paid, 1))::int END);
+    v := least(v, CASE WHEN r.back IS NULL OR coalesce(r.paid, 0) <= 0 THEN r.earned ELSE ceil(r.earned * least(r.back / r.paid, 1))::int END);
     CONTINUE WHEN v <= 0;
-    PERFORM public.loyalty__post(r.member, 'refund_reversal', -v, 'refund:' || r.lot || ':' || r.event, CASE WHEN r.counts THEN -v ELSE 0 END, r.ref, NULL, 'Refund', jsonb_build_object('earn_id', r.lot, 'event_id', r.event), r.lot);
+    PERFORM public.loyalty__post(r.member, 'refund_reversal', -v, r.key, CASE WHEN r.counts THEN -v ELSE 0 END, r.ref, NULL, 'Refund', jsonb_build_object('earn_id', r.lot, 'event_id', r.event), r.lot);
     n_back := n_back + 1;
   END LOOP;
   -- Expiry
@@ -545,7 +562,7 @@ DO $$
 DECLARE f TEXT;
 BEGIN
   FOREACH f IN ARRAY ARRAY['loyalty__guard(uuid,text,text)', 'loyalty__post(uuid,text,int,text,int,text,timestamptz,text,jsonb,uuid)', 'loyalty__retier(uuid,uuid)',
-    'loyalty__expiry(uuid)', 'loyalty__order_ref(jsonb,uuid)', 'loyalty__combine(uuid,text,uuid,uuid)', 'loyalty__ledger_guard()', 'loyalty_tick(int)', 'sync_customer_loyalty_flags()',
+    'loyalty__expiry(uuid)', 'loyalty__order_ref(jsonb,uuid)', 'loyalty__order_code(jsonb)', 'loyalty__amount(text)', 'loyalty__refund_amount(jsonb,text)', 'loyalty__combine(uuid,text,uuid,uuid)', 'loyalty__ledger_guard()', 'loyalty_tick(int)', 'sync_customer_loyalty_flags()',
     'loyalty_points_change(uuid,text,uuid,text,int,text,text,text)', 'loyalty_enroll(uuid,text,uuid,uuid[],text)', 'enroll_customer_loyalty(uuid,text,uuid,uuid)',
     'loyalty_member_set_status(uuid,text,uuid,text)', 'loyalty_program_settings_save(uuid,text,uuid,jsonb)', 'loyalty_tiers_save(uuid,text,uuid,jsonb)',
     'loyalty_members_list(uuid,text,uuid,text,uuid,int,int)', 'loyalty_overview(uuid,text)', 'upsert_loyalty_offer(uuid,text,uuid,jsonb)',

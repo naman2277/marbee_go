@@ -339,7 +339,7 @@ await part('results with little data', async () => {
   const res = async (u = UA, pol = null) => (await as(u, 'SELECT decision_results($1,$2,$3) r', [u === UB ? B : A, P, pol]))[0].r;
   const claim = (r) => ['difference', 'verdict', 'given_rate', 'money'].filter((k) => k in r.effect);
   let r = await res(UB); ok(r.effect.enough === false && claim(r).length === 0 && r.decisions === 0, 'no data: no effect is claimed', r.effect);
-  const o = await offer(); const pid = await one(`SELECT decision_policy_save($1,$2,NULL,$3)`, [A, P, { name: 'Res', status: 'active', offer_ids: [o], settings: { holdout_percent: 50 } }]);
+  const o = await offer(); const pid = await one(`SELECT decision_policy_save($1,$2,NULL,$3)`, [A, P, { name: 'Res', status: 'active', goal: 'revenue', offer_ids: [o], settings: { holdout_percent: 50 } }]);
   await q(`UPDATE offer_decision_policies SET holdout_since = now() - interval '60 days' WHERE id=$1`, [pid]);
   const add = async (n, control, orders) => { for (let i = 0; i < n; i++) { const c = await customer({ metrics: false }); await q(`INSERT INTO customer_decisions (tenant_id, environment, policy_id, customer_id, request_key, dedupe_key, decided_at, action, arm, intended_arm, kind, is_control, probability, reason, level, stage, status, outcome, revenue)
       VALUES ($1,$2,$3,$4,'res',$5, now() - interval '20 days', $6, $7, $8, 'discount', $9, 1, 'best', 'rules', 'active', 'done', $10, $11)`, [A, P, pid, c, 'res:' + c, control ? 'none' : 'offer', control ? 'none' : 'offer:' + o, 'offer:' + o, control, i < orders, i < orders ? 500 : null]); } };
@@ -371,7 +371,7 @@ await part('workspaces and roles', async () => {
   const o = await offer(); await q('UPDATE loyalty_offers SET voucher_campaign_id=$1 WHERE id=$2', [camp, o]);
   const c = await customer(); const d = (await fixed(o, [c], 'secret-key'))[0]; const m = await member(await customer()); await change(m, 'earn', 500, uid());
   const red = await redeem(d.voucher_code, 'sec1', 900, c);
-  const pol = await one(`SELECT decision_policy_save($1,$2,NULL,$3)`, [A, P, { name: 'Secret', status: 'active', offer_ids: [o] }]);
+  const pol = await one(`SELECT decision_policy_save($1,$2,NULL,$3)`, [A, P, { name: 'Secret', status: 'active', goal: 'revenue', offer_ids: [o] }]);
   const tier = await one('SELECT id FROM loyalty_tiers WHERE program_id=$1 LIMIT 1', [program]).catch(() => null);
   const snap = async () => JSON.stringify(await q(`SELECT (SELECT json_agg(x ORDER BY x.id) FROM loyalty_offers x WHERE tenant_id='${A}') o, (SELECT json_agg(x ORDER BY x.id) FROM loyalty_members x WHERE tenant_id='${A}') m,
     (SELECT json_agg(x ORDER BY x.id) FROM coupon_campaigns x WHERE tenant_id='${A}') k, (SELECT json_agg(x ORDER BY x.id) FROM coupon_codes x WHERE tenant_id='${A}') cc, (SELECT json_agg(x ORDER BY x.id) FROM customer_decisions x WHERE tenant_id='${A}') d,
