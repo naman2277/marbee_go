@@ -1114,3 +1114,12 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **RCS** has no consent field: it uses the SMS consent.
 - **Condition:** when a channel gets sending, the send must apply these same rules on the server at send time.
 - **Cost:** none. **Rollback:** revert the merge; SQL 171 is additive (header lists what to drop).
+
+## D-066 · Broadcast: deleting a folder deletes its campaigns (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). Supersedes "campaigns move up a level" (SQL 97/170) for Broadcast.
+- **How:** SQL 172 deletes the folder, subfolders, campaigns and drafts in one step, and stops unsent pushes. The
+  popup first shows how many campaigns will go. Customer click and delivery history is kept.
+- **"All"** is the default folder: it cannot be renamed or deleted, on screen or on the server.
+- **Risk:** a deleted campaign and its report cannot be restored. **Cost:** none.
+- **List:** the Campaign column shows the name only; the path line above the page title is removed.

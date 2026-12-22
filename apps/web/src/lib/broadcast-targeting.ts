@@ -144,10 +144,3 @@ export function describeExclusion(x: Exclusion, channelName: (c: TouchChannel) =
     : w.kind === 'before' ? `before ${niceDay(dayOf(w.date))}` : w.kind === 'after' ? `since ${niceDay(dayOf(w.date))}` : 'at any time';
   return `${x.kind === 'received' ? 'Received a message on' : 'Clicked on'} ${where} ${when}`;
 }
-
-/** One line for the campaign list. */
-export function describeTargeting(t: Targeting): string {
-  const who = t.kind === 'audience' ? `Audience: ${t.audienceName}` : t.kind === 'custom' ? `Custom: ${plural(t.conditions.children.length, 'condition')}` : 'Everyone opted in';
-  const n = t.exclusions?.length ?? 0;
-  return n ? `${who} · ${plural(n, 'exclusion')}` : who;
-}

@@ -317,10 +317,19 @@ export async function fetchCampaignFolders(tenantId: string, environment: string
 }
 
 /** create: path = parent folder, name = new name · rename: path = folder, name = new name · delete: path = folder */
+export type FolderContents = { campaigns: number; subfolders: number; unsent: number };
+
+/** Deletes the folder with every campaign inside it (SQL 172). `dryRun` only counts them. */
+export async function deleteCampaignFolder(tenantId: string, environment: string, path: string, dryRun: boolean): Promise<FolderContents & { path?: string }> {
+  const { data, error } = await supabase.rpc('broadcast_folder_delete', { p_tenant_id: tenantId, p_environment: environment, p_path: path, p_dry_run: dryRun });
+  if (error) throw new Error(error.code === 'PGRST202' ? 'Deleting folders is not switched on for this database yet. Run SQL 172 first.' : error.message);
+  return data as FolderContents & { path?: string };
+}
+
 export async function saveCampaignFolder(
   tenantId: string,
   environment: string,
-  op: 'create' | 'rename' | 'delete',
+  op: 'create' | 'rename',
   path: string,
   name?: string,
 ): Promise<string> {

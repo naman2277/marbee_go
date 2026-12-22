@@ -12,8 +12,7 @@ export function BroadcastPage() {
   return (
     <div className="space-y-5">
       <div>
-        <Breadcrumbs items={[{ label: 'Campaigns', to: '/campaigns' }, { label: 'Broadcast' }]} />
-        <h1 className="mt-1 flex items-center gap-2 text-2xl font-extrabold tracking-tight text-slate-900">
+        <h1 className="flex items-center gap-2 text-2xl font-extrabold tracking-tight text-slate-900">
           <Megaphone className="h-6 w-6 text-brand-600" /> Broadcast
         </h1>
         <p className="text-sm text-slate-500">Pick a channel, choose a template, select who gets it, then send or schedule.</p>

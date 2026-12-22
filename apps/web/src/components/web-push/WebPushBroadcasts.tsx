@@ -20,7 +20,7 @@ import {
   cancelBroadcast,
   countAudience,
   deleteBroadcast,
-  describeAudience,
+  deleteCampaignFolder,
   fetchCampaignFolders,
   fetchPushSites,
   filterFor,
@@ -34,9 +34,9 @@ import {
   type AudienceChoice,
   type BroadcastFilter,
   type BroadcastRow,
+  type FolderContents,
 } from '@/lib/web-push-broadcasts';
 import { ChannelDraftComposer } from '@/components/campaigns/broadcast/ChannelDraftComposer';
-import { describeTargeting } from '@/lib/broadcast-targeting';
 import { ChannelBadge } from '@/components/campaigns/broadcast/ChannelBadge';
 import { NewCampaignDialog } from '@/components/campaigns/broadcast/NewCampaignDialog';
 import { deleteDraft, draftSummary, listDrafts, moveDraft, type DraftChannel, type DraftRow } from '@/lib/broadcast-drafts';
@@ -149,7 +149,7 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew, onOp
     | { kind: 'delete'; id: string; name: string; unsent: boolean }
     | { kind: 'cancel'; id: string; name: string }
     | { kind: 'draft'; id: string; name: string }
-    | { kind: 'folder'; name: string }
+    | { kind: 'folder'; path: string; name: string; inside: FolderContents }
     | null
   >(null);
 
@@ -168,7 +168,7 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew, onOp
     onError: (e) => setMsg((e as Error).message),
   });
   const folderOp = useMutation({
-    mutationFn: ({ op, name }: { op: 'create' | 'rename' | 'delete'; name?: string }) => saveCampaignFolder(tenantId, environment, op, folder, name),
+    mutationFn: ({ op, name }: { op: 'create' | 'rename'; name?: string }) => saveCampaignFolder(tenantId, environment, op, folder, name),
     onSuccess: (path, v) => {
       setFolderInput(null);
       setMsg(null);
@@ -176,6 +176,19 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew, onOp
       refresh();
     },
     onError: (e) => setMsg((e as Error).message),
+  });
+
+  // Ask the server what is inside first, so the popup states exactly what will be deleted.
+  const checkFolder = useMutation({
+    mutationFn: (path: string) => deleteCampaignFolder(tenantId, environment, path, true),
+    onSuccess: (inside, path) => { setMsg(null); setConfirm({ kind: 'folder', path, name: folderLabel(path), inside }); },
+    onError: (e) => setMsg((e as Error).message),
+  });
+  const removeFolder = useMutation({
+    mutationFn: (path: string) => deleteCampaignFolder(tenantId, environment, path, false),
+    onSuccess: (done) => { onFolder(done.path ?? '/'); setMsg(null); },
+    onError: (e) => setMsg((e as Error).message),
+    onSettled: refresh,
   });
 
   const rows = useMemo(() => {
@@ -231,8 +244,8 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew, onOp
                   <Button variant="ghost" size="sm" onClick={() => setFolderInput({ op: 'rename', value: folderLabel(folder) })}>
                     <Pencil className="mr-1 h-3.5 w-3.5" /> Rename
                   </Button>
-                  <Button variant="ghost" size="sm" disabled={folderOp.isPending}
-                    onClick={() => setConfirm({ kind: 'folder', name: folderLabel(folder) })}>
+                  <Button variant="ghost" size="sm" disabled={checkFolder.isPending || removeFolder.isPending}
+                    onClick={() => checkFolder.mutate(folder)}>
                     <Trash2 className="mr-1 h-3.5 w-3.5" /> Delete
                   </Button>
                 </>
@@ -346,9 +359,6 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew, onOp
                             onDragEnd={() => { setDragging(false); setDropTarget(null); }}>
                             <td className="px-3 py-2">
                               <button type="button" onClick={() => onOpenDraft(d)} className="text-left font-semibold text-slate-900 hover:text-brand-700 hover:underline">{d.name}</button>
-                              <p className="max-w-md truncate text-slate-500">{draftSummary(d.channel, d.content)}</p>
-                              <p className="text-[11px] text-slate-400">{describeTargeting(d.audience)}</p>
-                              {(search || folder === '/') && d.folder_path !== '/' && <p className="text-[11px] text-slate-400">📁 {d.folder_path.slice(1)}</p>}
                             </td>
                             <td className="px-3 py-2"><ChannelBadge channel={d.channel} /></td>
                             <td className="px-3 py-2"><span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-600">draft</span></td>
@@ -377,9 +387,6 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew, onOp
                           onDragEnd={() => { setDragging(false); setDropTarget(null); }}>
                           <td className="px-3 py-2">
                             <Link to={`/campaigns/broadcast/${b.id}`} className="font-semibold text-slate-900 hover:text-brand-700 hover:underline">{b.name}</Link>
-                            <p className="text-slate-500">{String(b.content.title ?? '')}</p>
-                            <p className="text-[11px] text-slate-400">{describeAudience(b.audience)}</p>
-                            {(search || folder === '/') && (b.folder_path || '/') !== '/' && <p className="text-[11px] text-slate-400">📁 {b.folder_path.slice(1)}</p>}
                           </td>
                           <td className="px-3 py-2"><ChannelBadge channel="web_push" /></td>
                           <td className="px-3 py-2">
@@ -437,7 +444,7 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew, onOp
                 <p className="mt-1 text-[11px] text-slate-400">Showing the newest {data.length.toLocaleString()} campaigns; folder counts and search cover these.</p>
               </div>
             )}
-            <p className="text-[11px] text-slate-400">Tip: drag a campaign onto a folder to move it. Deleting a folder never deletes campaigns.</p>
+            <p className="text-[11px] text-slate-400">Tip: drag a campaign onto a folder to move it. Deleting a folder also deletes the campaigns inside it. “All” is Marbee’s default folder and can’t be deleted.</p>
             <ConfirmDialog
               open={confirm !== null}
               title={
@@ -452,11 +459,11 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew, onOp
                     ? "This can't be undone. The draft was never sent."
                   : confirm?.kind === 'cancel'
                     ? 'Pushes not yet sent will not go out. Pushes already delivered stay delivered.'
-                    : 'Campaigns inside move up one level — no campaign is deleted.'
+                    : confirm?.kind === 'folder' ? folderWarning(confirm.inside) : ''
               }
-              confirmLabel={confirm?.kind === 'cancel' ? 'Cancel campaign' : confirm?.kind === 'folder' ? 'Delete folder' : confirm?.kind === 'draft' ? 'Delete draft' : 'Delete campaign'}
+              confirmLabel={confirm?.kind === 'cancel' ? 'Cancel campaign' : confirm?.kind === 'folder' ? (confirm.inside.campaigns ? 'Delete folder and campaigns' : 'Delete folder') : confirm?.kind === 'draft' ? 'Delete draft' : 'Delete campaign'}
               loadingLabel={confirm?.kind === 'cancel' ? 'Cancelling…' : 'Deleting…'}
-              loading={remove.isPending || removeDraft.isPending || cancel.isPending || folderOp.isPending}
+              loading={remove.isPending || removeDraft.isPending || cancel.isPending || removeFolder.isPending}
               onCancel={() => setConfirm(null)}
               onConfirm={() => {
                 if (!confirm) return;
@@ -464,7 +471,7 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew, onOp
                 if (confirm.kind === 'delete') remove.mutate(confirm.id, done);
                 else if (confirm.kind === 'draft') removeDraft.mutate(confirm.id, done);
                 else if (confirm.kind === 'cancel') cancel.mutate(confirm.id, done);
-                else folderOp.mutate({ op: 'delete' }, done);
+                else removeFolder.mutate(confirm.path, done);
               }}
             />
           </div>
@@ -472,6 +479,13 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew, onOp
       </div>
     </Card>
   );
+}
+
+function folderWarning({ campaigns, subfolders, unsent }: FolderContents): string {
+  const sub = subfolders ? ` and ${subfolders} subfolder${subfolders === 1 ? '' : 's'}` : '';
+  if (!campaigns) return subfolders ? `This folder${sub} will be deleted. There are no campaigns inside.` : 'This folder is empty.';
+  return `${campaigns} campaign${campaigns === 1 ? '' : 's'}${sub} inside will be deleted too, with ${campaigns === 1 ? 'its report' : 'their reports'}. This can't be undone.`
+    + `${unsent ? ' Pushes not yet sent will not go out.' : ''} Customer click history is kept.`;
 }
 
 function findNode(n: ReturnType<typeof buildCampaignFolderTree>, path: string): ReturnType<typeof buildCampaignFolderTree> | null {
