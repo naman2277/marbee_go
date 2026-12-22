@@ -54,6 +54,8 @@ export const NAV_SECTIONS = [
     items: [
       { label: 'Campaigns', path: '/campaigns', icon: 'BellRing' },
       { label: 'Broadcast', path: '/campaigns/broadcast', icon: 'Megaphone' },
+      { label: 'Journeys', path: '/journeys', icon: 'GitBranch' },
+      { label: 'Journey Analytics', path: '/journey-analytics', icon: 'BarChart3' },
       { label: 'Real-Time Messaging', path: '/real-time', icon: 'Zap' },
     ],
   },
@@ -64,13 +66,6 @@ export const NAV_SECTIONS = [
       { label: 'Offers', path: '/loyalty/offers', icon: 'Gift' },
       { label: 'Coupons', path: '/loyalty/coupons', icon: 'Tag' },
       { label: 'Decision Engine', path: '/loyalty/decision-engine', icon: 'Brain' },
-    ],
-  },
-  {
-    title: 'Journeys',
-    items: [
-      { label: 'Journeys', path: '/journeys', icon: 'GitBranch' },
-      { label: 'Journey Analytics', path: '/journey-analytics', icon: 'BarChart3' },
     ],
   },
   {

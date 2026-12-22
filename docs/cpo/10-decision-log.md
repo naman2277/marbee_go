@@ -1201,3 +1201,17 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Privacy:** `customer_merges` keeps the removed profile's details. Deleting a person on request must delete those rows too
   (to add to the erasure flow).
 - **Cost:** none; one indexed lookup per import statement or unmatched login. **Rollback:** SQL header of 180.
+
+## D-072 · Journeys: every customer on their own path (2026-12-23)
+
+- **Verdict:** APPROVE WITH CONDITIONS (founder request). Priority P1. Spec: `specs/2026-12-journey-engine.md`.
+- **One journey builder.** Journeys stay on `journeys` / `journey_versions` with one new canvas that looks like the campaign
+  canvas. Campaign workflows (`data_jobs`) stay as they are: their steps work on lists, not on one person. This replaces the
+  part of D-032 that made "Journey" a kind of workflow. The old journey builder and its browser engine are removed (D-005).
+- **The engine is in Postgres**, started every minute by pg_cron, so moving a person and queuing their push is one
+  transaction. One new edge function (`journey-worker`) only for webhook, AI and Best offer. No new service, no new cost.
+- **Conditions:** consent, opt-out, quiet hours and caps are checked when sending; published versions are frozen; only Web Push
+  can be published, every other channel says "Not connected yet"; steps are tested one by one before it is called done.
+- **Limits accepted:** no loops, no journeys inside journeys, one engine run at a time, step history kept 90 days, webhooks
+  rely on the receiver honouring our idempotency key after a crash.
+- **Rollback:** SQL header of 181.
