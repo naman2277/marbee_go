@@ -1,0 +1,253 @@
+import { useQuery } from '@tanstack/react-query';
+import { Plus, Trash2, X } from 'lucide-react';
+import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
+import { AiStepConfig } from '@/components/data-jobs/AiStepConfig';
+import { Conditions } from '@/components/campaigns/broadcast/TargetingCard';
+import { fetchCustomerFields, newCondition, type ConditionGroup } from '@/lib/broadcast-targeting';
+import { fetchAudiencesForJourney, fetchEventTypes, fetchOfferPolicies, list, stepDef, stepOuts, txt, type JourneyEdge, type JourneyNode, type Problem, type SplitPath, type StepConfig } from '@/lib/journey-engine';
+import { AREA, Check, COMPARE, DayPicker, EventRules, Field, INPUT, noValue, Pick, Span } from './fields';
+
+type Props = {
+  node: JourneyNode; nodes: JourneyNode[]; edges: JourneyEdge[]; values: string[]; problems: (Problem & { level: 'error' | 'warning' })[];
+  tenantId: string; environment: string; readOnly: boolean;
+  onChange: (config: StepConfig) => void; onLabel: (label: string) => void; onDelete: () => void; onClose: () => void; onLink: (out: string, target: string) => void;
+};
+const STALE = { staleTime: 60_000, retry: false };
+
+export function StepInspector(p: Props) {
+  const { node, nodes, edges } = p;
+  const { stepType: type, config: c, label } = node.data;
+  const def = stepDef(type);
+  const outs = stepOuts(type, c);
+  const targets = nodes.filter((n) => n.id !== node.id && n.data.stepType !== 'entry');
+  return (
+    <aside aria-label="Step settings" className="z-10 flex w-[340px] shrink-0 flex-col border-l border-gray-200 bg-white shadow-lg">
+      <header className="flex items-center gap-2.5 border-b border-gray-100 px-4 py-3">
+        <span className="flex h-7 w-7 items-center justify-center rounded-md" style={{ background: `${def.tint}1a`, color: def.tint }}><def.icon className="h-4 w-4" /></span>
+        <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-gray-900">{label}</p><p className="truncate text-[11px] text-gray-500">{def.description}</p></div>
+        <button type="button" onClick={p.onClose} aria-label="Close step settings" className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700"><X className="h-4 w-4" /></button>
+      </header>
+      <fieldset disabled={p.readOnly} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
+        {p.problems.map((x, i) => (
+          <p key={i} role={x.level === 'error' ? 'alert' : undefined} className={`rounded-lg px-3 py-2 text-[11px] ${x.level === 'error' ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-800'}`}>{x.message}</p>
+        ))}
+        {type !== 'send_web_push' && <Field label="Step name"><input value={label} maxLength={120} onChange={(e) => p.onLabel(e.target.value)} className={INPUT} /></Field>}
+        <Settings key={node.id} {...p} />
+        {outs.length > 0 && (
+          <section className="space-y-2 border-t border-gray-100 pt-3">
+            <h3 className="text-[11px] font-semibold text-gray-700">What comes next</h3>
+            {outs.map((o) => (
+              <Field key={o.id} label={o.label || 'Then'}>
+                <Pick label={`Next step for ${o.label || 'this step'}`} empty="End of the path" value={edges.find((e) => e.source === node.id && (e.sourceHandle ?? outs[0].id) === o.id)?.target ?? ''}
+                  onChange={(t) => p.onLink(o.id, t)} options={targets.map((n) => [n.id, n.data.label] as [string, string])} />
+              </Field>
+            ))}
+          </section>
+        )}
+        {type !== 'entry' && !p.readOnly && (
+          <button type="button" onClick={p.onDelete} className="inline-flex items-center gap-1.5 text-xs font-medium text-red-600 hover:text-red-800"><Trash2 className="h-3.5 w-3.5" /> Delete step</button>
+        )}
+      </fieldset>
+    </aside>
+  );
+}
+
+function AudiencePick({ tenantId, environment, value, onChange, fixedOnly, label = 'Audience' }: { tenantId: string; environment: string; value: string; onChange: (v: string) => void; fixedOnly?: boolean; label?: string }) {
+  const q = useQuery({ queryKey: ['journey-audiences', tenantId, environment], queryFn: () => fetchAudiencesForJourney(tenantId, environment), ...STALE });
+  const rows = (q.data ?? []).filter((a) => !fixedOnly || a.fixed);
+  return (
+    <Field label={label} hint={q.error ? `Could not load audiences: ${q.error.message}` : q.isLoading ? 'Loading audiences…' : !rows.length ? (fixedOnly ? 'There is no fixed-list audience yet. Create one under Audiences.' : 'There is no audience yet. Create one under Audiences.') : fixedOnly ? 'Only fixed lists can be changed by a journey.' : undefined}>
+      {q.isLoading ? <span className={`${INPUT} flex items-center text-gray-400`}>Loading…</span>
+        : <Pick label={label} empty="Choose an audience" value={value} onChange={onChange} options={rows.map((a) => [a.id, `${a.name} (${a.members.toLocaleString()})`] as [string, string])} />}
+    </Field>
+  );
+}
+export function EventPick({ tenantId, environment, value, onChange, label }: { tenantId: string; environment: string; value: string; onChange: (v: string) => void; label: string }) {
+  const q = useQuery({ queryKey: ['journey-event-types', tenantId, environment], queryFn: () => fetchEventTypes(tenantId, environment), ...STALE });
+  return (
+    <Field label={label} hint="Pick a recent event or type its exact name.">
+      <input list="journey-events" value={value} onChange={(e) => onChange(e.target.value)} placeholder="e.g. order_placed" className={INPUT} />
+      <datalist id="journey-events">{(q.data ?? []).map((t) => <option key={t} value={t} />)}</datalist>
+    </Field>
+  );
+}
+export { AudiencePick };
+
+function Settings(p: Props) {
+  const { node, nodes, tenantId, environment, values } = p;
+  const { stepType: type, config: c } = node.data;
+  const set = (patch: StepConfig) => p.onChange({ ...c, ...patch });
+  const fieldsQ = useQuery({ queryKey: ['journey-customer-fields', tenantId, environment], queryFn: () => fetchCustomerFields(tenantId, environment), ...STALE });
+  const columns = [...new Set(['first_name', 'last_name', 'email', 'city', 'customer_id', ...(fieldsQ.data ?? []).filter((f) => !f.calculated).map((f) => f.key), ...values])];
+  const pushes = nodes.filter((n) => n.data.stepType === 'send_web_push').map((n) => [n.id, n.data.label] as [string, string]);
+  const rules = list<StepConfig>(c.rules);
+  const aud = { tenantId, environment };
+  const messagePick = (
+    <>
+      <Field label="Message"><Pick label="Message" empty={pushes.length ? 'Choose a message' : 'Add a Web push step first'} value={txt(c.message_node_id)} onChange={(message_node_id) => set({ message_node_id })} options={pushes} /></Field>
+      <Field label="The person"><Pick label="Reaction" value={txt(c.reaction) || 'opened'} onChange={(reaction) => set({ reaction })} options={[['opened', 'opened it'], ['clicked', 'clicked it']]} /></Field>
+    </>
+  );
+  if (stepDef(type).off) {
+    return <p className="rounded-lg bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-800"><b>{stepDef(type).label} is not connected yet.</b> Marbee has no way to send these messages today, so a journey with this step cannot be published. Use Web push, or remove the step.</p>;
+  }
+  switch (type) {
+    case 'entry': {
+      const s = (c.schedule ?? {}) as StepConfig;
+      const repeat = txt(s.repeat) || 'once';
+      const sched = (patch: StepConfig) => set({ schedule: { ...s, ...patch } });
+      return (
+        <>
+          <Field label="People enter"><Pick label="People enter" value={txt(c.kind) || 'audience'} onChange={(kind) => set({ kind })} options={[['audience', 'from an audience'], ['event', 'when something happens (event)']]} /></Field>
+          {c.kind === 'event' ? (
+            <><EventPick {...aud} label="Event" value={txt(c.event_type)} onChange={(event_type) => set({ event_type })} /><EventRules rules={rules} onChange={(r) => set({ rules: r })} /></>
+          ) : (
+            <>
+              <AudiencePick {...aud} value={txt(c.audience_id)} onChange={(audience_id) => set({ audience_id })} />
+              <Field label="Read the audience" hint={repeat === 'once' ? 'Everybody in it enters when the journey starts.' : 'Each time, people who are in the audience enter, following the re-entry rule below.'}>
+                <Pick label="Read the audience" value={repeat} onChange={(r) => sched({ repeat: r })} options={[['once', 'once, at the start'], ['hourly', 'every hour'], ['daily', 'every day'], ['weekly', 'every week'], ['monthly', 'every month']]} />
+              </Field>
+              {['daily', 'weekly', 'monthly'].includes(repeat) && <Field label="At"><input type="time" value={txt(s.time) || '09:00'} onChange={(e) => sched({ time: e.target.value })} className={INPUT} /></Field>}
+              {repeat === 'weekly' && <DayPicker label="Days" value={list<number>(s.days)} onChange={(days) => sched({ days })} />}
+              {repeat === 'monthly' && <Field label="Day of the month" hint="In shorter months, the last day is used."><input type="number" min={1} max={31} value={txt(s.day) || '1'} onChange={(e) => sched({ day: e.target.value })} className={INPUT} /></Field>}
+            </>
+          )}
+          <Field label="Can a person enter again?"><Pick label="Re-entry" value={txt(c.reentry) || 'never'} onChange={(reentry) => set({ reentry, ...(reentry === 'days' && !c.reentry_days ? { reentry_days: 30 } : {}) })} options={[['never', 'Never'], ['always', 'Yes, whenever they are not inside'], ['days', 'Yes, after some days']]} /></Field>
+          {c.reentry === 'days' && <Field label="Days since they last entered"><input type="number" min={1} value={txt(c.reentry_days)} onChange={(e) => set({ reentry_days: e.target.value })} className={INPUT} /></Field>}
+          <Field label="Most people who can enter" hint="Empty: no limit."><input type="number" min={1} value={txt(c.max_entries)} onChange={(e) => set({ max_entries: e.target.value })} className={INPUT} /></Field>
+          {c.kind === 'event' && c.reentry && c.reentry !== 'never' && <Check checked={c.parallel === true} onChange={(parallel) => set({ parallel })} label="Allow the same person inside more than once" hint="For example one visit for each order." />}
+        </>
+      );
+    }
+    case 'send_web_push':
+      return (
+        <>
+          <SendPushActivityConfigurator activityName={node.data.label} onActivityNameChange={p.onLabel} config={c} onChange={p.onChange} tenantId={tenantId} environment={environment} columns={columns} />
+          <p className="text-[10.5px] leading-snug text-gray-500">Opt-outs, exclusions, quiet hours and message limits are checked at the moment of sending. People without a device that accepts web push are counted as "not sent" and move on.</p>
+        </>
+      );
+    case 'wait': return <Span label="Wait for" value={c.value} unit={c.unit} onChange={(value, unit) => set({ value, unit })} />;
+    case 'wait_until':
+      return (
+        <>
+          <Field label="Wait until"><Pick label="Wait until" value={txt(c.mode) || 'time'} onChange={(mode) => set({ mode })} options={[['time', 'the next time of day'], ['date', 'a date and time']]} /></Field>
+          {c.mode === 'date'
+            ? <Field label="Date and time" hint="People who get here later go straight on."><input type="datetime-local" value={txt(c.at)} onChange={(e) => set({ at: e.target.value })} className={INPUT} /></Field>
+            : <><Field label="Time"><input type="time" value={txt(c.time)} onChange={(e) => set({ time: e.target.value })} className={INPUT} /></Field><div className="space-y-1"><span className="text-[11px] font-medium text-gray-600">On these days (none chosen: any day)</span><DayPicker label="Days" value={list<number>(c.days)} onChange={(days) => set({ days })} /></div></>}
+        </>
+      );
+    case 'wait_event':
+      return (
+        <>
+          <Field label="Wait for"><Pick label="Wait for" value={txt(c.source) || 'event'} onChange={(source) => set({ source })} options={[['event', 'an event'], ['message', 'a reaction to a message']]} /></Field>
+          {c.source === 'message' ? messagePick : <><EventPick {...aud} label="Event" value={txt(c.event_type)} onChange={(event_type) => set({ event_type })} /><EventRules rules={rules} onChange={(r) => set({ rules: r })} /></>}
+          <Span label="At most" value={c.timeout_value} unit={c.timeout_unit} onChange={(timeout_value, timeout_unit) => set({ timeout_value, timeout_unit })} />
+        </>
+      );
+    case 'condition': {
+      const check = txt(c.check) || 'profile';
+      const root = (c.root ?? { kind: 'group', operator: 'and', children: [] }) as ConditionGroup;
+      return (
+        <>
+          <Field label="Check"><Pick label="Check" value={check} onChange={(k) => set({ check: k })} options={[['profile', 'the profile'], ['audience', 'if they are in an audience'], ['event', 'if they did something'], ['message', 'if they reacted to a message'], ['value', 'a value from this journey'], ['reachable', 'if they can get web push']]} /></Field>
+          {check === 'profile' && (root.children.length
+            ? <Conditions tenantId={tenantId} environment={environment} group={root} onChange={(g) => set({ root: g })} who="People" />
+            : <button type="button" onClick={() => set({ root: { ...root, children: [newCondition()] } })} className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800"><Plus className="h-3.5 w-3.5" /> Add a rule</button>)}
+          {check === 'audience' && <AudiencePick {...aud} value={txt(c.audience_id)} onChange={(audience_id) => set({ audience_id })} />}
+          {check === 'event' && (
+            <>
+              <EventPick {...aud} label="Event" value={txt(c.event_type)} onChange={(event_type) => set({ event_type })} />
+              <Field label="Since"><Pick label="Since" value={txt(c.since) || 'entry'} onChange={(since) => set({ since, ...(since === 'days' && !c.days ? { days: 7 } : {}) })} options={[['entry', 'they entered the journey'], ['days', 'a number of days ago']]} /></Field>
+              {c.since === 'days' && <Field label="Days"><input type="number" min={1} max={365} value={txt(c.days)} onChange={(e) => set({ days: e.target.value })} className={INPUT} /></Field>}
+              <EventRules rules={rules} onChange={(r) => set({ rules: r })} />
+            </>
+          )}
+          {check === 'message' && messagePick}
+          {check === 'value' && (
+            <>
+              <Field label="Value" hint="Details of the entry event, AI answers and offers from earlier steps, or a profile field."><input list="journey-values" value={txt(c.field)} onChange={(e) => set({ field: e.target.value })} placeholder="e.g. event.amount" className={INPUT} /></Field>
+              <datalist id="journey-values">{[...values, ...columns.filter((x) => !values.includes(x))].map((v) => <option key={v} value={v} />)}</datalist>
+              <Field label="Rule"><Pick label="Comparison" value={txt(c.operator)} empty="Choose" onChange={(operator) => set({ operator })} options={COMPARE} /></Field>
+              {!noValue(c.operator) && <Field label="Compared with"><input value={txt(c.value)} onChange={(e) => set({ value: e.target.value })} className={INPUT} /></Field>}
+            </>
+          )}
+        </>
+      );
+    }
+    case 'split_ab': case 'split_random': {
+      const paths = list<SplitPath>(c.paths);
+      const total = paths.reduce((n, x) => n + (Number(x.weight) || 0), 0);
+      const edit = (i: number, patch: Partial<SplitPath>) => set({ paths: paths.map((x, k) => (k === i ? { ...x, ...patch } : x)) });
+      return (
+        <div className="space-y-2">
+          <p className="text-[11px] text-gray-500">{type === 'split_ab' ? 'A person who comes back always gets the same path.' : 'Each visit is drawn again.'}</p>
+          {paths.map((x, i) => (
+            <div key={x.id} className="flex items-center gap-1.5">
+              <input aria-label={`Name of path ${i + 1}`} value={x.label} onChange={(e) => edit(i, { label: e.target.value })} className={INPUT} />
+              <input aria-label={`Share of path ${i + 1} in percent`} type="number" min={1} max={100} value={x.weight} onChange={(e) => edit(i, { weight: Math.trunc(Number(e.target.value)) })} className={`${INPUT} !w-16`} /><span className="text-xs text-gray-500">%</span>
+              <button type="button" disabled={paths.length <= 2} aria-label={`Remove path ${x.label}`} onClick={() => set({ paths: paths.filter((_, k) => k !== i) })} className="rounded p-1 text-gray-400 hover:bg-gray-100 disabled:opacity-30"><X className="h-3.5 w-3.5" /></button>
+            </div>
+          ))}
+          <div className="flex items-center justify-between text-[11px]">
+            <button type="button" disabled={paths.length >= 5} onClick={() => set({ paths: [...paths, { id: `p${crypto.randomUUID().slice(0, 6)}`, label: type === 'split_ab' ? 'ABCDE'[paths.length] : `Path ${paths.length + 1}`, weight: Math.max(1, 100 - total) }] })} className="inline-flex items-center gap-1 font-semibold text-indigo-600 disabled:opacity-40"><Plus className="h-3 w-3" /> Add path</button>
+            <span className={total === 100 ? 'text-gray-500' : 'font-semibold text-red-600'}>Total {total}%</span>
+          </div>
+        </div>
+      );
+    }
+    case 'ai_generate': case 'ai_classify':
+      return (
+        <>
+          <AiStepConfig journey stepType={type} config={c} onPatch={set} tenantId={tenantId} environment={environment} inboundColumns={columns} inboundRows={[]} />
+          <p className="text-[10.5px] leading-snug text-gray-500">{type === 'ai_generate' ? 'The text can be used in later messages as a personalised value.' : 'Each label becomes an exit of this step.'} Uses AI credits, or your own AI key if one is connected.</p>
+        </>
+      );
+    case 'best_offer': return <OfferSettings {...aud} c={c} set={set} />;
+    case 'update_profile': {
+      const fields = list<StepConfig>(c.fields);
+      const edit = (i: number, patch: StepConfig) => set({ fields: fields.map((x, k) => (k === i ? { ...x, ...patch } : x)) });
+      return (
+        <div className="space-y-2">
+          {fields.map((x, i) => (
+            <div key={i} className="space-y-1.5 rounded-lg border border-gray-200 bg-gray-50 p-2">
+              <div className="flex gap-1.5">
+                <Pick label="Profile field" empty="Choose a field" value={txt(x.field)} onChange={(field) => edit(i, { field })} options={[['title', 'Title'], ['first_name', 'First name'], ['middle_name', 'Middle name'], ['last_name', 'Last name'], ['gender', 'Gender'], ['city', 'City'], ['state', 'State'], ['country', 'Country'], ['pincode', 'Pincode']]} />
+                <button type="button" aria-label="Remove field" disabled={fields.length < 2} onClick={() => set({ fields: fields.filter((_, k) => k !== i) })} className="rounded p-1.5 text-gray-400 hover:bg-gray-200 disabled:opacity-30"><X className="h-3.5 w-3.5" /></button>
+              </div>
+              <input aria-label="New value" value={txt(x.value)} onChange={(e) => edit(i, { value: e.target.value })} placeholder="New value, or {{event.city}}. Empty clears it" className={INPUT} />
+            </div>
+          ))}
+          <button type="button" onClick={() => set({ fields: [...fields, { field: '', value: '' }] })} className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600"><Plus className="h-3 w-3" /> Add field</button>
+          <p className="text-[10.5px] text-gray-500">Email, mobile and consent cannot be changed by a journey.</p>
+        </div>
+      );
+    }
+    case 'audience_add': case 'audience_remove': return <AudiencePick {...aud} fixedOnly value={txt(c.audience_id)} onChange={(audience_id) => set({ audience_id })} />;
+    case 'webhook':
+      return (
+        <>
+          <Field label="Address"><input value={txt(c.url)} onChange={(e) => set({ url: e.target.value })} placeholder="https://api.example.com/hook" className={INPUT} /></Field>
+          <Field label="Method"><Pick label="Method" value={txt(c.method) || 'POST'} onChange={(method) => set({ method })} options={['POST', 'PUT', 'PATCH', 'GET', 'DELETE'].map((m) => [m, m] as [string, string])} /></Field>
+          <Field label="Headers (JSON)" hint="Keep keys and passwords in Settings, Global variables, and use {{vars.NAME}} here."><textarea value={txt(c.headers)} onChange={(e) => set({ headers: e.target.value })} placeholder={'{"Authorization": "Bearer {{vars.API_KEY}}"}'} className={`${AREA} font-mono`} /></Field>
+          {c.method !== 'GET' && <Field label="Body" hint="Empty: the whole profile and journey values as JSON."><textarea value={txt(c.payload_template)} onChange={(e) => set({ payload_template: e.target.value })} placeholder={'{"id": "{{customer_id}}"}'} className={`${AREA} font-mono`} /></Field>}
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="Tries again"><input type="number" min={0} max={5} value={txt(c.retry)} onChange={(e) => set({ retry: e.target.value })} className={INPUT} /></Field>
+            <Field label="Longest answer (s)"><input type="number" min={1} max={30} value={txt(c.timeout)} onChange={(e) => set({ timeout: e.target.value })} className={INPUT} /></Field>
+          </div>
+        </>
+      );
+    default: return null;
+  }
+}
+
+function OfferSettings({ tenantId, environment, c, set }: { tenantId: string; environment: string; c: StepConfig; set: (p: StepConfig) => void }) {
+  const q = useQuery({ queryKey: ['journey-offer-policies', tenantId, environment], queryFn: () => fetchOfferPolicies(tenantId, environment), ...STALE });
+  return (
+    <>
+      <Field label="Decision policy" hint={q.error ? `Could not load policies: ${q.error.message}` : !q.isLoading && !q.data?.length ? 'There is no active policy yet. Create one under Offers.' : 'The offer can be used in later messages, for example {{offer_name}}.'}>
+        <Pick label="Decision policy" empty={q.isLoading ? 'Loading…' : 'Choose a policy'} value={txt(c.policy_slug)} onChange={(policy_slug) => set({ policy_slug })} options={(q.data ?? []).map((x) => [x.slug, x.name] as [string, string])} />
+      </Field>
+      <Field label="Placement" hint="Only if the policy uses placements."><input value={txt(c.placement)} onChange={(e) => set({ placement: e.target.value })} className={INPUT} /></Field>
+    </>
+  );
+}

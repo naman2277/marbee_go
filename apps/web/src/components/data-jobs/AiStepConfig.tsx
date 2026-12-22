@@ -17,6 +17,8 @@ type Props = {
   environment: string | undefined;
   inboundColumns: string[];
   inboundRows: Record<string, unknown>[];
+  /** In a journey the step runs for one person at a time. */
+  journey?: boolean;
 };
 type OutCol = { name: string; type: 'text' | 'number' | 'boolean' | 'date'; description?: string; fallback?: string };
 
@@ -97,14 +99,14 @@ export function AiStepConfig(props: Props) {
               <div>
                 <h2 className="text-sm font-semibold text-gray-900">{TITLES[stepType]}</h2>
                 <p className="text-[11px] text-gray-500">
-                  {props.inboundColumns.length} inbound column(s) · runs for every row on the server{props.inboundRows.length ? ' · previews use the first inbound row' : ''}
+                  {props.journey ? 'Runs once for each person who reaches this step' : `${props.inboundColumns.length} inbound column(s) · runs for every row on the server`}{props.inboundRows.length ? ' · previews use the first inbound row' : ''}
                 </p>
               </div>
               <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="ml-auto rounded-md p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700"><X className="h-4 w-4" /></button>
             </div>
             <Editor {...props} providers={providers} />
             <div className="flex items-center justify-between border-t border-gray-200 px-6 py-3">
-              <p className="text-[11px] text-gray-400">Only the columns the prompt names are sent to the AI. Save the workflow to keep changes.</p>
+              <p className="text-[11px] text-gray-400">Only the {props.journey ? 'fields' : 'columns'} the prompt names are sent to the AI. {props.journey ? 'Changes are saved with the journey.' : 'Save the workflow to keep changes.'}</p>
               <button type="button" onClick={() => setOpen(false)} className="rounded-lg bg-indigo-600 px-5 py-2 text-xs font-semibold text-white hover:bg-indigo-700">Done</button>
             </div>
           </div>

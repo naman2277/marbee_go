@@ -406,8 +406,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   }
 
   const isAiAssistant = location.pathname === '/ai-assistant';
-  // The workflow builder (/data/jobs/:id) fills the page edge to edge, under the top bar, with its own scrolling.
-  const isWorkflowBuilder = /^\/data\/jobs\/[^/]+\/?$/.test(location.pathname);
+  // The workflow and journey builders (/data/jobs/:id, /journeys/:id/canvas) fill the page edge to edge, under the top bar, with its own scrolling.
+  const isWorkflowBuilder = /^\/(data\/jobs\/[^/]+|journeys\/[^/]+\/canvas)\/?$/.test(location.pathname);
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-slate-50">
