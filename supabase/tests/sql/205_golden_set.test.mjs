@@ -9,6 +9,7 @@ await db.exec(`INSERT INTO audience_semantic_roles (tenant_id, environment, role
   INSERT INTO loyalty_programs (id, tenant_id, environment, name, slug, status, settings) VALUES ('cccccccc-0000-0000-0000-000000000001','${A}','${P}','Club','club-golden','active','{"point_value":0.5}')`);
 for (const [s, m] of TIERS) await q(`INSERT INTO loyalty_tiers (program_id, tenant_id, environment, name, slug, min_points) VALUES ('cccccccc-0000-0000-0000-000000000001','${A}','${P}',initcap($1::text),$1,$2)`, [s, m]);
 const AUD = { own: 'dddddddd-0000-0000-0000-000000000001', other: 'dddddddd-0000-0000-0000-000000000002' };
+for (const k of Object.keys(AUD)) await q(`INSERT INTO audiences (id, tenant_id, environment, name, slug, schema_slug) VALUES ($1,$2,$3,$4,$4,'customers')`, [AUD[k], A, P, 'golden-' + k]);
 const day = (n) => new Date(Date.now() + n * 864e5).toISOString();
 
 async function customer(c, tenant = A) {

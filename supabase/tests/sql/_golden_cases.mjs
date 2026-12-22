@@ -56,7 +56,7 @@ export const CASES = [
   { hard: 1, who: 'Permission but no email address', c: { ...lapsed, email: null, mobile: '9000000001' }, offers: ['D10'], want: 'none', why: 'no_consent' },
   { hard: 1, who: 'Asked for Web Push, no device', c: lapsed, offers: ['D10'], ctx: { channel: 'web_push' }, want: 'none', why: 'no_consent' },
   { hard: 1, who: 'Asked for Web Push, active device', c: { ...lapsed, push: 'active' }, offers: ['D10'], ctx: { channel: 'web_push' }, want: 'D10' },
-  { hard: 1, who: 'Asked for Web Push, unsubscribed device', c: { ...lapsed, push: 'unsubscribed' }, offers: ['D10'], ctx: { channel: 'web_push' }, want: 'none', why: 'no_consent' },
+  { hard: 1, who: 'Asked for Web Push, unsubscribed device', c: { ...lapsed, push: 'inactive' }, offers: ['D10'], ctx: { channel: 'web_push' }, want: 'none', why: 'no_consent' },
   { hard: 1, who: 'WhatsApp: only email permission', c: { ...lapsed, mobile: '9000000002' }, offers: ['D10'], ctx: { channel: 'whatsapp' }, want: 'none', why: 'no_consent' },
   { hard: 1, who: 'Any channel, reachable on none', c: { ...lapsed, consent: false }, offers: ['D10'], ctx: { channel: 'any' }, want: 'none', why: 'no_channel' },
   { hard: 1, who: 'Deleted customer', c: { ...lapsed, deleted: true }, offers: ['D10'], want: 'none', why: 'customer_missing' },
