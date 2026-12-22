@@ -59,11 +59,12 @@ export async function setup({ upTo = 299, twice = true } = {}) {
 
 export function reporter() {
   let failures = 0;
-  return {
+  const r0 = {
     ok(c, label, got) { console.log(`${c ? 'PASS' : 'FAIL'}  ${label}${c || got === undefined ? '' : `  got ${JSON.stringify(got)}`}`); if (!c) failures += 1; },
     async refused(p, label, pattern) {
-      try { const r = await p; this.ok(false, label, r); } catch (e) { this.ok(!pattern || pattern.test(e.message), label, e.message); }
+      try { const r = await p; r0.ok(false, label, r); } catch (e) { r0.ok(!pattern || pattern.test(e.message), label, e.message); }
     },
     done(name) { console.log(failures ? `\n${failures} FAILED in ${name}` : `\nAll passed: ${name}`); process.exit(failures ? 1 : 0); },
   };
+  return r0;
 }
