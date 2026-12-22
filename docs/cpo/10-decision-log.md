@@ -1166,6 +1166,8 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Push audiences (SQL 176)** are sets of devices, with the known customers behind them. Web Push lists only audiences on
   that schema (changes D-065 for this channel) and custom conditions use subscriber fields first, then the known
   customer's fields (changes D-068). The count and the send work the audience out on the server.
+- **Members table (SQL 177):** a push audience shows the same table as a customer audience (search, filters, sort,
+  columns, paging), one row per device, with the known customer's profile, consent, loyalty and purchase columns.
 - **Found in the live check:** only the analytics script created the browser id, so none of dev's 49 push devices had one
   and none could be linked. The push script now creates it too (`MarbeePush.browserId()`); existing subscribers get it
   on their next visit.

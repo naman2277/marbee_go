@@ -173,6 +173,8 @@ export function AudienceDetailPage() {
     !serverMembers && !isList && ['customer', 'customers'].includes(audience.schema_slug) && members
       ? members.members.map((m) => String(m.id ?? '')).filter(Boolean)
       : null;
+  // Push audiences get the same table, one row per device. Only rules the server can't run fall back to the plain list.
+  const pushVersion = isPushSchema(audience.schema_slug) && !isList ? `${JSON.stringify(audience.filter_json)}|${audience.quick_search ?? ''}|${audience.last_refreshed_at ?? ''}` : null;
   const simpleCols = members?.members[0]
     ? Object.keys(members.members[0]).filter((k) => !['id', 'tenant_id', 'environment'].includes(k)).slice(0, isList ? 24 : 6)
     : ['email', 'first_name', 'status'];
@@ -369,7 +371,14 @@ export function AudienceDetailPage() {
               </Card>
             )}
 
-            {serverMembers ? (
+            {pushVersion && !pushStat?.error ? (
+              <AudienceMembersTable
+                audienceId={audience.id}
+                isList={false}
+                total={pushStat?.devices ?? audience.member_count}
+                push={{ tenantId, environment, version: pushVersion }}
+              />
+            ) : serverMembers ? (
               <AudienceMembersTable
                 audienceId={audience.id}
                 isList={isList}
