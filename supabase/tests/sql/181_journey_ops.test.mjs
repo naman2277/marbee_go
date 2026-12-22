@@ -135,6 +135,30 @@ console.log('\n-- Gate 6: workspaces take turns');
   for (const [i, k] of own.entries()) { js[i] = await waiting([k]); await T.later(js[i], '9 days'); } await T.later(jb, '1 hour'); const list = await one('SELECT journey__due_list()'); ok(list.indexOf(jb) <= 1, 'a journey that is one hour late is not behind every journey of a workspace that is days late', list.indexOf(jb)); await T.run();
 }
 
+console.log('\n-- Gate 5: who may change a journey');
+{
+  const [a] = await people(1); const j = await waiting([a]); const draft = await T.journey(T.canvas({ in: ['entry'], x: ['exit'] }, ['in>x']));
+  const camp = await one("INSERT INTO journeys (tenant_id, environment, name, settings) VALUES ($1,'production','Camp','{\"journey_type\":\"campaign\"}') RETURNING id", [A]);
+  const changed = async (uid, s, p) => { try { return (await T.as(uid, s, p)).length; } catch { return 0; } };
+  // a viewer of this workspace, straight through the API
+  ok(await changed(UV, "UPDATE journeys SET name='x' WHERE id=$1 RETURNING id", [draft]) === 0 && await changed(UV, 'DELETE FROM journeys WHERE id=$1 RETURNING id', [draft]) === 0
+    && await changed(UV, "UPDATE journey_versions SET canvas_json='{}' WHERE journey_id=$1 RETURNING id", [draft]) === 0 && await changed(UV, 'DELETE FROM journey_versions WHERE journey_id=$1 RETURNING id', [draft]) === 0
+    && await changed(UV, "INSERT INTO journey_versions (journey_id, version_number, canvas_json) VALUES ($1,9,'{}') RETURNING id", [draft]) === 0
+    && await changed(UV, "INSERT INTO journeys (tenant_id, environment, name, settings) VALUES ($1,'production','v','{}') RETURNING id", [A]) === 0, 'view only: no create, edit or delete of a journey or its drawing');
+  ok((await T.as(UV, 'SELECT id FROM journeys WHERE id=$1', [draft])).length === 1, 'view only: can still see it');
+  ok(await changed(UV, "UPDATE journeys SET name='Camp 2' WHERE id=$1 RETURNING id", [camp]) === 1 && await changed(UV, "UPDATE journeys SET settings='{\"journey_type\":\"flow\"}' WHERE id=$1 RETURNING id", [camp]) === 0, 'campaigns keep their own rules, and cannot be turned into a journey to get around these');
+  ok(await changed(UA, "UPDATE journeys SET name='Mine' WHERE id=$1 RETURNING id", [draft]) === 1 && await changed(UA, "UPDATE journey_versions SET canvas_json=canvas_json WHERE journey_id=$1 RETURNING id", [draft]) === 1, 'an editor can');
+  // the viewer is also an admin of workspace B: moving the journey there must not give them its controls
+  await db.query("INSERT INTO tenant_users (tenant_id, user_id, role_id, status) VALUES ($1,$2,'bbbbbbbb-0000-0000-0000-0000000000b1','active')", [B, UV]);
+  ok(await changed(UV, 'UPDATE journeys SET tenant_id=$2 WHERE id=$1 RETURNING id', [j, B]) === 0 && await fails(T.setState(j, 'stop', UV)) && (await T.stats(j)).state === 'live', 'a member of two workspaces cannot move a journey to get its controls');
+  await db.query('DELETE FROM tenant_users WHERE tenant_id=$1 AND user_id=$2', [B, UV]);
+  ok(await fails(db.query('UPDATE journeys SET tenant_id=$2 WHERE id=$1', [j, B]), 'cannot move') && await fails(db.query("UPDATE journeys SET environment='development' WHERE id=$1", [j]), 'cannot move')
+    && await fails(db.query("UPDATE journeys SET settings='{\"journey_type\":\"campaign\"}' WHERE id=$1", [j]), 'cannot become'), 'nobody moves a journey to another workspace or environment, or hides a published one as a campaign');
+  await T.setState(j, 'pause'); await T.setState(j, 'resume');
+  const log = await q("SELECT action, user_id, tenant_id, metadata->>'change' AS change FROM audit_logs WHERE resource_type='journey' AND resource_id=$1 ORDER BY created_at", [j]);
+  ok(log.map((l) => l.change).sort().join() === 'pause,published,resume' && log.every((l) => l.user_id === UA && l.tenant_id === A), 'publishing and every change of state are in the audit trail, with who did it', log);
+}
+
 console.log('\n-- Gate 7: running it');
 {
   const [a, b] = await people(2); const j = await waiting([a, b]); await T.later(j, '1 day'); await db.query('UPDATE journey_engine_status SET enabled = FALSE'); await T.run();

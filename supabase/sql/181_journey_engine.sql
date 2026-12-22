@@ -20,6 +20,11 @@
 --ROLLBACK DROP TRIGGER IF EXISTS journey_capture_late ON public.events;
 --ROLLBACK DROP TRIGGER IF EXISTS journey_capture ON public.engagement_log;
 --ROLLBACK DROP TRIGGER IF EXISTS journey_guard ON public.journeys;
+--ROLLBACK DROP TRIGGER IF EXISTS journey_home_guard ON public.journeys;
+--ROLLBACK DO $p$ DECLARE p RECORD; BEGIN
+--ROLLBACK   FOR p IN SELECT tablename, policyname FROM pg_policies WHERE schemaname = 'public' AND policyname LIKE 'journey\_edit\_%' LOOP
+--ROLLBACK     EXECUTE format('DROP POLICY %I ON public.%I', p.policyname, p.tablename); END LOOP;
+--ROLLBACK END $p$;
 --ROLLBACK DROP TRIGGER IF EXISTS journey_merge ON public.journey_instances;
 --ROLLBACK DELETE FROM public.journey_instances WHERE published_version_id IS NOT NULL;
 --ROLLBACK DROP TABLE IF EXISTS public.journey_tasks, public.journey_event_inbox, public.journey_listeners, public.journey_step_stats,
@@ -214,6 +219,26 @@ BEGIN
     EXECUTE format('GRANT SELECT ON public.%I TO authenticated', t);
   END LOOP;
   REVOKE INSERT, UPDATE, DELETE ON public.journey_instances FROM anon, authenticated;
+
+  -- Drafts: only people who may edit journeys can write them. (Script 01 lets every member write.) Campaigns live in
+  -- the same tables and keep their rules.
+  FOR p IN SELECT tablename, policyname FROM pg_policies WHERE schemaname = 'public' AND policyname LIKE 'journey\_edit\_%' LOOP
+    EXECUTE format('DROP POLICY %I ON public.%I', p.policyname, p.tablename);
+  END LOOP;
+  CREATE POLICY journey_edit_insert ON public.journeys AS RESTRICTIVE FOR INSERT TO authenticated
+    WITH CHECK (settings ->> 'journey_type' IS NOT DISTINCT FROM 'campaign' OR public.user_has_permission(tenant_id, 'journeys.write'));
+  CREATE POLICY journey_edit_update ON public.journeys AS RESTRICTIVE FOR UPDATE TO authenticated
+    USING (settings ->> 'journey_type' IS NOT DISTINCT FROM 'campaign' OR public.user_has_permission(tenant_id, 'journeys.write'))
+    WITH CHECK (settings ->> 'journey_type' IS NOT DISTINCT FROM 'campaign' OR public.user_has_permission(tenant_id, 'journeys.write'));
+  CREATE POLICY journey_edit_delete ON public.journeys AS RESTRICTIVE FOR DELETE TO authenticated
+    USING (settings ->> 'journey_type' IS NOT DISTINCT FROM 'campaign' OR public.user_has_permission(tenant_id, 'journeys.write'));
+  CREATE POLICY journey_edit_insert ON public.journey_versions AS RESTRICTIVE FOR INSERT TO authenticated
+    WITH CHECK (EXISTS (SELECT 1 FROM public.journeys j WHERE j.id = journey_id AND (j.settings ->> 'journey_type' IS NOT DISTINCT FROM 'campaign' OR public.user_has_permission(j.tenant_id, 'journeys.write'))));
+  CREATE POLICY journey_edit_update ON public.journey_versions AS RESTRICTIVE FOR UPDATE TO authenticated
+    USING (EXISTS (SELECT 1 FROM public.journeys j WHERE j.id = journey_id AND (j.settings ->> 'journey_type' IS NOT DISTINCT FROM 'campaign' OR public.user_has_permission(j.tenant_id, 'journeys.write'))))
+    WITH CHECK (EXISTS (SELECT 1 FROM public.journeys j WHERE j.id = journey_id AND (j.settings ->> 'journey_type' IS NOT DISTINCT FROM 'campaign' OR public.user_has_permission(j.tenant_id, 'journeys.write'))));
+  CREATE POLICY journey_edit_delete ON public.journey_versions AS RESTRICTIVE FOR DELETE TO authenticated
+    USING (EXISTS (SELECT 1 FROM public.journeys j WHERE j.id = journey_id AND (j.settings ->> 'journey_type' IS NOT DISTINCT FROM 'campaign' OR public.user_has_permission(j.tenant_id, 'journeys.write'))));
 END $$;
 
 -- ---------------------------------------------------------------------------
@@ -1439,6 +1464,30 @@ END $$;
 DROP TRIGGER IF EXISTS journey_guard ON public.journeys;
 CREATE TRIGGER journey_guard BEFORE DELETE OR UPDATE OF deleted_at ON public.journeys FOR EACH ROW EXECUTE FUNCTION public.journey_delete_guard();
 
+-- A journey stays in its workspace and environment. Without this, a member of two workspaces could move a journey to
+-- the one where they may publish, and so stop or publish it in the other. A published one cannot turn into a campaign.
+CREATE OR REPLACE FUNCTION public.journey_home_guard()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+  IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id OR (NEW.environment IS DISTINCT FROM OLD.environment AND OLD.settings ->> 'journey_type' IS DISTINCT FROM 'campaign') THEN
+    RAISE EXCEPTION 'A journey cannot move to another workspace or environment' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.settings ->> 'journey_type' = 'campaign' AND OLD.settings ->> 'journey_type' IS DISTINCT FROM 'campaign'
+     AND EXISTS (SELECT 1 FROM public.journey_runtime r WHERE r.journey_id = OLD.id) THEN
+    RAISE EXCEPTION 'A published journey cannot become a campaign' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS journey_home_guard ON public.journeys;
+CREATE TRIGGER journey_home_guard BEFORE UPDATE OF tenant_id, environment, settings ON public.journeys FOR EACH ROW EXECUTE FUNCTION public.journey_home_guard();
+
+-- Who did what (audit trail of the workspace).
+CREATE OR REPLACE FUNCTION public.journey__audit(p_j public.journeys, p_action TEXT, p_details JSONB DEFAULT '{}')
+RETURNS VOID LANGUAGE sql SET search_path = public, pg_temp AS $$
+  INSERT INTO public.audit_logs (tenant_id, environment, user_id, action, resource_type, resource_id, metadata)
+  VALUES (p_j.tenant_id, p_j.environment, auth.uid(), p_action, 'journey', p_j.id, jsonb_build_object('name', p_j.name) || p_details);
+$$;
+
 -- ---------------------------------------------------------------------------
 -- 11. For the app
 -- ---------------------------------------------------------------------------
@@ -1494,6 +1543,7 @@ BEGIN
   UPDATE public.journeys SET status = 'published' WHERE id = j.id;
   UPDATE public.journey_versions SET published_at = now(), published_by = auth.uid() WHERE id = j.current_version_id;
   PERFORM public.journey__ensure_triggers();
+  PERFORM public.journey__audit(j, 'publish', jsonb_build_object('change', 'published', 'version', no));
   RETURN jsonb_build_object('ok', TRUE, 'version', no, 'errors', '[]'::jsonb, 'warnings', c -> 'warnings', 'next_entry_at', nxt);
 END $$;
 
@@ -1523,16 +1573,18 @@ BEGIN
     WHERE tenant_id = j.tenant_id AND journey_id = j.id AND status = 'queued' AND delivery_id LIKE 'j:' || j.id || ':%';
     UPDATE public.journey_tasks SET status = 'cancelled', finished_at = now() WHERE journey_id = j.id AND status = 'queued';
   END IF;
+  PERFORM public.journey__audit(j, CASE p_action WHEN 'stop' THEN 'archive' ELSE 'update' END, jsonb_build_object('change', p_action, 'state', ns));
   RETURN jsonb_build_object('ok', TRUE, 'state', ns);
 END $$;
 
 -- Take one person out.
 CREATE OR REPLACE FUNCTION public.journey_remove_customer(p_instance_id UUID)
 RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-DECLARE jid UUID := (SELECT journey_id FROM public.journey_instances WHERE id = p_instance_id);
+DECLARE j public.journeys := public.journey__allowed((SELECT journey_id FROM public.journey_instances WHERE id = p_instance_id), 'journeys.publish');
 BEGIN
-  PERFORM public.journey__allowed(jid, 'journeys.publish');
-  RETURN public.journey__leave(ARRAY[p_instance_id], 'Removed by hand') > 0;
+  IF public.journey__leave(ARRAY[p_instance_id], 'Removed by hand') = 0 THEN RETURN FALSE; END IF;
+  PERFORM public.journey__audit(j, 'update', jsonb_build_object('change', 'customer removed', 'visit', p_instance_id));
+  RETURN TRUE;
 END $$;
 
 -- People who failed carry on from the step that failed. No ids: everybody who failed and did not come back since.
@@ -1562,6 +1614,7 @@ BEGIN
   SELECT DISTINCT v.tenant_id, v.environment, x, v.journey_id, v.id FROM public.journey_published_versions v CROSS JOIN LATERAL jsonb_array_elements_text(v.graph -> 'events') x
   WHERE v.id IN (SELECT i.published_version_id FROM public.journey_instances i WHERE i.id = ANY (ids)) ON CONFLICT DO NOTHING;
   IF r.state = 'finished' THEN UPDATE public.journey_runtime SET state = 'closed', next_entry_at = NULL, state_changed_at = now(), state_changed_by = auth.uid() WHERE journey_id = j.id; END IF;
+  PERFORM public.journey__audit(j, 'update', jsonb_build_object('change', 'retried', 'people', cardinality(ids)));
   RETURN cardinality(ids);
 END $$;
 
@@ -1694,7 +1747,7 @@ DO $$
 DECLARE f RECORD;
 BEGIN
   FOR f IN SELECT p.oid::regprocedure AS sig, p.proname, p.prokind FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
-           AND (p.proname LIKE 'journey\_\_%' OR p.proname IN ('journey_capture_events', 'journey_capture_late', 'journey_capture_reactions', 'journey_merge_guard', 'journey_delete_guard',
+           AND (p.proname LIKE 'journey\_\_%' OR p.proname IN ('journey_capture_events', 'journey_capture_late', 'journey_capture_reactions', 'journey_merge_guard', 'journey_delete_guard', 'journey_home_guard',
              'journey_engine_run', 'journey_engine_cleanup', 'journey_tasks_claim', 'journey_task_complete', 'journey_check', 'journey_publish', 'journey_set_state', 'journey_remove_customer', 'journey_retry', 'journey_test',
              'journey_list_stats', 'journey_stats', 'journey_customers', 'journey_customer_path', 'customer_journey_visits')) LOOP
     EXECUTE format('REVOKE ALL ON %s %s FROM PUBLIC, anon, authenticated', CASE WHEN f.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END, f.sig);
