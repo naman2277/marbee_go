@@ -1220,3 +1220,14 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Budgets are strict:** each open offer holds its cost until used or expired.
 - **Not built:** product recommendations (no catalogue), creating codes inside a shop (codes are uploaded or exported), redeeming from a till by API.
 - **Cost:** none. **Rollback:** headers of SQL 200 to 204. **Spec:** `specs/2026-12-decision-engine.md`.
+
+## D-076 · Decision engine: stricter after two independent checks (2026-12-23)
+
+- **Verdict:** APPROVE. Adds to D-075; where they differ, this entry counts.
+- **Why:** a data-science review and an independent tester, neither of whom wrote the code, found 10 and 13 faults. All 23 were handled.
+- **Budgets:** D-075 said a budget is strict. Precisely: Marbee never *promises* more than the budget, and refuses a code entered in Marbee that no
+  longer fits. A discount the brand's own shop already gave is recorded, even if it passes the budget.
+- **"It works" needs stronger proof** (2.8 standard errors), because results are looked at many times. Without clear evidence the engine does nothing.
+- **Goal "profit" needs a margin.** Older policies without one become "sales value", which is what they really counted.
+- **A failed order amount is "unknown"**, never a reason for a job to stop for all workspaces.
+- **Cost:** none. **Rollback:** as in D-075. **Evidence:** `specs/2026-12-decision-test-report.md`.

@@ -79,28 +79,37 @@ Everything is learned in units of 7 days and converted to the policy's window (`
 |---|---|---|
 | Rules | No outcomes yet | Starting assumptions per customer stage (table in SQL 202), shown as such |
 | Early data | Finished outcomes exist | The assumptions updated by real results (Beta-Binomial), per stage and offer. Older results count less (half-life 45 days) |
-| Trained | ≥ 500 finished decisions with ≥ 50 orders, ≥ 50 of them without an action | One regularised logistic regression for one question only: **who orders anyway** |
+| Trained | ≥ 500 finished decisions with ≥ 150 orders, ≥ 50 of them left alone by chance | One regularised logistic regression for one question only: **who orders anyway** |
 
 - **What an action adds** comes only from the comparison with customers who got nothing by chance (control group, or an
   explored "nothing"). A policy without a control group therefore learns little, and the screen says so.
+- **Fair comparison.** People with an offer can differ from people without one (points only go to members). Orders after an action are
+  corrected for how often the same sort of customer (stage, member, usual pace) orders without one. Several decisions for one customer
+  in one week count as one.
+- **An offer must prove itself.** As control data grows (fully from 200 people per stage), the expected gain must also be larger than
+  its own uncertainty. Otherwise the answer is "do nothing", with the reason "not clear enough".
+- **Orders come from purchase events only**, the same source for people with and without an offer.
 - An offer's results never count for more than 10 times the control data, so a large group with an offer cannot outweigh a small comparison.
 - Test: train on the oldest 80%, compare on the newest 20%. In use only if the error is at least 1% smaller than Early data
-  and the prediction is right on average (predicted / actual between 0.8 and 1.25). Otherwise Early data stays in use.
+  and, for people left alone in the newest 20% (at least 30 orders in the test), the prediction is right on average within the range of chance. Otherwise Early data stays in use.
 - Exploration: Thompson sampling with probability ε (default 10%, at most 20%), only among actions that pass every rule and
   whose expected loss is at most 1% of an order.
-- Changing the size of the control group starts the comparison again (`holdout_since`).
+- Changing the size of the control group starts the comparison on the Results screen again (`holdout_since`). Learning keeps its data.
+- The goal "profit" needs the margin on an order. An older policy without one becomes "sales value", which is what it really counted.
 - Trained in the database at night: no new service, no cost. No deep learning, no language model in the ranking.
 
 ## 6. Measuring
 
 An action counts as successful if the customer orders within the attribution window (default 7 days). Uplift = order rate of
 people given an action minus that of the control group *who would have been given one*, with a 95% range. Below 100 people or 5 orders
-in either group the screen says "not enough data yet".
+in either group the screen says "not enough data yet". People look at results many times, so "it works" needs a difference of 2.8
+standard errors, not the usual 2. The cost of every offer used in the window is counted.
 
 - **Everyone counts who was chosen**, also when the message was not opened or the offer was taken back. Only a broadcast that was
   cancelled before anything went out is left out.
 - **One order uses at most one discount and one points offer**, the newest of each.
-- A refund takes back points and the outcome of the decision. The count of "ordered in time" is not corrected for later refunds.
+- A refund takes back points (the same refund sent twice counts once). A finished result stays: refunds are not removed from either group.
+- If someone else uses a customer's code, its cost counts, but not as an order of that customer.
 - An offer without a voucher code counts as used by the next order that qualifies: Marbee cannot see it in the shop.
 
 ## 7. Data and functions
@@ -116,7 +125,8 @@ in either group the screen says "not enough data yet".
 The scripts must go in **together with the new app**: they close functions and write paths that the older loyalty screens used.
 
 All tables have row-level security; changes only through functions that check permission. Life of a decision:
-reserved → confirmed → (redeemed), or released / expired, which gives budget and code back.
+reserved → confirmed → (redeemed), or released (gives budget and code back), or expired (gives the budget back). A personal code keeps its
+budget until the code itself ends, so an expired hold never leaves a working code behind. A code without an end date keeps it until used.
 
 **Offers in messages.** Broadcast: the offer is chosen when it is sent, 20 minutes before a planned time, and large audiences in
 parts every minute. Workflow: the Decision Engine step gives columns such as `offer_text` and `voucher_code`. What nobody received
@@ -126,8 +136,11 @@ is given back within about 20 minutes. How journeys use it: `2026-12-decision-in
 
 **Old customer ids.** One decision follows a merge to the kept profile. A batch with an old id answers "customer not found" for it.
 
-**Budget holds strictly**: every open offer reserves its full expected cost until it is used or expires. A budget is therefore
-never passed, but it may be under-used while many offers are open.
+**Budget.** Every open offer reserves its expected cost, also against the voucher's own budget, so Marbee never *promises* more than
+the budget. When a code is entered in Marbee, a discount that no longer fits is refused. **Limit:** when the brand's own shop has
+already given the discount, Marbee can only record it. Then a budget can be passed: with a percentage on an order much larger than
+expected, or a shared code used by others. A maximum discount and personal codes keep this small. A budget may be under-used while
+many offers are open.
 
 ## 8. Joining two loyalty members
 

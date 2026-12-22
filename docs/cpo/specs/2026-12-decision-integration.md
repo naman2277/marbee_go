@@ -24,7 +24,7 @@ SELECT public.decide_action(
 
 | Context | Meaning |
 |---|---|
-| `channel` | email, sms, whatsapp, rcs, web_push. Consent is checked for it. Left out: the best reachable channel is suggested |
+| `channel` | email, sms, whatsapp, rcs, web_push. Consent is checked for it. An unknown name is an error. Left out: the best reachable channel is suggested |
 | `only_offers` | true: no loyalty reminders, only an offer or nothing |
 | `cart_value` | Cart now, for offers with a minimum order. Left out = unknown, the offer stays possible |
 | `placement` | Only offers for this place |
@@ -48,7 +48,11 @@ control group must get **no offer from another source** in that step, or the com
 | Nothing was sent at all | `decision_release(tenant, environment, NULL, '<request key>')`: it never counts in the results |
 | Shown in an app or on a page | `decision_track(tenant, environment, decision_id, 'shown' or 'clicked')` |
 
-Without any of these the reservation ends by itself after 14 days (`reserve_days` of the policy). Orders, codes used, points and
+Check `status` when you repeat a key: after a release the same key answers `released` or `void`, without a code.
+
+With one fixed offer that is refused, `reason` is `no_options`; the exact rule is in the decision log (`decisions_list`, `others`).
+
+Without any of these the reservation ends by itself after 14 days (`reserve_days` of the policy); a personal code holds it until the code ends. Orders, codes used, points and
 learning need no call.
 
 ## 4. In the text
