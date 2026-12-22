@@ -1201,3 +1201,22 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Privacy:** `customer_merges` keeps the removed profile's details. Deleting a person on request must delete those rows too
   (to add to the erasure flow).
 - **Cost:** none; one indexed lookup per import statement or unmatched login. **Rollback:** SQL header of 180.
+
+## D-075 · Loyalty, offers, vouchers and one decision engine (2026-12-23)
+
+(072 to 074 are left free for the journeys work running at the same time.)
+
+- **Verdict:** APPROVE (founder request). Priority P1. **Supersedes the part of D-004** that froze Loyalty/Coupons and
+  Decisioning/Offers, and D-050's "ranking runs in the worker". The other modules of D-004 stay frozen.
+- **Why now:** the founder asked for it. The audit found vouchers that exist only in a browser, no points ledger, and two security faults.
+- **One engine:** a database function decides for one customer or a batch. The v2, v3, `decide_best_offer` and browser engines are
+  retired. Existing offer policies keep their names, so workflows keep working.
+- **"Do nothing" is a real answer.** An offer must be expected to earn more than it costs, compared with leaving the customer alone.
+- **Hard rules come before any model:** consent, limits, budget, stock, margin floor. Unknown means unknown: no value is ever made up.
+- **Honest levels:** starting assumptions → early data → trained model, shown on every decision. No paid service, no new database.
+- **Fairness:** gender and age are never used, also not in an offer's own rules: such an offer is not given and the reason says so.
+- **Points ledger:** a balance is always the sum of its entries. Refunds may take a balance below zero. Merging two members adds
+  their points (spec §8).
+- **Budgets are strict:** each open offer holds its cost until used or expired.
+- **Not built:** product recommendations (no catalogue), creating codes inside a shop (codes are uploaded or exported), redeeming from a till by API.
+- **Cost:** none. **Rollback:** headers of SQL 200 to 204. **Spec:** `specs/2026-12-decision-engine.md`.
