@@ -336,11 +336,11 @@ BEGIN
   END LOOP;
   -- Refunds: take back the order's points in proportion; without an amount, all of them.
   FOR r IN
-    SELECT l.id AS lot, l.member_id AS member, l.points AS earned, l.program_id AS program, e.id AS event, l.reference AS ref,
+    SELECT l.id AS lot, l.member_id AS member, l.points AS earned, l.qualifying > 0 AS counts, l.program_id AS program, e.id AS event, l.reference AS ref,
            (l.metadata ->> 'amount')::numeric AS paid, public.audience_num(coalesce(e.properties ->> s.amount_property, e.properties ->> 'refund_amount', e.properties ->> 'amount')) AS back
     FROM public.audience_semantic_roles s
     JOIN public.events e ON e.tenant_id = s.tenant_id AND e.environment = s.environment AND e.event_type = s.event_type AND e.timestamp > now() - interval '120 days'
-    JOIN public.loyalty_points_ledger l ON l.tenant_id = s.tenant_id AND l.environment = s.environment AND l.entry_type = 'earn'
+    JOIN public.loyalty_points_ledger l ON l.tenant_id = s.tenant_id AND l.environment = s.environment AND (l.entry_type = 'earn' OR (l.entry_type = 'bonus' AND l.metadata ? 'decision_id'))
       AND l.reference = public.loyalty__order_ref(e.properties, e.id)
     WHERE s.role = 'refund' AND NOT EXISTS (SELECT 1 FROM public.loyalty_points_ledger x WHERE x.tenant_id = s.tenant_id AND x.environment = s.environment
       AND x.idempotency_key = 'refund:' || l.id || ':' || e.id)
@@ -351,7 +351,7 @@ BEGIN
     WHERE x.member_id = r.member AND x.entry_type = 'refund_reversal' AND x.metadata ->> 'earn_id' = r.lot::text;
     v := least(v, CASE WHEN r.back IS NULL OR r.back <= 0 OR coalesce(r.paid, 0) <= 0 THEN r.earned ELSE ceil(r.earned * least(r.back / r.paid, 1))::int END);
     CONTINUE WHEN v <= 0;
-    PERFORM public.loyalty__post(r.member, 'refund_reversal', -v, 'refund:' || r.lot || ':' || r.event, -v, r.ref, NULL, 'Refund', jsonb_build_object('earn_id', r.lot, 'event_id', r.event), r.lot);
+    PERFORM public.loyalty__post(r.member, 'refund_reversal', -v, 'refund:' || r.lot || ':' || r.event, CASE WHEN r.counts THEN -v ELSE 0 END, r.ref, NULL, 'Refund', jsonb_build_object('earn_id', r.lot, 'event_id', r.event), r.lot);
     n_back := n_back + 1;
   END LOOP;
   -- Expiry

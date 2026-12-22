@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS public.customer_decisions (
   outcome         BOOLEAN,                       -- set once the window has passed
   outcome_at      TIMESTAMPTZ,
   redemption_id   UUID,
+  used_order      TEXT,                          -- the order that earned an offer without a code (one offer per order)
   UNIQUE (tenant_id, environment, dedupe_key)
 );
 CREATE INDEX IF NOT EXISTS idx_cd_customer ON public.customer_decisions (customer_id, decided_at DESC);
@@ -157,6 +158,8 @@ $$;
 CREATE OR REPLACE FUNCTION public.decision__score(w DOUBLE PRECISION[], x DOUBLE PRECISION[]) RETURNS DOUBLE PRECISION LANGUAGE sql IMMUTABLE AS $$
   SELECT 1 / (1 + exp(-least(greatest(sum(a * b), -30), 30))) FROM unnest(w, x) AS u(a, b);
 $$;
+-- Everything is learned for 7 days, and turned into the policy's own window here.
+CREATE OR REPLACE FUNCTION public.decision__window(p DOUBLE PRECISION, p_days INT) RETURNS DOUBLE PRECISION LANGUAGE sql IMMUTABLE AS $$ SELECT 1 - power(1 - p, p_days / 7.0::float8) $$;
 CREATE OR REPLACE FUNCTION public.decision__phi(z DOUBLE PRECISION) RETURNS DOUBLE PRECISION LANGUAGE sql IMMUTABLE AS $$
   SELECT 1 / (1 + exp(-1.7 * least(greatest(z, -15), 15)));      -- normal curve, close enough for a label
 $$;
@@ -250,6 +253,7 @@ BEGIN
   IF v_ch IN ('all', 'journey') THEN v_ch := 'any'; ELSIF v_ch = 'push' THEN v_ch := 'web_push'; END IF;
   v_place := coalesce(nullif(nullif(lower(ctx ->> 'placement'), ''), 'any'), nullif(lower(pol.placement), ''), 'any');
   v_acts := coalesce(pol.allowed_actions, ARRAY['offer', 'voucher', 'points_bonus']);
+  IF ctx ->> 'only_offers' = 'true' THEN v_acts := ARRAY(SELECT unnest(v_acts) EXCEPT SELECT unnest(ARRAY['tier_nudge', 'expiry_nudge'])); END IF;    -- a message about an offer cannot carry a reminder
   v_typical := decision__num(s, 'typical_order_value', NULL, 1, 100000000); v_margin := decision__num(s, 'margin_pct', NULL, 1, 100) / 100;
   v_floor := decision__num(s, 'min_margin_pct', NULL, 0, 100) / 100; v_ship := decision__num(s, 'shipping_cost', NULL, 0, 1000000);
   v_eps := decision__num(s, 'exploration_rate', CASE WHEN p_policy IS NULL THEN 0 ELSE 0.1 END, 0, 0.2); v_hold := decision__num(s, 'holdout_percent', 0, 0, 50);
@@ -306,7 +310,7 @@ BEGIN
   CROSS JOIN LATERAL (SELECT CASE WHEN m.customer_id IS NOT NULL OR nw.n > 0 THEN coalesce(m.orders, 0) + nw.n END AS orders, coalesce(m.revenue, 0) + nw.amt AS revenue,
     p_now::date - greatest(m.last_purchase_at, nw.last::date) AS days, coalesce(m.first_purchase_at, nw.last::date) AS first, greatest(m.last_purchase_at, nw.last::date) AS last) b0
   CROSS JOIN LATERAL (SELECT b0.orders, b0.revenue, b0.days, CASE WHEN b0.orders >= 2 AND b0.last > b0.first THEN (b0.last - b0.first)::numeric / (b0.orders - 1) END AS gap) b1
-  CROSS JOIN LATERAL (SELECT b1.*, CASE WHEN b1.gap IS NOT NULL THEN (1 - exp(-v_win / greatest(b1.gap, 1)::float8)) * exp(-greatest(b1.days - 2 * b1.gap, 0)::float8 / greatest(2 * b1.gap, 1)::float8) END AS usual) b
+  CROSS JOIN LATERAL (SELECT b1.*, CASE WHEN b1.gap IS NOT NULL THEN (1 - exp(-7 / greatest(b1.gap, 1)::float8)) * exp(-greatest(b1.days - 2 * b1.gap, 0)::float8 / greatest(2 * b1.gap, 1)::float8) END AS usual) b
   LEFT JOIN LATERAL (SELECT bool_or(e.channel IS NULL) AS all_channels, array_agg(e.channel) AS off FROM public.exclusions e WHERE e.tenant_id = p_tenant AND e.customer_id = c.id
     AND e.start_date <= p_now::date AND (e.end_date IS NULL OR e.end_date >= p_now::date)) ex ON TRUE
   CROSS JOIN LATERAL (SELECT array_remove(ARRAY[
@@ -404,24 +408,26 @@ BEGIN
 
   -- 4. Chance of an order without and with the action.
   SELECT coalesce(jsonb_object_agg(kind, to_jsonb(weights)), '{}') INTO v_models FROM public.decision_models WHERE tenant_id = p_tenant AND environment = p_env AND status = 'active';
-  UPDATE pg_temp._dc_c c SET n0 = st.t, base = (decision__prior_rate(c.stage, v_win) * k + st.s) / (k + st.t),
+  UPDATE pg_temp._dc_c c SET n0 = st.t, base = (decision__prior_rate(c.stage, 7) * k + st.s) / (k + st.t),
     v = CASE WHEN v_goal = 'margin' THEN c.ov * coalesce(v_margin, 1) ELSE c.ov END
   FROM pg_temp._dc_c y LEFT JOIN public.decision_stats d ON d.tenant_id = p_tenant AND d.environment = p_env AND d.stage = y.stage AND d.arm = 'none'
   CROSS JOIN LATERAL (SELECT coalesce(d.trials, 0) AS t, coalesce(d.successes, 0) AS s) st WHERE y.customer_id = c.customer_id;
   UPDATE pg_temp._dc_c c SET p0 = least(greatest(CASE
       WHEN v_models ? 'none' THEN decision__score(ARRAY(SELECT jsonb_array_elements_text(v_models -> 'none')::float8), decision__vector(c.f, c.stage, 0))
       WHEN c.usual IS NOT NULL THEN c.base + (c.usual - c.base) * (c.orders / (c.orders + 3.0)) * (200 / (200 + c.n0)) ELSE c.base END, 0.0005), 0.9);
-  UPDATE pg_temp._dc_a a SET n_data = z.n, model = z.mdl IS NOT NULL, p1 = least(z.p1, 0.95), ev = least(z.p1, 0.95) * z.net - c.p0 * c.v, sd = z.sd * z.net
+  UPDATE pg_temp._dc_a a SET n_data = z.n, model = v_models ? 'none', p1 = decision__window(least(z.p1, 0.95), v_win), ev = decision__window(least(z.p1, 0.95), v_win) * z.net - decision__window(c.p0, v_win) * c.v,
+    sd = z.sd * z.net * v_win / 7.0 * power(1 - least(z.p1, 0.95), v_win / 7.0 - 1)
   FROM pg_temp._dc_a a2 JOIN pg_temp._dc_c c ON c.customer_id = a2.customer_id LEFT JOIN pg_temp._dc_o w ON w.id = a2.offer_id
-  LEFT JOIN LATERAL (SELECT coalesce(sum(d.trials) FILTER (WHERE d.arm = a2.arm), 0) AS t, coalesce(sum(d.successes) FILTER (WHERE d.arm = a2.arm), 0) AS s,
+  LEFT JOIN LATERAL (SELECT z.t * q0.w AS t, z.s * q0.w AS s, z.kt * q0.w AS kt, z.ks * q0.w AS ks
+    FROM (SELECT coalesce(sum(d.trials) FILTER (WHERE d.arm = a2.arm), 0) AS t, coalesce(sum(d.successes) FILTER (WHERE d.arm = a2.arm), 0) AS s,
       coalesce(sum(d.trials) FILTER (WHERE d.arm <> a2.arm), 0) AS kt, coalesce(sum(d.successes) FILTER (WHERE d.arm <> a2.arm), 0) AS ks
-    FROM public.decision_stats d WHERE d.tenant_id = p_tenant AND d.environment = p_env AND d.stage = c.stage AND d.kind = a2.kind) d ON TRUE
+      FROM public.decision_stats d WHERE d.tenant_id = p_tenant AND d.environment = p_env AND d.stage = c.stage AND d.kind = a2.kind) z
+    CROSS JOIN LATERAL (SELECT least(1, 10 * c.n0 / greatest(z.t + z.kt, 1)) AS w) q0) d ON TRUE   -- results count only as far as there is a control group to compare with
   CROSS JOIN LATERAL (SELECT decision__prior_lift(c.stage, a2.kind, a2.depth, c.share, c.orders) * CASE WHEN (w.o).offer_type = 'free_shipping' THEN 1.15 ELSE 1 END
       * CASE WHEN c.cart IS NULL AND (w.o).min_purchase > c.ov THEN 0.5 ELSE 1 END AS lift, least(d.kt * 0.1, k) AS kw) q
   CROSS JOIN LATERAL (SELECT (c.base * (1 + q.lift) * k + CASE WHEN d.kt > 0 THEN d.ks / d.kt * q.kw ELSE 0 END + d.s) / (k + q.kw + d.t) AS rate, k + q.kw + d.t AS nn, d.t + d.kt AS n) po
-  CROSS JOIN LATERAL (SELECT CASE WHEN v_models ? a2.kind AND v_models ? 'none' THEN decision__score(ARRAY(SELECT jsonb_array_elements_text(v_models -> a2.kind)::float8), decision__vector(c.f, c.stage, a2.depth)) END AS mdl) md
-  CROSS JOIN LATERAL (SELECT po.n, md.mdl, coalesce(md.mdl * CASE WHEN d.t > 0 AND d.kt > 0 AND d.ks > 0 THEN least(greatest(po.rate / ((d.s + d.ks) / (d.t + d.kt)), 0.67), 1.5) ELSE 1 END, c.p0 * po.rate / c.base) AS p1,
-      c.p0 / c.base * sqrt(po.rate * (1 - least(po.rate, 0.99)) / (po.nn + 1)) AS sd, (c.v - CASE WHEN v_goal = 'orders' THEN 0 ELSE a2.cost END)::float8 AS net) z
+  CROSS JOIN LATERAL (SELECT po.n, c.p0 * po.rate / c.base AS p1,        -- the trained model says who buys anyway; the effect of an action comes only from the comparison with the control group
+      c.p0 / c.base * sqrt(po.rate * (1 - least(po.rate, 0.99)) / (po.nn + 1) + power(po.rate / c.base * (1 - k / po.nn), 2) * c.base * (1 - c.base) / (k + c.n0 + 1)) AS sd, (c.v - CASE WHEN v_goal = 'orders' THEN 0 ELSE a2.cost END)::float8 AS net) z
   WHERE a.customer_id = a2.customer_id AND a.arm = a2.arm AND a.problem IS NULL;
 
   -- 5 and 6. Choose; when an offer runs out, the customers with the least to gain choose again.
@@ -478,7 +484,7 @@ BEGIN
     SELECT gen_random_uuid(), p_tenant, p_env, p_policy, c.customer_id, coalesce(p_key, 'preview'), coalesce(p_key, 'preview') || ':' || c.customer_id, p_now, CASE WHEN c.arm = 'none' THEN 'none' ELSE a.action END, c.arm, c.intended, coalesce(a.kind, 'none'),
       CASE WHEN c.arm <> 'none' THEN a.offer_id END, c.code_id, coalesce(a.channel, c.best), c.control AND c.intended <> 'none', c.explored, c.prob, c.reason,
       CASE WHEN c.blocked IS NOT NULL THEN 'rules' WHEN a.model OR (a.arm IS NULL AND v_models ? 'none') THEN 'model' WHEN coalesce(a.n_data, c.n0) >= 20 THEN 'early_data' ELSE 'rules' END,
-      CASE WHEN a.sd > 0 THEN decision__phi(a.ev / a.sd) WHEN a.arm IS NULL THEN (SELECT 1 - decision__phi(z.ev / z.sd) FROM pg_temp._dc_a z WHERE z.customer_id = c.customer_id AND z.problem IS NULL AND z.sd > 0 ORDER BY z.ev DESC LIMIT 1) END, c.p0, a.p1, round(a.ev::numeric, 2), round(c.ov, 2), c.stage,
+      CASE WHEN a.sd > 0 THEN decision__phi(a.ev / a.sd) WHEN a.arm IS NULL THEN (SELECT 1 - decision__phi(z.ev / z.sd) FROM pg_temp._dc_a z WHERE z.customer_id = c.customer_id AND z.problem IS NULL AND z.sd > 0 ORDER BY z.ev DESC LIMIT 1) END, decision__window(c.p0, v_win), a.p1, round(a.ev::numeric, 2), round(c.ov, 2), c.stage,
       c.f || CASE WHEN a.depth IS NOT NULL THEN jsonb_build_object('depth', round(a.depth::numeric, 4)) ELSE '{}' END,
       (SELECT jsonb_object_agg(z.arm, coalesce(z.problem, CASE WHEN z.ev <= v_mingain THEN 'loss' ELSE 'less_gain' END)) FROM pg_temp._dc_a z WHERE z.customer_id = c.customer_id AND z.arm <> c.intended),
       CASE WHEN c.arm <> 'none' THEN coalesce(a.cost, 0) ELSE 0 END, CASE WHEN c.arm = 'none' THEN 'done' ELSE 'reserved' END,
@@ -602,9 +608,14 @@ END $$;
 -- The action will not happen: give budget, stock and the unused code back. With a request key: undo the whole request (it never counts in results).
 CREATE OR REPLACE FUNCTION public.decision_release(p_tenant_id UUID, p_environment TEXT, p_decision_ids UUID[] DEFAULT NULL, p_request_key TEXT DEFAULT NULL)
 RETURNS INT LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-DECLARE v_offers UUID[]; v_codes UUID[]; n INT;
 BEGIN
   PERFORM public.loyalty__guard(p_tenant_id, p_environment, 'offers.decide');
+  RETURN public.decision__release(p_tenant_id, p_environment, p_decision_ids, p_request_key);
+END $$;
+CREATE OR REPLACE FUNCTION public.decision__release(p_tenant_id UUID, p_environment TEXT, p_decision_ids UUID[], p_request_key TEXT)
+RETURNS INT LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE v_offers UUID[]; v_codes UUID[]; n INT;
+BEGIN
   -- offers, then vouchers, then decisions: the same order as everywhere else
   SELECT array_agg(DISTINCT offer_id) INTO v_offers FROM public.customer_decisions WHERE tenant_id = p_tenant_id AND environment = p_environment AND (id = ANY (p_decision_ids) OR request_key = p_request_key) AND offer_id IS NOT NULL;
   PERFORM 1 FROM public.loyalty_offers WHERE id = ANY (v_offers) ORDER BY id FOR UPDATE;
@@ -615,6 +626,11 @@ BEGIN
   UPDATE public.coupon_codes k SET voided_at = now() WHERE k.id = ANY (v_codes) AND NOT k.is_redeemed AND k.voided_at IS NULL
     AND EXISTS (SELECT 1 FROM public.customer_decisions d WHERE d.voucher_code_id = k.id AND k.issue_key = d.dedupe_key AND d.status IN ('released', 'void'))
     AND NOT EXISTS (SELECT 1 FROM public.customer_decisions d WHERE d.voucher_code_id = k.id AND d.status NOT IN ('released', 'void'));
+  -- An older promise of the same offer that this one had taken over is valid again (the customer still has it).
+  UPDATE public.customer_decisions o SET status = 'confirmed' FROM (
+    SELECT DISTINCT ON (r.customer_id, r.arm) p.id FROM public.customer_decisions r JOIN public.customer_decisions p ON p.customer_id = r.customer_id AND p.arm = r.arm AND p.status = 'replaced' AND p.expires_at > now()
+    WHERE r.tenant_id = p_tenant_id AND r.environment = p_environment AND (r.id = ANY (p_decision_ids) OR r.request_key = p_request_key) AND r.status IN ('released', 'void') AND r.arm LIKE 'offer:%'
+      AND NOT EXISTS (SELECT 1 FROM public.customer_decisions z WHERE z.customer_id = r.customer_id AND z.arm = r.arm AND z.status IN ('reserved', 'confirmed')) ORDER BY r.customer_id, r.arm, p.decided_at DESC) q WHERE o.id = q.id;
   PERFORM public.decision__recount(p_tenant_id, v_offers);
   RETURN n;
 END $$;
@@ -644,7 +660,7 @@ BEGIN
     UPDATE public.loyalty_offers SET budget_spent = budget_spent + v_cost, redemption_count = redemption_count + 1 WHERE id = v_offer;
   ELSIF OLD.reversed_at IS NULL AND NEW.reversed_at IS NOT NULL THEN
     SELECT * INTO d FROM public.customer_decisions x WHERE x.redemption_id = NEW.id FOR UPDATE;
-    UPDATE public.customer_decisions SET status = CASE WHEN expires_at > now() AND outcome IS NULL THEN 'confirmed' ELSE 'expired' END, redemption_id = NULL, converted_at = NULL, revenue = NULL WHERE id = d.id;
+    UPDATE public.customer_decisions SET status = CASE WHEN expires_at > now() AND outcome IS NULL THEN 'confirmed' ELSE 'expired' END, redemption_id = NULL, converted_at = NULL, revenue = NULL, outcome = CASE WHEN outcome IS NOT NULL THEN FALSE END WHERE id = d.id;
     v_cost := coalesce(NEW.discount, d.held_cost, 0);
     UPDATE public.loyalty_offers SET budget_spent = greatest(budget_spent - v_cost, 0), redemption_count = greatest(redemption_count - 1, 0) WHERE id = v_offer;
   ELSE RETURN NULL;
@@ -750,8 +766,8 @@ DO $$
 DECLARE f RECORD;
 BEGIN
   FOR f IN SELECT p.oid::regprocedure AS sig, p.proname AS n FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace WHERE s.nspname = 'public'
-      AND p.proname IN ('decision__num', 'decision__bucket', 'decision__stage', 'decision__prior_rate', 'decision__prior_lift', 'decision__vector', 'decision__score', 'decision__phi', 'decision__rules_ok', 'decision__why', 'decision__run',
-        'decision__recount', 'decision__offer_text', 'decision__shape', 'decision__open', 'decide_actions', 'decide_action', 'decision_confirm', 'decision_release', 'decision_track', 'decision__on_redemption', 'decision_expire_tick',
+      AND p.proname IN ('decision__num', 'decision__bucket', 'decision__stage', 'decision__prior_rate', 'decision__prior_lift', 'decision__vector', 'decision__score', 'decision__window', 'decision__phi', 'decision__rules_ok', 'decision__why', 'decision__run',
+        'decision__recount', 'decision__release', 'decision__offer_text', 'decision__shape', 'decision__open', 'decide_actions', 'decide_action', 'decision_confirm', 'decision_release', 'decision_track', 'decision__on_redemption', 'decision_expire_tick',
         'decision_policy_save', 'decision_policy_delete', 'decision_policies_list', 'decisions_list') LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', f.sig);
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', f.sig);

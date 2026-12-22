@@ -49,7 +49,7 @@ export type BroadcastRow = {
   scheduled_at: string | null;
   created_at: string;
   cancelled_at: string | null;
-  result: { queued?: number; devices?: number; excluded?: number; capped?: number };
+  result: { queued?: number; devices?: number; excluded?: number; capped?: number; preparing?: boolean; problem?: string; with_offer?: number; without_offer?: number; control?: number };
   status: 'scheduled' | 'sending' | 'sent' | 'cancelled';
   folder_path: string;
   created_by: string | null;
@@ -144,6 +144,15 @@ export async function countAudience(
   return data as AudienceCount;
 }
 
+/** An offer per customer (SQL 204). */
+export type BroadcastOfferChoice = { mode: 'engine' | 'fixed'; policy_slug: string; offer_id: string; without_offer: 'skip' | 'plain'; plain: { title: string; body: string } };
+export type OfferCheck = { problem?: string; checked: number; with_offer: number; control: number; empty_token?: number; offers: Array<{ name: string; n: number }>; reasons: Array<{ text: string; n: number }>; examples: Array<{ title: string; body?: string }> };
+export async function previewOffer(tenantId: string, environment: string, content: Record<string, unknown>, offer: BroadcastOfferChoice, filter: BroadcastFilter): Promise<OfferCheck> {
+  const { data, error } = await supabase.rpc('web_push_offer_preview', { p_tenant_id: tenantId, p_environment: environment, p_content: content, p_offer: offer, p_filter: filter });
+  if (error) throw error;
+  return data as OfferCheck;
+}
+
 export async function sendBroadcast(input: {
   tenantId: string;
   environment: string;
@@ -155,8 +164,9 @@ export async function sendBroadcast(input: {
   filter: BroadcastFilter;
   scheduledAt: string | null;
   folderPath: string;
-}): Promise<{ broadcast_id: string; queued: number; devices: number; excluded: number; capped: number; already_sent: boolean }> {
-  const { data, error } = await supabase.rpc('web_push_broadcast_send', {
+  offer?: BroadcastOfferChoice | null;
+}): Promise<{ broadcast_id: string; queued: number; devices: number; excluded: number; capped: number; already_sent: boolean; preparing?: boolean; with_offer?: number }> {
+  const { data, error } = await supabase.rpc(input.offer ? 'web_push_offer_broadcast_send' : 'web_push_broadcast_send', {
     p_tenant_id: input.tenantId,
     p_environment: input.environment,
     p_client_key: input.clientKey,
@@ -164,12 +174,12 @@ export async function sendBroadcast(input: {
     p_content: input.content,
     p_audience: input.audience,
     p_filter: input.filter,
-    p_customer_ids: null,
+    ...(input.offer ? { p_offer: input.offer } : { p_customer_ids: null }),
     p_scheduled_at: input.scheduledAt,
     p_folder_path: input.folderPath,
   });
   if (error) throw new Error(error.message);
-  return data as { broadcast_id: string; queued: number; devices: number; excluded: number; capped: number; already_sent: boolean };
+  return data;
 }
 
 export async function cancelBroadcast(id: string): Promise<number> {
@@ -206,7 +216,7 @@ export type BroadcastReport = {
     scheduled_at: string | null;
     created_at: string;
     cancelled_at: string | null;
-    result: { queued?: number; devices?: number; excluded?: number; capped?: number };
+    result: { queued?: number; devices?: number; excluded?: number; capped?: number; preparing?: boolean; problem?: string; with_offer?: number; without_offer?: number; control?: number };
     status: BroadcastRow['status'];
   };
   summary: {

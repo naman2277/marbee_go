@@ -49,3 +49,11 @@ export const previewDecision = (t: string, e: string, policy: string, customerId
   rpc<Decision>('decide_action', { ...scope(t, e), p_policy: policy, p_customer_id: customerId, p_context: { channel, ...(cart ? { cart_value: cart } : {}) }, p_request_key: null, p_preview: true });
 export const fetchDecisions = (t: string, e: string, customerId: string | null, policyId: string | null, limit = 20) =>
   rpc<Decision[]>('decisions_list', { ...scope(t, e), p_customer_id: customerId, p_policy_id: policyId, p_limit: limit });
+
+export type Results = {
+  decisions: number; given: number; nothing: number; control: number; used: number; cost: number; waiting: number;
+  actions: Array<{ name: string; given: number; shown: number; clicked: number; used: number; finished: number; ordered: number }>;
+  effect: { enough: boolean; given_people: number; control_people: number; given_orders: number; control_orders: number; given_rate?: number; control_rate?: number; difference?: number; low?: number; high?: number; verdict?: 'better' | 'worse' | 'unclear'; money?: number; money_low?: number; money_high?: number };
+  health: { purchase_role: boolean; last_purchase_at: string | null; finished: number; learned: boolean; no_control: number; model: { status: string; trained_at: string; metrics: Record<string, number> } | null };
+};
+export const fetchResults = (t: string, e: string, policyId: string | null, days: number) => rpc<Results>('decision_results', { ...scope(t, e), p_policy_id: policyId, p_days: days });

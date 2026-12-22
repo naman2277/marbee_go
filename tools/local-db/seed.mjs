@@ -17,3 +17,17 @@ export async function seed({ db, q, one }, A) {
   await one(`SELECT voucher_campaign_save('${A}','${P}',NULL,$1)`, [{ name: 'Come back code', code_pattern: 'BACK-', discount_type: 'percentage', discount_value: 10, max_discount_cap: 400, valid_days: 14, offer_id: back }]);
   await one(`SELECT decision_policy_save('${A}','${P}',NULL,$1)`, [{ name: 'Bring customers back', status: 'active', settings: { margin_pct: 45, typical_order_value: 1200, holdout_percent: 10, exploration_rate: 0.1, max_actions: 4, period_days: 30 } }]);
 }
+
+/** Ten weeks of made-up decisions and orders, so the Results screen has something to show. */
+export async function history({ db, q, one }, A) {
+  const P = 'production'; const pol = await one(`SELECT id FROM offer_decision_policies WHERE slug = 'bring-customers-back'`); let s = 11; const rnd = () => (s = (s * 1664525 + 1013904223) % 4294967296) / 4294967296;
+  await q(`UPDATE offer_decision_policies SET holdout_since = now() - interval '100 days', settings = settings || '{"holdout_percent":25}' WHERE id = $1`, [pol]);
+  await q(`UPDATE offer_decision_policies SET holdout_since = now() - interval '100 days' WHERE id = $1`, [pol]);
+  const ids = (await q(`WITH c AS (INSERT INTO customers (tenant_id, environment, email, first_name, consent_email) SELECT '${A}','${P}','guest'||g||'@test.example','Guest '||g,true FROM generate_series(1,900) g RETURNING id), m AS (INSERT INTO customer_metrics (tenant_id, environment, customer_id, orders, revenue, first_purchase_at, last_purchase_at, computed_at) SELECT '${A}','${P}',id,3,3600,current_date-600,current_date-220,now() FROM c) SELECT id FROM c`)).map((x) => x.id);
+  for (let w = 9; w >= 1; w -= 1) {
+    const now = new Date(Date.now() - w * 8 * 864e5).toISOString(); await db.exec('BEGIN'); await q(`SELECT decision__run($1,$2,$3,$4,'{}',true,$5,$6)`, [A, P, pol, ids.slice((9 - w) * 100, (9 - w) * 100 + 100), 'week' + w, now]); await db.exec('COMMIT');
+    for (const d of await q(`SELECT customer_id c, arm, voucher_code_id v, id FROM customer_decisions WHERE request_key = $1`, ['week' + w])) if (rnd() < (d.arm === 'none' ? 0.09 : 0.22)) await q(`INSERT INTO events (tenant_id, environment, customer_id, event_type, timestamp, properties) VALUES ('${A}','${P}',$1,'order',$2::timestamptz + interval '2 days',$3)`, [d.c, now, { total: 1200, order_id: d.id.slice(0, 8), ...(d.v ? { coupon_code: await one('SELECT code FROM coupon_codes WHERE id=$1', [d.v]) } : {}) }]);
+    await q(`UPDATE customer_decisions SET shown_at = decided_at + interval '1 hour', clicked_at = CASE WHEN hashtext(id::text) % 4 = 0 THEN decided_at + interval '2 hours' END WHERE request_key = $1 AND arm <> 'none'`, ['week' + w]);
+  }
+  await q(`INSERT INTO events (tenant_id, environment, event_type, timestamp, properties) VALUES ('${A}','${P}','order',now() - interval '1 hour','{"total":900}')`); await q('SELECT decision_learn_tick()');
+}

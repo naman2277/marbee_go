@@ -33,9 +33,11 @@ import {
   toPushPayload,
   type AudienceChoice,
   type BroadcastFilter,
+  type BroadcastOfferChoice,
   type BroadcastRow,
   type FolderContents,
 } from '@/lib/web-push-broadcasts';
+import { BroadcastOffer, offerProblem } from './BroadcastOffer';
 import { ChannelDraftComposer } from '@/components/campaigns/broadcast/ChannelDraftComposer';
 import { Conditions } from '@/components/campaigns/broadcast/TargetingCard';
 import { ExclusionEditor, Note, PlainSummary, WaterfallTable } from '@/components/campaigns/broadcast/TargetingParts';
@@ -395,7 +397,9 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew, onOp
                           </td>
                           <td className="px-3 py-2"><ChannelBadge channel="web_push" /></td>
                           <td className="px-3 py-2">
-                            <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${statusStyle[b.status]}`}>{b.status}</span>
+                            <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${statusStyle[b.status]}`}>{b.result.preparing && b.status === 'sent' ? 'preparing' : b.status}</span>
+                            {b.result.problem && <p className="mt-1 max-w-56 text-[11px] text-red-700">{b.result.problem}</p>}
+                            {b.result.with_offer !== undefined && <p className="mt-1 text-[11px] text-slate-600">{b.result.with_offer} with an offer, {b.result.without_offer} without</p>}
                             {(b.result.capped ?? 0) > 0 && <p className="mt-1 text-[11px] text-amber-700">{b.result.capped} held by daily cap</p>}
                           </td>
                           <td className="px-3 py-2 text-slate-600">{new Date(when).toLocaleString()}</td>
@@ -508,6 +512,7 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
   const [clientKey] = useState(() => crypto.randomUUID());
   const [name, setName] = useState('');
   const [content, setContent] = useState<WebPushContent>(EMPTY);
+  const [offer, setOffer] = useState<BroadcastOfferChoice | null>(null);
   const [kind, setKind] = useState<AudienceChoice['kind']>('all');
   const [filter, setFilter] = useState<BroadcastFilter>({ linked: 'any' });
   const [audienceId, setAudienceId] = useState('');
@@ -611,7 +616,8 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
     kind === 'audience' && pushAudience?.error,
     ...exclusionProblems,
     count.data && countKey === currentKey && missingSql,
-    hasTokens(payload) && 'Remove personalisation like {{first_name}} (title, text, buttons and links) — one message goes to every subscriber, including anonymous ones',
+    offerProblem(offer, payload),
+    !offer && hasTokens(payload) && 'Remove personalisation like {{first_name}} (title, text, buttons and links) — one message goes to every subscriber, including anonymous ones. To use names or codes, choose an offer',
     count.data && count.data.devices === 0 && 'Nobody matches this audience yet',
     counted && counted.devices > 0 && reach === 0 && 'Nobody is left to send to after opt-outs, exclusions and the daily limit',
   ].filter(Boolean) as string[];
@@ -620,11 +626,11 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
     mutationFn: () => sendBroadcast({
       tenantId, environment, clientKey, name: name.trim(), content: payload,
       audience: { ...choice, ...(exclusions.length ? { exclusions: effectiveFilter.exclusions } : {}), ...(siteIds.length ? { sites: siteIds, siteNames: siteIds.map((id) => knownSites.find((x) => x.site_id === id)?.name || id) } : {}) },
-      filter: effectiveFilter, scheduledAt, folderPath,
+      filter: effectiveFilter, scheduledAt, folderPath, offer,
     }),
     onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: ['web-push-broadcasts', tenantId, environment] });
-      setNotice(r.already_sent ? 'This campaign was already sent.' : `${scheduledAt ? 'Scheduled' : 'Sending'}: ${r.queued} push${r.queued === 1 ? '' : 'es'} queued${r.capped ? `, ${r.capped} held by the daily cap` : ''}.`);
+      setNotice(r.already_sent ? 'This campaign was already sent.' : r.preparing ? (scheduledAt ? 'Scheduled. The offers are chosen 20 minutes before.' : 'Choosing the offers. Sending starts within a minute.') : `${scheduledAt ? 'Scheduled' : 'Sending'}: ${r.queued} push${r.queued === 1 ? '' : 'es'} queued${r.capped ? `, ${r.capped} held by the daily cap` : ''}.`);
       setTimeout(onDone, 1200);
     },
     onError: (e) => { setConfirming(false); setNotice((e as Error).message); },
@@ -676,6 +682,9 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
             )}
             <WebPushComposer content={content} onChange={setContent} />
           </Card>
+
+          <BroadcastOffer tenantId={tenantId} environment={environment} value={offer} onChange={setOffer} payload={payload} filter={effectiveFilter}
+            onToken={(t) => setContent((c) => ({ ...c, body: `${c.body ?? ''}${c.body && !/\s$/.test(c.body) ? ' ' : ''}${t}` }))} />
 
           <Card className="space-y-3 p-4">
             <div className="space-y-1.5">
@@ -819,6 +828,7 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
               <p className="text-xs text-slate-800">
                 {when === 'later' ? 'Schedule' : 'Send'} <strong>{payload.title as string}</strong> to <strong>{reach.toLocaleString()}</strong> device{reach === 1 ? '' : 's'}
                 {scheduledAt ? ` on ${new Date(scheduledAt).toLocaleString()}` : ' now'}?
+                {offer && (offer.without_offer === 'skip' ? ' Only customers who get an offer receive it, so the number will be lower.' : ' Customers without an offer get the other message.')}
               </p>
               <div className="flex gap-2">
                 <Button size="sm" className="flex-1" disabled={send.isPending || problems.length > 0 || !counted || reach === 0} onClick={() => send.mutate()}>{send.isPending ? 'Sending…' : 'Yes, send'}</Button>

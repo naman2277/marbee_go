@@ -7,11 +7,11 @@ import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { setup, A, UA } from '../../supabase/tests/sql/_loyalty_harness.mjs';
-import { seed } from './seed.mjs';
+import { seed, history } from './seed.mjs';
 
 const PORT = Number(process.argv[2] ?? 5191), API = PORT + 1;
 const ctx = await setup({ twice: false }); const { db, q } = ctx;
-try { await seed(ctx, A); } catch (e) { console.log('seed failed:', e.message, e.where ?? ''); process.exit(1); }
+try { await seed(ctx, A); if (!process.argv.includes('--empty')) await history(ctx, A); } catch (e) { console.log('seed failed:', e.message, e.where ?? ''); process.exit(1); }
 const fns = {}; for (const f of await q(`SELECT p.proname, p.proretset, p.proargnames AS names, p.proargmodes AS modes, (SELECT array_agg(format_type(t, NULL) ORDER BY o) FROM unnest(p.proargtypes) WITH ORDINALITY u(t, o)) AS types, t.typtype, format_type(p.prorettype, NULL) AS ret
   FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace JOIN pg_type t ON t.oid = p.prorettype WHERE s.nspname = 'public'`)) (fns[f.proname] ??= []).push(f);
 const cols = {}; for (const c of await q(`SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'`)) (cols[c.table_name] ??= new Set()).add(c.column_name);
