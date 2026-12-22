@@ -1,8 +1,10 @@
-// Solid channel icon plus name, for the Channel column of the Broadcast list.
+// Solid channel icons: the New campaign popup, the Who card and the Channel column of the Broadcast list.
 import { channelLabel } from '@/lib/content-templates';
 import type { CampaignChannel } from '@/lib/broadcast-drafts';
 
-const ICONS: Record<CampaignChannel, { color: string; box: string; paths: string[] }> = {
+export type IconChannel = CampaignChannel | 'app_push' | 'in_app';
+
+const ICONS: Record<IconChannel, { color: string; box: string; paths: string[] }> = {
   web_push: {
     color: 'text-indigo-600', box: '0 0 20 20',
     paths: ['M10 2a6 6 0 0 0-6 6c0 1.887-.454 3.665-1.257 5.234a.75.75 0 0 0 .515 1.076 32.91 32.91 0 0 0 3.256.508 3.5 3.5 0 0 0 6.972 0 32.903 32.903 0 0 0 3.256-.508.75.75 0 0 0 .515-1.076A11.448 11.448 0 0 1 16 8a6 6 0 0 0-6-6ZM8.05 14.943a33.54 33.54 0 0 0 3.9 0 2 2 0 0 1-3.9 0Z'],
@@ -28,15 +30,32 @@ const ICONS: Record<CampaignChannel, { color: string; box: string; paths: string
     color: 'text-violet-600', box: '0 0 20 20',
     paths: ['M4 2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm.75 2.5a.75.75 0 0 0-.75.75v4c0 .414.336.75.75.75h10.5a.75.75 0 0 0 .75-.75v-4a.75.75 0 0 0-.75-.75H4.75Zm0 7.25a.75.75 0 0 0 0 1.5h10.5a.75.75 0 0 0 0-1.5H4.75Zm0 2.75a.75.75 0 0 0 0 1.5h6.5a.75.75 0 0 0 0-1.5h-6.5Z'],
   },
+  // Phone with a screen.
+  app_push: {
+    color: 'text-slate-400', box: '0 0 20 20',
+    paths: ['M7 1.5h6A2.5 2.5 0 0 1 15.5 4v12a2.5 2.5 0 0 1-2.5 2.5H7A2.5 2.5 0 0 1 4.5 16V4A2.5 2.5 0 0 1 7 1.5ZM10 14.6a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2Z'],
+  },
+  // App window with a title bar.
+  in_app: {
+    color: 'text-slate-400', box: '0 0 20 20',
+    paths: ['M4 3h12a2 2 0 0 1 2 2v1.5H2V5a2 2 0 0 1 2-2Z', 'M2 8h16v7a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8Z'],
+  },
 };
 
-export function ChannelBadge({ channel }: { channel: CampaignChannel }) {
+/** Decorative: always shown next to the channel's name. */
+export function ChannelIcon({ channel, className = 'h-4 w-4' }: { channel: IconChannel; className?: string }) {
   const icon = ICONS[channel];
   return (
+    <svg viewBox={icon.box} fill="currentColor" aria-hidden="true" className={`shrink-0 ${icon.color} ${className}`}>
+      {icon.paths.map((d) => <path key={d} d={d} fillRule="evenodd" clipRule="evenodd" />)}
+    </svg>
+  );
+}
+
+export function ChannelBadge({ channel }: { channel: CampaignChannel }) {
+  return (
     <span className="inline-flex items-center gap-1.5 whitespace-nowrap font-medium text-slate-700">
-      <svg viewBox={icon.box} fill="currentColor" aria-hidden="true" className={`h-4 w-4 shrink-0 ${icon.color}`}>
-        {icon.paths.map((d) => <path key={d} d={d} fillRule="evenodd" clipRule="evenodd" />)}
-      </svg>
+      <ChannelIcon channel={channel} />
       {channelLabel(channel)}
     </span>
   );

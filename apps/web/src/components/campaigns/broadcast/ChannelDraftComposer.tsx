@@ -3,7 +3,7 @@
 // and never offers a Send button.
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CalendarClock, Save, Send, Users, X } from 'lucide-react';
+import { Save, Send, X } from 'lucide-react';
 import { Button, Card } from '@/components/ui';
 import { RcsComposer } from '@/components/content-templates/channel-studio/RcsComposer';
 import { RcsPreview } from '@/components/content-templates/channel-studio/RcsPreview';
@@ -11,7 +11,6 @@ import { SmsComposer } from '@/components/content-templates/channel-studio/SmsCo
 import { SmsPreview } from '@/components/content-templates/channel-studio/SmsPreview';
 import { WhatsAppComposer } from '@/components/content-templates/channel-studio/WhatsAppComposer';
 import { WhatsAppPreview } from '@/components/content-templates/channel-studio/WhatsAppPreview';
-import { fetchAudiences } from '@/lib/audiences';
 import {
   channelLabel, emptyContentForChannel, fetchContentTemplates,
   type EmailContent, type RcsContent, type SmsContent, type TemplateContent, type WhatsAppContent,
@@ -19,8 +18,10 @@ import {
 import { EmailDraftEditor, emailFromTemplate } from './EmailDraftEditor';
 import {
   draftProblems, saveDraft,
-  type DraftAudience, type DraftChannel, type DraftRow,
+  type DraftChannel, type DraftRow,
 } from '@/lib/broadcast-drafts';
+import { targetingProblems, type Targeting } from '@/lib/broadcast-targeting';
+import { ClockSolid, TargetingCard } from './TargetingCard';
 
 const inputClass = 'mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm';
 const pill = (on: boolean) => `rounded-lg border px-3 py-1.5 text-xs font-semibold ${on ? 'border-brand-600 bg-brand-50 text-brand-700' : 'border-slate-200 text-slate-600'}`;
@@ -41,22 +42,16 @@ export function ChannelDraftComposer({ tenantId, environment, channel, draft, fo
   const [content, setContent] = useState<TemplateContent>(draft?.content ?? emptyContentForChannel(channel));
   // Remounts the email editor when a template replaces the email.
   const [templateKey, setTemplateKey] = useState(0);
-  const [kind, setKind] = useState<DraftAudience['kind']>(draft?.audience.kind ?? 'all');
-  const [audienceId, setAudienceId] = useState(draft?.audience.kind === 'audience' ? draft.audience.audienceId : '');
+  const [targeting, setTargeting] = useState<Targeting>(draft?.audience ?? { kind: 'all' });
   const [when, setWhen] = useState<'now' | 'later'>(draft?.planned_at ? 'later' : 'now');
   const [at, setAt] = useState(toLocalInput(draft?.planned_at ?? null));
 
   const templates = useQuery({ queryKey: ['content-templates', tenantId, environment], queryFn: () => fetchContentTemplates(tenantId, environment) });
   const mine = (templates.data ?? []).filter((t) => t.channel === channel);
-  const audiences = useQuery({ queryKey: ['audiences', tenantId, environment], queryFn: () => fetchAudiences(tenantId, environment), enabled: kind === 'audience' });
-  const savedAudience = draft?.audience.kind === 'audience' ? draft.audience : null;
-  const audienceName = (audiences.data ?? []).find((a) => a.id === audienceId)?.name
-    ?? (savedAudience?.audienceId === audienceId ? savedAudience.audienceName : '');
-  const savedAudienceGone = Boolean(savedAudience && savedAudience.audienceId === audienceId && audiences.data && !audiences.data.some((a) => a.id === audienceId));
-
   const blockers = [
     !name.trim() && 'Give the campaign a name',
-    kind === 'audience' && !audienceId && 'Pick an audience',
+    ...targetingProblems(targeting),
+    JSON.stringify(targeting).length > 9000 && 'The conditions are too long to save. Use a saved audience instead',
     when === 'later' && !at && 'Pick a date and time',
   ].filter(Boolean) as string[];
   const later = draftProblems(channel, content);
@@ -64,7 +59,7 @@ export function ChannelDraftComposer({ tenantId, environment, channel, draft, fo
   const save = useMutation({
     mutationFn: () => saveDraft({
       id: draft?.id ?? null, tenantId, environment, channel, name: name.trim(), content,
-      audience: kind === 'audience' ? { kind, audienceId, audienceName } : { kind: 'all' },
+      audience: targeting,
       plannedAt: when === 'later' && at ? new Date(at).toISOString() : null,
       folderPath,
     }),
@@ -109,27 +104,10 @@ export function ChannelDraftComposer({ tenantId, environment, channel, draft, fo
             {channel === 'rcs' && <RcsComposer content={content as RcsContent} onChange={setContent} />}
           </Card>
 
-          <Card className="space-y-3 p-4">
-            <p className="flex items-center gap-1.5 text-xs font-bold text-slate-900"><Users className="h-3.5 w-3.5" /> Who</p>
-            <div className="flex flex-wrap gap-2">
-              <button type="button" aria-pressed={kind === 'all'} onClick={() => setKind('all')} className={pill(kind === 'all')}>Everyone opted in</button>
-              <button type="button" aria-pressed={kind === 'audience'} onClick={() => setKind('audience')} className={pill(kind === 'audience')}>Marbee audience</button>
-            </div>
-            {kind === 'audience' && (
-              <div className="rounded-lg bg-slate-50 p-3">
-                <select value={audienceId} onChange={(e) => setAudienceId(e.target.value)} aria-label="Audience" className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">
-                  <option value="">Pick an audience…</option>
-                  {savedAudienceGone && savedAudience && <option value={savedAudience.audienceId}>{savedAudience.audienceName} (deleted)</option>}
-                  {(audiences.data ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-                </select>
-                {audiences.error && <p className="mt-1 text-[11px] text-red-700">{(audiences.error as Error).message}</p>}
-              </div>
-            )}
-            <p className="rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-500">The number of people reached will show here once {label} sending is available.</p>
-          </Card>
+          <TargetingCard tenantId={tenantId} environment={environment} channel={channel} value={targeting} onChange={setTargeting} />
 
           <Card className="space-y-3 p-4">
-            <p className="flex items-center gap-1.5 text-xs font-bold text-slate-900"><CalendarClock className="h-3.5 w-3.5" /> When</p>
+            <p className="flex items-center gap-1.5 text-xs font-bold text-slate-900"><ClockSolid /> When</p>
             <div className="flex flex-wrap items-center gap-2">
               <button type="button" aria-pressed={when === 'now'} onClick={() => setWhen('now')} className={pill(when === 'now')}>Send now</button>
               <button type="button" aria-pressed={when === 'later'} onClick={() => setWhen('later')} className={pill(when === 'later')}>Schedule</button>

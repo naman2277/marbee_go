@@ -1098,3 +1098,19 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **App Push, In-App:** shown as "Coming soon"; they need the mobile SDK.
 - **Condition for unlocking a channel:** server-side sending with consent/suppression checks, caps and a report.
 - **Cost:** none. **Rollback:** revert the merge; SQL 170 is additive (drop the table and its three functions).
+
+## D-065 · Broadcast targeting: customer-linked only, exclusions and a waterfall (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). Email, WhatsApp, SMS and RCS campaigns; Web Push is unchanged.
+- **Customer-linked only:** billing works on customer profiles, so the picker lists only audiences made of
+  customers (customer schema, or an imported list matched to customers). The server refuses any other.
+- **Who:** everyone opted in, a Marbee audience, or custom conditions on customer fields.
+- **Exclusions:** received a message, clicked, or opted out of another channel; any or selected channels; last
+  X hours to years, between dates, since, before, or any time. Do-not-contact, missing contact details and
+  opt-out of the campaign's own channel are always removed and cannot be switched off.
+- **Waterfall:** each customer is counted once, at the first step that removes them. Rules are compiled by the
+  audience engine (SQL 140/146), so numbers agree with the Audience page. Above 300,000 profiles it is an
+  estimate from a sample and says so.
+- **RCS** has no consent field: it uses the SMS consent.
+- **Condition:** when a channel gets sending, the send must apply these same rules on the server at send time.
+- **Cost:** none. **Rollback:** revert the merge; SQL 171 is additive (header lists what to drop).

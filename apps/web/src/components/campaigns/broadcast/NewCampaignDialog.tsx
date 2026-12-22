@@ -1,23 +1,24 @@
 // New campaign popup: pick the channel and the folder it is saved in, then the composer opens.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AppWindow, BellRing, FolderPlus, Mail, MessageCircle, MessageSquare, MessagesSquare, Smartphone, X } from 'lucide-react';
+import { FolderPlus, X } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import type { CampaignChannel } from '@/lib/broadcast-drafts';
+import { ChannelIcon } from './ChannelBadge';
 import { buildCampaignFolderTree, fetchCampaignFolders, saveCampaignFolder, type CampaignFolderNode } from '@/lib/web-push-broadcasts';
 
-const CHANNELS: { key: CampaignChannel; label: string; icon: typeof Mail; ready: boolean }[] = [
-  { key: 'web_push', label: 'Web Push', icon: BellRing, ready: true },
-  { key: 'email', label: 'Email', icon: Mail, ready: false },
-  { key: 'whatsapp', label: 'WhatsApp', icon: MessageCircle, ready: false },
-  { key: 'sms', label: 'SMS', icon: MessageSquare, ready: false },
-  { key: 'rcs', label: 'RCS', icon: MessagesSquare, ready: false },
+const CHANNELS: { key: CampaignChannel; label: string; ready: boolean }[] = [
+  { key: 'web_push', label: 'Web Push', ready: true },
+  { key: 'email', label: 'Email', ready: false },
+  { key: 'whatsapp', label: 'WhatsApp', ready: false },
+  { key: 'sms', label: 'SMS', ready: false },
+  { key: 'rcs', label: 'RCS', ready: false },
 ];
 const SOON = [
-  { label: 'App Push', icon: Smartphone },
-  { label: 'In-App', icon: AppWindow },
-];
+  { key: 'app_push', label: 'App Push' },
+  { key: 'in_app', label: 'In-App' },
+] as const;
 
 const flatten = (n: CampaignFolderNode, depth = 0): { path: string; label: string }[] => [
   { path: n.path, label: n.path === '/' ? 'All (top level)' : `${'\u00a0\u00a0\u00a0'.repeat(depth)}${n.name}` },
@@ -74,14 +75,14 @@ export function NewCampaignDialog({ tenantId, environment, initialFolder, onClos
             <button key={c.key} type="button" aria-pressed={channel === c.key} onClick={() => setChannel(c.key)}
               className={cn('rounded-xl border p-3 text-left',
                 channel === c.key ? 'border-brand-600 bg-brand-50 ring-1 ring-brand-600' : 'border-slate-200 hover:bg-slate-50')}>
-              <c.icon className={cn('h-5 w-5', channel === c.key ? 'text-brand-700' : 'text-slate-500')} aria-hidden />
+              <ChannelIcon channel={c.key} className="h-5 w-5" />
               <span className="mt-2 block text-sm font-semibold text-slate-900">{c.label}</span>
               <span className={cn('text-[11px] font-medium', c.ready ? 'text-emerald-700' : 'text-amber-700')}>{c.ready ? 'Ready to send' : 'Draft only'}</span>
             </button>
           ))}
           {SOON.map((c) => (
             <div key={c.label} aria-disabled="true" className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-3">
-              <c.icon className="h-5 w-5 text-slate-400" aria-hidden />
+              <ChannelIcon channel={c.key} className="h-5 w-5" />
               <span className="mt-2 block text-sm font-semibold text-slate-500">{c.label}</span>
               <span className="text-[11px] font-medium text-slate-500">Coming soon</span>
             </div>

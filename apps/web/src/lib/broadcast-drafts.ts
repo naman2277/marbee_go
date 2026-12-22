@@ -1,19 +1,18 @@
 // Broadcast (D-061): one place to start a campaign on any channel. Web Push sends today
 // (lib/web-push-broadcasts). The other channels save drafts (SQL 170) until their sending exists.
 import { supabase } from './supabase';
+import type { Targeting } from './broadcast-targeting';
 import type { EmailContent, RcsContent, SmsContent, TemplateContent, WhatsAppContent } from './content-templates';
 
 export type DraftChannel = 'email' | 'whatsapp' | 'sms' | 'rcs';
 export type CampaignChannel = 'web_push' | DraftChannel;
-
-export type DraftAudience = { kind: 'all' } | { kind: 'audience'; audienceId: string; audienceName: string };
 
 export type DraftRow = {
   id: string;
   channel: DraftChannel;
   name: string;
   content: TemplateContent;
-  audience: DraftAudience;
+  audience: Targeting;
   planned_at: string | null;
   folder_path: string;
   created_at: string;
@@ -45,7 +44,7 @@ export async function saveDraft(input: {
   channel: DraftChannel;
   name: string;
   content: TemplateContent;
-  audience: DraftAudience;
+  audience: Targeting;
   plannedAt: string | null;
   folderPath: string;
 }): Promise<string> {

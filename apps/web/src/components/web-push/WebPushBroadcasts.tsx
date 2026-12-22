@@ -36,6 +36,7 @@ import {
   type BroadcastRow,
 } from '@/lib/web-push-broadcasts';
 import { ChannelDraftComposer } from '@/components/campaigns/broadcast/ChannelDraftComposer';
+import { describeTargeting } from '@/lib/broadcast-targeting';
 import { ChannelBadge } from '@/components/campaigns/broadcast/ChannelBadge';
 import { NewCampaignDialog } from '@/components/campaigns/broadcast/NewCampaignDialog';
 import { deleteDraft, draftSummary, listDrafts, moveDraft, type DraftChannel, type DraftRow } from '@/lib/broadcast-drafts';
@@ -346,7 +347,7 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew, onOp
                             <td className="px-3 py-2">
                               <button type="button" onClick={() => onOpenDraft(d)} className="text-left font-semibold text-slate-900 hover:text-brand-700 hover:underline">{d.name}</button>
                               <p className="max-w-md truncate text-slate-500">{draftSummary(d.channel, d.content)}</p>
-                              <p className="text-[11px] text-slate-400">{d.audience.kind === 'audience' ? `Audience: ${d.audience.audienceName}` : 'Everyone opted in'}</p>
+                              <p className="text-[11px] text-slate-400">{describeTargeting(d.audience)}</p>
                               {(search || folder === '/') && d.folder_path !== '/' && <p className="text-[11px] text-slate-400">📁 {d.folder_path.slice(1)}</p>}
                             </td>
                             <td className="px-3 py-2"><ChannelBadge channel={d.channel} /></td>
