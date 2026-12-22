@@ -52,6 +52,11 @@ export function Sidebar() {
     return {};
   });
 
+  // The one menu item for this page: the longest matching path.
+  const activePath = NAV_SECTIONS.flatMap((sec) => sec.items.flatMap((item) => ('path' in item ? [item.path as string] : [])))
+    .filter((p) => location.pathname === p || (p !== '/dashboard' && p !== '/loyalty' && location.pathname.startsWith(`${p}/`)))
+    .sort((x, y) => y.length - x.length)[0];
+
   // Auto-expand section containing current active path
   useEffect(() => {
     const currentSection = NAV_SECTIONS.find((sec) =>
@@ -170,7 +175,8 @@ export function Sidebar() {
                       <li key={item.path}>
                         <NavLink
                           to={item.path}
-                          end={item.path === '/dashboard' || item.path === '/loyalty'}
+                          // Only the most specific item lights up: /campaigns/1-click must not also select /campaigns.
+                          end={item.path !== activePath}
                           className={({ isActive }) =>
                             cn(
                               'flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors',

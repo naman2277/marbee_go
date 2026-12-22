@@ -35,6 +35,13 @@ import {
   type BroadcastFilter,
   type BroadcastRow,
 } from '@/lib/web-push-broadcasts';
+import { ChannelDraftComposer } from '@/components/campaigns/one-click/ChannelDraftComposer';
+import { NewCampaignDialog } from '@/components/campaigns/one-click/NewCampaignDialog';
+import { deleteDraft, draftSummary, listDrafts, moveDraft, type DraftChannel, type DraftRow } from '@/lib/one-click-campaigns';
+import { channelLabel } from '@/lib/content-templates';
+
+/** Marks a dragged draft, so the drop knows which table to move it in. */
+const DRAFT_DRAG = 'draft:';
 
 const BROWSERS = ['Chrome', 'Edge', 'Firefox', 'Safari', 'Other'];
 const DEVICES = ['desktop', 'mobile', 'tablet'];
@@ -73,16 +80,42 @@ function Chips({ options, value, onChange, labels }: { options: string[]; value:
 }
 
 export function WebPushBroadcasts({ tenantId, environment }: { tenantId: string; environment: string }) {
-  const [mode, setMode] = useState<'list' | 'compose'>('list');
+  const [mode, setMode] = useState<
+    | { view: 'list' }
+    | { view: 'web_push' }
+    | { view: 'draft'; channel: DraftChannel; draft: DraftRow | null }
+  >({ view: 'list' });
   const [folder, setFolder] = useState('/');
-  return mode === 'list'
-    ? <CampaignExplorer tenantId={tenantId} environment={environment} folder={folder} onFolder={setFolder} onNew={() => setMode('compose')} />
-    : <BroadcastComposer tenantId={tenantId} environment={environment} folderPath={folder} onDone={() => setMode('list')} />;
+  const [choosing, setChoosing] = useState(false);
+  const back = () => setMode({ view: 'list' });
+
+  if (mode.view === 'web_push') return <BroadcastComposer tenantId={tenantId} environment={environment} folderPath={folder} onDone={back} />;
+  if (mode.view === 'draft') {
+    return (
+      <ChannelDraftComposer tenantId={tenantId} environment={environment} channel={mode.channel} draft={mode.draft}
+        folderPath={mode.draft?.folder_path ?? folder} onDone={back} />
+    );
+  }
+  return (
+    <>
+      <CampaignExplorer tenantId={tenantId} environment={environment} folder={folder} onFolder={setFolder}
+        onNew={() => setChoosing(true)} onOpenDraft={(d) => setMode({ view: 'draft', channel: d.channel, draft: d })} />
+      {choosing && (
+        <NewCampaignDialog tenantId={tenantId} environment={environment} initialFolder={folder} onClose={() => setChoosing(false)}
+          onCreate={(channel, path) => {
+            setChoosing(false);
+            setFolder(path);
+            setMode(channel === 'web_push' ? { view: 'web_push' } : { view: 'draft', channel, draft: null });
+          }} />
+      )}
+    </>
+  );
 }
 
 // ---------------------------------------------------------------- explorer (folders + list)
-function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
+function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew, onOpenDraft }: {
   tenantId: string; environment: string; folder: string; onFolder: (p: string) => void; onNew: () => void;
+  onOpenDraft: (d: DraftRow) => void;
 }) {
   const qc = useQueryClient();
   const listKey = ['web-push-broadcasts', tenantId, environment];
@@ -96,10 +129,14 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
     refetchInterval: 10_000,
   });
   const folders = useQuery({ queryKey: foldersKey, queryFn: () => fetchCampaignFolders(tenantId, environment), enabled: Boolean(tenantId) });
-  const tree = useMemo(() => buildCampaignFolderTree(folders.data ?? [], data), [folders.data, data]);
+  const draftsKey = ['one-click-drafts', tenantId, environment];
+  const draftList = useQuery({ queryKey: draftsKey, queryFn: () => listDrafts(tenantId, environment), enabled: Boolean(tenantId) });
+  const drafts = useMemo(() => draftList.data ?? [], [draftList.data]);
+  const tree = useMemo(() => buildCampaignFolderTree(folders.data ?? [], [...data, ...drafts]), [folders.data, data, drafts]);
 
   const [search, setSearch] = useState('');
-  const [status, setStatus] = useState<'' | BroadcastRow['status']>('');
+  const [status, setStatus] = useState<'' | 'draft' | BroadcastRow['status']>('');
+  const [channel, setChannel] = useState<'' | 'web_push' | DraftChannel>('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [folderInput, setFolderInput] = useState<{ op: 'create' | 'rename'; value: string } | null>(null);
@@ -109,6 +146,7 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
   const [confirm, setConfirm] = useState<
     | { kind: 'delete'; id: string; name: string; unsent: boolean }
     | { kind: 'cancel'; id: string; name: string }
+    | { kind: 'draft'; id: string; name: string }
     | { kind: 'folder'; name: string }
     | null
   >(null);
@@ -116,11 +154,14 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: listKey });
     void qc.invalidateQueries({ queryKey: foldersKey });
+    void qc.invalidateQueries({ queryKey: draftsKey });
   };
   const cancel = useMutation({ mutationFn: cancelBroadcast, onSuccess: refresh });
   const remove = useMutation({ mutationFn: deleteBroadcast, onSuccess: refresh, onError: (e) => setMsg((e as Error).message) });
+  const removeDraft = useMutation({ mutationFn: deleteDraft, onSuccess: refresh, onError: (e) => setMsg((e as Error).message) });
   const move = useMutation({
-    mutationFn: ({ id, path }: { id: string; path: string }) => moveBroadcast(id, path),
+    mutationFn: ({ id, path }: { id: string; path: string }) =>
+      (id.startsWith(DRAFT_DRAG) ? moveDraft(id.slice(DRAFT_DRAG.length), path) : moveBroadcast(id, path)),
     onSuccess: refresh,
     onError: (e) => setMsg((e as Error).message),
   });
@@ -139,21 +180,24 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
     const q = search.trim().toLowerCase();
     const fromT = from ? new Date(`${from}T00:00:00`).getTime() : null;
     const toT = to ? new Date(`${to}T23:59:59`).getTime() : null;
-    return data.filter((b) => {
+    const inView = (r: { id: string; name: string; folder_path: string; created_at: string }, text: string) => {
       // Search spans every folder; otherwise show the open folder only.
       if (q) {
-        const hay = `${b.name} ${b.id} ${String(b.content.title ?? '')} ${String(b.content.body ?? '')}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      } else if (folder !== '/' && (b.folder_path || '/') !== folder) {
+        if (!`${r.name} ${r.id} ${text}`.toLowerCase().includes(q)) return false;
+      } else if (folder !== '/' && (r.folder_path || '/') !== folder) {
         return false; // "All" shows every campaign; a folder shows its own
       }
-      if (status && b.status !== status) return false;
-      const t = new Date(b.created_at).getTime();
-      if (fromT && t < fromT) return false;
-      if (toT && t > toT) return false;
-      return true;
-    });
-  }, [data, search, status, from, to, folder]);
+      const t = new Date(r.created_at).getTime();
+      return !(fromT && t < fromT) && !(toT && t > toT);
+    };
+    const sent = status === 'draft' || (channel && channel !== 'web_push') ? [] : data
+      .filter((b) => (!status || b.status === status) && inView(b, `${String(b.content.title ?? '')} ${String(b.content.body ?? '')}`))
+      .map((b) => ({ kind: 'push' as const, at: b.created_at, b }));
+    const saved = (status && status !== 'draft') || channel === 'web_push' ? [] : drafts
+      .filter((d) => (!channel || d.channel === channel) && inView(d, draftSummary(d.channel, d.content)))
+      .map((d) => ({ kind: 'draft' as const, at: d.created_at, d }));
+    return [...sent, ...saved].sort((a, b) => b.at.localeCompare(a.at));
+  }, [data, drafts, search, status, channel, from, to, folder]);
 
   const subfolders = findNode(tree, folder)?.children ?? [];
 
@@ -227,10 +271,15 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
               </div>
               <select value={status} onChange={(e) => setStatus(e.target.value as typeof status)} className="rounded-lg border border-slate-200 px-3 py-2 text-sm">
                 <option value="">All statuses</option>
+                <option value="draft">Draft</option>
                 <option value="scheduled">Scheduled</option>
                 <option value="sending">Sending</option>
                 <option value="sent">Sent</option>
                 <option value="cancelled">Cancelled</option>
+              </select>
+              <select value={channel} onChange={(e) => setChannel(e.target.value as typeof channel)} aria-label="Channel" className="rounded-lg border border-slate-200 px-3 py-2 text-sm">
+                <option value="">All channels</option>
+                {(['web_push', 'email', 'whatsapp', 'sms', 'rcs'] as const).map((c) => <option key={c} value={c}>{channelLabel(c)}</option>)}
               </select>
               <label className="flex items-center gap-1 rounded-lg border border-slate-200 px-2 text-xs text-slate-500">
                 Created
@@ -242,6 +291,7 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
 
             {msg && <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{msg}</p>}
             {error && <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{(error as Error).message}</p>}
+            {draftList.error && <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">Drafts could not load: {(draftList.error as Error).message}</p>}
 
             {!search && subfolders.length > 0 && (
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
@@ -264,8 +314,8 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
             ) : rows.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center">
                 <Megaphone className="mx-auto h-6 w-6 text-slate-400" />
-                <p className="mt-2 text-sm font-semibold text-slate-800">{search || status || from || to ? 'No campaigns match' : 'No campaigns in this folder'}</p>
-                <p className="text-xs text-slate-500">Create one with “New campaign” — it will be saved in this folder.</p>
+                <p className="mt-2 text-sm font-semibold text-slate-800">{search || status || channel || from || to ? 'No campaigns match' : 'No campaigns in this folder'}</p>
+                <p className="text-xs text-slate-500">Create one with “New campaign”.</p>
               </div>
             ) : (
               <div className="overflow-x-auto rounded-xl border border-slate-200">
@@ -284,7 +334,37 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {rows.map((b) => {
+                    {rows.map((row) => {
+                      if (row.kind === 'draft') {
+                        const d = row.d;
+                        return (
+                          <tr key={d.id} className="align-top" draggable
+                            onDragStart={(e) => { e.dataTransfer.setData(JOURNEY_DRAG_MIME, DRAFT_DRAG + d.id); e.dataTransfer.effectAllowed = 'move'; setDragging(true); }}
+                            onDragEnd={() => { setDragging(false); setDropTarget(null); }}>
+                            <td className="px-3 py-2">
+                              <button type="button" onClick={() => onOpenDraft(d)} className="text-left font-semibold text-slate-900 hover:text-brand-700 hover:underline">{d.name}</button>
+                              <p className="max-w-md truncate text-slate-500">{draftSummary(d.channel, d.content)}</p>
+                              <p className="text-[11px] text-slate-400">{channelLabel(d.channel)} · {d.audience.kind === 'audience' ? `Audience: ${d.audience.audienceName}` : 'Everyone opted in'}</p>
+                              {(search || folder === '/') && d.folder_path !== '/' && <p className="text-[11px] text-slate-400">📁 {d.folder_path.slice(1)}</p>}
+                            </td>
+                            <td className="px-3 py-2"><span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-600">draft</span></td>
+                            <td className="px-3 py-2 text-slate-600">{d.planned_at ? `Planned ${new Date(d.planned_at).toLocaleString()}` : 'Not set'}</td>
+                            {[0, 1, 2, 3, 4].map((i) => <td key={i} className="px-3 py-2 text-right text-slate-400">—</td>)}
+                            <td className="whitespace-nowrap px-3 py-2 text-right">
+                              <button type="button" onClick={() => onOpenDraft(d)} aria-label={`Edit ${d.name}`}
+                                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-50">
+                                <Pencil className="h-3.5 w-3.5" /> Edit
+                              </button>
+                              <button type="button" title="Delete draft" aria-label={`Delete ${d.name}`} disabled={removeDraft.isPending}
+                                onClick={() => setConfirm({ kind: 'draft', id: d.id, name: d.name })}
+                                className="ml-0.5 inline-flex items-center rounded-lg p-1.5 align-middle text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-50">
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      }
+                      const b = row.b;
                       const ctr = b.delivered ? `${((b.clicked / b.delivered) * 100).toFixed(1)}%` : '—';
                       const when = b.scheduled_at ?? b.created_at;
                       return (
@@ -292,7 +372,7 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
                           onDragStart={(e) => { e.dataTransfer.setData(JOURNEY_DRAG_MIME, b.id); e.dataTransfer.effectAllowed = 'move'; setDragging(true); }}
                           onDragEnd={() => { setDragging(false); setDropTarget(null); }}>
                           <td className="px-3 py-2">
-                            <Link to={`/campaigns/web-push/${b.id}`} className="font-semibold text-slate-900 hover:text-brand-700 hover:underline">{b.name}</Link>
+                            <Link to={`/campaigns/1-click/${b.id}`} className="font-semibold text-slate-900 hover:text-brand-700 hover:underline">{b.name}</Link>
                             <p className="text-slate-500">{String(b.content.title ?? '')}</p>
                             <p className="text-[11px] text-slate-400">{describeAudience(b.audience)}</p>
                             {(search || folder === '/') && (b.folder_path || '/') !== '/' && <p className="text-[11px] text-slate-400">📁 {b.folder_path.slice(1)}</p>}
@@ -309,7 +389,7 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
                           <td className="px-3 py-2 text-right tabular-nums">{ctr}</td>
                           <td className="whitespace-nowrap px-3 py-2 text-right">
                             <Link
-                              to={`/campaigns/web-push/${b.id}`}
+                              to={`/campaigns/1-click/${b.id}`}
                               title="Open report"
                               aria-label={`Open report for ${b.name}`}
                               className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-50"
@@ -356,25 +436,28 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
             <ConfirmDialog
               open={confirm !== null}
               title={
-                confirm?.kind === 'delete' ? `Delete “${confirm.name}”?`
+                confirm?.kind === 'delete' || confirm?.kind === 'draft' ? `Delete “${confirm.name}”?`
                   : confirm?.kind === 'cancel' ? `Cancel “${confirm.name}”?`
                     : `Delete folder “${confirm?.name ?? ''}”?`
               }
               message={
                 confirm?.kind === 'delete'
                   ? `This can't be undone.${confirm.unsent ? ' Pushes not yet sent will not go out.' : ''} Its report will be removed; customer click history is kept.`
+                  : confirm?.kind === 'draft'
+                    ? "This can't be undone. The draft was never sent."
                   : confirm?.kind === 'cancel'
                     ? 'Pushes not yet sent will not go out. Pushes already delivered stay delivered.'
                     : 'Campaigns inside move up one level — no campaign is deleted.'
               }
-              confirmLabel={confirm?.kind === 'cancel' ? 'Cancel campaign' : confirm?.kind === 'folder' ? 'Delete folder' : 'Delete campaign'}
+              confirmLabel={confirm?.kind === 'cancel' ? 'Cancel campaign' : confirm?.kind === 'folder' ? 'Delete folder' : confirm?.kind === 'draft' ? 'Delete draft' : 'Delete campaign'}
               loadingLabel={confirm?.kind === 'cancel' ? 'Cancelling…' : 'Deleting…'}
-              loading={remove.isPending || cancel.isPending || folderOp.isPending}
+              loading={remove.isPending || removeDraft.isPending || cancel.isPending || folderOp.isPending}
               onCancel={() => setConfirm(null)}
               onConfirm={() => {
                 if (!confirm) return;
                 const done = { onSettled: () => setConfirm(null) };
                 if (confirm.kind === 'delete') remove.mutate(confirm.id, done);
+                else if (confirm.kind === 'draft') removeDraft.mutate(confirm.id, done);
                 else if (confirm.kind === 'cancel') cancel.mutate(confirm.id, done);
                 else folderOp.mutate({ op: 'delete' }, done);
               }}
