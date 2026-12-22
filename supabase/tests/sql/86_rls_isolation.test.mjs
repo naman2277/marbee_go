@@ -7,9 +7,15 @@ const src = readFileSync('supabase/tests/sql/dryrun_chain.mjs', 'utf8');
 const stub = src.slice(src.indexOf('await db.exec(`') + 15, src.indexOf('`);', src.indexOf('await db.exec(`')));
 const db = new PGlite();
 await db.exec(stub);
+// pg_cron stand-in: 109 reads cron.job directly.
+await db.exec(`CREATE SCHEMA IF NOT EXISTS cron;
+  CREATE TABLE IF NOT EXISTS cron.job (jobid bigserial PRIMARY KEY, jobname text, schedule text, command text, active boolean DEFAULT true);
+  CREATE OR REPLACE FUNCTION cron.schedule(n text, s text, c text) RETURNS bigint LANGUAGE sql AS 'DELETE FROM cron.job WHERE jobname = n; INSERT INTO cron.job (jobname, schedule, command) VALUES (n, s, c) RETURNING jobid';
+  CREATE OR REPLACE FUNCTION cron.unschedule(n text) RETURNS boolean LANGUAGE sql AS 'DELETE FROM cron.job WHERE jobname = n; SELECT true';
+  CREATE OR REPLACE FUNCTION cron.unschedule(j bigint) RETURNS boolean LANGUAGE sql AS 'DELETE FROM cron.job WHERE jobid = j; SELECT true';`);
 const strip = (s) => s.replace(/CREATE\s+EXTENSION[^;]*;/gi, ';').replace(/^\s*ALTER\s+DEFAULT\s+PRIVILEGES[^;]*;/gim, ';');
 for (const f of readdirSync('supabase/sql').filter((f) => /^\d+_.*\.sql$/.test(f) && !/^0[03]_/.test(f)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10) || a.localeCompare(b))) {
-  await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8')));
+  try { await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8'))); } catch (e) { throw new Error(`${f}: ${e.message}`); }
 }
 ok(true, 'full chain 01..86 builds');
 await db.exec(strip(readFileSync('supabase/sql/86_rls_missing_tables.sql', 'utf8')));

@@ -211,7 +211,7 @@ function PairCard({ pair, dismissed, canWrite, tenantId, environment, onDone }: 
       <ConfirmDialog
         open={confirm}
         title={`Merge into ${profileName(keep)}?`}
-        message={`${profileName(drop)} (${drop.email ?? drop.mobile ?? 'no contact details'}) is removed, and its devices, events and opt-outs move to ${profileName(keep)}.${lost.length ? ` Not kept: its ${lost.map((k) => COMPARE_FIELDS.find((f) => f.key === k)!.label.toLowerCase()).join(', ')}.` : ''} This can't be undone in Marbee.`}
+        message={`${profileName(drop)} (${drop.email ?? drop.mobile ?? 'no contact details'}) is removed, and its devices, events and opt-outs move to ${profileName(keep)}.${lost.length ? ` Not kept: its ${lost.map((k) => COMPARE_FIELDS.find((f) => f.key === k)!.label.toLowerCase()).join(', ')}.` : ''}${drop.email || drop.mobile ? ` A later login with its email or mobile still finds ${profileName(keep)}.` : ''} This can't be undone in Marbee.`}
         confirmLabel="Merge profiles"
         loadingLabel="Merging…"
         loading={merge.isPending}

@@ -1188,6 +1188,16 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Nothing merges by itself.** "Not the same person" is remembered, so a pair is never suggested again.
 - **Merging** uses `customer_merge` (D-069). The screen shows beforehand which values are filled and which are not kept.
 - **Who:** viewing needs `customers.read`; looking for duplicates and deciding need `customers.write`.
-- **Known limits:** no undo button (a copy of the removed profile is kept in `customer_merges`); a login with the removed
-  profile's old email does not find the kept profile yet.
+- **Known limits:** no undo button (a copy of the removed profile is kept in `customer_merges`).
 - **Cost:** none. **Rollback:** SQL header of 179.
+
+## D-071 · A merged profile's old contact details still find the person (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). Closes the gap left in D-070. Priority P1.
+- **Logins (SQL 180):** when no customer has the id, email or mobile, `identity_link` looks at merged profiles and follows
+  them to the kept one, through several merges. A customer who has the value today always wins.
+- **Forms, imports, API:** these still create a new customer for the old email; that pair now goes to Possible duplicates
+  by itself. We do not redirect the write: an import row silently landing on another profile is harder to notice and undo.
+- **Privacy:** `customer_merges` keeps the removed profile's details. Deleting a person on request must delete those rows too
+  (to add to the erasure flow).
+- **Cost:** none; one indexed lookup per import statement or unmatched login. **Rollback:** SQL header of 180.

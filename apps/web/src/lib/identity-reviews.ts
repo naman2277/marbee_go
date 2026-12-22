@@ -17,7 +17,7 @@ export type MergedRow = {
 export type ReviewStatus = 'open' | 'not_same' | 'merged';
 
 const REASONS: Record<string, string> = {
-  same_email: 'Same email', same_mobile: 'Same mobile', same_name_dob: 'Same name and date of birth', same_external_id: 'Same customer ID', same_customer_id: 'Same customer ID',
+  same_email: 'Same email', merged_email: 'Email of a merged profile', merged_mobile: 'Mobile of a merged profile', same_mobile: 'Same mobile', same_name_dob: 'Same name and date of birth', same_external_id: 'Same customer ID', same_customer_id: 'Same customer ID',
 };
 export const reasonLabel = (r: string) => REASONS[r] ?? 'Possible match';
 
