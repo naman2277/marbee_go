@@ -15,6 +15,7 @@
     "form-submit":                { "verifyJwt": false, "why": "public form submissions" },
     "global-variables":           { "verifyJwt": true,  "why": "signed-in users only" },
     "jev-ai":                     { "verifyJwt": true,  "why": "signed-in users only" },
+    "journey-worker":             { "verifyJwt": false, "why": "journey steps that call the internet: pg_cron/pg_net call it with the service key (checked in code)" },
     "landing-ai":                 { "verifyJwt": true,  "why": "signed-in users only" },
     "pipeline-run-worker":        { "verifyJwt": false, "why": "pg_net sweep calls it with a key; users checked in code" },
     "platform-admin":             { "verifyJwt": true,  "why": "signed-in platform admins only (console)" },
