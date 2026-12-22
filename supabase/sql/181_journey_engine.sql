@@ -14,16 +14,23 @@
 --
 -- Run after 180. Re-runnable. Needs pg_cron for the minute job (without it: a notice).
 --
--- ROLLBACK (drafts, folders and campaigns are not touched):
+-- ROLLBACK (drafts, folders and campaigns are not touched; tested in 181_journey_ops.test.mjs):
 --   SELECT cron.unschedule(jobid) FROM cron.job WHERE jobname IN ('marbee_journey_engine', 'marbee_journey_cleanup');
---   DROP TRIGGER IF EXISTS journey_capture ON public.events;  DROP TRIGGER IF EXISTS journey_capture_late ON public.events;
---   DROP TRIGGER IF EXISTS journey_capture ON public.engagement_log;
---   DROP TRIGGER IF EXISTS journey_guard ON public.journeys;  DROP TRIGGER IF EXISTS journey_merge ON public.journey_instances;
---   DELETE FROM public.journey_instances WHERE published_version_id IS NOT NULL;
---   DROP TABLE IF EXISTS public.journey_tasks, public.journey_event_inbox, public.journey_listeners, public.journey_step_stats,
---     public.journey_step_history, public.journey_audience_dirty, public.journey_engine_status, public.journey_runtime,
---     public.journey_published_versions CASCADE;
---   then drop the functions named journey_* / journey__* and the procedure journey_engine_run.
+--ROLLBACK DROP TRIGGER IF EXISTS journey_capture ON public.events;
+--ROLLBACK DROP TRIGGER IF EXISTS journey_capture_late ON public.events;
+--ROLLBACK DROP TRIGGER IF EXISTS journey_capture ON public.engagement_log;
+--ROLLBACK DROP TRIGGER IF EXISTS journey_guard ON public.journeys;
+--ROLLBACK DROP TRIGGER IF EXISTS journey_merge ON public.journey_instances;
+--ROLLBACK DELETE FROM public.journey_instances WHERE published_version_id IS NOT NULL;
+--ROLLBACK DROP TABLE IF EXISTS public.journey_tasks, public.journey_event_inbox, public.journey_listeners, public.journey_step_stats,
+--ROLLBACK   public.journey_step_history, public.journey_audience_dirty, public.journey_engine_status, public.journey_runtime CASCADE;
+--ROLLBACK ALTER TABLE public.journey_instances DROP COLUMN IF EXISTS published_version_id CASCADE;
+--ROLLBACK DROP TABLE IF EXISTS public.journey_published_versions CASCADE;
+--ROLLBACK DO $r$ DECLARE f RECORD; BEGIN
+--ROLLBACK   FOR f IN SELECT p.oid::regprocedure AS s FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+--ROLLBACK     AND (p.proname LIKE 'journey\_%' OR p.proname = 'customer_journey_visits') LOOP EXECUTE format('DROP ROUTINE IF EXISTS %s CASCADE', f.s); END LOOP;
+--ROLLBACK END $r$;
+--   (remove "--ROLLBACK" from the lines above to run them)
 -- =============================================================================
 
 -- ---------------------------------------------------------------------------
@@ -61,7 +68,8 @@ CREATE TABLE IF NOT EXISTS public.journey_runtime (
   last_error_at   TIMESTAMPTZ,
   published_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   state_changed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  state_changed_by UUID
+  state_changed_by UUID,
+  served_at       TIMESTAMPTZ   -- when people were last moved: journeys take turns
 );
 CREATE INDEX IF NOT EXISTS idx_journey_runtime_tenant ON public.journey_runtime (tenant_id, environment);
 CREATE INDEX IF NOT EXISTS idx_journey_runtime_entry ON public.journey_runtime (next_entry_at) WHERE state = 'live' AND next_entry_at IS NOT NULL;
@@ -98,7 +106,7 @@ CREATE TABLE IF NOT EXISTS public.journey_step_history (
   journey_id  UUID NOT NULL,
   instance_id UUID NOT NULL REFERENCES public.journey_instances(id) ON DELETE CASCADE,
   node_id     TEXT,
-  event       TEXT NOT NULL,   -- entered · passed · waiting · queued · skipped · held · retry · failed · exited · completed · goal
+  event       TEXT NOT NULL,   -- entered · passed · waiting · queued · skipped · held · retry · retried · failed · exited · completed · goal
   at          TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
   details     JSONB NOT NULL DEFAULT '{}'
 );
@@ -143,6 +151,7 @@ CREATE TABLE IF NOT EXISTS public.journey_event_inbox (
   attempts    INT NOT NULL DEFAULT 0,
   UNIQUE (event_id)
 );
+CREATE INDEX IF NOT EXISTS idx_journey_inbox_turn ON public.journey_event_inbox (tenant_id, id);
 
 CREATE TABLE IF NOT EXISTS public.journey_tasks (
   id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -172,12 +181,13 @@ CREATE TABLE IF NOT EXISTS public.journey_audience_dirty (
   audience_id UUID PRIMARY KEY REFERENCES public.audiences(id) ON DELETE CASCADE
 );
 
--- One row: is the engine alive?
+-- One row: is the engine alive? enabled = FALSE is the emergency stop for every workspace.
 CREATE TABLE IF NOT EXISTS public.journey_engine_status (
   id            BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
   last_started  TIMESTAMPTZ,
   last_finished TIMESTAMPTZ,
-  last_work     INT NOT NULL DEFAULT 0
+  last_work     INT NOT NULL DEFAULT 0,
+  enabled       BOOLEAN NOT NULL DEFAULT TRUE
 );
 INSERT INTO public.journey_engine_status DEFAULT VALUES ON CONFLICT DO NOTHING;
 
@@ -1094,10 +1104,18 @@ SELECT public.journey__ensure_triggers();
 -- Handle up to p_limit waiting events, oldest first: leave, reach the goal, wake up, come in.
 CREATE OR REPLACE FUNCTION public.journey__run_events(p_limit INT DEFAULT 300)
 RETURNS INT LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-DECLARE e public.journey_event_inbox; evs public.journey_event_inbox[]; r public.journey_runtime; v RECORD; left_now BOOLEAN; js UUID[]; j UUID; s JSONB; n INT := 0;
+DECLARE picked BIGINT[]; e public.journey_event_inbox; evs public.journey_event_inbox[]; r public.journey_runtime; v RECORD; left_now BOOLEAN; js UUID[]; j UUID; s JSONB; n INT := 0;
 BEGIN
+  -- Workspaces take turns: the oldest events of each, so one busy workspace never holds up the others.
+  WITH RECURSIVE w AS (
+    (SELECT tenant_id FROM public.journey_event_inbox ORDER BY tenant_id LIMIT 1)
+    UNION ALL SELECT (SELECT q.tenant_id FROM public.journey_event_inbox q WHERE q.tenant_id > w.tenant_id ORDER BY q.tenant_id LIMIT 1) FROM w WHERE w.tenant_id IS NOT NULL)
+  SELECT array_agg(z.id) INTO picked FROM (
+    SELECT x.id FROM w CROSS JOIN LATERAL (SELECT q.id, row_number() OVER (ORDER BY q.id) AS turn FROM (SELECT b.id FROM public.journey_event_inbox b WHERE b.tenant_id = w.tenant_id ORDER BY b.id LIMIT 100) q) x
+    WHERE w.tenant_id IS NOT NULL ORDER BY x.turn, x.id LIMIT p_limit) z;
+  IF picked IS NULL THEN RETURN 0; END IF;
   WITH d AS (DELETE FROM public.journey_event_inbox WHERE id IN (
-      SELECT id FROM public.journey_event_inbox ORDER BY id LIMIT p_limit FOR UPDATE SKIP LOCKED) RETURNING *)
+      SELECT id FROM public.journey_event_inbox WHERE id = ANY (picked) ORDER BY id FOR UPDATE SKIP LOCKED) RETURNING *)
   SELECT array_agg(d ORDER BY d.id) INTO evs FROM d;
   FOREACH e IN ARRAY coalesce(evs, '{}') LOOP
     n := n + 1;
@@ -1167,15 +1185,17 @@ BEGIN
   RETURN 1;
 END $$;
 
--- Journeys with somebody due (or somebody to send away), longest waiting first.
+-- Journeys with somebody due (or somebody to send away). Workspaces take turns, and so do the journeys in one:
+-- first one journey of every workspace, the one that was moved longest ago; then the second; and so on.
 CREATE OR REPLACE FUNCTION public.journey__due_list()
 RETURNS UUID[] LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
-  SELECT coalesce(array_agg(r.journey_id ORDER BY d.at), '{}')
+  SELECT coalesce(array_agg(z.journey_id ORDER BY z.turn, z.served_at NULLS FIRST, z.at), '{}') FROM (
+  SELECT r.journey_id, r.served_at, d.at, row_number() OVER (PARTITION BY r.tenant_id ORDER BY r.served_at NULLS FIRST, d.at) AS turn
   FROM public.journey_runtime r
   CROSS JOIN LATERAL (SELECT i.next_run_at AS at FROM public.journey_instances i
     WHERE i.journey_id = r.journey_id AND i.published_version_id IS NOT NULL AND i.status IN ('entered', 'active', 'waiting')
       AND (i.next_run_at <= now() OR r.state = 'stopped') ORDER BY i.next_run_at LIMIT 1) d
-  WHERE r.state IN ('live', 'closed', 'stopped') AND public.tenant_is_active(r.tenant_id);
+  WHERE r.state IN ('live', 'closed', 'stopped') AND public.tenant_is_active(r.tenant_id)) z;
 $$;
 
 -- Works out the rules of the profile conditions once per batch instead of once per person.
@@ -1286,26 +1306,29 @@ END $$;
 -- Called every minute by pg_cron. Saves after every batch, so a crash loses at most the batch it was in.
 CREATE OR REPLACE PROCEDURE public.journey_engine_run(p_seconds INT DEFAULT 45, p_batch INT DEFAULT 200)
 LANGUAGE plpgsql AS $$
-DECLARE t0 TIMESTAMPTZ := clock_timestamp(); total INT := 0; work INT; n INT; js UUID[]; j UUID;
+DECLARE t0 TIMESTAMPTZ := clock_timestamp(); t1 TIMESTAMPTZ; total INT := 0; work INT; n INT; js UUID[]; j UUID;
 BEGIN
+  IF NOT (SELECT s.enabled FROM public.journey_engine_status s) THEN RETURN; END IF;
   PERFORM public.journey__housekeep(); COMMIT;
   LOOP
-    work := 0;
-    LOOP
+    work := 0; t1 := clock_timestamp();
+    LOOP  -- at most a quarter of the minute, so a flood of events never holds up the people who are due
       n := public.journey__run_events(300); COMMIT; work := work + n;
-      EXIT WHEN n < 300 OR clock_timestamp() - t0 > make_interval(secs => p_seconds);
+      EXIT WHEN n = 0 OR clock_timestamp() - t1 > make_interval(secs => p_seconds / 4.0);
     END LOOP;
+    t1 := clock_timestamp();
     LOOP
       n := public.journey__run_entry(); COMMIT; work := work + n;
-      EXIT WHEN n = 0 OR clock_timestamp() - t0 > make_interval(secs => p_seconds);
+      EXIT WHEN n = 0 OR clock_timestamp() - t1 > make_interval(secs => p_seconds / 4.0);
     END LOOP;
     js := public.journey__due_list();
     FOREACH j IN ARRAY js LOOP
-      EXIT WHEN clock_timestamp() - t0 > make_interval(secs => p_seconds);
+      EXIT WHEN clock_timestamp() - t0 > make_interval(secs => p_seconds) OR NOT (SELECT s.enabled FROM public.journey_engine_status s);
       n := public.journey__run_batch(j, p_batch); COMMIT; work := work + n;
+      UPDATE public.journey_runtime SET served_at = clock_timestamp() WHERE journey_id = j; COMMIT;
     END LOOP;
     total := total + work;
-    EXIT WHEN work = 0 OR clock_timestamp() - t0 > make_interval(secs => p_seconds);
+    EXIT WHEN work = 0 OR clock_timestamp() - t0 > make_interval(secs => p_seconds) OR NOT (SELECT s.enabled FROM public.journey_engine_status s);
   END LOOP;
   PERFORM public.journey__after(total); COMMIT;
 END $$;
@@ -1348,6 +1371,7 @@ CREATE OR REPLACE FUNCTION public.journey_tasks_claim(p_limit INT DEFAULT 20, p_
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE k RECORD; res JSONB;
 BEGIN
+  IF NOT (SELECT s.enabled FROM public.journey_engine_status s) THEN RETURN '[]'; END IF;
   -- A worker that vanished three times: take the Failed exit.
   FOR k IN SELECT t.id, t.instance_id FROM public.journey_tasks t WHERE t.status = 'running' AND t.lease_until < now() AND t.attempts >= 3 LIMIT 100 LOOP
     PERFORM 1 FROM public.journey_instances WHERE id = k.instance_id FOR UPDATE;
@@ -1511,6 +1535,36 @@ BEGIN
   RETURN public.journey__leave(ARRAY[p_instance_id], 'Removed by hand') > 0;
 END $$;
 
+-- People who failed carry on from the step that failed. No ids: everybody who failed and did not come back since.
+CREATE OR REPLACE FUNCTION public.journey_retry(p_journey_id UUID, p_instance_ids UUID[] DEFAULT NULL)
+RETURNS INT LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE j public.journeys := public.journey__allowed(p_journey_id, 'journeys.publish'); r public.journey_runtime; ids UUID[];
+BEGIN
+  SELECT * INTO r FROM public.journey_runtime WHERE journey_id = j.id FOR UPDATE;
+  IF NOT FOUND OR r.state = 'stopped' THEN RAISE EXCEPTION 'The journey is not running, so nobody can be retried' USING ERRCODE = 'check_violation'; END IF;
+  ids := ARRAY(SELECT z.id FROM (
+    SELECT DISTINCT ON (CASE WHEN i.exclusive THEN i.customer_id ELSE i.id END) i.id
+    FROM public.journey_instances i JOIN public.customers c ON c.id = i.customer_id AND c.deleted_at IS NULL AND c.status <> 'merged'
+    WHERE i.journey_id = j.id AND i.published_version_id IS NOT NULL AND i.status = 'failed' AND (p_instance_ids IS NULL OR i.id = ANY (p_instance_ids))
+      AND NOT EXISTS (SELECT 1 FROM public.journey_instances o WHERE o.journey_id = j.id AND o.customer_id = i.customer_id AND o.id <> i.id AND o.published_version_id IS NOT NULL AND i.exclusive
+                        AND (o.status IN ('entered', 'active', 'waiting') OR (p_instance_ids IS NULL AND o.entered_at > i.entered_at)))
+    ORDER BY CASE WHEN i.exclusive THEN i.customer_id ELSE i.id END, i.entered_at DESC LIMIT 50000) z);
+  IF cardinality(ids) = 0 THEN RETURN 0; END IF;
+  -- The call that failed is made again; the ones that worked are kept.
+  DELETE FROM public.journey_tasks k USING public.journey_instances i WHERE i.id = ANY (ids) AND k.instance_id = i.id AND k.node_id = i.current_node_id;
+  UPDATE public.journey_step_stats s SET failed = greatest(s.failed - z.n, 0)
+  FROM (SELECT i.current_node_id AS node_id, count(*) AS n FROM public.journey_instances i WHERE i.id = ANY (ids) GROUP BY 1) z WHERE s.journey_id = j.id AND s.node_id = z.node_id;
+  INSERT INTO public.journey_step_history (tenant_id, journey_id, instance_id, node_id, event)
+  SELECT i.tenant_id, i.journey_id, i.id, i.current_node_id, 'retried' FROM public.journey_instances i WHERE i.id = ANY (ids);
+  UPDATE public.journey_instances SET status = 'waiting', step_state = 'new', attempts = 0, last_error = NULL, exit_reason = NULL, completed_at = NULL, next_run_at = now(), context = context - '_result' WHERE id = ANY (ids);
+  -- Events these people may still be waiting for (cleaned up when a journey is finished).
+  INSERT INTO public.journey_listeners (tenant_id, environment, event_type, journey_id, version_id)
+  SELECT DISTINCT v.tenant_id, v.environment, x, v.journey_id, v.id FROM public.journey_published_versions v CROSS JOIN LATERAL jsonb_array_elements_text(v.graph -> 'events') x
+  WHERE v.id IN (SELECT i.published_version_id FROM public.journey_instances i WHERE i.id = ANY (ids)) ON CONFLICT DO NOTHING;
+  IF r.state = 'finished' THEN UPDATE public.journey_runtime SET state = 'closed', next_entry_at = NULL, state_changed_at = now(), state_changed_by = auth.uid() WHERE journey_id = j.id; END IF;
+  RETURN cardinality(ids);
+END $$;
+
 -- Walk up to 10 profiles through the draft. Nothing is sent, called or saved.
 CREATE OR REPLACE FUNCTION public.journey_test(p_journey_id UUID, p_customer_ids UUID[], p_choices JSONB DEFAULT '{}')
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
@@ -1575,7 +1629,8 @@ BEGIN
   RETURN jsonb_build_object('state', r.state, 'version_no', r.version_no, 'published_at', r.published_at, 'state_changed_at', r.state_changed_at, 'starts_at', r.starts_at, 'ends_at', r.ends_at,
     'next_entry_at', r.next_entry_at, 'last_entry_at', r.last_entry_at, 'last_error', r.last_error, 'timezone', r.timezone, 'entry', r.entry, 'totals', tot, 'nodes', nodes, 'reasons', reasons, 'versions', vers,
     'draft_changed', (SELECT p.canvas FROM public.journey_published_versions p WHERE p.id = r.live_version_id) IS DISTINCT FROM (SELECT v.canvas_json FROM public.journey_versions v WHERE v.id = j.current_version_id),
-    'engine_seen_at', (SELECT last_finished FROM public.journey_engine_status));
+    'engine_seen_at', (SELECT last_finished FROM public.journey_engine_status), 'engine_on', (SELECT enabled FROM public.journey_engine_status),
+    'worker_late_minutes', (SELECT floor(extract(epoch FROM now() - min(k.run_after)) / 60) FROM public.journey_tasks k WHERE k.journey_id = j.id AND k.status = 'queued' AND k.run_after < now()));
 END $$;
 
 CREATE OR REPLACE FUNCTION public.journey_customers(p_journey_id UUID, p_status TEXT DEFAULT 'inside', p_node_id TEXT DEFAULT NULL, p_search TEXT DEFAULT NULL, p_limit INT DEFAULT 50, p_offset INT DEFAULT 0)
@@ -1638,11 +1693,11 @@ DECLARE f RECORD;
 BEGIN
   FOR f IN SELECT p.oid::regprocedure AS sig, p.proname, p.prokind FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
            AND (p.proname LIKE 'journey\_\_%' OR p.proname IN ('journey_capture_events', 'journey_capture_late', 'journey_capture_reactions', 'journey_merge_guard', 'journey_delete_guard',
-             'journey_engine_run', 'journey_engine_cleanup', 'journey_tasks_claim', 'journey_task_complete', 'journey_check', 'journey_publish', 'journey_set_state', 'journey_remove_customer', 'journey_test',
+             'journey_engine_run', 'journey_engine_cleanup', 'journey_tasks_claim', 'journey_task_complete', 'journey_check', 'journey_publish', 'journey_set_state', 'journey_remove_customer', 'journey_retry', 'journey_test',
              'journey_list_stats', 'journey_stats', 'journey_customers', 'journey_customer_path', 'customer_journey_visits')) LOOP
     EXECUTE format('REVOKE ALL ON %s %s FROM PUBLIC, anon, authenticated', CASE WHEN f.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END, f.sig);
     EXECUTE format('GRANT EXECUTE ON %s %s TO service_role', CASE WHEN f.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END, f.sig);
-    IF f.proname IN ('journey_check', 'journey_publish', 'journey_set_state', 'journey_remove_customer', 'journey_test', 'journey_list_stats', 'journey_stats', 'journey_customers',
+    IF f.proname IN ('journey_check', 'journey_publish', 'journey_set_state', 'journey_remove_customer', 'journey_retry', 'journey_test', 'journey_list_stats', 'journey_stats', 'journey_customers',
                      'journey_customer_path', 'customer_journey_visits') THEN
       EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO authenticated', f.sig);
     END IF;

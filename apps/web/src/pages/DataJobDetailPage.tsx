@@ -1897,7 +1897,7 @@ export function DataJobDetailPage() {
                       title={parentCampaignId && k === 'journey' ? 'This workflow belongs to a campaign' : undefined}
                       className={cn('rounded px-2 py-1 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40',
                         workflowKind === k ? 'bg-white text-indigo-700 shadow-sm' : 'text-gray-500 hover:text-gray-700')}>
-                      {k === 'campaign' ? 'Campaign' : 'Journey'}
+                      {k === 'campaign' ? 'Campaign' : 'Event workflow'}
                     </button>
                   ))}
                 </div>

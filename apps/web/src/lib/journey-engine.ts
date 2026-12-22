@@ -218,7 +218,7 @@ export type CheckResult = { ok: boolean; errors: Problem[]; warnings: Problem[] 
 export type StepCounts = { entered: number; passed: number; queued: number; skipped: number; failed: number; exited: number; waiting: number; delivered: number; not_delivered: number; opened: number; clicked: number; outs: Record<string, number> };
 export type JourneyStats = {
   state: JourneyState; version_no?: number; published_at?: string; starts_at?: string | null; ends_at?: string | null; next_entry_at?: string | null; last_entry_at?: string | null; last_error?: string | null;
-  timezone?: string; entry?: StepConfig; draft_changed?: boolean; engine_seen_at?: string | null; nodes?: Record<string, StepCounts>;
+  timezone?: string; entry?: StepConfig; draft_changed?: boolean; engine_seen_at?: string | null; engine_on?: boolean; worker_late_minutes?: number | null; nodes?: Record<string, StepCounts>;
   totals?: { entered: number; inside: number; completed: number; exited: number; failed: number; goal: number; retrying: number };
   reasons?: { reason: string; status: string; n: number }[]; versions?: { version_no: number; published_at: string; live: boolean; steps: number; by: string | null; inside: number }[];
 };
@@ -259,6 +259,19 @@ export const fetchJourneyCustomers = (id: string, o: { status: string; node?: st
 export const fetchVisit = (instanceId: string) => call<JourneyVisit>('journey_customer_path', { p_instance_id: instanceId });
 export const fetchCustomerVisits = (customerId: string) => call<JourneyVisit[]>('customer_journey_visits', { p_customer_id: customerId });
 export const removeFromJourney = (instanceId: string) => call<boolean>('journey_remove_customer', { p_instance_id: instanceId });
+
+/** People who failed carry on from the step that failed. No ids: everybody who failed. */
+export const retryJourney = (id: string, instances?: string[]) => call<number>('journey_retry', { p_journey_id: id, p_instance_ids: instances ?? null });
+
+/** Something the user should know about the engine itself, in plain words. */
+export function engineProblem(s?: JourneyStats | null, now = Date.now()): string {
+  if (!s || !['live', 'closed', 'paused', 'stopped'].includes(s.state)) return '';
+  if (s.engine_on === false) return 'All journeys are switched off by Marbee at the moment. Nobody enters or moves until they are switched on again.';
+  const seen = s.engine_seen_at ? new Date(s.engine_seen_at).getTime() : 0;
+  if (now - seen > 5 * 60_000 && now - new Date(s.published_at ?? 0).getTime() > 5 * 60_000) return `The journey engine has not run ${seen ? `since ${when(s.engine_seen_at)}` : 'yet'}. People wait where they are and nothing is lost. Tell Marbee support if this does not clear by itself.`;
+  if (s.worker_late_minutes && s.worker_late_minutes >= 10) return `Webhook, AI and offer steps are ${s.worker_late_minutes} minutes behind. People at those steps wait; everybody else moves on.`;
+  return s.last_error ?? '';
+}
 
 export async function saveJourneyCanvas(versionId: string, canvas: JourneyCanvasJson): Promise<void> {
   const { data, error } = await supabase.from('journey_versions').update({ canvas_json: canvas }).eq('id', versionId).select('id');
@@ -316,6 +329,7 @@ export function describeEvent(e: { event: string; details?: Record<string, unkno
       return { text: d.would_wait_until && !d.assumed ? `Would wait until ${when(txt(d.would_wait_until))}` : `${way}${set}${d.assumed ? ' (chosen for this test)' : ''}${d.not_run ? ' (not called in a test)' : ''}${why ? `: ${why}` : ''}`, tone: o === 'failed' ? 'bad' : 'ok' };
     }
     case 'retry': return { text: `Did not work, trying again at ${when(txt(d.next))}${why ? `: ${why}` : ''}`, tone: 'wait' };
+    case 'retried': return { text: 'Tried again by hand', tone: 'plain' };
     case 'failed': return { text: `Failed${why ? `: ${why}` : ''}`, tone: 'bad' };
     case 'exited': return { text: `Left the journey${why ? `: ${why}` : ''}`, tone: 'skip' };
     case 'completed': return { text: `Finished the journey${why === 'Reached the end of the path' ? ': end of the path' : ''}`, tone: 'ok' };

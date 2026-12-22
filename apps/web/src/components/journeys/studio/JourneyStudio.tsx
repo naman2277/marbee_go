@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import ReactFlow, { applyEdgeChanges, applyNodeChanges, Background, BackgroundVariant, Controls, MiniMap, ReactFlowProvider, useReactFlow, type Connection, type EdgeChange, type NodeChange } from 'reactflow';
 import 'reactflow/dist/style.css';
 import { ArrowLeft, BarChart3, FlaskConical, Loader2, MoreHorizontal, Pause, Play, Plus, Redo2, Rocket, Search, Settings, ShieldCheck, Square, Undo2, X } from 'lucide-react';
-import { fetchAudiencesForJourney, journeyValues, makesLoop, newNode, stepDef, stepOuts, STATE_META, STEP_CATEGORIES, STEPS, when, writeCanvas, type CheckResult, type JourneyCanvasJson, type JourneyEdge, type JourneyNode, type JourneyStats, type StateAction, type StepConfig, type TestResult } from '@/lib/journey-engine';
+import { engineProblem, fetchAudiencesForJourney, journeyValues, makesLoop, newNode, stepDef, stepOuts, STATE_META, STEP_CATEGORIES, STEPS, when, writeCanvas, type CheckResult, type JourneyCanvasJson, type JourneyEdge, type JourneyNode, type JourneyStats, type StateAction, type StepConfig, type TestResult } from '@/lib/journey-engine';
 import { cn } from '@/lib/utils';
 import { StepInspector } from './StepInspector';
 import { ProblemsPanel, SettingsPanel, TestPanel } from './SidePanels';
@@ -16,7 +16,7 @@ const DRAG = 'application/x-marbee-journey-step';
 type Doc = Pick<JourneyCanvasJson, 'nodes' | 'edges' | 'settings'>;
 
 export type StudioProps = {
-  name: string; journeyId: string; tenantId: string; environment: string; initial: JourneyCanvasJson; stats: JourneyStats | null;
+  name: string; journeyId: string; tenantId: string; environment: string; initial: JourneyCanvasJson; stats: JourneyStats | null; statsError?: string;
   canEdit: boolean; canPublish: boolean;
   onSave: (c: JourneyCanvasJson) => Promise<void>;
   onCheck: () => Promise<CheckResult>;
@@ -58,6 +58,7 @@ function Studio(p: StudioProps) {
   const [testPath, setTestPath] = useState<string[]>([]);
   const ro = !p.canEdit;
   const state = p.stats?.state ?? 'draft';
+  const trouble = p.statsError || engineProblem(p.stats);
 
   // ---- one way in for every edit; quick edits of the same kind share one undo step
   const edit = useCallback((fn: (d: Doc) => Doc) => {
@@ -225,9 +226,9 @@ function Studio(p: StudioProps) {
           )}
           {p.canPublish && <button type="button" disabled={busy !== null || (state === 'live' && !unpublished)} onClick={() => void publish()} title={state === 'live' && !unpublished ? 'The live version is up to date' : undefined} className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50">{busy === 'publish' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Rocket className="h-3.5 w-3.5" />} {running ? 'Publish changes' : 'Publish'}</button>}
         </div>
-        {(error || notice || p.stats?.last_error) && (
-          <div role={error || p.stats?.last_error ? 'alert' : 'status'} className={cn('flex shrink-0 items-center gap-2 border-b px-4 py-1.5 text-xs', error ? 'border-red-200 bg-red-50 text-red-700' : notice ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-800')}>
-            <span className="flex-1">{error || notice || p.stats?.last_error}</span>
+        {(error || notice || trouble) && (
+          <div role={error || trouble ? 'alert' : 'status'} className={cn('flex shrink-0 items-center gap-2 border-b px-4 py-1.5 text-xs', error ? 'border-red-200 bg-red-50 text-red-700' : notice ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-800')}>
+            <span className="flex-1">{error || notice || trouble}</span>
             {(error || notice) && <button type="button" aria-label="Dismiss" onClick={() => { setError(''); setNotice(''); }}><X className="h-3.5 w-3.5" /></button>}
           </div>
         )}

@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
-import { nurtureBlastTemplate, emptyCampaignCanvas } from './campaign-templates';
+import { emptyCampaignCanvas } from './campaign-templates';
 import { logAudit } from './audit';
+import { starterJourney } from './journey-engine';
 import {
   folderNameFromPath,
   joinFolderPath,
@@ -424,17 +425,17 @@ export async function deleteJourney(
   name?: string,
 ): Promise<{ error?: string }> {
   try {
-    // Delete journey versions
-    await supabase.from('journey_versions').delete().eq('journey_id', journeyId);
-
-    // Delete journey
-    const { error } = await supabase
+    // Versions, results and folders' links go with it (ON DELETE CASCADE).
+    const { data, error } = await supabase
       .from('journeys')
       .delete()
       .eq('id', journeyId)
       .eq('tenant_id', tenantId)
-      .eq('environment', environment);
+      .eq('environment', environment)
+      .select('id');
 
+    if (error?.code === '23514') return { error: error.message }; // a running journey: stop it first
+    if (!error && !data?.length) return { error: 'Not deleted: you do not have permission.' };
     if (error) {
       // Fallback to soft delete if constraints exist
       const { error: softErr } = await supabase
@@ -511,62 +512,6 @@ export async function updateCampaignDetails(
   return {};
 }
 
-/** Pipeline-style lifecycle controls for campaigns: Start · Pause · Resume · Stop. */
-export type CampaignLifecycleAction = 'start' | 'pause' | 'resume' | 'stop';
-
-export async function setCampaignLifecycle(
-  journey: Pick<JourneyRow, 'id' | 'name' | 'ends_at'>,
-  tenantId: string,
-  environment: string,
-  action: CampaignLifecycleAction,
-): Promise<{ error?: string }> {
-  const nowIso = new Date().toISOString();
-  const row: Record<string, unknown> = {};
-
-  if (action === 'start' || action === 'resume') {
-    row.status = 'published';
-    // Restarting a campaign that was stopped (end date in the past) re-opens its window.
-    if (journey.ends_at && new Date(journey.ends_at).getTime() < Date.now()) row.ends_at = null;
-  } else if (action === 'pause') {
-    row.status = 'paused';
-  } else {
-    // Stop = end the campaign now; it reads as Finished from here on.
-    row.status = 'published';
-    row.ends_at = nowIso;
-  }
-
-  const { error } = await supabase
-    .from('journeys')
-    .update(row)
-    .eq('id', journey.id)
-    .eq('tenant_id', tenantId)
-    .eq('environment', environment);
-  if (error) return { error: error.message };
-
-  if (action === 'stop') {
-    // Exit anyone still in flight so the runner stops delivering.
-    const { error: exitError } = await supabase
-      .from('journey_instances')
-      .update({ status: 'exited', completed_at: nowIso })
-      .eq('journey_id', journey.id)
-      .in('status', ['entered', 'active', 'waiting']);
-    if (exitError) return { error: exitError.message };
-  }
-
-  const verb = { start: 'Started', pause: 'Paused', resume: 'Resumed', stop: 'Stopped' }[action];
-  void logAudit({
-    tenantId,
-    environment,
-    action: action === 'start' || action === 'resume' ? 'publish' : 'update',
-    resourceType: 'journey',
-    resourceId: journey.id,
-    resourceName: journey.name,
-    summary: `${verb} campaign "${journey.name}"`,
-  });
-
-  return {};
-}
-
 /** Copy a journey/campaign and its current canvas into a new draft. */
 export async function duplicateJourney(
   source: JourneyRow,
@@ -627,9 +572,8 @@ export async function createJourney(input: {
   endsAt?: string | null;
 }): Promise<JourneyRow> {
   const isCampaign = normalizeJourneyType(input.type) === 'campaign';
-  const initialCanvas = isCampaign ? emptyCampaignCanvas() : nurtureBlastTemplate();
-
-  const canvasJson = { nodes: initialCanvas.nodes, edges: initialCanvas.edges };
+  const blank = emptyCampaignCanvas();
+  const canvasJson = isCampaign ? { nodes: blank.nodes, edges: blank.edges } : starterJourney();
   const storedType = isCampaign ? 'campaign' : 'flow';
 
   const { data: journey, error: journeyError } = await supabase
@@ -647,7 +591,7 @@ export async function createJourney(input: {
       entry_trigger_config:
         isCampaign
           ? { type: 'query', audience_slug: 'email-reachable' }
-          : { type: 'segment', audience_slug: 'email-reachable' },
+          : {},
     })
     .select('*')
     .single();

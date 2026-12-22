@@ -18,7 +18,10 @@ import { CustomersPage } from '@/pages/CustomersPage';
 import { CustomerDetailPage } from '@/pages/CustomerDetailPage';
 import { AudiencePage } from '@/pages/AudiencePage';
 import { AudienceDetailPage } from '@/pages/AudienceDetailPage';
-import { JourneysPage, JourneyEditorPage } from '@/pages/JourneysPage';
+import { LegacyCampaignCanvasPage } from '@/pages/campaigns/LegacyCampaignCanvasPage';
+import { JourneysListPage } from '@/pages/journeys/JourneysListPage';
+import { JourneyDashboardPage } from '@/pages/journeys/JourneyDashboardPage';
+import { JourneyCanvasPage } from '@/pages/journeys/JourneyCanvasPage';
 import { CampaignsPage } from '@/pages/CampaignsPage';
 import { BroadcastPage, WebPushCampaignReportPage, WebPushReportRedirect } from '@/pages/campaigns/WebPushCampaignsPage';
 import { CampaignWizardPage } from '@/pages/campaigns/CampaignWizardPage';
@@ -202,9 +205,10 @@ function AppRoutes() {
       <Route path="/campaigns/web-push/:id" element={<WebPushReportRedirect />} />
       <Route path="/campaigns/:id" element={<ProtectedRoute><CampaignDashboardPage /></ProtectedRoute>} />
       <Route path="/campaigns/:id/deliveries/:deliveryId" element={<ProtectedRoute><CampaignDeliveryPage /></ProtectedRoute>} />
-      <Route path="/campaigns/:id/legacy" element={<ProtectedRoute><JourneyEditorPage /></ProtectedRoute>} />
-      <Route path="/journeys" element={<ProtectedRoute><JourneysPage /></ProtectedRoute>} />
-      <Route path="/journeys/:id" element={<ProtectedRoute><JourneyEditorPage /></ProtectedRoute>} />
+      <Route path="/campaigns/:id/legacy" element={<ProtectedRoute><LegacyCampaignCanvasPage /></ProtectedRoute>} />
+      <Route path="/journeys" element={<ProtectedRoute><JourneysListPage /></ProtectedRoute>} />
+      <Route path="/journeys/:id" element={<ProtectedRoute><JourneyDashboardPage /></ProtectedRoute>} />
+      <Route path="/journeys/:id/canvas" element={<ProtectedRoute><JourneyCanvasPage /></ProtectedRoute>} />
       <Route path="/real-time" element={<ProtectedRoute><RealTimePage /></ProtectedRoute>} />
       <Route path="/real-time/:tab" element={<ProtectedRoute><RealTimePage /></ProtectedRoute>} />
       <Route path="/triggers" element={<Navigate to="/real-time/mappings" replace />} />
