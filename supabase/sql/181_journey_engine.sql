@@ -1589,13 +1589,15 @@ END $$;
 CREATE OR REPLACE FUNCTION public.journey_list_stats(p_tenant_id UUID, p_environment TEXT)
 RETURNS TABLE (journey_id UUID, state TEXT, version_no INT, entered BIGINT, inside BIGINT, messages BIGINT, failed BIGINT, last_error TEXT, next_entry_at TIMESTAMPTZ, published_at TIMESTAMPTZ)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE ids UUID[];
 BEGIN
   IF NOT coalesce(public.user_has_permission(p_tenant_id, 'journeys.read'), FALSE) THEN RAISE EXCEPTION 'You need permission to see journeys in this workspace' USING ERRCODE = '42501'; END IF;
-  RETURN QUERY SELECT r.journey_id, r.state, r.version_no, r.entered_count,
-    (SELECT count(*) FROM public.journey_instances i WHERE i.journey_id = r.journey_id AND i.published_version_id IS NOT NULL AND i.status IN ('entered', 'active', 'waiting')),
-    s.q::bigint, s.f::bigint, r.last_error, r.next_entry_at, r.published_at
-  FROM public.journey_runtime r LEFT JOIN LATERAL (SELECT coalesce(sum(x.queued), 0) AS q, coalesce(sum(x.failed), 0) AS f FROM public.journey_step_stats x WHERE x.journey_id = r.journey_id) s ON TRUE
-  WHERE r.tenant_id = p_tenant_id AND r.environment = p_environment;
+  ids := ARRAY(SELECT q.journey_id FROM public.journey_runtime q WHERE q.tenant_id = p_tenant_id AND q.environment = p_environment);
+  RETURN QUERY  -- counted once for all journeys, not once per journey
+  WITH c AS (SELECT i.journey_id, count(*) AS n FROM public.journey_instances i WHERE i.journey_id = ANY (ids) AND i.published_version_id IS NOT NULL AND i.status IN ('entered', 'active', 'waiting') GROUP BY 1),
+       s AS (SELECT x.journey_id, sum(x.queued) AS q, sum(x.failed) AS f FROM public.journey_step_stats x WHERE x.journey_id = ANY (ids) GROUP BY 1)
+  SELECT r.journey_id, r.state, r.version_no, r.entered_count, coalesce(c.n, 0), coalesce(s.q, 0)::bigint, coalesce(s.f, 0)::bigint, r.last_error, r.next_entry_at, r.published_at
+  FROM public.journey_runtime r LEFT JOIN c ON c.journey_id = r.journey_id LEFT JOIN s ON s.journey_id = r.journey_id WHERE r.journey_id = ANY (ids);
 END $$;
 
 -- Numbers for the canvas and the dashboard.

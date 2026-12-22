@@ -173,3 +173,20 @@ Rollback: header of SQL 181 (unschedule the cron line first, then drop; drafts a
 - [ ] Opt-outs, quiet hours, caps are applied at the moment of sending.
 - [ ] Every step of section 6 is in the test report.
 - [ ] Another workspace can neither see nor change anything; `86_rls_isolation` passes.
+
+### Production gates
+
+Asked for by the founder ("tested properly and made production ready"). Each is reported in
+[the test report](2026-12-journey-test-report.md) as passed, failed or not tested, with the evidence. Until gate 10 has
+passed, the work is called "ready for the dev check", not "production ready".
+
+1. **Every step:** normal, missing data, wrong settings, failure and retry, two customers on different paths. A step that does not pass is not offered.
+2. **No double send, no lost customer:** the engine is killed at each stage and two run at once; everybody ends in the right place with one send per step.
+3. **Send-time safety:** an opt-out, exclusion, missing consent, message limit or quiet hours set after entering still stops the message, with the reason recorded.
+4. **Lifecycle:** publish, pause, resume, close, stop, new version with people inside, re-entry, merged profile, deleted customer, deleted audience or channel.
+5. **Isolation:** two workspaces, and development against production, on every table, function and worker path. Security review of the whole change with findings fixed.
+6. **Load:** 100,000 waiting and 10,000 due together, with times and query plans. One busy workspace does not hold up the others.
+7. **Operations:** stuck people recover by themselves, failures are visible with a retry, a quick off switch, engine health visible, step details have an end date, a [runbook](../runbooks/journeys.md).
+8. **Time:** time zones, daylight saving, waits across midnight, "until" times already past.
+9. **Rollback:** tested for each SQL script; running campaigns are not affected; the campaign, worker and push tests still pass.
+10. **Live check on dev:** the ordered checklist in the test report, with test profiles only.
