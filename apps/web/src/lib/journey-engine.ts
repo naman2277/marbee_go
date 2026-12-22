@@ -152,7 +152,7 @@ export function readCanvas(raw: unknown): JourneyCanvasJson {
   if (g.v === 2) return { v: 2, nodes: nodes.map((n) => ({ ...n, type: 'journeyStep' })), edges: list(g.edges), settings: g.settings ?? {} };
   if (!nodes.length) return starterJourney();
   let entry = false;
-  const kept = nodes.flatMap((n) => {
+  const kept: JourneyNode[] = nodes.flatMap((n) => {
     const d = (n.data ?? {}) as Partial<JourneyNode['data']>;
     const old = txt(d.stepType) || txt(n.type);
     const type = OLD_TYPE[old] ?? (old.startsWith('condition') ? 'condition' : old);
