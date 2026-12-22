@@ -1177,3 +1177,17 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
   it once the data imports that may use it are checked.
 - **Cost:** none. **Risk:** each website event does one more indexed lookup; include it in the load test (gate G3).
 - **Rollback:** SQL headers of 175 and 176.
+
+## D-070 · A screen for possible duplicate customers (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). Second part of identity resolution (D-069). Priority P1.
+- **Where:** Customer Profiles → Possible duplicates. Two profiles side by side: Merge, or Not the same person.
+- **Finding pairs (SQL 179, `identity_scan`):** a person starts it. Same email, same mobile (with or without the country
+  code), or same full name with the same date of birth. A value shared by more than 50 customers is left out. Unclear
+  logins (D-069) appear in the same list.
+- **Nothing merges by itself.** "Not the same person" is remembered, so a pair is never suggested again.
+- **Merging** uses `customer_merge` (D-069). The screen shows beforehand which values are filled and which are not kept.
+- **Who:** viewing needs `customers.read`; looking for duplicates and deciding need `customers.write`.
+- **Known limits:** no undo button (a copy of the removed profile is kept in `customer_merges`); a login with the removed
+  profile's old email does not find the kept profile yet.
+- **Cost:** none. **Rollback:** SQL header of 179.
