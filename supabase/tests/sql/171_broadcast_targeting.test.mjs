@@ -123,6 +123,15 @@ const inDays = await count(rule({ property: 'created_at', operator: 'in_last', v
 ok(inDays.ok && inDays.total === 7, 'the form\'s "in the last 1 years" works', inDays);
 ok(!(await count({ kind: 'custom', conditions: { kind: 'group', operator: 'and', children: [] } })).ok, 'custom without conditions is refused');
 
+// Nested AND / OR groups, as the condition builder sends them.
+const P = (property, operator, value) => ({ kind: 'property', id: 'x', property, operator, value });
+const G = (operator, ...children) => ({ kind: 'group', id: 'g', operator, children });
+const total = async (root) => (await count({ kind: 'custom', conditions: root })).total;
+const mumbai = P('city', 'equals', 'Mumbai'), one = P('first_name', 'equals', 'One'), three = P('first_name', 'equals', 'Three'), pune = P('city', 'equals', 'Pune');
+ok(await total(G('and', pune, G('or', one, three))) === 1 && await total(G('or', G('and', pune, one), three)) === 1 && await total(G('or', mumbai, G('and', pune, three))) === 3, 'nested groups: brackets are respected');
+ok(await total(G('and', G('or', mumbai, pune), G('or', one, G('and', pune, G('or', three, G('and', one, pune)))))) === 2, 'groups nested five levels deep');
+ok(!(await count({ kind: 'custom', conditions: G('and', G('or', G('and', G('or', G('and', G('or', one)))))) })).ok, 'deeper than the engine allows is refused');
+
 ok((r = await count(ex('received', [], last(24, 'hour')))).excluded[0] === 1 && r.targetable === 2 && adds(r), 'received on any channel in the last 24 hours (failed sends do not count)', r);
 ok((r = await count(ex('received', [], last(2, 'week')))).excluded[0] === 2, 'in the last 2 weeks', r);
 ok((r = await count(ex('received', ['email'], last(1, 'month')))).excluded[0] === 1, 'received on one channel', r);

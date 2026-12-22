@@ -21,7 +21,7 @@ import {
   countAudience,
   deleteBroadcast,
   deleteCampaignFolder,
-  describeAudience,
+  describePushFilter,
   fetchCampaignFolders,
   fetchPushSites,
   filterFor,
@@ -39,7 +39,8 @@ import {
 } from '@/lib/web-push-broadcasts';
 import { ChannelDraftComposer } from '@/components/campaigns/broadcast/ChannelDraftComposer';
 import { ExclusionEditor, Note, PlainSummary, WaterfallTable } from '@/components/campaigns/broadcast/TargetingParts';
-import { describeExclusion, excludedPeople, fetchAudienceOptions, targetingProblems, type Exclusion } from '@/lib/broadcast-targeting';
+import { describeExclusion, excludedPeople, fetchAudienceOptions, fetchCustomerFields, targetingProblems, type Exclusion } from '@/lib/broadcast-targeting';
+import { describeAudienceRules } from '@/lib/audience-rules-text';
 import { ChannelBadge } from '@/components/campaigns/broadcast/ChannelBadge';
 import { NewCampaignDialog } from '@/components/campaigns/broadcast/NewCampaignDialog';
 import { deleteDraft, draftSummary, listDrafts, moveDraft, type DraftChannel, type DraftRow } from '@/lib/broadcast-drafts';
@@ -534,6 +535,12 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
     queryFn: () => fetchAudienceOptions(tenantId, environment),
     enabled: Boolean(tenantId) && kind === 'audience',
   });
+  const audienceFields = useQuery({
+    queryKey: ['broadcast-customer-fields', tenantId, environment],
+    queryFn: () => fetchCustomerFields(tenantId, environment),
+    enabled: Boolean(tenantId) && kind === 'audience',
+    staleTime: 5 * 60_000,
+  });
   const linkedIds = useMemo(() => new Set(linkedAudiences.data?.audiences.map((a) => a.id)), [linkedAudiences.data]);
   const subscribers = useQuery({
     queryKey: ['web-push-subscribers', tenantId, environment, 'broadcast-test'],
@@ -762,7 +769,7 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
             <PlainSummary
               targeting={`${kind === 'all' ? 'Everyone who subscribed to web push'
                 : kind === 'audience' ? (selectedAudience ? `Subscribed customers in the audience “${selectedAudience.name}”` : 'No audience picked yet')
-                : describeAudience({ kind, filter }).replace(/^Filtered: /, 'Subscribers matching: ')}${siteIds.length ? `, on ${siteIds.map((id) => knownSites.find((x) => x.site_id === id)?.name || id).join(', ')}` : ''}.`}
+                : describePushFilter(filter)}${siteIds.length ? `, on the website ${siteIds.map((id) => knownSites.find((x) => x.site_id === id)?.name || id).join(' OR ')}` : ''}.${kind === 'audience' && selectedAudience && !audienceFields.isLoading ? ` Its rules: ${describeAudienceRules(selectedAudience, audienceFields.data ?? [])}.` : ''}`}
               excluding={['Customers who opted out of Web push, or are on the do-not-contact list', ...exclusions.map((x) => excludedPeople(x, channelLabel))]}
               final={exclusionProblems.length ? `${exclusionProblems[0]} to see the number.` : kind === 'audience' && !audienceId ? 'Pick an audience to see the number.'
                 : counted ? `${reach.toLocaleString('en-IN')} device${reach === 1 ? '' : 's'} out of ${(counted.devices + removed).toLocaleString('en-IN')}.${scheduledAt && exclusions.length ? ' Exclusions are applied when you schedule, not again at the send time.' : ''}`

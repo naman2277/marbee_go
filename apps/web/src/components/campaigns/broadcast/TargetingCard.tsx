@@ -5,9 +5,11 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { Button, Card } from '@/components/ui';
 import { channelLabel } from '@/lib/content-templates';
+import { fetchAudience } from '@/lib/audiences';
+import { describeAudienceRules } from '@/lib/audience-rules-text';
 import type { DraftChannel } from '@/lib/broadcast-drafts';
 import {
-  OPERATORS, countTargeting, describeConditions, describeExclusion, excludedPeople, fetchAudienceOptions, fetchCustomerFields, newCondition, operatorInput, targetingProblems,
+  MAX_GROUP_DEPTH, MAX_NODES, OPERATORS, countNodes, countTargeting, describeConditions, describeExclusion, excludedPeople, fetchAudienceOptions, fetchCustomerFields, newCondition, newGroup, operatorInput, targetingProblems,
   type Condition, type ConditionGroup, type CustomerField, type Exclusion, type Targeting,
 } from '@/lib/broadcast-targeting';
 import { ExclusionEditor, Note, PlainSummary, RemoveButton, UnitSelect, WaterfallTable, control, pill, useSettled } from './TargetingParts';
@@ -30,7 +32,9 @@ export function TargetingCard({ tenantId, environment, channel, value, onChange 
   const [conditions, setConditions] = useState<ConditionGroup>(value.kind === 'custom' ? value.conditions : { kind: 'group', operator: 'and', children: [] });
 
   const options = useQuery({ queryKey: ['broadcast-audiences', tenantId, environment], queryFn: () => fetchAudienceOptions(tenantId, environment), enabled: value.kind === 'audience' });
-  const fields = useQuery({ ...customerFieldsQuery(tenantId, environment), enabled: value.kind === 'custom' });
+  const fields = useQuery({ ...customerFieldsQuery(tenantId, environment), enabled: value.kind !== 'all' });
+  const audienceId = value.kind === 'audience' ? value.audienceId : '';
+  const picked = useQuery({ queryKey: ['audience', audienceId], queryFn: () => fetchAudience(audienceId), enabled: Boolean(audienceId), staleTime: 60_000 });
   const label = channelLabel(channel);
 
   const problems = targetingProblems(value);
@@ -110,7 +114,7 @@ export function TargetingCard({ tenantId, environment, channel, value, onChange 
 
       <PlainSummary
         targeting={value.kind === 'all' ? `Everyone who has opted in to ${label}.`
-          : value.kind === 'audience' ? (value.audienceName ? `Customers in the audience “${value.audienceName}”.` : 'No audience picked yet.')
+          : value.kind === 'audience' ? (value.audienceName ? `Customers in the audience “${value.audienceName}”.${picked.data && !fields.isLoading ? ` Its rules: ${describeAudienceRules(picked.data, fields.data ?? [])}.` : ''}` : 'No audience picked yet.')
           : describeConditions(value.conditions, fields.data ?? [])}
         excluding={[
           `Customers who opted out of ${label}, or never opted in`,
@@ -126,24 +130,56 @@ export function TargetingCard({ tenantId, environment, channel, value, onChange 
 
 function Conditions({ tenantId, environment, group, onChange }: { tenantId: string; environment: string; group: ConditionGroup; onChange: (g: ConditionGroup) => void }) {
   const fields = useQuery(customerFieldsQuery(tenantId, environment));
-  const all = fields.data ?? [];
-  const set = (i: number, next: Condition) => onChange({ ...group, children: group.children.map((c, j) => (j === i ? next : c)) });
+  return (
+    <>
+      {fields.error && <p role="alert" className="text-[11px] text-red-700">{(fields.error as Error).message}</p>}
+      <GroupBox group={group} depth={1} full={countNodes(group) >= MAX_NODES} fields={fields.data ?? []} onChange={onChange} />
+    </>
+  );
+}
+
+/** One AND / OR group; groups inside it are drawn the same way, one level in. */
+function GroupBox({ group, depth, full, fields, onChange, onRemove }: {
+  group: ConditionGroup; depth: number; full: boolean; fields: CustomerField[]; onChange: (g: ConditionGroup) => void; onRemove?: () => void;
+}) {
+  const set = (i: number, next: Condition | ConditionGroup) => onChange({ ...group, children: group.children.map((c, j) => (j === i ? next : c)) });
+  // An inner group goes away with its last condition.
+  const remove = (i: number) => {
+    const children = group.children.filter((_, j) => j !== i);
+    if (!children.length && onRemove) onRemove();
+    else onChange({ ...group, children });
+  };
+  const add = (child: Condition | ConditionGroup) => onChange({ ...group, children: [...group.children, child] });
+  const word = group.operator === 'and' ? 'AND' : 'OR';
 
   return (
-    <div className="space-y-2 rounded-lg bg-slate-50 p-3">
-      <label className="flex items-center gap-2 text-xs text-slate-600">
-        Customers who match
-        <select value={group.operator} onChange={(e) => onChange({ ...group, operator: e.target.value as 'and' | 'or' })} className={control}>
-          <option value="and">all conditions</option>
-          <option value="or">any condition</option>
-        </select>
-      </label>
-      {fields.error && <p role="alert" className="text-[11px] text-red-700">{(fields.error as Error).message}</p>}
+    <div role="group" aria-label={depth === 1 ? 'Conditions' : `Group, level ${depth}`}
+      className={`space-y-2 rounded-lg p-3 ${depth === 1 ? 'bg-slate-50' : `border border-l-4 border-slate-200 ${group.operator === 'and' ? 'border-l-brand-600' : 'border-l-amber-500'} ${depth % 2 ? 'bg-slate-50' : 'bg-white'}`}`}>
+      <div className="flex items-center gap-2 text-xs text-slate-600">
+        <label className="flex items-center gap-2">
+          {depth === 1 ? 'Customers who match' : 'Match'}
+          <select aria-label="Match all or any" value={group.operator} onChange={(e) => onChange({ ...group, operator: e.target.value as 'and' | 'or' })} className={control}>
+            <option value="and">all of these (AND)</option>
+            <option value="or">any of these (OR)</option>
+          </select>
+        </label>
+        {onRemove && <RemoveButton label="Remove group" onClick={onRemove} />}
+      </div>
       {group.children.map((c, i) => (
-        <ConditionRow key={c.id} value={c} fields={all} onChange={(next) => set(i, next)} onRemove={() => onChange({ ...group, children: group.children.filter((_, j) => j !== i) })} />
+        <div key={c.id ?? i} className="space-y-2">
+          {i > 0 && <p className={`w-fit rounded px-1.5 py-0.5 text-[11px] font-bold ${group.operator === 'and' ? 'bg-brand-50 text-brand-700' : 'bg-amber-50 text-amber-800'}`}>{word}</p>}
+          {c.kind === 'group'
+            ? <GroupBox group={c} depth={depth + 1} full={full} fields={fields} onChange={(next) => set(i, next)} onRemove={() => remove(i)} />
+            : <ConditionRow value={c} fields={fields} onChange={(next) => set(i, next)} onRemove={() => remove(i)} />}
+        </div>
       ))}
-      {group.children.length < 20 && (
-        <Button variant="secondary" size="sm" onClick={() => onChange({ ...group, children: [...group.children, newCondition()] })}><Plus className="mr-1 h-3.5 w-3.5" /> Add condition</Button>
+      {full ? <p className="text-[11px] text-slate-500">You have reached the limit of {MAX_NODES} conditions and groups.</p> : (
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" size="sm" onClick={() => add(newCondition())}><Plus className="mr-1 h-3.5 w-3.5" /> Add condition</Button>
+          {depth < MAX_GROUP_DEPTH && (
+            <Button variant="secondary" size="sm" onClick={() => add(newGroup(group.operator === 'and' ? 'or' : 'and'))}><Plus className="mr-1 h-3.5 w-3.5" /> Add group</Button>
+          )}
+        </div>
       )}
     </div>
   );

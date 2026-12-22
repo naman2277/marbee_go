@@ -1134,3 +1134,6 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Scheduled sends:** the audience and exclusions are fixed when the campaign is scheduled, not at send time.
 - **Summary box** in "Who" on every channel: who is targeted, who is left out, final targetable audience.
 - **Cost:** none. **Rollback:** revert the merge and run the two functions of SQL 97 again.
+- **Nested AND / OR (same day):** custom conditions can hold groups inside groups, five levels deep and 60 rules and
+  groups (the engine's limits). The summary spells out every AND / OR with brackets, also for a saved audience's
+  own rules, following the server's joining order.

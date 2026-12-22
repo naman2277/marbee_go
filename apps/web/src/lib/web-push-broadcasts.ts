@@ -82,6 +82,21 @@ export function describeAudience(a: Record<string, unknown>): string {
   return siteNames.length ? `${base} · on ${siteNames.join(', ')}` : base;
 }
 
+/** The "Filtered" choice in words: values of one filter are OR, different filters are AND. */
+export function describePushFilter(f: BroadcastFilter): string {
+  const parts = [
+    f.browsers?.length && `Browser is ${f.browsers.join(' OR ')}`,
+    f.devices?.length && `Device is ${f.devices.join(' OR ')}`,
+    f.os?.length && `Operating system is ${f.os.join(' OR ')}`,
+    f.subscribed_within_days && `Subscribed in the last ${f.subscribed_within_days} days`,
+    f.active_within_days && `Active in the last ${f.active_within_days} days`,
+    f.linked === 'linked' && 'Known customer',
+    f.linked === 'anonymous' && 'Anonymous visitor',
+  ].filter(Boolean) as string[];
+  if (!parts.length) return 'Everyone who subscribed to web push';
+  return `Subscribers where ${parts.map((p) => (parts.length > 1 && p.includes(' OR ') ? `(${p})` : p)).join(' AND ')}`;
+}
+
 function describeWho(a: Record<string, unknown>): string {
   if (a.kind === 'audience') return `Audience: ${String(a.audienceName ?? 'audience')}`;
   if (a.kind === 'filter') {

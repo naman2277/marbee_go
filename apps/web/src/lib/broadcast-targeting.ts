@@ -22,7 +22,11 @@ export type Exclusion = { id: string; kind: ExclusionKind; channels: TouchChanne
 export type FieldType = 'text' | 'number' | 'boolean' | 'date' | 'timestamp';
 export type CustomerField = { key: string; label: string; type: FieldType; calculated: boolean };
 export type Condition = { kind: 'property'; id: string; property: string; operator: string; value?: string; value2?: string; unit?: WindowUnit };
-export type ConditionGroup = { kind: 'group'; operator: 'and' | 'or'; children: Condition[] };
+/** Groups nest: `A AND (B OR (C AND D))`. The top group has no id. */
+export type ConditionGroup = { kind: 'group'; id?: string; operator: 'and' | 'or'; children: (Condition | ConditionGroup)[] };
+/** Engine limits (sql/140): 6 levels including the condition itself, and 60 rules and groups. */
+export const MAX_GROUP_DEPTH = 5;
+export const MAX_NODES = 60;
 
 export type Targeting = (
   | { kind: 'all' }
@@ -94,9 +98,13 @@ export const OPERATORS: Record<FieldType, Operator[]> = {
 };
 export const operatorInput = (key: string): Input => Object.values(OPERATORS).flat().find((o) => o.key === key)?.input ?? 'one';
 
-export const newCondition = (): Condition => ({ kind: 'property', id: crypto.randomUUID(), property: '', operator: 'equals', value: '' });
+// Short ids keep a large set of conditions well under the size limit of a draft.
+const shortId = () => crypto.randomUUID().slice(0, 8);
+export const newGroup = (operator: 'and' | 'or'): ConditionGroup => ({ kind: 'group', id: shortId(), operator, children: [newCondition()] });
+export const countNodes = (g: ConditionGroup): number => g.children.reduce((n, c) => n + (c.kind === 'group' ? countNodes(c) : 1), 1);
+export const newCondition = (): Condition => ({ kind: 'property', id: shortId(), property: '', operator: 'equals', value: '' });
 export const newExclusion = (kind: ExclusionKind): Exclusion =>
-  ({ id: crypto.randomUUID(), kind, channels: [], pick: false, window: kind === 'opted_out' ? { kind: 'all_time' } : { kind: 'last', value: 7, unit: 'day' } });
+  ({ id: shortId(), kind, channels: [], pick: false, window: kind === 'opted_out' ? { kind: 'all_time' } : { kind: 'last', value: 7, unit: 'day' } });
 
 // ---- whole days in India time
 export const dayStart = (day: string) => (day ? `${day}T00:00:00+05:30` : '');
@@ -110,17 +118,20 @@ export function shiftDay(day: string, by: number): string {
 
 const wholeNumber = (v: unknown) => Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 100000;
 
+function incomplete(n: Condition | ConditionGroup): boolean {
+  if (n.kind === 'group') return !n.children.length || n.children.some(incomplete);
+  const input = operatorInput(n.operator);
+  return !n.property || (input !== 'none' && !String(n.value ?? '').trim()) || (input === 'two' && !String(n.value2 ?? '').trim())
+    || (input === 'period' && !wholeNumber(n.value));
+}
+
 /** What still has to be filled in before the server can count (and the draft can be saved). */
 export function targetingProblems(t: Targeting): string[] {
   const out: string[] = [];
   if (t.kind === 'audience' && !t.audienceId) out.push('Pick an audience');
   if (t.kind === 'custom') {
     if (!t.conditions.children.length) out.push('Add a condition');
-    else if (t.conditions.children.some((c) => {
-      const input = operatorInput(c.operator);
-      return !c.property || (input !== 'none' && !String(c.value ?? '').trim()) || (input === 'two' && !String(c.value2 ?? '').trim())
-        || (input === 'period' && !wholeNumber(c.value));
-    })) out.push('Complete every condition');
+    else if (incomplete(t.conditions)) out.push('Complete every condition');
   }
   for (const x of t.exclusions ?? []) {
     if (x.pick && !x.channels.length) { out.push('Pick a channel for every exclusion'); break; }
@@ -158,20 +169,30 @@ export function excludedPeople(x: Exclusion, channelName: ChannelName): string {
   return `Anyone who ${x.kind === 'received' ? 'received a message' : 'clicked'} on ${whereText(x, channelName)} ${whenText(x.window)}`;
 }
 
-/** "Customers whose city is “Mumbai” and orders count is at least 3." */
-export function describeConditions(g: ConditionGroup, fields: CustomerField[]): string {
-  if (!g.children.length) return 'No condition added yet.';
+function conditionText(c: Condition, fields: CustomerField[]): string {
+  const f = fields.find((x) => x.key === c.property);
+  if (!c.property) return '(pick a customer field)';
+  const o = OPERATORS[f?.type ?? 'text'].find((x) => x.key === c.operator);
+  const isDate = f?.type === 'date' || f?.type === 'timestamp';
+  const show = (v?: string) => (!String(v ?? '').trim() ? '(add a value)' : isDate ? niceDay(dayOf(String(v))) : f?.type === 'number' ? String(v) : `“${v}”`);
+  const input = o?.input ?? 'none';
+  const value = input === 'one' ? ` ${show(c.value)}` : input === 'two' ? ` ${show(c.value)} and ${show(c.value2)}`
+    : input === 'period' ? ` ${c.value ? plural(Number(c.value), c.unit ?? 'day') : '(add a number)'}` : '';
+  const verb = f?.type === 'number' || isDate ? (input === 'none' ? '' : 'is ') : '';
+  return `${f?.label ?? fieldLabel(c.property)} ${verb}${(o?.label ?? c.operator).replace(/^equals$/, '')}${value}`.replace(/ {2,}/g, ' ');
+}
+
+// Brackets around every inner group with more than one condition, so AND and OR never mix unbracketed.
+function groupText(g: ConditionGroup, fields: CustomerField[]): string {
   const parts = g.children.map((c) => {
-    const f = fields.find((x) => x.key === c.property);
-    if (!c.property) return '(pick a customer field)';
-    const o = OPERATORS[f?.type ?? 'text'].find((x) => x.key === c.operator);
-    const isDate = f?.type === 'date' || f?.type === 'timestamp';
-    const show = (v?: string) => (!String(v ?? '').trim() ? '(add a value)' : isDate ? niceDay(dayOf(String(v))) : f?.type === 'number' ? String(v) : `“${v}”`);
-    const input = o?.input ?? 'none';
-    const value = input === 'one' ? ` ${show(c.value)}` : input === 'two' ? ` ${show(c.value)} and ${show(c.value2)}`
-      : input === 'period' ? ` ${c.value ? plural(Number(c.value), c.unit ?? 'day') : '(add a number)'}` : '';
-    const verb = f?.type === 'number' || isDate ? (input === 'none' ? '' : 'is ') : '';
-    return `${f?.label ?? fieldLabel(c.property)} ${verb}${(o?.label ?? c.operator).replace(/^equals$/, '')}${value}`.replace(/ {2,}/g, ' ');
+    if (c.kind === 'property') return conditionText(c, fields);
+    const inner = groupText(c, fields);
+    return c.children.length > 1 ? `(${inner})` : inner;
   });
-  return `Customers where ${parts.join(g.operator === 'and' ? ' and ' : ' or ')}.`;
+  return parts.join(g.operator === 'and' ? ' AND ' : ' OR ');
+}
+
+/** "Customers where City is “Mumbai” AND (Orders count is at least 3 OR Loyalty member is yes)." */
+export function describeConditions(g: ConditionGroup, fields: CustomerField[]): string {
+  return g.children.length ? `Customers where ${groupText(g, fields)}.` : 'No condition added yet.';
 }
