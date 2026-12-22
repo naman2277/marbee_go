@@ -1083,17 +1083,18 @@ columns it fills. Generate / Personalize can fill up to 20 columns at once, each
 an answer in the wrong format sends the row to Failed. Engine, keys, credits, limits and data/prompt separation are
 unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 
-## D-061 · 1-Click Campaign: one quick-campaign screen for every channel (2026-12-22)
+## D-061 · Broadcast: one quick-campaign screen for every channel (2026-12-22)
 
-- **Verdict:** APPROVE WITH CONDITIONS (founder request). "Web Push Campaigns" becomes **1-Click Campaign**
-  (`/campaigns/1-click`; old addresses forward). Named that rather than "Batch & Blast", which marketers use
-  as a criticism of untargeted sending.
+- **Verdict:** APPROVE WITH CONDITIONS (founder request). "Web Push Campaigns" becomes **Broadcast**
+  (`/campaigns/broadcast`; old addresses forward). Name chosen by the founder; first built as "1-Click Campaign".
 - **Flow:** New campaign opens a popup for the channel and the folder, then the composer: template, quick
   edit, audience, send now or schedule.
 - **Web Push:** composer, sending, folders and reports are unchanged (D-026).
 - **Email, WhatsApp, SMS, RCS:** same layout, reusing the template studio's editors and previews. They save
-  **drafts only** (`one_click_campaign_drafts`, SQL 170) and show no Send button, because the server has no
+  **drafts only** (`broadcast_drafts`, SQL 170) and show no Send button, because the server has no
   bulk sending for them yet. A planned time is a note on the draft; nothing sends from it.
+- **Email editor:** three tabs (Preview, HTML Version, Text Version). Preview text has no field; it lives in
+  the HTML, and a template's preview text is written into the HTML when the template is picked.
 - **App Push, In-App:** shown as "Coming soon"; they need the mobile SDK.
 - **Condition for unlocking a channel:** server-side sending with consent/suppression checks, caps and a report.
 - **Cost:** none. **Rollback:** revert the merge; SQL 170 is additive (drop the table and its three functions).

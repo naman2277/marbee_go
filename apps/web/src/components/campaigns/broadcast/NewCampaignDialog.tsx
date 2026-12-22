@@ -4,10 +4,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AppWindow, BellRing, FolderPlus, Mail, MessageCircle, MessageSquare, MessagesSquare, Smartphone, X } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { cn } from '@/lib/utils';
-import type { OneClickChannel } from '@/lib/one-click-campaigns';
+import type { CampaignChannel } from '@/lib/broadcast-drafts';
 import { buildCampaignFolderTree, fetchCampaignFolders, saveCampaignFolder, type CampaignFolderNode } from '@/lib/web-push-broadcasts';
 
-const CHANNELS: { key: OneClickChannel; label: string; icon: typeof Mail; ready: boolean }[] = [
+const CHANNELS: { key: CampaignChannel; label: string; icon: typeof Mail; ready: boolean }[] = [
   { key: 'web_push', label: 'Web Push', icon: BellRing, ready: true },
   { key: 'email', label: 'Email', icon: Mail, ready: false },
   { key: 'whatsapp', label: 'WhatsApp', icon: MessageCircle, ready: false },
@@ -25,10 +25,10 @@ const flatten = (n: CampaignFolderNode, depth = 0): { path: string; label: strin
 ];
 
 export function NewCampaignDialog({ tenantId, environment, initialFolder, onClose, onCreate }: {
-  tenantId: string; environment: string; initialFolder: string; onClose: () => void; onCreate: (channel: OneClickChannel, folder: string) => void;
+  tenantId: string; environment: string; initialFolder: string; onClose: () => void; onCreate: (channel: CampaignChannel, folder: string) => void;
 }) {
   const qc = useQueryClient();
-  const [channel, setChannel] = useState<OneClickChannel | null>(null);
+  const [channel, setChannel] = useState<CampaignChannel | null>(null);
   const [folder, setFolder] = useState(initialFolder);
   const [newFolder, setNewFolder] = useState<string | null>(null);
 

@@ -20,7 +20,7 @@ import { AudiencePage } from '@/pages/AudiencePage';
 import { AudienceDetailPage } from '@/pages/AudienceDetailPage';
 import { JourneysPage, JourneyEditorPage } from '@/pages/JourneysPage';
 import { CampaignsPage } from '@/pages/CampaignsPage';
-import { OneClickCampaignsPage, WebPushCampaignReportPage, WebPushReportRedirect } from '@/pages/campaigns/WebPushCampaignsPage';
+import { BroadcastPage, WebPushCampaignReportPage, WebPushReportRedirect } from '@/pages/campaigns/WebPushCampaignsPage';
 import { CampaignWizardPage } from '@/pages/campaigns/CampaignWizardPage';
 import { CampaignDashboardPage } from '@/pages/campaigns/CampaignDashboardPage';
 import { CampaignDeliveryPage } from '@/pages/campaigns/CampaignDeliveryPage';
@@ -196,9 +196,9 @@ function AppRoutes() {
       <Route path="/subscriptions/:id" element={<ProtectedRoute><SubscriptionDetailPage /></ProtectedRoute>} />
       <Route path="/campaigns" element={<ProtectedRoute><CampaignsPage /></ProtectedRoute>} />
       <Route path="/campaigns/new" element={<ProtectedRoute><CampaignWizardPage /></ProtectedRoute>} />
-      <Route path="/campaigns/1-click" element={<ProtectedRoute><OneClickCampaignsPage /></ProtectedRoute>} />
-      <Route path="/campaigns/1-click/:id" element={<ProtectedRoute><WebPushCampaignReportPage /></ProtectedRoute>} />
-      <Route path="/campaigns/web-push" element={<Navigate to="/campaigns/1-click" replace />} />
+      <Route path="/campaigns/broadcast" element={<ProtectedRoute><BroadcastPage /></ProtectedRoute>} />
+      <Route path="/campaigns/broadcast/:id" element={<ProtectedRoute><WebPushCampaignReportPage /></ProtectedRoute>} />
+      <Route path="/campaigns/web-push" element={<Navigate to="/campaigns/broadcast" replace />} />
       <Route path="/campaigns/web-push/:id" element={<WebPushReportRedirect />} />
       <Route path="/campaigns/:id" element={<ProtectedRoute><CampaignDashboardPage /></ProtectedRoute>} />
       <Route path="/campaigns/:id/deliveries/:deliveryId" element={<ProtectedRoute><CampaignDeliveryPage /></ProtectedRoute>} />

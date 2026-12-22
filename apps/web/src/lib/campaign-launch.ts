@@ -156,8 +156,8 @@ export function channelReadiness(channel: string, source: 'pipeline' | 'legacy' 
       return {
         ready: false,
         title: 'Push from campaigns not connected yet',
-        detail: 'Web Push sends today from Campaigns → 1-Click Campaign. Sending it from a campaign workflow needs the server push step (planned).',
-        fix: { label: '1-Click Campaign', href: '/campaigns/1-click' },
+        detail: 'Web Push sends today from Campaigns → Broadcast. Sending it from a campaign workflow needs the server push step (planned).',
+        fix: { label: 'Broadcast', href: '/campaigns/broadcast' },
       };
     case 'sms':
       return { ready: false, title: 'SMS provider not connected', detail: 'No SMS provider is connected to the server yet, so SMS deliveries cannot send.', fix: { label: 'Channels', href: '/settings/channels' } };

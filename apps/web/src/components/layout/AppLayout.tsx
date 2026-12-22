@@ -175,7 +175,7 @@ export function Sidebar() {
                       <li key={item.path}>
                         <NavLink
                           to={item.path}
-                          // Only the most specific item lights up: /campaigns/1-click must not also select /campaigns.
+                          // Only the most specific item lights up: /campaigns/broadcast must not also select /campaigns.
                           end={item.path !== activePath}
                           className={({ isActive }) =>
                             cn(

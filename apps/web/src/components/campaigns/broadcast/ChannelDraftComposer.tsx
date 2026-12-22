@@ -1,7 +1,7 @@
-// Email, WhatsApp, SMS and RCS composer for 1-Click Campaign. Same layout as the Web Push composer
+// Email, WhatsApp, SMS and RCS composer for Broadcast. Same layout as the Web Push composer
 // (WebPushBroadcasts). These channels have no bulk sending on the server yet, so it saves drafts
 // and never offers a Send button.
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, Save, Send, Users, X } from 'lucide-react';
 import { Button, Card } from '@/components/ui';
@@ -16,10 +16,11 @@ import {
   channelLabel, emptyContentForChannel, fetchContentTemplates,
   type EmailContent, type RcsContent, type SmsContent, type TemplateContent, type WhatsAppContent,
 } from '@/lib/content-templates';
+import { EmailDraftEditor, emailFromTemplate } from './EmailDraftEditor';
 import {
-  applyEmailEdits, draftProblems, emailTexts, plainEmailHtml, saveDraft,
+  draftProblems, saveDraft,
   type DraftAudience, type DraftChannel, type DraftRow,
-} from '@/lib/one-click-campaigns';
+} from '@/lib/broadcast-drafts';
 
 const inputClass = 'mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm';
 const pill = (on: boolean) => `rounded-lg border px-3 py-1.5 text-xs font-semibold ${on ? 'border-brand-600 bg-brand-50 text-brand-700' : 'border-slate-200 text-slate-600'}`;
@@ -38,7 +39,7 @@ export function ChannelDraftComposer({ tenantId, environment, channel, draft, fo
   const label = channelLabel(channel);
   const [name, setName] = useState(draft?.name ?? '');
   const [content, setContent] = useState<TemplateContent>(draft?.content ?? emptyContentForChannel(channel));
-  // Remounts the email editor when a template replaces its text.
+  // Remounts the email editor when a template replaces the email.
   const [templateKey, setTemplateKey] = useState(0);
   const [kind, setKind] = useState<DraftAudience['kind']>(draft?.audience.kind ?? 'all');
   const [audienceId, setAudienceId] = useState(draft?.audience.kind === 'audience' ? draft.audience.audienceId : '');
@@ -67,7 +68,7 @@ export function ChannelDraftComposer({ tenantId, environment, channel, draft, fo
       plannedAt: when === 'later' && at ? new Date(at).toISOString() : null,
       folderPath,
     }),
-    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['one-click-drafts', tenantId, environment] }); onDone(); },
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['broadcast-drafts', tenantId, environment] }); onDone(); },
   });
 
   return (
@@ -80,7 +81,7 @@ export function ChannelDraftComposer({ tenantId, environment, channel, draft, fo
         <Button variant="ghost" size="sm" onClick={onDone}><X className="mr-1 h-3.5 w-3.5" /> Close</Button>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_356px]">
+      <div className={`grid gap-4 ${channel === 'email' ? 'lg:grid-cols-[minmax(0,1fr)_280px]' : 'lg:grid-cols-[minmax(0,1fr)_356px]'}`}>
         <div className="min-w-0 space-y-4">
           <Card className="space-y-3 p-4">
             <label className="block text-xs font-semibold text-slate-700">
@@ -93,7 +94,7 @@ export function ChannelDraftComposer({ tenantId, environment, channel, draft, fo
                 <select className={inputClass} defaultValue="" onChange={(e) => {
                   const t = mine.find((x) => x.id === e.target.value);
                   if (!t) return;
-                  setContent(channel === 'email' ? emailOnly(t.content as EmailContent) : t.content);
+                  setContent(channel === 'email' ? emailFromTemplate(t.content as EmailContent) : t.content);
                   setTemplateKey((k) => k + 1);
                 }}>
                   <option value="">— write it here —</option>
@@ -102,7 +103,7 @@ export function ChannelDraftComposer({ tenantId, environment, channel, draft, fo
               </label>
             )}
             {templates.data && mine.length === 0 && <p className="text-[11px] text-slate-500">No {label} templates yet. Write the message here, or create one in Content › Templates.</p>}
-            {channel === 'email' && <EmailQuickEdit key={templateKey} content={content as EmailContent} onChange={setContent} />}
+            {channel === 'email' && <EmailDraftEditor key={templateKey} content={content as EmailContent} savedText={templateKey === 0 && Boolean((draft?.content as EmailContent | undefined)?.plain_text)} onChange={setContent} />}
             {channel === 'sms' && <SmsComposer content={content as SmsContent} onChange={setContent} />}
             {channel === 'whatsapp' && <WhatsAppComposer content={content as WhatsAppContent} onChange={setContent} />}
             {channel === 'rcs' && <RcsComposer content={content as RcsContent} onChange={setContent} />}
@@ -141,13 +142,15 @@ export function ChannelDraftComposer({ tenantId, environment, channel, draft, fo
         </div>
 
         <div className="min-w-0 space-y-3">
-          <Card className="p-4">
-            <p className="mb-2 text-xs font-bold text-slate-900">Preview</p>
-            {channel === 'email' && <EmailPreview content={content as EmailContent} />}
-            {channel === 'sms' && <SmsPreview content={content as SmsContent} />}
-            {channel === 'whatsapp' && <WhatsAppPreview content={content as WhatsAppContent} />}
-            {channel === 'rcs' && <RcsPreview content={content as RcsContent} />}
-          </Card>
+          {/* Email previews full width in its own tab. */}
+          {channel !== 'email' && (
+            <Card className="overflow-hidden p-4">
+              <p className="mb-2 text-xs font-bold text-slate-900">Preview</p>
+              {channel === 'sms' && <SmsPreview content={content as SmsContent} />}
+              {channel === 'whatsapp' && <WhatsAppPreview content={content as WhatsAppContent} />}
+              {channel === 'rcs' && <RcsPreview content={content as RcsContent} />}
+            </Card>
+          )}
           <Card className="space-y-2 p-4">
             <p className="text-xs font-bold text-slate-900">Send a test</p>
             <Button variant="secondary" size="sm" className="w-full" disabled><Send className="mr-1.5 h-3.5 w-3.5" /> Send test</Button>
@@ -167,73 +170,6 @@ export function ChannelDraftComposer({ tenantId, environment, channel, draft, fo
           </Button>
         </div>
       </div>
-    </div>
-  );
-}
-
-/** Keeps what a send needs; the studio's block tree would no longer match text edited here. */
-function emailOnly(c: EmailContent): EmailContent {
-  const html = c.html_body ?? '';
-  // A blank template (no text, no pictures) opens the plain message box instead of an empty design.
-  const blank = !/<img\b/i.test(html) && emailTexts(html).length === 0;
-  return { subject: c.subject ?? '', preheader: c.preheader ?? '', html_body: blank ? '' : html, from_name: c.from_name, from_email: c.from_email, reply_to: c.reply_to };
-}
-
-function EmailQuickEdit({ content, onChange }: { content: EmailContent; onChange: (c: EmailContent) => void }) {
-  // Edits apply to the email as it was opened, so clearing one text never shifts the others.
-  const [base] = useState(content.html_body ?? '');
-  const [edits, setEdits] = useState<Record<number, string>>({});
-  const [plain, setPlain] = useState('');
-  const texts = useMemo(() => (base ? emailTexts(base) : []), [base]);
-
-  return (
-    <div className="space-y-3">
-      <label className="block text-xs font-semibold text-slate-700">
-        Subject
-        <input value={content.subject ?? ''} maxLength={200} onChange={(e) => onChange({ ...content, subject: e.target.value })} placeholder="Your 40% off is waiting" className={inputClass} />
-      </label>
-      <label className="block text-xs font-semibold text-slate-700">
-        Preview text
-        <input value={content.preheader ?? ''} maxLength={200} onChange={(e) => onChange({ ...content, preheader: e.target.value })} placeholder="Two days only" className={inputClass} />
-      </label>
-      {base ? (
-        <fieldset className="space-y-2">
-          <legend className="text-xs font-semibold text-slate-700">Text in this email</legend>
-          <p className="text-[11px] text-slate-500">Change the wording here. For the design, images or links, edit the template.</p>
-          {texts.map((t, i) => {
-            const value = edits[i] ?? t;
-            return (
-              <textarea key={i} aria-label={`Text ${i + 1}`} value={value} rows={value.length > 90 ? 3 : 1}
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                onChange={(e) => {
-                  const next = { ...edits, [i]: e.target.value };
-                  setEdits(next);
-                  onChange({ ...content, html_body: applyEmailEdits(base, next) });
-                }} />
-            );
-          })}
-        </fieldset>
-      ) : (
-        <label className="block text-xs font-semibold text-slate-700">
-          Message
-          <textarea value={plain} rows={8} placeholder="Write your email…" className={inputClass}
-            onChange={(e) => { setPlain(e.target.value); onChange({ ...content, html_body: plainEmailHtml(e.target.value) }); }} />
-        </label>
-      )}
-    </div>
-  );
-}
-
-function EmailPreview({ content }: { content: EmailContent }) {
-  return (
-    <div className="overflow-hidden rounded-xl border border-slate-200">
-      <div className="border-b border-slate-100 px-3 py-2">
-        <p className="truncate text-sm font-semibold text-slate-900">{content.subject || 'Subject'}</p>
-        <p className="truncate text-xs text-slate-500">{content.preheader || 'Preview text'}</p>
-      </div>
-      {content.html_body
-        ? <iframe title="Email preview" sandbox="" srcDoc={content.html_body} className="h-[460px] w-full bg-white" />
-        : <p className="px-3 py-10 text-center text-xs text-slate-400">Your email will show here.</p>}
     </div>
   );
 }

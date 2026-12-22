@@ -167,7 +167,7 @@ function SegmentTable({ title, rows }: { title: string; rows: ReportSegment[] })
   );
 }
 
-export function WebPushCampaignReport({ broadcastId, backTo = '/campaigns/1-click' }: { broadcastId: string; backTo?: string }) {
+export function WebPushCampaignReport({ broadcastId, backTo = '/campaigns/broadcast' }: { broadcastId: string; backTo?: string }) {
   const { data, isLoading, error, refetch, isFetching } = useQuery({
     queryKey: ['web-push-broadcast-report', broadcastId],
     queryFn: () => fetchBroadcastReport(broadcastId),
@@ -182,7 +182,7 @@ export function WebPushCampaignReport({ broadcastId, backTo = '/campaigns/1-clic
       <Card className="p-6 text-center">
         <p className="text-sm font-semibold text-slate-800">Report unavailable</p>
         <p className="text-xs text-slate-500">{(error as Error | null)?.message ?? 'Not found'}</p>
-        <Link to={backTo} className="mt-3 inline-block text-xs font-semibold text-brand-700 hover:underline">Back to 1-Click Campaign</Link>
+        <Link to={backTo} className="mt-3 inline-block text-xs font-semibold text-brand-700 hover:underline">Back to Broadcast</Link>
       </Card>
     );
   }
@@ -207,7 +207,7 @@ export function WebPushCampaignReport({ broadcastId, backTo = '/campaigns/1-clic
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <Link to={backTo} className="mb-1 inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-brand-700">
-            <ArrowLeft className="h-3.5 w-3.5" /> 1-Click Campaign
+            <ArrowLeft className="h-3.5 w-3.5" /> Broadcast
           </Link>
           <h2 className="flex items-center gap-2 text-xl font-extrabold text-slate-900">
             {b.name}

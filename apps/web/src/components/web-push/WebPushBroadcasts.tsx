@@ -35,9 +35,10 @@ import {
   type BroadcastFilter,
   type BroadcastRow,
 } from '@/lib/web-push-broadcasts';
-import { ChannelDraftComposer } from '@/components/campaigns/one-click/ChannelDraftComposer';
-import { NewCampaignDialog } from '@/components/campaigns/one-click/NewCampaignDialog';
-import { deleteDraft, draftSummary, listDrafts, moveDraft, type DraftChannel, type DraftRow } from '@/lib/one-click-campaigns';
+import { ChannelDraftComposer } from '@/components/campaigns/broadcast/ChannelDraftComposer';
+import { ChannelBadge } from '@/components/campaigns/broadcast/ChannelBadge';
+import { NewCampaignDialog } from '@/components/campaigns/broadcast/NewCampaignDialog';
+import { deleteDraft, draftSummary, listDrafts, moveDraft, type DraftChannel, type DraftRow } from '@/lib/broadcast-drafts';
 import { channelLabel } from '@/lib/content-templates';
 
 /** Marks a dragged draft, so the drop knows which table to move it in. */
@@ -129,7 +130,7 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew, onOp
     refetchInterval: 10_000,
   });
   const folders = useQuery({ queryKey: foldersKey, queryFn: () => fetchCampaignFolders(tenantId, environment), enabled: Boolean(tenantId) });
-  const draftsKey = ['one-click-drafts', tenantId, environment];
+  const draftsKey = ['broadcast-drafts', tenantId, environment];
   const draftList = useQuery({ queryKey: draftsKey, queryFn: () => listDrafts(tenantId, environment), enabled: Boolean(tenantId) });
   const drafts = useMemo(() => draftList.data ?? [], [draftList.data]);
   const tree = useMemo(() => buildCampaignFolderTree(folders.data ?? [], [...data, ...drafts]), [folders.data, data, drafts]);
@@ -323,6 +324,7 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew, onOp
                   <thead className="bg-slate-50 text-slate-500">
                     <tr>
                       <th className="px-3 py-2 font-semibold">Campaign</th>
+                      <th className="px-3 py-2 font-semibold">Channel</th>
                       <th className="px-3 py-2 font-semibold">Status</th>
                       <th className="px-3 py-2 font-semibold">When</th>
                       <th className="px-3 py-2 text-right font-semibold">Queued</th>
@@ -344,9 +346,10 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew, onOp
                             <td className="px-3 py-2">
                               <button type="button" onClick={() => onOpenDraft(d)} className="text-left font-semibold text-slate-900 hover:text-brand-700 hover:underline">{d.name}</button>
                               <p className="max-w-md truncate text-slate-500">{draftSummary(d.channel, d.content)}</p>
-                              <p className="text-[11px] text-slate-400">{channelLabel(d.channel)} · {d.audience.kind === 'audience' ? `Audience: ${d.audience.audienceName}` : 'Everyone opted in'}</p>
+                              <p className="text-[11px] text-slate-400">{d.audience.kind === 'audience' ? `Audience: ${d.audience.audienceName}` : 'Everyone opted in'}</p>
                               {(search || folder === '/') && d.folder_path !== '/' && <p className="text-[11px] text-slate-400">📁 {d.folder_path.slice(1)}</p>}
                             </td>
+                            <td className="px-3 py-2"><ChannelBadge channel={d.channel} /></td>
                             <td className="px-3 py-2"><span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-600">draft</span></td>
                             <td className="px-3 py-2 text-slate-600">{d.planned_at ? `Planned ${new Date(d.planned_at).toLocaleString()}` : 'Not set'}</td>
                             {[0, 1, 2, 3, 4].map((i) => <td key={i} className="px-3 py-2 text-right text-slate-400">—</td>)}
@@ -372,11 +375,12 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew, onOp
                           onDragStart={(e) => { e.dataTransfer.setData(JOURNEY_DRAG_MIME, b.id); e.dataTransfer.effectAllowed = 'move'; setDragging(true); }}
                           onDragEnd={() => { setDragging(false); setDropTarget(null); }}>
                           <td className="px-3 py-2">
-                            <Link to={`/campaigns/1-click/${b.id}`} className="font-semibold text-slate-900 hover:text-brand-700 hover:underline">{b.name}</Link>
+                            <Link to={`/campaigns/broadcast/${b.id}`} className="font-semibold text-slate-900 hover:text-brand-700 hover:underline">{b.name}</Link>
                             <p className="text-slate-500">{String(b.content.title ?? '')}</p>
                             <p className="text-[11px] text-slate-400">{describeAudience(b.audience)}</p>
                             {(search || folder === '/') && (b.folder_path || '/') !== '/' && <p className="text-[11px] text-slate-400">📁 {b.folder_path.slice(1)}</p>}
                           </td>
+                          <td className="px-3 py-2"><ChannelBadge channel="web_push" /></td>
                           <td className="px-3 py-2">
                             <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${statusStyle[b.status]}`}>{b.status}</span>
                             {(b.result.capped ?? 0) > 0 && <p className="mt-1 text-[11px] text-amber-700">{b.result.capped} held by daily cap</p>}
@@ -389,7 +393,7 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew, onOp
                           <td className="px-3 py-2 text-right tabular-nums">{ctr}</td>
                           <td className="whitespace-nowrap px-3 py-2 text-right">
                             <Link
-                              to={`/campaigns/1-click/${b.id}`}
+                              to={`/campaigns/broadcast/${b.id}`}
                               title="Open report"
                               aria-label={`Open report for ${b.name}`}
                               className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-50"
