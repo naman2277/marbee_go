@@ -50,20 +50,20 @@ export const NAV_SECTIONS = [
     ],
   },
   {
+    title: 'Campaigns',
+    items: [
+      { label: 'Campaigns', path: '/campaigns', icon: 'Megaphone' },
+      { label: 'Web Push Campaigns', path: '/campaigns/web-push', icon: 'BellRing' },
+      { label: 'Real-Time Messaging', path: '/real-time', icon: 'Zap' },
+    ],
+  },
+  {
     title: 'Loyalty & Decisioning',
     items: [
       { label: 'Loyalty', path: '/loyalty', icon: 'Award' },
       { label: 'Offers', path: '/loyalty/offers', icon: 'Gift' },
       { label: 'Coupons', path: '/loyalty/coupons', icon: 'Tag' },
       { label: 'Decision Engine', path: '/loyalty/decision-engine', icon: 'Brain' },
-    ],
-  },
-  {
-    title: 'Campaigns',
-    items: [
-      { label: 'Campaigns', path: '/campaigns', icon: 'Megaphone' },
-      { label: 'Web Push Campaigns', path: '/campaigns/web-push', icon: 'BellRing' },
-      { label: 'Real-Time Messaging', path: '/real-time', icon: 'Zap' },
     ],
   },
   {
