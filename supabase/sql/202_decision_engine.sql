@@ -349,7 +349,7 @@ BEGIN
   END IF;
   INSERT INTO pg_temp._dc_o (id, o, problem, budget_room, count_room, per_customer)
   SELECT o.id, o,
-    CASE WHEN o.ends_at < p_now OR o.status = 'expired' THEN 'ended' WHEN o.starts_at > p_now OR o.status = 'scheduled' THEN 'not_started' WHEN o.status <> 'active' THEN 'not_live'
+    CASE WHEN o.ends_at < greatest(p_now, coalesce((ctx ->> 'send_at')::timestamptz, p_now)) OR o.status = 'expired' THEN 'ended' WHEN o.starts_at > p_now OR o.status = 'scheduled' THEN 'not_started' WHEN o.status <> 'active' THEN 'not_live'
       WHEN NOT (CASE WHEN o.offer_type IN ('points_bonus', 'tier_upgrade') THEN 'points_bonus' WHEN o.voucher_campaign_id IS NOT NULL THEN 'voucher' ELSE 'offer' END = ANY (v_acts)) THEN 'not_allowed'
       WHEN v_place <> 'any' AND o.placement NOT IN ('any', v_place) THEN 'other_place'
       WHEN o.voucher_campaign_id IS NOT NULL AND (k.id IS NULL OR k.status <> 'active' OR k.starts_at > p_now OR k.expires_at <= p_now) THEN 'voucher_not_live'

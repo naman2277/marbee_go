@@ -15,7 +15,7 @@
 --   DROP FUNCTION public.loyalty__post, public.loyalty__retier, public.loyalty_points_change, public.loyalty_tick,
 --     public.loyalty_enroll, public.loyalty_tiers_save, public.loyalty_program_settings_save, public.loyalty_members_list,
 --     public.loyalty_overview, public.loyalty__ledger_guard;
---   then run 48 (sync and enrol functions), 62_offers_extended_fields + 66 (upsert_loyalty_offer) and 175 (customer_merge) again,
+--   then run the CREATE OR REPLACE FUNCTION parts of 48 (the whole file cannot run twice), 62_offers_extended_fields + 66 (upsert_loyalty_offer) and 175 (customer_merge) again,
 --   DROP FUNCTION public.loyalty__combine; and GRANT ALL ON the loyalty_* tables TO authenticated (not advised).
 -- =============================================================================
 

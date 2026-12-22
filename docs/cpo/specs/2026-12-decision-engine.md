@@ -73,17 +73,22 @@ use"; points × the program's value of a point. If the cost cannot be worked out
 
 ## 5. Models
 
+Everything is learned in units of 7 days and converted to the policy's window (`decision__window`), so policies with different windows can share it.
+
 | Level | Used when | What it is |
 |---|---|---|
 | Rules | No outcomes yet | Starting assumptions per customer stage (table in SQL 202), shown as such |
-| Early data | Finished outcomes exist | The assumptions updated by real results (Beta-Binomial, 40 pseudo-observations), per stage and offer. Older results count less (half-life 45 days) |
-| Trained | ≥ 500 finished decisions and ≥ 50 orders per action type | Regularised logistic regression per action type, and one for "nothing" from the control group |
+| Early data | Finished outcomes exist | The assumptions updated by real results (Beta-Binomial), per stage and offer. Older results count less (half-life 45 days) |
+| Trained | ≥ 500 finished decisions with ≥ 50 orders, ≥ 50 of them without an action | One regularised logistic regression for one question only: **who orders anyway** |
 
-- The chance without an action comes from the **control group only**; other "nothing" decisions were chosen, not random.
-- Test: train on the oldest 80%, compare on the newest 20%. Promoted only if log loss is at least 1% better than Early data
-  and predictions are calibrated (predicted / actual between 0.8 and 1.25). Otherwise Early data stays in use.
+- **What an action adds** comes only from the comparison with customers who got nothing by chance (control group, or an
+  explored "nothing"). A policy without a control group therefore learns little, and the screen says so.
+- An offer's results never count for more than 10 times the control data, so a large group with an offer cannot outweigh a small comparison.
+- Test: train on the oldest 80%, compare on the newest 20%. In use only if the error is at least 1% smaller than Early data
+  and the prediction is right on average (predicted / actual between 0.8 and 1.25). Otherwise Early data stays in use.
 - Exploration: Thompson sampling with probability ε (default 10%, at most 20%), only among actions that pass every rule and
   whose expected loss is at most 1% of an order.
+- Changing the size of the control group starts the comparison again (`holdout_since`).
 - Trained in the database at night: no new service, no cost. No deep learning, no language model in the ranking.
 
 ## 6. Measuring
@@ -91,6 +96,12 @@ use"; points × the program's value of a point. If the cost cannot be worked out
 An action counts as successful if the customer orders within the attribution window (default 7 days). Uplift = order rate of
 people given an action minus that of the control group *who would have been given one*, with a 95% range. Below 100 people or 5 orders
 in either group the screen says "not enough data yet".
+
+- **Everyone counts who was chosen**, also when the message was not opened or the offer was taken back. Only a broadcast that was
+  cancelled before anything went out is left out.
+- **One order uses at most one discount and one points offer**, the newest of each.
+- A refund takes back points and the outcome of the decision. The count of "ordered in time" is not corrected for later refunds.
+- An offer without a voucher code counts as used by the next order that qualifies: Marbee cannot see it in the shop.
 
 ## 7. Data and functions
 
@@ -100,10 +111,20 @@ in either group the screen says "not enough data yet".
 | 201 | Voucher campaigns, issue, redeem, take back |
 | 202 | Engine, decision log, reservations, retires older engines |
 | 203 | Outcomes, statistics, training, results |
-| 204 | Offers and vouchers in Web Push broadcasts |
+| 204 | Offers and vouchers in Web Push broadcasts; which message carried which offer |
+
+The scripts must go in **together with the new app**: they close functions and write paths that the older loyalty screens used.
 
 All tables have row-level security; changes only through functions that check permission. Life of a decision:
 reserved → confirmed → (redeemed), or released / expired, which gives budget and code back.
+
+**Offers in messages.** Broadcast: the offer is chosen when it is sent, 20 minutes before a planned time, and large audiences in
+parts every minute. Workflow: the Decision Engine step gives columns such as `offer_text` and `voucher_code`. What nobody received
+is given back within about 20 minutes. How journeys use it: `2026-12-decision-integration.md`.
+
+**Consent is per channel** and stricter than the profile's general flag: a general "yes" without the channel's own opt-in is not enough.
+
+**Old customer ids.** One decision follows a merge to the kept profile. A batch with an old id answers "customer not found" for it.
 
 **Budget holds strictly**: every open offer reserves its full expected cost until it is used or expires. A budget is therefore
 never passed, but it may be under-used while many offers are open.
@@ -124,6 +145,6 @@ tier is worked out again and never lower than the better of the two. If either m
 
 ## 10. Accepted when
 
-Golden set of 60+ cases with 100% on hard rules · simulator beats random and the best fixed offer and recovers after a change
+Golden set of 60+ cases with 100% on hard rules (`node supabase/tests/sql/205_golden_set.test.mjs`) · simulator beats random and the best fixed offer and recovers after a change
 (test code only, not proof on real customers) · budgets and codes hold · ledger adds up under repeats and refunds · isolation and
 permission tests pass · single decision under 150 ms · live check on dev by the founder.

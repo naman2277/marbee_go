@@ -55,8 +55,10 @@ link / GST invoice) — building billing is not on the December path.
 
 ## FROZEN — behind flags, no new investment until a paying customer asks
 
-Social Studio · Tasks/Projects · Chatbots · Loyalty & Coupons · Decision Engine / Offers · Landing-page AI ·
+Social Studio · Tasks/Projects · Chatbots · Landing-page AI ·
 AI voice/avatar · Lineage/ERD advanced views · Web analytics platform (keep SDK events only).
+
+**Unfrozen 2026-12-23 (D-075):** Loyalty, Vouchers, Offers and the Decision engine, at the founder's request. Spec: `specs/2026-12-decision-engine.md`.
 
 Freezing is reversible (D-004); each unfreeze needs a `/feature-planning` spec citing customer demand.
 
