@@ -26,6 +26,7 @@ import { ListImportDialog } from '@/components/audiences/ListImportDialog';
 import { AudienceTable } from '@/components/audiences/AudienceTable';
 import { AudienceRecommendedTab, type RecommendedPick } from '@/components/audiences/AudienceRecommendedTab';
 import { setRecommendationState } from '@/lib/audience-recommend';
+import { fetchPushAudiences, isPushSchema } from '@/lib/push-audiences';
 import { fetchSchemasWithFields } from '@/lib/fetch-schemas';
 import { useAudienceScheduler } from '@/components/audiences/useAudienceScheduler';
 import { useListBulkDelete } from '@/hooks/useListBulkDelete';
@@ -169,6 +170,12 @@ export function AudiencePage() {
     [filteredAudiences],
   );
 
+  const { data: pushStats } = useQuery({
+    queryKey: ['push-audiences', tenantId, environment],
+    queryFn: () => fetchPushAudiences(tenantId, environment),
+    enabled: (audiences ?? []).some((a) => isPushSchema(a.schema_slug)),
+    select: (rows) => Object.fromEntries((rows ?? []).map((r) => [r.id, r])),
+  });
   const { data: trends } = useQuery({
     queryKey: ['audience-size-trends', tenantId, environment, audiences?.length ?? 0],
     queryFn: () => fetchAudienceSizeTrends(tenantId, environment, 30),
@@ -477,6 +484,7 @@ export function AudiencePage() {
                 <AudienceTable
                   audiences={filteredAudiences}
                   trends={trends}
+                  pushStats={pushStats}
                   isSelected={bulk.selection.isSelected}
                   onToggle={canDelete ? bulk.selection.toggle : undefined}
                   onToggleAll={() => bulk.selection.toggleAll(filteredAudiences.map((a) => a.id))}
@@ -500,6 +508,7 @@ export function AudiencePage() {
                     <AudienceCohortCard
                       audience={a}
                       trend={trends?.[a.id]}
+                      pushStat={pushStats?.[a.id]}
                       selected={bulk.selection.isSelected(a.id)}
                       onToggleSelect={canDelete ? () => bulk.selection.toggle(a.id) : undefined}
                       refreshing={refreshingId === a.id}

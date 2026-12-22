@@ -13,6 +13,8 @@ const OPS: Record<string, string> = {
   contains: 'contains', not_contains: 'does not contain', equals: 'is', not_equals: 'is not', starts_with: 'starts with', ends_with: 'ends with',
   gt: 'is more than', gte: 'is at least', lt: 'is less than', lte: 'is at most', is_empty: 'is empty', is_not_empty: 'has a value',
 };
+const isToday = (e: { kind: string; name?: string; args?: unknown[] }): boolean =>
+  e.kind === 'func' && (e.name?.toLowerCase() === 'getdate' || (e.name?.toLowerCase() === 'todate' && e.args?.length === 1 && isToday(e.args[0] as { kind: string })));
 type Text = { text: string; op: 'AND' | 'OR' | null };
 const wrap = (t: Text, op: 'AND' | 'OR') => (t.op && t.op !== op ? `(${t.text})` : t.text);
 const join = (a: Text | null, op: 'AND' | 'OR', b: Text): Text => (a ? { text: `${wrap(a, op)} ${op} ${b.op ? `(${b.text})` : b.text}`, op } : b);
@@ -34,7 +36,7 @@ function nodeText(n: FilterNode, label: (key: string) => string): Text {
   if (n.left.kind === 'rule') return { text: describeRowRule(n.left.rule), op: null };
   const field = n.left.kind === 'field' ? label(n.left.field) : 'a formula';
   const needsValue = n.operator !== 'is_empty' && n.operator !== 'is_not_empty';
-  const value = n.right.kind === 'literal' ? `“${n.right.value}”` : n.right.kind === 'field' ? label(n.right.field) : 'a formula';
+  const value = n.right.kind === 'literal' ? `“${n.right.value}”` : n.right.kind === 'field' ? label(n.right.field) : isToday(n.right) ? 'today' : 'a formula';
   return { text: `${field} ${OPS[n.operator] ?? n.operator}${needsValue ? ` ${value}` : ''}`, op: null };
 }
 

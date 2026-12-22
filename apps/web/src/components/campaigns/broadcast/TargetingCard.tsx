@@ -129,19 +129,21 @@ export function TargetingCard({ tenantId, environment, channel, value, onChange 
 }
 
 /** Custom conditions on customer fields: also used by the Web Push composer. */
-export function Conditions({ tenantId, environment, group, onChange }: { tenantId: string; environment: string; group: ConditionGroup; onChange: (g: ConditionGroup) => void }) {
+export function Conditions({ tenantId, environment, group, onChange, extraFields = [], who = 'Customers' }: {
+  tenantId: string; environment: string; group: ConditionGroup; onChange: (g: ConditionGroup) => void; extraFields?: CustomerField[]; who?: string;
+}) {
   const fields = useQuery(customerFieldsQuery(tenantId, environment));
   return (
     <>
       {fields.error && <p role="alert" className="text-[11px] text-red-700">{(fields.error as Error).message}</p>}
-      <GroupBox group={group} depth={1} full={countNodes(group) >= MAX_NODES} fields={fields.data ?? []} onChange={onChange} />
+      <GroupBox group={group} depth={1} full={countNodes(group) >= MAX_NODES} fields={[...extraFields, ...(fields.data ?? [])]} who={who} onChange={onChange} />
     </>
   );
 }
 
 /** One AND / OR group; groups inside it are drawn the same way, one level in. */
-function GroupBox({ group, depth, full, fields, onChange, onRemove }: {
-  group: ConditionGroup; depth: number; full: boolean; fields: CustomerField[]; onChange: (g: ConditionGroup) => void; onRemove?: () => void;
+function GroupBox({ group, depth, full, fields, who, onChange, onRemove }: {
+  group: ConditionGroup; depth: number; full: boolean; fields: CustomerField[]; who: string; onChange: (g: ConditionGroup) => void; onRemove?: () => void;
 }) {
   const set = (i: number, next: Condition | ConditionGroup) => onChange({ ...group, children: group.children.map((c, j) => (j === i ? next : c)) });
   // An inner group goes away with its last condition.
@@ -158,7 +160,7 @@ function GroupBox({ group, depth, full, fields, onChange, onRemove }: {
       className={`space-y-2 rounded-lg p-3 ${depth === 1 ? 'bg-slate-50' : `border border-l-4 border-slate-200 ${group.operator === 'and' ? 'border-l-brand-600' : 'border-l-amber-500'} ${depth % 2 ? 'bg-slate-50' : 'bg-white'}`}`}>
       <div className="flex items-center gap-2 text-xs text-slate-600">
         <label className="flex items-center gap-2">
-          {depth === 1 ? 'Customers who match' : 'Match'}
+          {depth === 1 ? `${who} who match` : 'Match'}
           <select aria-label="Match all or any" value={group.operator} onChange={(e) => onChange({ ...group, operator: e.target.value as 'and' | 'or' })} className={control}>
             <option value="and">all of these (AND)</option>
             <option value="or">any of these (OR)</option>
@@ -170,7 +172,7 @@ function GroupBox({ group, depth, full, fields, onChange, onRemove }: {
         <div key={c.id ?? i} className="space-y-2">
           {i > 0 && <p className={`w-fit rounded px-1.5 py-0.5 text-[11px] font-bold ${group.operator === 'and' ? 'bg-brand-50 text-brand-700' : 'bg-amber-50 text-amber-800'}`}>{word}</p>}
           {c.kind === 'group'
-            ? <GroupBox group={c} depth={depth + 1} full={full} fields={fields} onChange={(next) => set(i, next)} onRemove={() => remove(i)} />
+            ? <GroupBox group={c} depth={depth + 1} full={full} fields={fields} who={who} onChange={(next) => set(i, next)} onRemove={() => remove(i)} />
             : <ConditionRow value={c} fields={fields} onChange={(next) => set(i, next)} onRemove={() => remove(i)} />}
         </div>
       ))}
@@ -207,8 +209,11 @@ function ConditionRow({ value, fields, onChange, onRemove }: { value: Condition;
         }}>
         <option value="">Pick a customer field…</option>
         {value.property && !field && <option value={value.property}>{value.property}</option>}
-        <optgroup label="Customer profile">{fields.filter((f) => !f.calculated).map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}</optgroup>
-        <optgroup label="Activity and purchases">{fields.filter((f) => f.calculated).map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}</optgroup>
+        {[...new Set(fields.map((f) => f.group).filter(Boolean))].map((g) => (
+          <optgroup key={g} label={g}>{fields.filter((f) => f.group === g).map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}</optgroup>
+        ))}
+        <optgroup label="Customer profile">{fields.filter((f) => !f.group && !f.calculated).map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}</optgroup>
+        <optgroup label="Activity and purchases">{fields.filter((f) => !f.group && f.calculated).map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}</optgroup>
       </select>
       <select aria-label="Condition" value={value.operator} onChange={(e) => setOperator(e.target.value)} className={control} disabled={!field}>
         {operators.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}

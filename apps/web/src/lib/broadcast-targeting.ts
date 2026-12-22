@@ -20,7 +20,7 @@ export type ExclusionKind = 'received' | 'clicked' | 'opted_out';
 export type Exclusion = { id: string; kind: ExclusionKind; channels: TouchChannel[]; pick: boolean; window: ExclusionWindow };
 
 export type FieldType = 'text' | 'number' | 'boolean' | 'date' | 'timestamp';
-export type CustomerField = { key: string; label: string; type: FieldType; calculated: boolean };
+export type CustomerField = { key: string; label: string; type: FieldType; calculated: boolean; /** Heading in the field list, instead of the default two. */ group?: string };
 export type Condition = { kind: 'property'; id: string; property: string; operator: string; value?: string; value2?: string; unit?: WindowUnit };
 /** Groups nest: `A AND (B OR (C AND D))`. The top group has no id. */
 export type ConditionGroup = { kind: 'group'; id?: string; operator: 'and' | 'or'; children: (Condition | ConditionGroup)[] };

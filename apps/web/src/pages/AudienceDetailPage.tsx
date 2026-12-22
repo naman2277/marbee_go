@@ -38,6 +38,7 @@ import {
   cronLabel,
   formatRelativeTime,
 } from '@/lib/audiences';
+import { fetchPushAudiences, isPushSchema, pushAudienceText } from '@/lib/push-audiences';
 import { fetchSchemasWithFields } from '@/lib/fetch-schemas';
 import { formatFilterRoot } from '@/lib/schema-filters';
 import { fetchSchemaRows } from '@/lib/schema-records';
@@ -110,6 +111,12 @@ export function AudienceDetailPage() {
         limit: MAX_BROWSER_MEMBERS,
       }),
     enabled: Boolean(audience && (schema || audience.creation_mode === 'list')),
+  });
+
+  const { data: pushStat } = useQuery({
+    queryKey: ['push-audiences', tenantId, environment, id],
+    queryFn: async () => (await fetchPushAudiences(tenantId, environment, id))?.[0] ?? null,
+    enabled: Boolean(id && audience && isPushSchema(audience.schema_slug)),
   });
 
   const { data: listInfo } = useQuery({
@@ -239,7 +246,7 @@ export function AudienceDetailPage() {
               )}
               <div className="flex items-center gap-2 flex-wrap pt-1">
                 <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-700 uppercase tracking-wide">
-                  {audience.schema_slug} Schema
+                  Linked to {audience.schema_slug.replace(/_/g, ' ')}
                 </span>
                 <span className="rounded-md bg-brand-50 px-2 py-0.5 text-xs font-bold text-brand-700">
                   {audience.creation_mode === 'ai' ? 'AI Prompt' : audience.creation_mode === 'diy' ? 'Visual Rules' : isList ? 'Imported list' : 'Template'}
@@ -263,14 +270,15 @@ export function AudienceDetailPage() {
           />
           <div className="rounded-2xl border border-slate-100 bg-slate-50/70 p-4 min-w-[200px] text-right space-y-1">
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Evaluated Members
+              {isPushSchema(audience.schema_slug) ? 'Registered devices' : 'Evaluated Members'}
             </span>
             <div className="flex items-baseline justify-end gap-1.5">
               <Users className="h-5 w-5 text-brand-600 self-center" />
               <span className="text-3xl font-black tabular-nums text-slate-900">
-                {(members?.total ?? audience.member_count).toLocaleString()}
+                {(pushStat?.devices ?? members?.total ?? audience.member_count).toLocaleString()}
               </span>
             </div>
+            {pushStat && <p className="text-[11px] text-slate-600">{pushStat.error ?? pushAudienceText(pushStat)}</p>}
             {delta != null && delta !== 0 && (
               <p
                 className={`flex items-center justify-end gap-1 text-xs font-bold ${

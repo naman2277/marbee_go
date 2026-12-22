@@ -1148,3 +1148,27 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
   website filter ("column reference x is ambiguous"). It failed closed: nothing wrong was sent. 174 contains the fix,
   173 is corrected too, and its test now covers every filter.
 - **Cost:** none. **Rollback:** run the corrected 173 again and revert the merge.
+
+## D-069 · Identity resolution, and audiences on the Web Push Subscriber schema (2026-12-23)
+
+- **Verdict:** APPROVE (founder request; a selling point, owned by the CTO). Roadmap priority P1.
+- **Found:** `customer_identities` was read by push, campaigns and the 360 view, but nothing ever wrote to it (0 rows on
+  dev). Joining duplicate profiles ran in the browser and deleted the duplicate's opt-outs.
+- **Links need proof.** Only the brand's own server (secret API key, new `identify` function) can say which customer a
+  browser belongs to. A public website key or a typed email never links: that browser would receive the customer's
+  messages. A customer id sent by the website SDK with an event is now ignored. This is the first part of SEC-13.
+- **Matching:** Marbee id → the brand's own id → email → mobile. Exactly one match is required. Unclear or conflicting
+  matches go to `identity_reviews`; nothing is merged or created automatically.
+- **Stitching (SQL 175):** a link moves the browser's push devices, events and website visits to the customer; triggers do
+  the same for everything after it. Shared browser: the device follows the last sign-in, old activity stays.
+- **Merging (SQL 175, `customer_merge`):** one transaction, every table that points at a customer, opt-outs kept, consent
+  never switched on, copy kept in `customer_merges`. It stops if both profiles have, for example, a loyalty balance.
+- **Push audiences (SQL 176)** are sets of devices, with the known customers behind them. Web Push lists only audiences on
+  that schema (changes D-065 for this channel) and custom conditions use subscriber fields first, then the known
+  customer's fields (changes D-068). The count and the send work the audience out on the server.
+- **Not built yet:** linking from a Marbee form, signed browser tokens, a screen for reviews, app push devices, an undo
+  button for merges.
+- **Known limit:** any member of a workspace can still write to `customer_identities` directly (older access rule). Tighten
+  it once the data imports that may use it are checked.
+- **Cost:** none. **Risk:** each website event does one more indexed lookup; include it in the load test (gate G3).
+- **Rollback:** SQL headers of 175 and 176.

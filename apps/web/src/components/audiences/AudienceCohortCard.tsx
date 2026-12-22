@@ -17,6 +17,7 @@ import { DeleteConfirmModal } from '@/components/journeys/DeleteConfirmModal';
 import { SelectCheckbox } from '@/components/bulk/SelectCheckbox';
 import { cronLabel, formatRelativeTime, type Audience } from '@/lib/audiences';
 import { cn } from '@/lib/utils';
+import { isPushSchema, pushAudienceText, type PushAudience } from '@/lib/push-audiences';
 import { AudienceSizeSparkline } from './AudienceSizeSparkline';
 
 type Props = {
@@ -30,6 +31,8 @@ type Props = {
   onToggleSelect?: () => void;
   /** Daily member counts (oldest first) for the growth line. */
   trend?: number[];
+  /** Live numbers when the audience is made of push devices. */
+  pushStat?: PushAudience;
 };
 
 const MODE = {
@@ -51,6 +54,7 @@ export function AudienceCohortCard({
   selected,
   onToggleSelect,
   trend,
+  pushStat,
 }: Props) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const mode = audience.creation_mode === 'ai' ? MODE.ai : audience.creation_mode === 'diy' ? MODE.diy : audience.creation_mode === 'list' ? MODE.list : MODE.template;
@@ -78,7 +82,7 @@ export function AudienceCohortCard({
               <ModeIcon className="h-4 w-4" />
             </span>
             <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[11px] font-medium text-slate-500">
-              <span className="truncate capitalize">{audience.schema_slug || 'customer'}</span>
+              <span className="truncate capitalize">{`Linked to ${(audience.schema_slug || 'customer').replace(/_/g, ' ')}`}</span>
               <span className="text-slate-300">·</span>
               <span>{mode.label}</span>
             </div>
@@ -120,10 +124,11 @@ export function AudienceCohortCard({
             <div className="min-w-0">
               <div className="flex items-baseline gap-1.5">
                 <span className="text-2xl font-bold tabular-nums tracking-tight text-slate-900">
-                  {(audience.member_count ?? 0).toLocaleString()}
+                  {(pushStat?.devices ?? audience.member_count ?? 0).toLocaleString()}
                 </span>
-                <span className="text-xs font-medium text-slate-500">members</span>
+                <span className="text-xs font-medium text-slate-500">{isPushSchema(audience.schema_slug) ? 'devices' : 'members'}</span>
               </div>
+              {pushStat && <p className={cn('text-[11px]', pushStat.error ? 'text-rose-700' : 'text-slate-600')}>{pushStat.error ?? pushAudienceText(pushStat)}</p>}
               <p className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-400">
                 <Users className="h-3 w-3" />
                 {audience.last_refreshed_at ? `Updated ${formatRelativeTime(audience.last_refreshed_at)}` : 'Not counted yet'}

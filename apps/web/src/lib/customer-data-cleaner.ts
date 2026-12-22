@@ -457,116 +457,12 @@ export async function mergeCustomerProfiles(
   const toMerge = duplicateIds.filter((id) => id !== masterId);
   if (!toMerge.length) return;
 
-  // 1. Fetch master and secondary customer records to enrich master with any missing data
-  const { data: records } = await supabase
-    .from('customers')
-    .select('*')
-    .in('id', [masterId, ...toMerge])
-    .eq('tenant_id', tenantId)
-    .eq('environment', environment);
-
-  const masterRecord = records?.find((r) => r.id === masterId);
-  const secondaryRecords = records?.filter((r) => r.id !== masterId) ?? [];
-
-  if (masterRecord && secondaryRecords.length > 0) {
-    const patch: Record<string, unknown> = {};
-    if (!masterRecord.first_name) {
-      const fn = secondaryRecords.find((r) => r.first_name)?.first_name;
-      if (fn) patch.first_name = fn;
-    }
-    if (!masterRecord.last_name) {
-      const ln = secondaryRecords.find((r) => r.last_name)?.last_name;
-      if (ln) patch.last_name = ln;
-    }
-    if (!masterRecord.mobile || String(masterRecord.mobile).includes('@')) {
-      const mob = secondaryRecords.find((r) => r.mobile && !String(r.mobile).includes('@'))?.mobile;
-      if (mob) patch.mobile = mob;
-    }
-    if (!masterRecord.city) {
-      const city = secondaryRecords.find((r) => r.city)?.city;
-      if (city) patch.city = city;
-    }
-    if (!masterRecord.country) {
-      const cty = secondaryRecords.find((r) => r.country)?.country;
-      if (cty) patch.country = cty;
-    }
-
-    if (Object.keys(patch).length > 0) {
-      await supabase
-        .from('customers')
-        .update(patch)
-        .eq('id', masterId)
-        .eq('tenant_id', tenantId)
-        .eq('environment', environment);
-    }
-  }
-
-  // 2. Re-link foreign key rows across all child tables to the master customer ID
-  try {
-    await supabase
-      .from('events')
-      .update({ customer_id: masterId })
-      .in('customer_id', toMerge)
-      .eq('tenant_id', tenantId)
-      .eq('environment', environment);
-  } catch (err) {
-    console.warn('events re-link:', err);
-  }
-
-  try {
-    await supabase
-      .from('journey_instances')
-      .update({ customer_id: masterId })
-      .in('customer_id', toMerge)
-      .eq('tenant_id', tenantId)
-      .eq('environment', environment);
-  } catch (err) {
-    console.warn('journey_instances re-link:', err);
-  }
-
-  try {
-    await supabase
-      .from('web_push_subscribers')
-      .update({ customer_id: masterId })
-      .in('customer_id', toMerge)
-      .eq('tenant_id', tenantId)
-      .eq('environment', environment);
-  } catch (err) {
-    console.warn('web_push_subscribers re-link:', err);
-  }
-
-  try {
-    await supabase
-      .from('customer_identities')
-      .update({ customer_id: masterId })
-      .in('customer_id', toMerge)
-      .eq('tenant_id', tenantId)
-      .eq('environment', environment);
-  } catch (err) {
-    console.warn('customer_identities re-link:', err);
-  }
-
-  try {
-    await supabase
-      .from('exclusions')
-      .delete()
-      .in('customer_id', toMerge)
-      .eq('tenant_id', tenantId)
-      .eq('environment', environment);
-  } catch (err) {
-    console.warn('exclusions clean:', err);
-  }
-
-  // 3. Hard-delete duplicate records
-  const { error: delError } = await supabase
-    .from('customers')
-    .delete()
-    .in('id', toMerge)
-    .eq('tenant_id', tenantId)
-    .eq('environment', environment);
-
-  if (delError) {
-    console.error('Failed to delete merged customer records:', delError);
+  // One transaction on the server (sql/175): keeps opt-outs, moves every linked record, keeps a copy of what was merged.
+  for (let i = 0; i < toMerge.length; i += 100) {
+    const { error } = await supabase.rpc('customer_merge', {
+      p_tenant_id: tenantId, p_environment: environment, p_master_id: masterId, p_duplicate_ids: toMerge.slice(i, i + 100),
+    });
+    if (error) throw new Error(error.code === 'PGRST202' ? 'Merging profiles needs a database update. Run SQL 175 first.' : error.message);
   }
 
   void logAudit({
