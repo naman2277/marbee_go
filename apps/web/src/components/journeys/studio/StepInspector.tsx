@@ -106,7 +106,7 @@ function Settings(p: Props) {
             <>
               <AudiencePick {...aud} value={txt(c.audience_id)} onChange={(audience_id) => set({ audience_id })} />
               <Field label="Read the audience" hint={repeat === 'once' ? 'Everybody in it enters when the journey starts.' : 'Each time, people who are in the audience enter, following the re-entry rule below.'}>
-                <Pick label="Read the audience" value={repeat} onChange={(r) => sched({ repeat: r })} options={[['once', 'once, at the start'], ['hourly', 'every hour'], ['daily', 'every day'], ['weekly', 'every week'], ['monthly', 'every month']]} />
+                <Pick label="Read the audience" value={repeat} onChange={(r) => sched({ repeat: r, ...(r === 'weekly' && !list<number>(s.days).length ? { days: [1] } : {}) })} options={[['once', 'once, at the start'], ['hourly', 'every hour'], ['daily', 'every day'], ['weekly', 'every week'], ['monthly', 'every month']]} />
               </Field>
               {['daily', 'weekly', 'monthly'].includes(repeat) && <Field label="At"><input type="time" value={txt(s.time) || '09:00'} onChange={(e) => sched({ time: e.target.value })} className={INPUT} /></Field>}
               {repeat === 'weekly' && <DayPicker label="Days" value={list<number>(s.days)} onChange={(days) => sched({ days })} />}

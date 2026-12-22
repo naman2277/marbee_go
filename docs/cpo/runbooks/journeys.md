@@ -37,7 +37,7 @@ WHERE j.jobname = 'marbee_journey_engine' ORDER BY start_time DESC LIMIT 5;
 
 ## Stop quickly
 
-- **One journey:** Pause (everybody stays where they are) or Stop (everybody leaves; pushes still in the queue are cancelled). It works at once.
+- **One journey:** Pause (nobody enters or moves; an exit event still takes a person out) or Stop (everybody leaves; pushes still in the queue are cancelled). It works at once.
 - **All journeys of all workspaces:** `UPDATE journey_engine_status SET enabled = FALSE;` Nobody enters, moves or is called within seconds. Nothing is lost; set it back to `TRUE` to go on. Every live journey shows that it is switched off.
 
 A push that the push worker has already taken cannot be called back.

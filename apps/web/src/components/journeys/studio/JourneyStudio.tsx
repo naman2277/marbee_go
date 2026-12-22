@@ -120,7 +120,7 @@ function Studio(p: StudioProps) {
     const start = txt(settings.starts_at);
     const who = c.kind === 'event' ? `From ${start ? when(start) : 'now'} on, everybody who does "${txt(c.event_type)}" enters`
       : `${a ? `"${a.name}" (about ${a.members.toLocaleString()} people)` : 'The audience'} enters ${repeat === 'once' ? (start ? `on ${when(start)}` : 'now') : `${repeat}${start ? `, from ${when(start)}` : ''}`}`;
-    return `Publish "${p.name}"?\n\n${who} and gets the messages of this journey.${state === 'draft' ? '' : ' People already inside finish on the version they entered on. People who were in it before only enter again if the entry step allows it.'}`;
+    return `Publish "${p.name}"?\n\n${who} and gets the messages of this journey.${state === 'paused' ? ' The journey is paused now: publishing starts it again.' : ''}${state === 'draft' ? '' : ' People already inside finish on the version they entered on. People who were in it before only enter again if the entry step allows it.'}`;
   };
   const publish = async () => {
     setBusy('publish'); setError(''); setNotice('');

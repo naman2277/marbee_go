@@ -75,7 +75,7 @@ console.log('\n-- Entry, re-entry, limits, exit rules');
   // goal, exit event, exit audience, longest time
   const [g, h, i, k] = await people(4); const vip = await audience([]);
   const jr = await waiting([g, h, i, k], { goal: { event_type: 'order', exit: true }, exit_events: ['cancel'], exit_audience_id: vip, timeout_days: '3' });
-  await event('order', cust(g)); await event('cancel', cust(h)); await db.query("INSERT INTO cohort_members (cohort_id, cohort_slug, tenant_id, environment, customer_id) VALUES ($1,'x',$2,'production',$3)", [vip, A, cust(i)]);
+  await event('order', cust(g)); await event('cancel', cust(h)); await db.query('UPDATE cohort_snapshots SET member_ids = member_ids || $2::uuid WHERE cohort_id=$1', [vip, cust(i)]);
   await T.run(); await due(jr); const why = Object.fromEntries((await q('SELECT right(customer_id::text,6)::int AS n, exit_reason FROM journey_instances WHERE journey_id=$1', [jr])).map((x) => [x.n, x.exit_reason]));
   ok(why[g] === 'Reached the goal' && why[h] === 'Exit event: cancel' && why[i].includes('audience') && (await T.stats(jr)).totals.goal === 1, 'goal, exit event and exit audience take people out', why); ok((await T.pushes(jr)).map((x) => x.n).join() === String(k), 'and only the one left gets the message');
   const [l] = await people(1); const jt = await T.live({ in: ['entry', { audience_id: await audience([cust(l)]) }], w: ['wait', { value: '30', unit: 'days' }], p: push(), x: ['exit'] }, ['in>w', 'w>p', 'p>x'], { timeout_days: '3' }); await T.run(); await T.later(jt, '3 days'); await T.run(); ok((await at(jt, l)) === 'exited@w', 'longest time in the journey');
@@ -97,7 +97,7 @@ console.log('\n-- Gate 2: killed at each stage');
   ok((await at(j, a)) === 'in@p' && (await T.stats(j)).totals.retrying === 1, 'the queue itself fails: the person stays at the message and is tried again', await T.where(j)); await T.later(j, '2 minutes'); await T.run(); ok((await T.pushes(j)).length === 1 && (await at(j, a)) === 'completed@x', 'and gets it once');
   await db.query("UPDATE journey_instances SET status='waiting', current_node_id='p', step_state='new', next_run_at=now() WHERE journey_id=$1", [j]); await T.run(); ok((await T.pushes(j)).length === 1, 'even when somebody is put back by hand: the same message is not queued twice');
   // events: a crash keeps them
-  const [b] = await people(1); const je = await T.live({ in: ['entry', { kind: 'event', event_type: 'boom' }], x: ['exit'] }, ['in>x']); await event('boom', cust(b)); await breakAt('journey_instances', 'BEFORE INSERT', () => T.run()); ok(!(await T.where(je))[b], '(crash while entering)'); await T.run(); ok((await at(je, b)) === 'completed@x', 'an event is not lost when entering crashes');
+  const [b] = await people(1); const je = await T.live({ in: ['entry', { kind: 'event', event_type: 'boom' }], x: ['exit'] }, ['in>x']); await event('boom', cust(b)); await breakAt('journey_instances', 'BEFORE INSERT', () => T.run()); ok(!(await T.where(je))[b], '(crash while entering)'); await db.query("UPDATE journey_event_inbox SET run_after = now()"); await T.run(); ok((await at(je, b)) === 'completed@x', 'an event is not lost when entering crashes');
 }
 
 console.log('\n-- Gate 4: deleted, merged');

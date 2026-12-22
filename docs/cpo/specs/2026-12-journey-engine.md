@@ -87,12 +87,21 @@ One person's error is caught alone: retried after 1, 5, 15 and 60 minutes, then 
 ### Re-entry, limits, exits
 
 Re-entry: never, always (after leaving), or after N days. Optional: maximum number of entries, start and end date, maximum
-time in the journey. Exit events, exit audience and a goal event (optionally ending the journey) are checked for everybody inside.
+time in the journey. Exit events, exit audience and a goal event (optionally ending the journey) are checked for everybody inside: events within a minute, also during a pause; the exit
+audience each time a person is moved, so somebody in a long wait leaves when the wait ends, before the next step.
+People who are already inside do not count as new entries towards the maximum.
+
+- **During a pause** nobody enters: entry events that happen then are not caught up after Resume.
+- **Publishing a paused journey starts it again**; the publish question says so.
+- **"Wait 1 day" is 24 hours**, so the local time moves by an hour over a clock change. "Wait until 09:00" stays 09:00.
+- An entry event that cannot be handled is tried again after 1, 5, 15 and 60 minutes, then hourly for a day, and the journey shows it.
 
 ### At send time (not at entry)
 
 Order: opted out or excluded → skip · no reachable device → skip · quiet hours → hold until they end · frequency cap reached
-→ skip · workspace daily limit reached → hold until the next day. "Skip" means the person moves on and the reason is shown.
+→ skip · workspace daily limit reached → hold until the next day (more devices than a whole day's limit: the devices used last). "Skip" means the person moves on and the reason is shown.
+Consent is the same rule as for campaigns: the browser's own permission and no opt-out or exclusion; the profile field "web push consent" is not read.
+Webhook, AI and offer steps never send out a person who was deleted meanwhile.
 A message is shown as **Queued**, then Delivered or Failed from the push worker. Never "sent" before it was.
 
 ### Merged profiles
