@@ -116,6 +116,12 @@
         "--strictPort"
       ],
       "port": 5181
+    },
+    {
+      "name": "web-local-db",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["tools/local-db/serve.mjs", "5191"],
+      "port": 5191
     }
   ]
 }
