@@ -134,7 +134,6 @@ export function CustomersPage() {
   const { data: summary } = useQuery({
     queryKey: ['customers-summary', tenantId, environment],
     queryFn: () => fetchCustomerListSummary(tenantId, environment),
-    enabled: activeTab === 'profiles',
   });
 
   // No badge when the list can't be read (SQL 179 not run yet): the tab itself says what to do.
@@ -270,7 +269,7 @@ export function CustomersPage() {
               activeTab === 'profiles' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
             }`}
           >
-            {summary?.total ?? 0}
+            {summary?.total ?? '…'}
           </span>
         </button>
 
