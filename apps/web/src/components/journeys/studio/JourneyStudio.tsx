@@ -132,7 +132,7 @@ function Studio(p: StudioProps) {
       if (!window.confirm(goLiveText())) return;
       const r = await p.onPublish();
       setCheck(r);
-      if (r.ok) { setPanel(null); setSelected(null); setNotice(`Version ${r.version} is live. People already inside finish on the version they entered on.`); } else { setSelected(null); setPanel('problems'); }
+      if (r.ok) { setPanel(null); setSelected(null); setNotice(`Version ${r.version} is live.${(r.version ?? 1) > 1 ? ' People already inside finish on the version they entered on.' : ''}`); } else { setSelected(null); setPanel('problems'); }
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(null); }
   };
   const doState = async (a: StateAction) => {
@@ -229,10 +229,10 @@ function Studio(p: StudioProps) {
           <span aria-live="polite" className={cn('whitespace-nowrap text-[11px]', saveState === 'failed' ? 'text-red-600' : 'text-gray-500')}>{ro ? 'View only' : saveState === 'saving' ? 'Saving…' : saveState === 'failed' ? 'Not saved' : dirty ? 'Unsaved changes' : 'All changes saved'}</span>
           {!ro && <><button type="button" aria-label="Undo" title="Undo (Ctrl+Z)" disabled={!history.current.past.length} onClick={() => travel('past', 'future')} className={icon}><Undo2 className="h-4 w-4" /></button><button type="button" aria-label="Redo" title="Redo (Ctrl+Y)" disabled={!history.current.future.length} onClick={() => travel('future', 'past')} className={icon}><Redo2 className="h-4 w-4" /></button></>}
           <div className="h-6 w-px bg-gray-200" />
-          <Link to={`/journeys/${p.journeyId}`} className={btn}><BarChart3 className="h-3.5 w-3.5" /> Results</Link>
-          <button type="button" aria-pressed={panel === 'settings'} onClick={() => openPanel('settings')} className={btn}><Settings className="h-3.5 w-3.5" /> Settings</button>
-          <button type="button" disabled={busy !== null} onClick={() => { setSelected(null); setPanel('problems'); void runCheck(); }} className={btn}><ShieldCheck className="h-3.5 w-3.5" /> Check{check && !check.ok && <span className="rounded-full bg-red-100 px-1.5 text-[10px] font-semibold text-red-700">{check.errors.length}</span>}</button>
-          {!ro && <button type="button" aria-pressed={panel === 'test'} onClick={() => openPanel('test')} className={btn}><FlaskConical className="h-3.5 w-3.5" /> Test</button>}
+          <Link to={`/journeys/${p.journeyId}`} aria-label="Results" title="Results" className={btn}><BarChart3 className="h-3.5 w-3.5" /> <span className="hidden xl:inline">Results</span></Link>
+          <button type="button" aria-pressed={panel === 'settings'} onClick={() => openPanel('settings')} aria-label="Settings" title="Settings" className={btn}><Settings className="h-3.5 w-3.5" /> <span className="hidden xl:inline">Settings</span></button>
+          <button type="button" disabled={busy !== null} onClick={() => { setSelected(null); setPanel('problems'); void runCheck(); }} aria-label="Check" title="Check" className={btn}><ShieldCheck className="h-3.5 w-3.5" /> <span className="hidden xl:inline">Check</span>{check && !check.ok && <span className="rounded-full bg-red-100 px-1.5 text-[10px] font-semibold text-red-700">{check.errors.length}</span>}</button>
+          {!ro && <button type="button" aria-pressed={panel === 'test'} onClick={() => openPanel('test')} aria-label="Test" title="Test" className={btn}><FlaskConical className="h-3.5 w-3.5" /> <span className="hidden xl:inline">Test</span></button>}
           {p.canPublish && running && (
             <div className="relative">
               <button type="button" aria-haspopup="menu" aria-expanded={menu} aria-label="Pause, close or stop" disabled={busy !== null} onClick={() => setMenu((v) => !v)} className={btn}>{busy === 'state' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MoreHorizontal className="h-3.5 w-3.5" />}</button>

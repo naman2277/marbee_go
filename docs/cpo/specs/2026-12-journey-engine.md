@@ -174,14 +174,14 @@ Rollback: header of SQL 181 (unschedule the cron line first, then drop; drafts a
 
 ## 11. Acceptance criteria
 
-- [ ] Journeys sits directly below Broadcast; list, dashboard and canvas look like Campaigns.
-- [ ] Publish, close the browser: people keep moving.
-- [ ] Two people take different paths in the same journey, at their own times.
-- [ ] A new version does not change the path of people already inside.
-- [ ] A crash in the middle, or two engines at once, never sends twice.
-- [ ] Opt-outs, quiet hours, caps are applied at the moment of sending.
-- [ ] Every step of section 6 is in the test report.
-- [ ] Another workspace can neither see nor change anything; `86_rls_isolation` passes.
+- [x] Journeys sits directly below Broadcast; list, dashboard and canvas look like Campaigns.
+- [ ] Publish, close the browser: people keep moving. (Needs the cron job: dev check D4.)
+- [x] Two people take different paths in the same journey, at their own times.
+- [x] A new version does not change the path of people already inside.
+- [ ] A crash in the middle, or two engines at once, never sends twice. (Crash: passed. Two at once: dev check D6.)
+- [x] Opt-outs, quiet hours, caps are applied at the moment of sending.
+- [x] Every step of section 6 is in the test report.
+- [x] Another workspace can neither see nor change anything; `86_rls_isolation` passes.
 
 ### Production gates
 
