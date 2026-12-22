@@ -213,8 +213,20 @@ BEGIN
 END $$;
 
 CREATE OR REPLACE FUNCTION public.decision_message_sync(p_since INTERVAL DEFAULT interval '2 hours') RETURNS INT LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-DECLARE n INT;
+DECLARE n INT; r RECORD;
 BEGIN
+  -- Campaign workflows: the Decision Engine step decides with the key 'run:<run>:<step>'; the messages of that run carry those offers.
+  FOR r IN SELECT d.run_id, d.tenant_id, d.environment, bool_and(d.status IN ('sent', 'cancelled', 'failed') AND coalesce(d.completed_at, d.created_at) < now() - interval '10 minutes') AS done FROM public.deliveries d
+      WHERE d.run_id IS NOT NULL AND d.created_at > now() - interval '45 days' AND EXISTS (SELECT 1 FROM public.customer_decisions x WHERE x.tenant_id = d.tenant_id AND x.environment = d.environment AND x.request_key LIKE 'run:' || d.run_id || ':%' AND x.status = 'reserved') GROUP BY 1, 2, 3 LIMIT 200 LOOP
+    INSERT INTO public.decision_messages (message_id, tenant_id, decision_id)
+      SELECT DISTINCT ON (l.message_id) l.message_id, r.tenant_id, x.id FROM public.deliveries d JOIN public.customer_delivery_log l ON l.delivery_id = d.id AND l.message_id IS NOT NULL
+        JOIN public.customer_decisions x ON x.tenant_id = r.tenant_id AND x.environment = r.environment AND x.request_key LIKE 'run:' || r.run_id || ':%' AND x.customer_id = l.customer_id AND x.arm <> 'none'
+      WHERE d.run_id = r.run_id AND d.tenant_id = r.tenant_id ORDER BY l.message_id, x.decided_at DESC ON CONFLICT DO NOTHING;
+    IF r.done THEN       -- every message of the run is finished: offers that no message carried give budget and code back
+      PERFORM public.decision__release(r.tenant_id, r.environment, ARRAY(SELECT x.id FROM public.customer_decisions x WHERE x.tenant_id = r.tenant_id AND x.environment = r.environment AND x.request_key LIKE 'run:' || r.run_id || ':%' AND x.status = 'reserved' AND x.arm <> 'none'
+        AND NOT EXISTS (SELECT 1 FROM public.decision_messages m WHERE m.decision_id = x.id)), NULL);
+    END IF;
+  END LOOP;
   WITH e AS (SELECT m.decision_id, min(e.timestamp) FILTER (WHERE e.event IN ('delivered', 'opened', 'clicked')) AS shown, min(e.timestamp) FILTER (WHERE e.event = 'clicked') AS clicked
       FROM (SELECT DISTINCT tenant_id FROM public.decision_messages WHERE created_at > now() - interval '45 days') t JOIN public.engagement_log e ON e.tenant_id = t.tenant_id AND e.timestamp > now() - p_since
       JOIN public.decision_messages m ON m.tenant_id = e.tenant_id AND m.message_id = e.message_id WHERE e.event IN ('delivered', 'opened', 'clicked') GROUP BY 1)

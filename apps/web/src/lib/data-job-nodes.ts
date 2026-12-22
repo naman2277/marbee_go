@@ -312,7 +312,7 @@ export const NODE_PALETTE: NodePaletteItem[] = [
   n('decision_engagement',   'Engagement',      'Decisioning', 'People who received or clicked messages, by date, campaign and channel', 'engagement', ['received','clicked','contact history','communication','sent','opened'], { popular: true, outputs: [{ id: 'engaged', label: 'Engaged' }, { id: 'not_engaged', label: 'Not engaged' }] }),
   n('decision_freq_cap',     'Frequency Cap',   'Decisioning', 'Suppress contacts who exceeded frequency limits',    'frequency_cap',  ['throttle','limit'], { outputs: [{ id: 'pass', label: 'Pass' }, { id: 'capped', label: 'Capped' }] }),
   n('decision_suppression',  'Suppression',     'Decisioning', 'Remove people on the exclusion list or without consent', 'suppression',    ['exclude','blocklist'], { outputs: [{ id: 'pass', label: 'Pass' }, { id: 'suppressed', label: 'Suppressed' }] }),
-  n('decision_engine',       'Decisioning',     'Decisioning', 'Pick the best offer per person with an Offers decision policy',  'decisioning',    ['nba','matrix','offer','best offer'], { outputs: [{ id: 'offer', label: 'Offer' }, { id: 'no_offer', label: 'No offer' }, { id: 'holdout', label: 'Holdout' }] }),
+  n('decision_engine',       'Decisioning',     'Decisioning', 'Give each person the best offer, or one fixed offer, with their own voucher code',  'decisioning',    ['nba','matrix','offer','best offer'], { outputs: [{ id: 'offer', label: 'Offer' }, { id: 'no_offer', label: 'No offer' }, { id: 'holdout', label: 'Control group' }] }),
   n('decision_score',        'Score',           'Decisioning', 'Calculate engagement or propensity score',             'score',          ['lead','propensity']),
 
   // ─── AI & PERSONALIZATION (6) ─────────────────────────────────────
@@ -455,7 +455,7 @@ export function defaultConfigForType(type: string): Record<string, unknown> {
     case 'decision_engagement': return { action: 'received', min_count: 1, date_mode: 'last', within: 7, unit: 'days', rel_from: 30, rel_to: 7, rel_unit: 'days', date_from: '', date_to: '', campaign_ids: [], delivery_text: '', campaign_text: '', channels: [], match_column: '', save_as: '' };
     case 'decision_freq_cap': return { channel: 'all', max_per_day: 3, max_per_week: 10, max_per_month: 30 };
     case 'decision_suppression': return { channel: 'all', require_consent: true };
-    case 'decision_engine': return { policy_slug: '', channel: '', customer_field: 'customer_id', cart_value_field: '', propensity_field: '', output_prefix: 'offer_' };
+    case 'decision_engine': return { mode: 'engine', policy_slug: '', offer_id: '', channel: '', customer_field: 'customer_id', cart_value_field: '', output_prefix: 'offer_' };
     case 'decision_score': return { model: 'engagement', field_weights: '', output_field: 'score' };
     // AI
     case 'ai_generate': return { provider: '', model: '', prompt: '', system_prompt: '', output_field: 'ai_text', temperature: 0.7, max_tokens: 400, max_rows: 1000 };
@@ -579,7 +579,7 @@ export function configSummary(stepType: string, config: Record<string, unknown>)
     case 'decision_engagement': return describeEngagement(config);
     case 'decision_freq_cap': return str('max_per_day') ? `${str('max_per_day')}/day` : 'Set caps';
     case 'decision_suppression': return `${str('channel') && str('channel') !== 'all' ? str('channel') : 'All channels'}${config.require_consent === true ? ' · consent required' : ''}`;
-    case 'decision_engine': return str('policy_slug') ? `Policy ${str('policy_slug')}` : 'Pick policy';
+    case 'decision_engine': return str('mode') === 'fixed' ? (str('offer_id') ? 'One fixed offer' : 'Pick an offer') : str('policy_slug') ? `Policy ${str('policy_slug')}` : 'Pick policy';
     case 'decision_score': return str('model') ? `${str('model')} model` : 'Set model';
     // AI
     case 'ai_generate': {
@@ -675,6 +675,7 @@ export type ConfigField =
   | { kind: 'multi_select'; key: string; label: string; options: { value: string; label: string }[]; hint?: string }
   | { kind: 'column_picker'; key: string; label: string; placeholder?: string; hint?: string }
   | { kind: 'folder_picker'; key: string; label: string; placeholder?: string; hint?: string }
+  | { kind: 'decision_picker'; key: string; label: string; source: 'policy' | 'offer'; hint?: string }
   | { kind: 'audience_picker'; key: string; label: string; hint?: string };
 
 export type VisibleWhen = { key: string; value: string };
@@ -1154,22 +1155,22 @@ export const NODE_CONFIG_FIELDS: Record<string, ConfigFieldExt[]> = {
     { kind: 'toggle', key: 'require_consent', label: 'Only people who gave marketing consent', hint: 'Suppresses people whose profile has no marketing consent, and rows with no customer profile.' },
   ],
   decision_engine: [
-    { kind: 'text', key: 'policy_slug', label: 'Decision policy', placeholder: 'weekend-best-offer', hint: 'Slug of an active policy in Offers → Decision policies. Its strategy, offers, boosts, holdout and fallback are used, plus each offer’s own eligibility rules and audience.' },
+    { kind: 'select', key: 'mode', label: 'Who chooses the offer', options: [
+      { value: 'engine', label: 'Marbee: the best offer for each person' },
+      { value: 'fixed', label: 'Me: one offer for everyone who may have it' },
+    ]},
+    { kind: 'decision_picker', source: 'policy', key: 'policy_slug', label: 'Decision policy', hint: 'Made in Loyalty → Decision engine.' },
+    { kind: 'decision_picker', source: 'offer', key: 'offer_id', label: 'Offer', visibleWhen: { key: 'mode', value: 'fixed' }, hint: 'The offer’s own rules, limits and dates still apply. The policy is not needed for a fixed offer.' },
     { kind: 'select', key: 'channel', label: 'Channel', options: [
-      { value: '', label: 'From the policy' },
-      { value: 'any', label: 'Any' },
+      { value: '', label: 'Any' },
       { value: 'email', label: 'Email' },
       { value: 'sms', label: 'SMS' },
       { value: 'whatsapp', label: 'WhatsApp' },
-      { value: 'push', label: 'Push' },
-      { value: 'web', label: 'Web' },
-      { value: 'app', label: 'App' },
-      { value: 'journey', label: 'Journey' },
-    ]},
+      { value: 'web_push', label: 'Web Push' },
+    ], hint: 'Choose the channel of the message that follows: people who did not agree to it get no offer.' },
     { kind: 'text', key: 'customer_field', label: 'Customer ID column', placeholder: 'customer_id', hint: 'Each row is looked up in this workspace’s customers.' },
-    { kind: 'text', key: 'cart_value_field', label: 'Cart value column (optional)', placeholder: 'cart_total', hint: 'Used for offers with a minimum purchase. Empty = 0.' },
-    { kind: 'text', key: 'propensity_field', label: 'Propensity column (optional)', placeholder: 'propensity', hint: 'Used by the Balanced and Personalized strategies. Empty = 1.' },
-    { kind: 'text', key: 'output_prefix', label: 'Prefix for added columns', placeholder: 'offer_', hint: 'Adds offer_id, offer_name, offer_value, offer_score …' },
+    { kind: 'text', key: 'cart_value_field', label: 'Cart value column (optional)', placeholder: 'cart_total', hint: 'For offers with a minimum purchase.' },
+    { kind: 'text', key: 'output_prefix', label: 'Prefix for added columns', placeholder: 'offer_', hint: 'Adds offer_name, offer_text, offer_value, offer_reason, and voucher_code and voucher_expires_at. Use them in the message as {{offer_text}} and {{voucher_code}}.' },
   ],
   decision_score: [
     { kind: 'select', key: 'model', label: 'Scoring model', options: [

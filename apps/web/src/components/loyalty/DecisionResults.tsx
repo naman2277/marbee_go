@@ -72,7 +72,7 @@ function Health({ r }: { r: Results }) {
     [!stale, h.last_purchase_at ? `Last purchase arrived on ${day(h.last_purchase_at)}${stale ? '. Without new purchases, results stay unknown' : ''}` : 'No purchases have arrived yet'],
     [h.no_control === 0, h.no_control === 0 ? 'Every live policy has a control group' : `${h.no_control} live ${h.no_control === 1 ? 'policy has' : 'policies have'} no control group, so the engine can learn little and cannot show its effect`],
     [h.learned, h.learned ? `Learning from ${num(h.finished)} finished decisions` : `Still using starting assumptions (${num(h.finished)} finished decisions)`],
-    [m?.status === 'active', m?.status === 'active' ? `Trained model in use since ${day(m.trained_at)}: ${percent(1 - m.metrics.error_new / m.metrics.error_before)} less error on ${num(m.metrics.tested)} test decisions` : m ? `The latest trained model (${day(m.trained_at)}) was not better, so the simpler method is used` : 'No trained model yet: it needs 500 finished decisions with 50 orders'],
+    [m?.status === 'active', m?.status === 'active' ? `Trained model in use since ${day(m.trained_at)}: ${percent(1 - m.metrics.error_new / m.metrics.error_before)} less error on ${num(m.metrics.tested)} test decisions` : m ? `The latest trained model (${day(m.trained_at)}) was not better, so the simpler method is used` : 'No trained model yet. Marbee tries every night once there are 500 finished decisions with 50 orders, 50 of them in the control group'],
   ];
   return (
     <Card><CardHeader title="Is it working well?" /><ul className="divide-y divide-slate-100">{rows.map(([ok, text]) => (

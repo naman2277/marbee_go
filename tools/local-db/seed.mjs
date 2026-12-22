@@ -30,4 +30,5 @@ export async function history({ db, q, one }, A) {
     await q(`UPDATE customer_decisions SET shown_at = decided_at + interval '1 hour', clicked_at = CASE WHEN hashtext(id::text) % 4 = 0 THEN decided_at + interval '2 hours' END WHERE request_key = $1 AND arm <> 'none'`, ['week' + w]);
   }
   await q(`INSERT INTO events (tenant_id, environment, event_type, timestamp, properties) VALUES ('${A}','${P}','order',now() - interval '1 hour','{"total":900}')`); await q('SELECT decision_learn_tick()');
+  await q(`INSERT INTO web_push_subscribers (tenant_id, environment, fcm_token, customer_id, subscription_status, permission_status, browser, os, device) SELECT '${A}','${P}','made-up-'||c.id,c.id,'active','granted','Chrome','Android','mobile' FROM customers c WHERE c.tenant_id='${A}' ORDER BY c.email LIMIT 60`);
 }
