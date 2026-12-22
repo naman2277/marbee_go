@@ -3,11 +3,12 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, MoreHorizontal, Pencil, RotateCcw, Search } from 'lucide-react';
 import { Button } from '@/components/ui';
-import { Breadcrumbs, FunnelBars, KpiCard, SectionCard, TabBar } from '@/components/campaigns/CampaignUi';
+import { FunnelBars, KpiCard, SectionCard, TabBar } from '@/components/campaigns/CampaignUi';
 import { RenameModal } from '@/components/journeys/RenameModal';
 import { STATE_ACTIONS, StateBadge } from '@/components/journeys/studio/JourneyStudio';
 import { VisitBadge, VisitDrawer, whereNow } from '@/components/journeys/studio/VisitPath';
 import { useAuth } from '@/contexts/AuthContext';
+import { setBreadcrumbOverride } from '@/lib/breadcrumb-override';
 import { fetchJourneyDetail, journeyType, renameJourney, resolveJourneyVersion } from '@/lib/journeys';
 import { engineProblem, fetchJourneyCustomers, fetchJourneyStats, readCanvas, removeFromJourney, retryJourney, setJourneyState, STATE_META, stepDef, when, type JourneyStats, type JourneyVisitRow, type StateAction } from '@/lib/journey-engine';
 
@@ -29,6 +30,11 @@ export function JourneyDashboardPage() {
   const q = useQuery({ queryKey: ['journey', id, tenantId, environment], queryFn: () => fetchJourneyDetail(id, tenantId, environment), enabled: Boolean(id && tenantId) });
   const statsQ = useQuery({ queryKey: ['journey-stats', id], queryFn: () => fetchJourneyStats(id), refetchInterval: 15_000, retry: false, enabled: Boolean(q.data) });
   const s = statsQ.data;
+  const name = q.data?.name;
+  useEffect(() => {
+    if (name) setBreadcrumbOverride({ path: `/journeys/${id}`, crumbs: [{ label: 'Journeys', path: '/journeys' }, { label: name }] });
+    return () => setBreadcrumbOverride(null);
+  }, [id, name]);
   const canvas = useMemo(() => readCanvas(resolveJourneyVersion(q.data)?.canvas_json), [q.data]);
   const refresh = () => ['journey', 'journey-stats', 'journey-people', 'journey-visit', 'journey-list-stats', 'journeys'].forEach((k) => void qc.invalidateQueries({ queryKey: [k] }));
   const act = useMutation({ mutationFn: (fn: () => Promise<string | void>) => fn(), onMutate: () => { setError(''); setNotice(''); }, onSuccess: (m) => { if (m) setNotice(m); refresh(); }, onError: (e: Error) => setError(e.message) });
@@ -42,7 +48,6 @@ export function JourneyDashboardPage() {
   const trouble = engineProblem(s);
   return (
     <div className="space-y-5">
-      <Breadcrumbs items={[{ label: 'Journeys', to: '/journeys' }, { label: j.name }]} />
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="flex flex-wrap items-center gap-2.5 text-2xl font-extrabold tracking-tight text-slate-900">{j.name}{hasPermission('journeys.write') && <button type="button" aria-label="Rename" onClick={() => setRename(j.name)} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"><Pencil className="h-4 w-4" /></button>}{s && <StateBadge state={st} />}</h1>
@@ -97,7 +102,7 @@ function Overview({ s, nodes, onStep, onStatus, onRetry }: { s?: JourneyStats; n
         </SectionCard>
         <div className="space-y-5">
           <SectionCard title="Web push"><FunnelBars rows={[{ label: 'People sent to', value: messages.sent, color: 'bg-indigo-500' }, { label: 'Delivered', value: messages.delivered, color: 'bg-emerald-500' }, { label: 'Clicked', value: messages.clicked, color: 'bg-sky-500' }, { label: 'Not sent', value: messages.skipped, color: 'bg-slate-400' }]} /><p className="mt-3 text-[11px] text-slate-500">"Delivered" means the push service accepted it for the person's browser.</p></SectionCard>
-          <SectionCard title="Why people left">{s.reasons?.length ? <ul className="space-y-2 text-xs">{s.reasons.map((r, i) => <li key={i} className="flex items-start justify-between gap-3"><span className="text-slate-700">{r.reason}</span><b className="tabular-nums text-slate-900">{r.n.toLocaleString()}</b></li>)}</ul> : <p className="text-xs text-slate-500">Nobody has left yet.</p>}</SectionCard>
+          <SectionCard title="How visits ended">{s.reasons?.length ? <ul className="space-y-2 text-xs">{s.reasons.map((r, i) => <li key={i} className="flex items-start justify-between gap-3"><span className="text-slate-700">{r.reason}</span><b className="tabular-nums text-slate-900">{r.n.toLocaleString()}</b></li>)}</ul> : <p className="text-xs text-slate-500">Nobody has finished or left yet.</p>}</SectionCard>
         </div>
       </div>
     </div>

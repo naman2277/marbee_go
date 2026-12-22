@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import ReactFlow, { applyEdgeChanges, applyNodeChanges, Background, BackgroundVariant, Controls, MiniMap, ReactFlowProvider, useReactFlow, type Connection, type EdgeChange, type NodeChange } from 'reactflow';
 import 'reactflow/dist/style.css';
 import { ArrowLeft, BarChart3, FlaskConical, Loader2, MoreHorizontal, Pause, Play, Plus, Redo2, Rocket, Search, Settings, ShieldCheck, Square, Undo2, X } from 'lucide-react';
-import { engineProblem, fetchAudiencesForJourney, journeyValues, makesLoop, newNode, stepDef, stepOuts, STATE_META, STEP_CATEGORIES, STEPS, when, writeCanvas, type CheckResult, type JourneyCanvasJson, type JourneyEdge, type JourneyNode, type JourneyStats, type StateAction, type StepConfig, type TestResult } from '@/lib/journey-engine';
+import { engineProblem, fetchAudiencesForJourney, journeyValues, makesLoop, newNode, stepDef, stepOuts, STATE_META, STEP_CATEGORIES, STEPS, txt, when, writeCanvas, type CheckResult, type JourneyCanvasJson, type JourneyEdge, type JourneyNode, type JourneyStats, type StateAction, type StepConfig, type TestResult } from '@/lib/journey-engine';
 import { cn } from '@/lib/utils';
 import { StepInspector } from './StepInspector';
 import { ProblemsPanel, SettingsPanel, TestPanel } from './SidePanels';
@@ -111,10 +111,25 @@ function Studio(p: StudioProps) {
     setBusy('check'); setError('');
     try { await save(); setCheck(await p.onCheck()); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(null); }
   }, [p, save]);
+  /** Who gets in, and when: real people get real messages from here on. */
+  const goLiveText = () => {
+    const { nodes, settings } = docRef.current;
+    const c = nodes.find((n) => n.data.stepType === 'entry')?.data.config ?? {};
+    const a = (audQ.data ?? []).find((x) => x.id === c.audience_id);
+    const repeat = txt((c.schedule as { repeat?: string } | undefined)?.repeat) || 'once';
+    const start = txt(settings.starts_at);
+    const who = c.kind === 'event' ? `From ${start ? when(start) : 'now'} on, everybody who does "${txt(c.event_type)}" enters`
+      : `${a ? `"${a.name}" (about ${a.members.toLocaleString()} people)` : 'The audience'} enters ${repeat === 'once' ? (start ? `on ${when(start)}` : 'now') : `${repeat}${start ? `, from ${when(start)}` : ''}`}`;
+    return `Publish "${p.name}"?\n\n${who} and gets the messages of this journey.${state === 'draft' ? '' : ' People already inside finish on the version they entered on. People who were in it before only enter again if the entry step allows it.'}`;
+  };
   const publish = async () => {
     setBusy('publish'); setError(''); setNotice('');
     try {
       await save();
+      const ready = await p.onCheck();
+      setCheck(ready);
+      if (!ready.ok) { setSelected(null); setPanel('problems'); return; }
+      if (!window.confirm(goLiveText())) return;
       const r = await p.onPublish();
       setCheck(r);
       if (r.ok) { setPanel(null); setSelected(null); setNotice(`Version ${r.version} is live. People already inside finish on the version they entered on.`); } else { setSelected(null); setPanel('problems'); }
@@ -271,7 +286,7 @@ function Studio(p: StudioProps) {
             </ReactFlow>
             {state !== 'draft' && p.stats?.totals && <p className="pointer-events-none absolute right-3 top-3 rounded-lg border border-gray-200 bg-white/95 px-3 py-1.5 text-[11px] text-gray-600 shadow-sm"><b className="text-gray-900">{p.stats.totals.inside.toLocaleString()}</b> inside, <b className="text-gray-900">{p.stats.totals.entered.toLocaleString()}</b> entered in total{p.stats.next_entry_at && state === 'live' ? `. Next entry ${when(p.stats.next_entry_at)}` : ''}</p>}
           </div>
-          {node ? <StepInspector node={node} nodes={doc.nodes} edges={doc.edges} values={journeyValues(doc.nodes)} tenantId={p.tenantId} environment={p.environment} readOnly={ro}
+          {node ? <StepInspector timezone={txt(doc.settings.timezone)} node={node} nodes={doc.nodes} edges={doc.edges} values={journeyValues(doc.nodes)} tenantId={p.tenantId} environment={p.environment} readOnly={ro}
               problems={[...(check?.errors ?? []).map((x) => ({ ...x, level: 'error' as const })), ...(check?.warnings ?? []).map((x) => ({ ...x, level: 'warning' as const }))].filter((x) => x.node_id === node.id)}
               onChange={(config: StepConfig) => setNode(node.id, { config })} onLabel={(label) => setNode(node.id, { label })} onDelete={() => remove(node.id)} onClose={() => setSelected(null)} onLink={(out, t) => link(node.id, out, t)} />
             : panel === 'settings' ? <SettingsPanel s={doc.settings} onChange={(settings) => edit((d) => ({ ...d, settings }))} onClose={() => setPanel(null)} tenantId={p.tenantId} environment={p.environment} readOnly={ro} />

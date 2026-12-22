@@ -112,7 +112,7 @@ export function TabBar<T extends string>({
   onChange: (id: T) => void;
 }) {
   return (
-    <div className="flex gap-1 overflow-x-auto border-b border-slate-200">
+    <div className="flex gap-1 overflow-x-auto overflow-y-hidden border-b border-slate-200">
       {tabs.map((t) => (
         <button
           key={t.id}

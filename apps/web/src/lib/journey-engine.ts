@@ -320,7 +320,7 @@ export function describeEvent(e: { event: string; details?: Record<string, unkno
     case 'held': return { text: `Message held${until}${why ? `: ${why}` : ''}`, tone: 'wait' };
     case 'queued': return d.test
       ? { text: `Would send "${txt(d.title)}" to ${txt(d.devices)} device(s)`, tone: 'ok' }
-      : { text: `Message "${txt(d.title)}" given to the push service for ${txt(d.devices)} device(s)`, tone: 'ok' };
+      : { text: `Message "${txt(d.title)}" queued for ${txt(d.devices)} device(s)`, tone: 'ok' };
     case 'skipped': return { text: `${d.test ? 'Would not send' : 'Not sent'}${why ? `: ${why}` : ''}`, tone: 'skip' };
     case 'passed': {
       const o = txt(d.out);

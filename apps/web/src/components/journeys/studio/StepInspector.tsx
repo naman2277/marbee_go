@@ -8,6 +8,7 @@ import { fetchAudiencesForJourney, fetchEventTypes, fetchOfferPolicies, list, st
 import { AREA, Check, COMPARE, DayPicker, EventRules, Field, INPUT, noValue, Pick, Span } from './fields';
 
 type Props = {
+  timezone?: string;
   node: JourneyNode; nodes: JourneyNode[]; edges: JourneyEdge[]; values: string[]; problems: (Problem & { level: 'error' | 'warning' })[];
   tenantId: string; environment: string; readOnly: boolean;
   onChange: (config: StepConfig) => void; onLabel: (label: string) => void; onDelete: () => void; onClose: () => void; onLink: (out: string, target: string) => void;
@@ -122,7 +123,7 @@ function Settings(p: Props) {
     case 'send_web_push':
       return (
         <>
-          <SendPushActivityConfigurator activityName={node.data.label} onActivityNameChange={p.onLabel} config={c} onChange={p.onChange} tenantId={tenantId} environment={environment} columns={columns} />
+          <SendPushActivityConfigurator activityName={node.data.label} onActivityNameChange={p.onLabel} config={c} onChange={p.onChange} tenantId={tenantId} environment={environment} columns={columns} journeyTz={p.timezone || 'Asia/Kolkata'} />
           <p className="text-[10.5px] leading-snug text-gray-500">Opt-outs, exclusions, quiet hours and message limits are checked at the moment of sending. People without a device that accepts web push are counted as "not sent" and move on.</p>
         </>
       );
