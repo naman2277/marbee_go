@@ -18,6 +18,8 @@ ALTER TABLE public.offer_decision_policies
   ADD COLUMN IF NOT EXISTS goal TEXT NOT NULL DEFAULT 'margin' CHECK (goal IN ('margin', 'revenue', 'orders')),
   ADD COLUMN IF NOT EXISTS allowed_actions TEXT[] NOT NULL DEFAULT ARRAY['offer', 'voucher', 'points_bonus', 'tier_nudge', 'expiry_nudge'],
   ADD COLUMN IF NOT EXISTS holdout_salt TEXT NOT NULL DEFAULT gen_random_uuid()::text;   -- never changes: keeps the control group stable
+-- Profit cannot be worked out without a margin. Older policies without one count sales minus the cost of the offer, and now say so.
+UPDATE public.offer_decision_policies SET goal = 'revenue' WHERE goal = 'margin' AND status <> 'draft' AND nullif(settings ->> 'margin_pct', '') IS NULL;
 ALTER TABLE public.loyalty_offers
   ADD COLUMN IF NOT EXISTS budget_reserved NUMERIC(14, 2) NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS reserved_count INT NOT NULL DEFAULT 0;
@@ -224,7 +226,7 @@ CREATE OR REPLACE FUNCTION public.decision__why(p_code TEXT) RETURNS TEXT LANGUA
     WHEN 'rules_unreadable' THEN 'The offer''s rules use a field the engine does not use, such as gender, or cannot be read'
     WHEN 'cart' THEN 'The cart is below the offer''s minimum' WHEN 'cost_unknown' THEN 'The cost of the offer is unknown: set its cost per use, or the typical order value in the policy'
     WHEN 'margin' THEN 'The offer would leave less margin than the policy allows'
-    WHEN 'less_gain' THEN 'Expected to earn less than the chosen action' WHEN 'loss' THEN 'Expected to cost more than it brings in'
+    WHEN 'less_gain' THEN 'Expected to earn less than the chosen action' WHEN 'loss' THEN 'Expected to cost more than it brings in' WHEN 'unsure' THEN 'It may help, but the results so far are not clear enough'
     ELSE p_code END;
 $$;
 
@@ -408,10 +410,10 @@ BEGIN
 
   -- 4. Chance of an order without and with the action.
   SELECT coalesce(jsonb_object_agg(kind, to_jsonb(weights)), '{}') INTO v_models FROM public.decision_models WHERE tenant_id = p_tenant AND environment = p_env AND status = 'active';
-  UPDATE pg_temp._dc_c c SET n0 = st.t, base = (decision__prior_rate(c.stage, 7) * k + st.s) / (k + st.t),
+  UPDATE pg_temp._dc_c c SET n0 = st.t, base = (decision__prior_rate(c.stage, 7) * st.k0 + st.s) / (st.k0 + st.t),      -- the assumption fades fast: otherwise it would look like an effect of the offers
     v = CASE WHEN v_goal = 'margin' THEN c.ov * coalesce(v_margin, 1) ELSE c.ov END
   FROM pg_temp._dc_c y LEFT JOIN public.decision_stats d ON d.tenant_id = p_tenant AND d.environment = p_env AND d.stage = y.stage AND d.arm = 'none'
-  CROSS JOIN LATERAL (SELECT coalesce(d.trials, 0) AS t, coalesce(d.successes, 0) AS s) st WHERE y.customer_id = c.customer_id;
+  CROSS JOIN LATERAL (SELECT coalesce(d.trials, 0) AS t, coalesce(d.successes, 0) AS s, k * k / (k + coalesce(d.trials, 0)) AS k0) st WHERE y.customer_id = c.customer_id;
   UPDATE pg_temp._dc_c c SET p0 = least(greatest(CASE
       WHEN v_models ? 'none' THEN decision__score(ARRAY(SELECT jsonb_array_elements_text(v_models -> 'none')::float8), decision__vector(c.f, c.stage, 0))
       WHEN c.usual IS NOT NULL THEN c.base + (c.usual - c.base) * (c.orders / (c.orders + 3.0)) * (200 / (200 + c.n0)) ELSE c.base END, 0.0005), 0.9);
@@ -436,7 +438,7 @@ BEGIN
     v_round := v_round + 1;
     UPDATE pg_temp._dc_c c SET intended = g.arm, reason = g.reason, prob = 1, explored = FALSE
     FROM (SELECT c2.customer_id, coalesce(b.arm, 'none') AS arm, CASE WHEN b.arm IS NOT NULL THEN CASE WHEN v_fixed IS NULL THEN 'best' ELSE 'fixed' END WHEN any_ok.ok THEN 'nothing_better' ELSE 'no_options' END AS reason
-      FROM pg_temp._dc_c c2 LEFT JOIN LATERAL (SELECT a.arm FROM pg_temp._dc_a a WHERE a.customer_id = c2.customer_id AND a.problem IS NULL AND (v_fixed IS NOT NULL OR a.ev > v_mingain) ORDER BY a.ev DESC NULLS LAST, a.priority DESC, a.arm LIMIT 1) b ON TRUE
+      FROM pg_temp._dc_c c2 LEFT JOIN LATERAL (SELECT a.arm FROM pg_temp._dc_a a WHERE a.customer_id = c2.customer_id AND a.problem IS NULL AND (v_fixed IS NOT NULL OR a.ev > v_mingain + least(1, c2.n0 / 200) * coalesce(a.sd, 0)) ORDER BY a.ev DESC NULLS LAST, a.priority DESC, a.arm LIMIT 1) b ON TRUE
       CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM pg_temp._dc_a a WHERE a.customer_id = c2.customer_id AND a.problem IS NULL) AS ok) any_ok WHERE NOT c2.settled) g
     WHERE c.customer_id = g.customer_id;
     IF v_eps > 0 AND v_fixed IS NULL THEN
@@ -451,10 +453,10 @@ BEGIN
       UPDATE pg_temp._dc_c c SET prob = p.p, explored = p.arm <> c.intended, reason = CASE WHEN p.arm = c.intended THEN c.reason ELSE 'explore' END, intended = p.arm
       FROM pick p WHERE p.customer_id = c.customer_id AND NOT c.settled;
     END IF;
-    n := 0;
-    WITH want AS (SELECT c.customer_id, a.arm, a.cost, w.budget_room, w.count_room, sum(a.cost) OVER o AS cost_sum, row_number() OVER o AS cnt
+    n := 0;      -- the control group stands in the same queue without using anything up, so both groups are cut off at the same point
+    WITH want AS (SELECT c.customer_id, a.arm, w.budget_room, w.count_room, coalesce(sum(a.cost) FILTER (WHERE NOT c.control) OVER o, 0) + CASE WHEN c.control THEN a.cost ELSE 0 END AS cost_sum, count(*) FILTER (WHERE NOT c.control) OVER o + c.control::int AS cnt
         FROM pg_temp._dc_c c JOIN pg_temp._dc_a a ON a.customer_id = c.customer_id AND a.arm = c.intended JOIN pg_temp._dc_o w ON w.id = a.offer_id
-        WHERE NOT c.settled AND NOT c.control AND (w.budget_room IS NOT NULL OR w.count_room IS NOT NULL) WINDOW o AS (PARTITION BY a.offer_id ORDER BY a.ev DESC NULLS LAST, c.customer_id ROWS UNBOUNDED PRECEDING)),
+        WHERE NOT c.settled AND (w.budget_room IS NOT NULL OR w.count_room IS NOT NULL) WINDOW o AS (PARTITION BY a.offer_id ORDER BY a.ev DESC NULLS LAST, c.customer_id ROWS UNBOUNDED PRECEDING)),
     out_of AS (UPDATE pg_temp._dc_a a SET problem = CASE WHEN w.cost_sum > w.budget_room THEN 'budget' ELSE 'stock' END FROM want w
       WHERE a.customer_id = w.customer_id AND a.arm = w.arm AND (w.cost_sum > w.budget_room OR w.cnt > w.count_room) RETURNING a.customer_id)
     SELECT count(*) INTO n FROM out_of;
@@ -486,7 +488,7 @@ BEGIN
       CASE WHEN c.blocked IS NOT NULL THEN 'rules' WHEN a.model OR (a.arm IS NULL AND v_models ? 'none') THEN 'model' WHEN coalesce(a.n_data, c.n0) >= 20 THEN 'early_data' ELSE 'rules' END,
       CASE WHEN a.sd > 0 THEN decision__phi(a.ev / a.sd) WHEN a.arm IS NULL THEN (SELECT 1 - decision__phi(z.ev / z.sd) FROM pg_temp._dc_a z WHERE z.customer_id = c.customer_id AND z.problem IS NULL AND z.sd > 0 ORDER BY z.ev DESC LIMIT 1) END, decision__window(c.p0, v_win), a.p1, round(a.ev::numeric, 2), round(c.ov, 2), c.stage,
       c.f || CASE WHEN a.depth IS NOT NULL THEN jsonb_build_object('depth', round(a.depth::numeric, 4)) ELSE '{}' END,
-      (SELECT jsonb_object_agg(z.arm, coalesce(z.problem, CASE WHEN z.ev <= v_mingain THEN 'loss' ELSE 'less_gain' END)) FROM pg_temp._dc_a z WHERE z.customer_id = c.customer_id AND z.arm <> c.intended),
+      (SELECT jsonb_object_agg(z.arm, coalesce(z.problem, CASE WHEN z.ev <= v_mingain THEN 'loss' WHEN c.intended = 'none' AND NOT c.explored THEN 'unsure' ELSE 'less_gain' END)) FROM pg_temp._dc_a z WHERE z.customer_id = c.customer_id AND z.arm <> c.intended),
       CASE WHEN c.arm <> 'none' THEN coalesce(a.cost, 0) ELSE 0 END, CASE WHEN c.arm = 'none' THEN 'done' ELSE 'reserved' END,
       CASE WHEN c.arm <> 'none' THEN least(c.code_expires, (w.o).ends_at, greatest(p_now, coalesce((ctx ->> 'send_at')::timestamptz, p_now)) + make_interval(days => v_keep)) END, v_win
     FROM pg_temp._dc_c c LEFT JOIN pg_temp._dc_a a ON a.customer_id = c.customer_id AND a.arm = c.intended LEFT JOIN pg_temp._dc_o w ON w.id = a.offer_id
@@ -660,7 +662,7 @@ BEGIN
     UPDATE public.loyalty_offers SET budget_spent = budget_spent + v_cost, redemption_count = redemption_count + 1 WHERE id = v_offer;
   ELSIF OLD.reversed_at IS NULL AND NEW.reversed_at IS NOT NULL THEN
     SELECT * INTO d FROM public.customer_decisions x WHERE x.redemption_id = NEW.id FOR UPDATE;
-    UPDATE public.customer_decisions SET status = CASE WHEN expires_at > now() AND outcome IS NULL THEN 'confirmed' ELSE 'expired' END, redemption_id = NULL, converted_at = NULL, revenue = NULL, outcome = CASE WHEN outcome IS NOT NULL THEN FALSE END WHERE id = d.id;
+    UPDATE public.customer_decisions SET status = CASE WHEN expires_at > now() AND outcome IS NULL THEN 'confirmed' ELSE 'expired' END, redemption_id = NULL, converted_at = CASE WHEN outcome IS NOT NULL THEN converted_at END, revenue = CASE WHEN outcome IS NOT NULL THEN revenue END WHERE id = d.id;      -- a finished result stays: refunds of the control group are not seen either
     v_cost := coalesce(NEW.discount, d.held_cost, 0);
     UPDATE public.loyalty_offers SET budget_spent = greatest(budget_spent - v_cost, 0), redemption_count = greatest(redemption_count - 1, 0) WHERE id = v_offer;
   ELSE RETURN NULL;
@@ -718,6 +720,7 @@ BEGIN
     IF p_payload ->> 'status' = 'active' THEN PERFORM public.loyalty__guard(p_tenant_id, p_environment, 'loyalty.publish'); END IF;
     o.status := p_payload ->> 'status';
   END IF;
+  IF o.status = 'active' AND o.goal = 'margin' AND NOT s ? 'margin_pct' THEN RAISE EXCEPTION 'Fill in the margin on an order, or choose another goal: without it the engine cannot work out a profit' USING ERRCODE = 'check_violation'; END IF;
   IF p_payload ? 'offer_ids' THEN
     v_ids := ARRAY(SELECT DISTINCT jsonb_array_elements_text(coalesce(nullif(p_payload -> 'offer_ids', 'null'), '[]'))::uuid);
     IF (SELECT count(*) FROM public.loyalty_offers WHERE id = ANY (v_ids) AND tenant_id = p_tenant_id AND environment = p_environment) <> cardinality(v_ids) THEN RAISE EXCEPTION 'An offer was not found in this workspace' USING ERRCODE = 'P0002'; END IF;

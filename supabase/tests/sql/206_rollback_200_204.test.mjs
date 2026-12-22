@@ -5,7 +5,7 @@ import { setup, reporter, A, UA } from './_loyalty_harness.mjs';
 const t = reporter(); const { ok } = t; const { db, as, q, one } = await setup(); const P = 'production';
 const files = ['200_loyalty_ledger', '201_vouchers', '202_decision_engine', '203_decision_learning', '204_broadcast_offers']; const src = Object.fromEntries(files.map((f) => [f, readFileSync(`supabase/sql/${f}.sql`, 'utf8').replace(/\r/g, '')]));
 const c = await one(`INSERT INTO customers (tenant_id, environment, email, consent_email) VALUES ($1,$2,'p1@test.example',true) RETURNING id`, [A, P]);
-await one(`SELECT upsert_loyalty_offer($1,$2,NULL,$3)`, [A, P, { name: 'Ten', slug: 'ten', offer_type: 'discount_percent', offer_value: 10, status: 'active' }]); await one(`SELECT decision_policy_save($1,$2,NULL,$3)`, [A, P, { name: 'P', status: 'active', settings: {} }]);
+await one(`SELECT upsert_loyalty_offer($1,$2,NULL,$3)`, [A, P, { name: 'Ten', slug: 'ten', offer_type: 'discount_percent', offer_value: 10, status: 'active' }]); await one(`SELECT decision_policy_save($1,$2,NULL,$3)`, [A, P, { name: 'P', status: 'active', settings: { margin_pct: 50 } }]);
 await q(`SELECT decide_action($1,$2,'p',$3,'{}','k')`, [A, P, c]);
 const fns = async () => (await q(`SELECT DISTINCT proname n FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname='public'`)).map((x) => x.n);
 const drop = async (names) => { for (const r of await q(`SELECT p.oid::regprocedure::text sig FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname='public' AND p.proname = ANY($1)`, [names])) await db.exec(`DROP FUNCTION IF EXISTS ${r.sig} CASCADE`); };

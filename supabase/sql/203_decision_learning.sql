@@ -31,14 +31,23 @@ CREATE TRIGGER decision_holdout_changed BEFORE UPDATE OF settings ON public.offe
 CREATE OR REPLACE FUNCTION public.decision__rebuild_stats(p_tenant UUID, p_env TEXT, p_now TIMESTAMPTZ) RETURNS INT LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE n INT;
 BEGIN
+  -- Fair comparison: who got an offer may differ from who was left alone (points only go to members; regular buyers often need no offer). Orders after an
+  -- action are therefore corrected by how often the same sort of customer (stage, member, usual pace) orders without one.
+  -- Several decisions for one customer in one week count as one.
   PERFORM pg_advisory_xact_lock(hashtext('decision_stats:' || p_tenant || p_env));
   DELETE FROM public.decision_stats WHERE tenant_id = p_tenant AND environment = p_env;
   INSERT INTO public.decision_stats (tenant_id, environment, stage, arm, kind, trials, successes, updated_at)
-  SELECT p_tenant, p_env, d.stage, d.arm, CASE WHEN d.arm = 'none' THEN 'none' ELSE min(d.kind) END, sum(w.w), coalesce(sum(w.w) FILTER (WHERE d.converted_at <= d.decided_at + interval '7 days'), 0), p_now
-  FROM public.customer_decisions d CROSS JOIN LATERAL (SELECT power(0.5::float8, extract(epoch FROM p_now - d.decided_at)::float8 / (45 * 86400)) AS w) w
+  WITH d AS (SELECT d.stage, d.arm, d.kind, (d.converted_at <= d.decided_at + interval '7 days') IS TRUE AS hit,
+      coalesce(d.features ->> 'member', '') || width_bucket(coalesce((d.features ->> 'usual_rate')::float8, -1), ARRAY[0, 0.05, 0.12]::float8[]) AS sort,
+      power(0.5::float8, extract(epoch FROM p_now - d.decided_at)::float8 / (45 * 86400)) / count(*) OVER (PARTITION BY d.customer_id, d.arm, floor(extract(epoch FROM d.decided_at) / 604800)) AS w
+  FROM public.customer_decisions d
   WHERE d.tenant_id = p_tenant AND d.environment = p_env AND d.outcome IS NOT NULL AND d.status <> 'void' AND d.policy_id IS NOT NULL AND d.decided_at > p_now - interval '1 year'
-    AND (d.arm <> 'none' OR d.is_control OR d.explored)
-  GROUP BY d.stage, d.arm;
+    AND (d.arm <> 'none' OR d.is_control OR d.explored OR d.probability < 0.9999)),
+  st AS (SELECT stage, sum(w * hit::int) / sum(w) AS r FROM d WHERE arm = 'none' GROUP BY 1),
+  so AS (SELECT d.stage, d.sort, (sum(d.w * d.hit::int) + 20 * min(st.r)) / (sum(d.w) + 20) AS r FROM d JOIN st USING (stage) WHERE d.arm = 'none' GROUP BY 1, 2)
+  SELECT p_tenant, p_env, d.stage, d.arm, CASE WHEN d.arm = 'none' THEN 'none' ELSE min(d.kind) END, sum(d.w),
+    least(sum(d.w * d.hit::int * CASE WHEN d.arm = 'none' OR coalesce(so.r, 0) <= 0 THEN 1 ELSE least(greatest(st.r / so.r, 0.33), 3) END), sum(d.w)), p_now
+  FROM d LEFT JOIN st USING (stage) LEFT JOIN so ON so.stage = d.stage AND so.sort = d.sort GROUP BY d.stage, d.arm;
   GET DIAGNOSTICS n = ROW_COUNT; RETURN n;
 END $$;
 
@@ -85,14 +94,14 @@ BEGIN
     n := 0;
     IF v_last IS NOT NULL THEN
       WITH due AS (SELECT d.id, d.customer_id, d.decided_at, d.window_days FROM public.customer_decisions d
-          WHERE d.tenant_id = w.t AND d.environment = w.e AND d.outcome IS NULL AND d.status <> 'void' AND (d.arm <> 'none' OR d.is_control OR d.explored)
+          WHERE d.tenant_id = w.t AND d.environment = w.e AND d.outcome IS NULL AND d.status <> 'void' AND (d.arm <> 'none' OR d.is_control OR d.explored OR d.probability < 0.9999)
             AND d.decided_at + make_interval(days => greatest(d.window_days, 7)) < least(v_last, p_now - interval '6 hours') AND d.decided_at > p_now - interval '120 days' ORDER BY d.decided_at LIMIT p_max),
       found AS (SELECT due.id, x.first, x.total FROM due CROSS JOIN LATERAL (
           SELECT min(e.timestamp) AS first, sum(public.audience_num(e.properties ->> s.amount_property)) FILTER (WHERE e.timestamp <= due.decided_at + make_interval(days => due.window_days)) AS total
           FROM public.audience_semantic_roles s JOIN public.events e ON e.tenant_id = s.tenant_id AND e.environment = s.environment AND e.event_type = s.event_type
           WHERE s.tenant_id = w.t AND s.environment = w.e AND s.role = 'purchase' AND e.customer_id = due.customer_id AND e.timestamp > due.decided_at AND e.timestamp <= due.decided_at + make_interval(days => greatest(due.window_days, 7))) x)
-      UPDATE public.customer_decisions d SET outcome_at = p_now, converted_at = least(d.converted_at, f.first), revenue = coalesce(f.total, d.revenue),
-        outcome = coalesce(least(d.converted_at, f.first) <= d.decided_at + make_interval(days => d.window_days), FALSE)
+      UPDATE public.customer_decisions d SET outcome_at = p_now, converted_at = f.first, revenue = f.total,      -- purchase events only, the same source for both groups
+        outcome = coalesce(f.first <= d.decided_at + make_interval(days => d.window_days), FALSE)
       FROM found f WHERE d.id = f.id;
       GET DIAGNOSTICS n = ROW_COUNT; n_done := n_done + n;
     END IF;
@@ -125,7 +134,7 @@ END $$;
 -- Logistic regression on all comparable decisions. Numbers 1-19 describe the customer, 20-22 say which kind of action they got; the engine uses
 -- only 1-19, so the model answers "would they buy without an action?". Trained on the oldest 80%, tested on the newest 20%.
 CREATE OR REPLACE FUNCTION public.decision__train(p_tenant UUID, p_env TEXT, p_now TIMESTAMPTZ) RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-DECLARE d CONSTANT INT := 22; n INT; pos INT; ctl INT; cut INT; w DOUBLE PRECISION[]; h DOUBLE PRECISION[]; g DOUBLE PRECISION[]; m JSONB; v_new DOUBLE PRECISION; v_old DOUBLE PRECISION; v_cal DOUBLE PRECISION; v_act public.decision_models%ROWTYPE; v_actll DOUBLE PRECISION; v_actcal DOUBLE PRECISION; v_stage DOUBLE PRECISION; v_ver INT; v_good BOOLEAN;
+DECLARE d CONSTANT INT := 22; n INT; pos INT; ctl INT; cut INT; w DOUBLE PRECISION[]; h DOUBLE PRECISION[]; g DOUBLE PRECISION[]; m JSONB; v_new DOUBLE PRECISION; v_old DOUBLE PRECISION; v_cal DOUBLE PRECISION; v_act public.decision_models%ROWTYPE; v_actll DOUBLE PRECISION; v_actcal DOUBLE PRECISION; v_stage DOUBLE PRECISION; v_ctl DOUBLE PRECISION; v_pos INT; v_ver INT; v_good BOOLEAN;
 BEGIN
   CREATE TEMP TABLE IF NOT EXISTS pg_temp._dt_r (id INT PRIMARY KEY, y DOUBLE PRECISION, old DOUBLE PRECISION, stage TEXT, x DOUBLE PRECISION[]) ON COMMIT DROP;
   CREATE TEMP TABLE IF NOT EXISTS pg_temp._dt_x (id INT, j INT, x DOUBLE PRECISION) ON COMMIT DROP;
@@ -134,10 +143,10 @@ BEGIN
   SELECT row_number() OVER (ORDER BY q.decided_at, q.id), (q.converted_at IS NOT NULL AND q.converted_at <= q.decided_at + interval '7 days')::int, least(greatest(1 - power(1 - coalesce(CASE WHEN q.arm = 'none' THEN q.chance_without ELSE q.chance_with END, 0.03), 7.0 / q.window_days), 0.0005), 0.95), q.stage,      -- the chance the engine used then, back to 7 days
     public.decision__vector(q.features, q.stage, CASE WHEN q.arm = 'none' THEN 0 ELSE (q.features ->> 'depth')::float8 END) || ARRAY[(q.arm <> 'none' AND q.kind = 'discount')::int, (q.arm <> 'none' AND q.kind = 'points')::int, (q.arm <> 'none' AND q.kind = 'nudge')::int]::float8[]
   FROM (SELECT c.* FROM public.customer_decisions c WHERE c.tenant_id = p_tenant AND c.environment = p_env AND c.outcome IS NOT NULL AND c.status <> 'void' AND c.policy_id IS NOT NULL AND c.features IS NOT NULL
-      AND (c.arm <> 'none' OR c.is_control OR c.explored) AND c.decided_at BETWEEN p_now - interval '180 days' AND p_now ORDER BY c.decided_at DESC LIMIT 8000) q;
+      AND (c.arm <> 'none' OR c.is_control OR c.explored OR c.probability < 0.9999) AND c.decided_at BETWEEN p_now - interval '180 days' AND p_now ORDER BY c.decided_at DESC LIMIT 8000) q;
   SELECT count(*), coalesce(sum(y), 0), count(*) FILTER (WHERE x[20] + x[21] + x[22] = 0) INTO n, pos, ctl FROM pg_temp._dt_r;
   m := jsonb_build_object('finished', n, 'orders', pos, 'control', ctl);
-  IF n < 500 OR pos < 50 OR ctl < 50 THEN RETURN m || '{"status": "not_enough_data"}'; END IF;
+  IF n < 500 OR pos < 150 OR ctl < 50 THEN RETURN m || '{"status": "not_enough_data"}'; END IF;
   cut := floor(n * 0.8);
   INSERT INTO pg_temp._dt_x SELECT r.id, u.j, u.v FROM pg_temp._dt_r r CROSS JOIN LATERAL unnest(r.x) WITH ORDINALITY u(v, j) WHERE r.id <= cut AND u.v <> 0;
   ANALYZE pg_temp._dt_x;
@@ -154,12 +163,14 @@ BEGIN
   END LOOP;
   SELECT * INTO v_act FROM public.decision_models WHERE tenant_id = p_tenant AND environment = p_env AND kind = 'none' AND status = 'active';
   WITH s AS (SELECT stage, (sum(y) + 1) / (count(*) + 20) AS p FROM pg_temp._dt_r WHERE id <= cut GROUP BY stage),
-  t AS (SELECT r.y, r.old, least(greatest(public.decision__score(w, r.x), 0.0005), 0.95) AS new, least(greatest(public.decision__score(v_act.weights, r.x), 0.0005), 0.95) AS act, coalesce(s.p, 0.05) AS st FROM pg_temp._dt_r r LEFT JOIN s USING (stage) WHERE r.id > cut)
-  SELECT -avg(y * ln(new) + (1 - y) * ln(1 - new)), -avg(y * ln(old) + (1 - y) * ln(1 - old)), avg(new) / nullif(avg(y), 0), -avg(y * ln(act) + (1 - y) * ln(1 - act)), avg(act) / nullif(avg(y), 0), -avg(y * ln(st) + (1 - y) * ln(1 - st))
-    INTO v_new, v_old, v_cal, v_actll, v_actcal, v_stage FROM t;
+  t AS (SELECT r.y, r.old, least(greatest(public.decision__score(w, r.x), 0.0005), 0.95) AS new, least(greatest(public.decision__score(v_act.weights, r.x), 0.0005), 0.95) AS act, coalesce(s.p, 0.05) AS st, r.x[20] + r.x[21] + r.x[22] = 0 AS alone FROM pg_temp._dt_r r LEFT JOIN s USING (stage) WHERE r.id > cut)
+  SELECT -avg(y * ln(new) + (1 - y) * ln(1 - new)), -avg(y * ln(old) + (1 - y) * ln(1 - old)), avg(new) / nullif(avg(y), 0), -avg(y * ln(act) + (1 - y) * ln(1 - act)), avg(act) / nullif(avg(y), 0), -avg(y * ln(st) + (1 - y) * ln(1 - st)),
+    abs(sum(new - y) FILTER (WHERE alone)) / sqrt(greatest(sum(new) FILTER (WHERE alone), 1)), sum(y)
+    INTO v_new, v_old, v_cal, v_actll, v_actcal, v_stage, v_ctl, v_pos FROM t;
   m := m || jsonb_build_object('tested', n - cut, 'error_new', round(v_new::numeric, 5), 'error_before', round(v_old::numeric, 5), 'calibration', round(v_cal::numeric, 3));
-  -- at least 1% better than what the engine used, and than the plain rate per stage; and its chances must be right on average
-  v_good := v_new <= 0.99 * v_old AND v_new <= v_stage AND v_cal BETWEEN 0.8 AND 1.25;
+  -- at least 1% better than what the engine used, and than the plain rate per stage; its chances must be right on average, also for people left
+  -- alone (off by at most two standard errors); and 30 orders in the test
+  v_good := v_new <= 0.99 * v_old AND v_new <= v_stage AND v_cal BETWEEN 0.8 AND 1.25 AND coalesce(v_ctl, 0) <= 2 AND v_pos >= 30;
   IF v_act.id IS NOT NULL AND (v_good OR v_actll > 1.01 * v_stage OR coalesce(v_actcal, 0) NOT BETWEEN 0.67 AND 1.5) THEN UPDATE public.decision_models SET status = 'retired', metrics = metrics || jsonb_build_object('retired_at', p_now, 'last_calibration', round(v_actcal::numeric, 3)) WHERE id = v_act.id; END IF;
   SELECT coalesce(max(version), 0) + 1 INTO v_ver FROM public.decision_models WHERE tenant_id = p_tenant AND environment = p_env AND kind = 'none';
   INSERT INTO public.decision_models (tenant_id, environment, kind, version, status, weights, metrics, trained_at) VALUES (p_tenant, p_env, 'none', v_ver, CASE WHEN v_good THEN 'active' ELSE 'rejected' END, w, m, p_now);
@@ -195,8 +206,10 @@ BEGIN
 
   -- The effect. One person counts once (their first decision in the period), also if they got several actions. Everyone chosen counts, also when the
   -- message did not arrive. Policies are compared one by one and then added up, because their control groups can have different sizes.
-  WITH first AS (SELECT DISTINCT ON (d.policy_id, d.customer_id) d.policy_id, d.is_control, d.outcome, CASE WHEN d.outcome THEN coalesce(d.revenue, 0) ELSE 0 END::float8 AS money, CASE WHEN d.status = 'redeemed' THEN coalesce(vr.discount, d.held_cost) ELSE 0 END::float8 AS cost
-      FROM public.customer_decisions d JOIN public.offer_decision_policies p ON p.id = d.policy_id LEFT JOIN public.voucher_redemptions vr ON vr.id = d.redemption_id
+  WITH first AS (SELECT DISTINCT ON (d.policy_id, d.customer_id) d.policy_id, d.is_control, d.outcome, CASE WHEN d.outcome THEN coalesce(d.revenue, 0) ELSE 0 END::float8 AS money, us.cost::float8 AS cost
+      FROM public.customer_decisions d JOIN public.offer_decision_policies p ON p.id = d.policy_id
+      CROSS JOIN LATERAL (SELECT coalesce(sum(coalesce(vr.discount, y.held_cost)), 0) AS cost FROM public.customer_decisions y LEFT JOIN public.voucher_redemptions vr ON vr.id = y.redemption_id      -- every offer used in that time, not only this one
+        WHERE y.customer_id = d.customer_id AND y.tenant_id = d.tenant_id AND y.status = 'redeemed' AND coalesce(vr.created_at, y.converted_at) > d.decided_at AND coalesce(vr.created_at, y.converted_at) <= d.decided_at + make_interval(days => d.window_days)) us
       WHERE d.tenant_id = p_tenant_id AND d.environment = p_environment AND d.decided_at >= greatest(v_from, p.holdout_since) AND d.status <> 'void' AND (d.arm <> 'none' OR d.is_control) AND (p_policy_id IS NULL OR d.policy_id = p_policy_id)
       ORDER BY d.policy_id, d.customer_id, d.decided_at),
   g AS (SELECT policy_id, count(*) FILTER (WHERE NOT is_control)::float8 AS n1, count(*) FILTER (WHERE is_control)::float8 AS n0, count(*) FILTER (WHERE outcome AND NOT is_control)::float8 AS x1, count(*) FILTER (WHERE outcome AND is_control)::float8 AS x0,
@@ -205,10 +218,11 @@ BEGIN
   s AS (SELECT *, n1 / sum(n1) OVER () AS w, (x1 + 1) / (n1 + 2) AS q1, (x0 + 1) / (n0 + 2) AS q0 FROM g WHERE n1 >= 20 AND n0 >= 20)
   SELECT coalesce(sum(n1), 0) AS n1, coalesce(sum(n0), 0) AS n0, coalesce(sum(x1), 0) AS x1, coalesce(sum(x0), 0) AS x0, sum(w * x1 / n1) AS r1, sum(w * x0 / n0) AS r0, sqrt(sum(w * w * (q1 * (1 - q1) / n1 + q0 * (1 - q0) / n0))) AS se,
     sum(w * (m1 - m0)) AS md, sqrt(sum(w * w * (v1 / n1 + v0 / n0))) AS mse INTO u FROM s;
+  -- The verdict asks for more than the 95% range (2.8 standard errors): people look every week, and would otherwise see a false effect once in five times.
   v_ok := u.n1 >= 100 AND u.n0 >= 100 AND u.x1 >= 5 AND u.x0 >= 5;
   j := j || jsonb_build_object('effect', jsonb_build_object('enough', v_ok, 'given_people', u.n1, 'control_people', u.n0, 'given_orders', u.x1, 'control_orders', u.x0) || CASE WHEN v_ok THEN jsonb_build_object(
       'given_rate', round(u.r1::numeric, 5), 'control_rate', round(u.r0::numeric, 5), 'difference', round((u.r1 - u.r0)::numeric, 5), 'low', round((u.r1 - u.r0 - 1.96 * u.se)::numeric, 5), 'high', round((u.r1 - u.r0 + 1.96 * u.se)::numeric, 5),
-      'verdict', CASE WHEN u.r1 - u.r0 - 1.96 * u.se > 0 THEN 'better' WHEN u.r1 - u.r0 + 1.96 * u.se < 0 THEN 'worse' ELSE 'unclear' END,
+      'verdict', CASE WHEN u.r1 - u.r0 - 2.8 * u.se > 0 THEN 'better' WHEN u.r1 - u.r0 + 2.8 * u.se < 0 THEN 'worse' ELSE 'unclear' END,
       'money', round(u.md::numeric, 2), 'money_low', round((u.md - 1.96 * u.mse)::numeric, 2), 'money_high', round((u.md + 1.96 * u.mse)::numeric, 2)) ELSE '{}' END);
 
   SELECT count(*) > 0, max(l.at) INTO v_role, v_last FROM public.audience_semantic_roles s LEFT JOIN LATERAL

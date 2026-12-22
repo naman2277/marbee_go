@@ -44,7 +44,7 @@ export function PolicyForm({ policy: p, onClose }: { policy: Policy | null; onCl
           <h3 className={h}>Your numbers</h3>
           <div className="grid gap-4 sm:grid-cols-2">
             <NumberField label="Typical order" prefix="₹" {...field('typical_order_value')} hint="Used until 20 customers have bought" />
-            <NumberField label="Margin on an order" suffix="%" {...field('margin_pct')} hint="Empty = the engine counts the whole order as profit" />
+            <NumberField label="Margin on an order" suffix="%" {...field('margin_pct')} hint="Needed for the goal “profit”" />
             <NumberField label="Margin that must be left" suffix="%" {...field('min_margin_pct')} placeholder="No minimum" hint="An offer that leaves less is never given" />
             <NumberField label="Shipping costs you" prefix="₹" {...field('shipping_cost')} hint="Needed for free shipping offers" />
           </div>
