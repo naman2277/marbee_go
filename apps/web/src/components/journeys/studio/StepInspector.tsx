@@ -228,7 +228,10 @@ function Settings(p: Props) {
       return (
         <>
           <SendPushActivityConfigurator activityName={node.data.label} onActivityNameChange={p.onLabel} config={c} onChange={p.onChange} tenantId={tenantId} environment={environment} columns={columns} journeyTz={p.timezone || 'Asia/Kolkata'} />
-          <p className="text-[10.5px] leading-snug text-gray-500">Opt-outs, exclusions, quiet hours and message limits are checked at the moment of sending. People without a device that accepts web push are counted as "not sent" and move on.</p>
+          <Field label="Type of message" hint={c.purpose === 'transactional' ? 'For order updates, codes and other service messages. When suppression is set to Blocking, marketing rules and exclusions do not stop it; a legal opt-out always does.' : 'Offers and news. Opt-outs, exclusions and suppression rules apply.'}>
+            <Pick label="Type of message" value={c.purpose === 'transactional' ? 'transactional' : 'marketing'} onChange={(purpose) => set({ purpose })} options={[['marketing', 'Marketing'], ['transactional', 'Transactional']]} />
+          </Field>
+          <p className="text-[10.5px] leading-snug text-gray-500">Opt-outs, the suppression list and rules, exclusions, quiet hours and message limits are checked at the moment of sending. People without a device that accepts web push are counted as "not sent" and move on.</p>
         </>
       );
     case 'wait': case 'wait_until':
