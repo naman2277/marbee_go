@@ -59,6 +59,11 @@ createServer((req, res) => {
     try {
       if (url.pathname.startsWith('/auth/v1/token')) return send(200, { access_token: `${b64({ alg: 'none' })}.${b64({ sub: UA, role: 'authenticated', exp: exp() })}.x`, token_type: 'bearer', expires_in: 86400, expires_at: exp(), refresh_token: 'local', user });
       if (url.pathname.startsWith('/auth/v1')) return send(200, url.pathname.endsWith('/user') ? user : {});
+      if (url.pathname === '/functions/v1/store-redeem') {      // the same two calls as the edge function
+        const b = JSON.parse(raw || '{}'); const run = (sql, v) => (chain = chain.then(() => q(sql, v), () => q(sql, v)));
+        const [x] = b.action === 'open' ? await run('SELECT store_open($1) r', [b.key]) : await run('SELECT store_redeem($1,$2,$3,$4) r', [b.key, b.code, b.order, b.amount ?? null]);
+        return x.r ? send(200, x.r) : send(401, { error: 'This link does not work' });
+      }
       const m = /^\/rest\/v1\/(rpc\/)?(\w+)/.exec(url.pathname); if (!m) return send(404, { message: 'not part of the local copy' });
       const body = raw ? JSON.parse(raw) : {};
       if (m[1]) { const r = await as(() => rpc(m[2], body)); return send(200, r); }
