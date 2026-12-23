@@ -6,7 +6,10 @@ export type Voucher = {
   min_cart_value: number; max_discount_cap: number | null; max_redemptions_per_customer: number; max_total_redemptions: number | null; budget_cap: number | null;
   starts_at: string; expires_at: string | null; valid_days: number | null; status: string; code_source: 'marbee' | 'uploaded';
   offer_id: string | null; offer_name: string | null; issued: number; available: number; expired_unused: number; redeemed: number; discount: number | null; revenue: number | null; problems: number;
+  onsite_allowed?: boolean | null;
 };
+export type AddedCodes = { added: number; already_there: number; not_valid: number; codes: string[] };
+export type VoucherStore = { id: string; name: string; active: boolean; last_used_at: string | null; created_at: string; used: number };
 export type VoucherCode = { id: string; code: string; customer_id: string | null; customer: string | null; claimed_at: string | null; redeemed_at: string | null; expires_at: string | null; order_id: string | null; discount_applied: number | null; state: 'used' | 'expired' | 'given' | 'available'; redemption_id: string | null };
 
 const scope = (t: string, e: string) => ({ p_tenant_id: t, p_environment: e });
@@ -21,11 +24,20 @@ export async function deleteVoucher(t: string, e: string, id: string, name: stri
   await rpc<void>('voucher_campaign_delete', { ...scope(t, e), p_id: id });
   void logAudit({ tenantId: t, environment: e, action: 'delete', resourceType: 'coupon_campaign', resourceId: id, resourceName: name });
 }
-export const uploadCodes = (t: string, e: string, id: string, codes: string[]) => rpc<{ added: number; already_there: number; not_valid: number }>('voucher_codes_upload', { ...scope(t, e), p_campaign_id: id, p_codes: codes });
+export const addCodes = (t: string, e: string, id: string, codes: string[] | null, count: number, handedOut: boolean) =>
+  rpc<AddedCodes>('voucher_codes_add', { ...scope(t, e), p_campaign_id: id, p_codes: codes, p_count: count, p_handed_out: handedOut });
+export const allowInStore = (t: string, e: string, id: string, allowed: boolean) => rpc<void>('voucher_onsite_set', { ...scope(t, e), p_campaign_id: id, p_allowed: allowed });
+export const fetchStores = (t: string, e: string) => rpc<VoucherStore[]>('voucher_stores_list', scope(t, e));
+/** The answer holds the secret key only when a new link was made. It cannot be read again. */
+export async function saveStore(t: string, e: string, id: string | null, name: string, active: boolean, newLink: boolean) {
+  const out = await rpc<{ id: string; key: string | null }>('voucher_store_save', { ...scope(t, e), p_id: id, p_name: name, p_active: active, p_new_link: newLink });
+  void logAudit({ tenantId: t, environment: e, action: id ? 'update' : 'create', resourceType: 'voucher_store', resourceId: out.id, resourceName: name });
+  return out;
+}
 export const fetchCodes = (t: string, e: string, id: string, search: string, state: string, page: number) =>
   rpc<{ total: number; rows: VoucherCode[] }>('voucher_codes_list', { ...scope(t, e), p_campaign_id: id, p_search: search || null, p_state: state || null, p_page: page, p_page_size: 25 });
-export const redeemCode = (t: string, e: string, code: string, order: string, cart: number | null) =>
-  rpc<{ ok: boolean; message?: string; discount?: number; repeat?: boolean }>('voucher_redeem', { ...scope(t, e), p_code: code, p_order_ref: order, p_cart_value: cart });
+export const markUsed = (t: string, e: string, code: string, order: string, cart: number | null) =>
+  rpc<{ ok: boolean; message?: string; discount?: number | null; repeat?: boolean }>('voucher_mark_used', { ...scope(t, e), p_code: code, p_order_ref: order.trim() || null, p_cart_value: cart });
 export const reverseRedemption = (t: string, e: string, id: string) => rpc<void>('voucher_redemption_reverse', { ...scope(t, e), p_redemption_id: id });
 
 export function voucherText(v: Pick<Voucher, 'discount_type' | 'discount_value'>): string {

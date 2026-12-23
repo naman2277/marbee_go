@@ -1246,3 +1246,15 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Verdict:** APPROVE (founder request). Replaces the right-hand panel of D-077 for offers, vouchers, policies and members. The cross is at the top right.
 - **Also:** offers show a separate start date and end date, on cards, in the list and in the form.
 - **Cost:** none. **Rollback:** revert the commit.
+
+## D-079 · Vouchers in a store: codes, "mark as used" and the store app (2026-12-23)
+
+- **Verdict:** APPROVE WITH CONDITIONS (founder request). Conditions: SQL 205 and the function `store-redeem` are installed, and store links are made from Marbee's public https address.
+- **Add codes:** every voucher with personal codes takes codes that are typed, pasted, uploaded or made by Marbee. "I give these codes out myself" is for printed codes: they work at once and the decision engine leaves them alone.
+- **Mark as used / Undo:** on each code. The order number is optional for a personal code and needed for a shared one.
+- **Store app (`/store#key`):** staff enter the order number, scan or type the code, and optionally the amount. Works only for vouchers with "Allow use in store". A code is always needed: an order number alone does not say which voucher was used.
+- **Security:** no sign-in, because counter staff have no accounts. The link holds a 244-bit key after the "#", so it is not sent in addresses or logs. Only its hash is stored, so it is shown once.
+  A key can read the store's name and use vouchers, nothing else; the answer never holds customer details. 30 unknown codes in 15 minutes pause the link. It can be turned off or replaced at once.
+  Accepted risk: whoever has the link can use codes they also hold. The rule "no secrets in URLs" is met in its purpose, not to the letter.
+- **New packages:** `jsqr` (Apache-2.0, loaded only when an iPhone or other browser has no scanner of its own; QR codes only) and `qrcode-generator` (MIT). Codes and links are never sent to an outside picture service.
+- **Cost:** none. **Rollback:** revert the commit; SQL steps are in the header of 205; delete the function. **Tests:** `208_store_redemption.test.mjs`, `207_independent.test.mjs`, `voucher-qr.test.ts`.

@@ -40,6 +40,7 @@ import { MemberAccountPage } from '@/pages/settings/MemberAccountPage';
 import { ApiSettingsPage } from '@/pages/settings/ApiSettingsPage';
 import { SocialStudioPage } from '@/pages/content/SocialStudioPage';
 import { AcceptInvitePage } from '@/pages/AcceptInvitePage';
+import { StoreRedeemPage } from '@/pages/StoreRedeemPage';
 import { SetupPasswordPage } from '@/pages/SetupPasswordPage';
 import { AssetLibraryPage } from '@/pages/content/AssetLibraryPage';
 import { FilesPage } from '@/pages/content/FilesPage';
@@ -126,6 +127,7 @@ function AppRoutes() {
       <Route path="/b/:slug" element={<PublicChatBotPage />} />
       <Route path="/embed/:slug" element={<PublicChatBotPage embed />} />
       <Route path="/push/open" element={<PushOpenPage />} />
+      <Route path="/store" element={<StoreRedeemPage />} />
       {import.meta.env.DEV && (
         <Route path="/dev/campaign-dashboard" element={<DevCampaignDashboardPage />} />
       )}
