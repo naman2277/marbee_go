@@ -11,6 +11,9 @@ import { seed, history } from './seed.mjs';
 
 const PORT = Number(process.argv[2] ?? 5191), API = PORT + 1;
 const ctx = await setup({ twice: false }); const { db, q } = ctx;
+// a stand-in for Supabase Vault, so store links can be shown again (made-up data: not encrypted here)
+await db.exec(`CREATE SCHEMA IF NOT EXISTS vault; CREATE TABLE vault.secrets (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text UNIQUE, description text, secret text); CREATE VIEW vault.decrypted_secrets AS SELECT *, secret AS decrypted_secret FROM vault.secrets;
+  CREATE FUNCTION vault.create_secret(new_secret text, new_name text, new_description text) RETURNS uuid LANGUAGE sql AS 'INSERT INTO vault.secrets (secret, name, description) VALUES ($1,$2,$3) RETURNING id';`);
 try { await seed(ctx, A); if (!process.argv.includes('--empty')) await history(ctx, A); } catch (e) { console.log('seed failed:', e.message, e.where ?? ''); process.exit(1); }
 const fns = {}; for (const f of await q(`SELECT p.proname, p.proretset, p.proargnames AS names, p.proargmodes AS modes, (SELECT array_agg(format_type(t, NULL) ORDER BY o) FROM unnest(p.proargtypes) WITH ORDINALITY u(t, o)) AS types, t.typtype, format_type(p.prorettype, NULL) AS ret
   FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace JOIN pg_type t ON t.oid = p.prorettype WHERE s.nspname = 'public'`)) (fns[f.proname] ??= []).push(f);
@@ -59,6 +62,11 @@ createServer((req, res) => {
     try {
       if (url.pathname.startsWith('/auth/v1/token')) return send(200, { access_token: `${b64({ alg: 'none' })}.${b64({ sub: UA, role: 'authenticated', exp: exp() })}.x`, token_type: 'bearer', expires_in: 86400, expires_at: exp(), refresh_token: 'local', user });
       if (url.pathname.startsWith('/auth/v1')) return send(200, url.pathname.endsWith('/user') ? user : {});
+      if (url.pathname === '/functions/v1/store-redeem') {      // the same two calls as the edge function
+        const b = JSON.parse(raw || '{}'); const run = (sql, v) => (chain = chain.then(() => q(sql, v), () => q(sql, v)));
+        const [x] = b.action === 'open' ? await run('SELECT store_open($1) r', [b.key]) : await run('SELECT store_redeem($1,$2,$3,$4) r', [b.key, b.code, b.order, b.amount ?? null]);
+        return x.r ? send(200, x.r) : send(401, { error: 'This link does not work' });
+      }
       const m = /^\/rest\/v1\/(rpc\/)?(\w+)/.exec(url.pathname); if (!m) return send(404, { message: 'not part of the local copy' });
       const body = raw ? JSON.parse(raw) : {};
       if (m[1]) { const r = await as(() => rpc(m[2], body)); return send(200, r); }

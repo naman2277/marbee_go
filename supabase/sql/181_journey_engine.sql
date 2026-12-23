@@ -1393,7 +1393,7 @@ END $$;
 CREATE OR REPLACE FUNCTION public.journey__housekeep()
 RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 BEGIN
-  UPDATE public.journey_engine_status SET last_started = now();
+  UPDATE public.journey_engine_status SET last_started = now() WHERE TRUE;
   UPDATE public.journey_runtime SET state = 'closed', state_changed_at = now(), next_entry_at = NULL WHERE state = 'live' AND ends_at <= now();
   UPDATE public.journey_runtime r SET state = 'finished', state_changed_at = now()
   WHERE (r.state = 'closed' OR (r.state = 'live' AND r.entry ->> 'kind' IS DISTINCT FROM 'event' AND r.next_entry_at IS NULL))
@@ -1422,7 +1422,7 @@ CREATE OR REPLACE FUNCTION public.journey__after(p_work INT)
 RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 BEGIN
   PERFORM public.journey__audience_sync_out();
-  UPDATE public.journey_engine_status SET last_finished = now(), last_work = p_work;
+  UPDATE public.journey_engine_status SET last_finished = now(), last_work = p_work WHERE TRUE;
   PERFORM public.journey__kick_worker();
   IF p_work > 0 THEN
     BEGIN PERFORM public.push_worker_top_up(); EXCEPTION WHEN others THEN RAISE WARNING 'push worker could not be started: %', SQLERRM; END;

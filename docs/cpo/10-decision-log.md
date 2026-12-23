@@ -1269,3 +1269,48 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
   tier ladder and member card; a live preview beside every form; the best next action and the results as large panels.
 - **Kept:** brand indigo for the main action, text of 12px or more, and no number on a screen that does not come from the database.
 - **Cost:** none. **Rollback:** revert the commit; no SQL or function is involved.
+
+## D-078 · Loyalty settings open full screen (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). Replaces the right-hand panel of D-077 for offers, vouchers, policies and members. The cross is at the top right.
+- **Also:** offers show a separate start date and end date, on cards, in the list and in the form.
+- **Cost:** none. **Rollback:** revert the commit.
+
+## D-079 · Vouchers in a store: codes, "mark as used" and the store app (2026-12-23)
+
+- **Verdict:** APPROVE WITH CONDITIONS (founder request). Conditions: SQL 205 and the function `store-redeem` are installed, and store links are made from Marbee's public https address.
+- **Add codes:** every voucher with personal codes takes codes that are typed, pasted, uploaded or made by Marbee. "I give these codes out myself" is for printed codes: they work at once and the decision engine leaves them alone.
+- **Mark as used / Undo:** on each code. The order number is optional for a personal code and needed for a shared one.
+- **Store app (`/store#key`):** staff enter the order number, scan or type the code, and optionally the amount. Works only for vouchers with "Allow use in store". A code is always needed: an order number alone does not say which voucher was used.
+- **Security:** no sign-in, because counter staff have no accounts. The link holds a 244-bit key after the "#", so it is not sent in addresses or logs. Only its hash is stored, so it is shown once.
+  A key can read the store's name and use vouchers, nothing else; the answer never holds customer details. 30 unknown codes in 15 minutes pause the link. It can be turned off or replaced at once.
+  Accepted risk: whoever has the link can use codes they also hold. The rule "no secrets in URLs" is met in its purpose, not to the letter.
+- **New packages:** `jsqr` (Apache-2.0, loaded only when an iPhone or other browser has no scanner of its own; QR codes only) and `qrcode-generator` (MIT). Codes and links are never sent to an outside picture service.
+- **Cost:** none. **Rollback:** revert the commit; SQL steps are in the header of 205; delete the function. **Tests:** `208_store_redemption.test.mjs`, `207_independent.test.mjs`, `voucher-qr.test.ts`.
+
+## D-080 · Store links can be shown again, stores can be edited, codes can be marked as given (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). Supersedes one point of D-079: "only its hash is stored, so it is shown once". Condition: SQL 206 is run after 205.
+- **Why:** a store needed a new link each time someone wanted to see it, and each new link stopped the old one for the staff.
+- **Edit store:** name, and on or off. The link stays the same. "Replace link" is only for a link that reached the wrong person.
+- **Show link:** the key is also kept encrypted in Supabase Vault. Only people with `loyalty.publish` can read it, one store at a time, and it is written to the audit log. The table still holds only the hash, and the store app checks only that.
+  Trade-off: somebody who takes over a publisher's account can now read a link instead of only replacing it. Accepted: that person could already make a new link.
+- **Stores from before 206** need one new link, because only their hash exists.
+- **Mark as given:** one code, or all codes in stock of a voucher. Before this, a code added without "I give these codes out myself" could never be used in a store.
+- **Cost:** none (Vault is part of Supabase). **Rollback:** header of 206. **Tests:** `209_store_links.test.mjs`, `207_independent.test.mjs`.
+
+## D-081 · Vouchers show how many uses are taken, and warn before too many codes go out (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). A store refused a good code because "Uses in total" was reached, and nothing in Marbee had said so.
+- **What:** "3 of 3 uses taken" on each voucher with a limit, the reason and where to change it above the codes, and a warning in Add codes, Mark as given and Edit voucher.
+  Both limits count: the voucher's own and its offer's, where uses promised to customers are taken too. The one reached first is shown.
+- **A warning, not a block:** handing out more codes than uses ("first 100 customers") can be on purpose.
+- **Cost:** none, no SQL. **Rollback:** revert the commit. **Tests:** `voucher-limits.test.ts`.
+
+## D-082 · The decision engine failed on Supabase with "UPDATE requires a WHERE clause" (2026-12-23)
+
+- **What happened:** "Try a customer" stopped with this message. Supabase loads the extension `safeupdate` for every call from the app and refuses an UPDATE or DELETE without WHERE, also on a temporary table inside a function. Two statements had none: one in `decision__run` (every decision), one in `voucher__issue` (vouchers with one shared code).
+- **Why the tests missed it:** the test database (PGlite) does not have that extension. Earlier test results of the engine stand for its choices, not for this rule.
+- **Fix:** `WHERE TRUE` in both; the result is the same. SQL 207 repairs a database that already has 201 and 202; the two scripts are corrected for new installs.
+- **So it does not return:** `210_updates_have_where.test.mjs` reads every function of the database and fails on such a statement.
+- **Cost:** none. **Rollback:** not needed; the change does not alter any result.

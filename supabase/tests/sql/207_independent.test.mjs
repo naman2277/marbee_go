@@ -376,7 +376,7 @@ await part('workspaces and roles', async () => {
   const snap = async () => JSON.stringify(await q(`SELECT (SELECT json_agg(x ORDER BY x.id) FROM loyalty_offers x WHERE tenant_id='${A}') o, (SELECT json_agg(x ORDER BY x.id) FROM loyalty_members x WHERE tenant_id='${A}') m,
     (SELECT json_agg(x ORDER BY x.id) FROM coupon_campaigns x WHERE tenant_id='${A}') k, (SELECT json_agg(x ORDER BY x.id) FROM coupon_codes x WHERE tenant_id='${A}') cc, (SELECT json_agg(x ORDER BY x.id) FROM customer_decisions x WHERE tenant_id='${A}') d,
     (SELECT json_agg(x ORDER BY x.id) FROM loyalty_programs x WHERE tenant_id='${A}') p, (SELECT json_agg(x ORDER BY x.id) FROM loyalty_tiers x WHERE tenant_id='${A}') t, (SELECT json_agg(x ORDER BY x.id) FROM offer_decision_policies x WHERE tenant_id='${A}') po, (SELECT json_agg(x ORDER BY x.id) FROM voucher_redemptions x WHERE tenant_id='${A}') r`));
-  const push = { title: 'Hi' };
+  const push = { title: 'Hi' }; const storeId = (await as(UA, `SELECT voucher_store_save($1,$2,NULL,'Secret store') r`, [A, P]))[0].r.id;
   // every function open to signed-in people: [sql, parameters] with workspace A's ids; T = the workspace parameter
   const calls = (T) => ({
     decide_action: ['SELECT decide_action($1,$2,NULL,$3,$4,$5)', [T, P, c, { offer_id: o }, uid()]],
@@ -407,6 +407,13 @@ await part('workspaces and roles', async () => {
     voucher_campaigns_list: ['SELECT voucher_campaigns_list($1,$2) r', [T, P]],
     voucher_codes_list: ['SELECT voucher_codes_list($1,$2,$3) r', [T, P, camp]],
     voucher_codes_upload: ['SELECT voucher_codes_upload($1,$2,$3,$4)', [T, P, camp, ['EVIL-0001']]],
+    voucher_codes_add: ['SELECT voucher_codes_add($1,$2,$3,$4,1,true)', [T, P, camp, ['EVIL-0002']]],
+    voucher_mark_used: ['SELECT voucher_mark_used($1,$2,$3,$4) r', [T, P, 'ASEC-0001', 'evil']],
+    voucher_onsite_set: ['SELECT voucher_onsite_set($1,$2,$3,true)', [T, P, camp]],
+    voucher_store_save: ["SELECT voucher_store_save($1,$2,NULL,'evil')", [T, P]],
+    voucher_store_link: ['SELECT voucher_store_link($1,$2,$3) r', [T, P, storeId]],
+    voucher_codes_mark_given: ['SELECT voucher_codes_mark_given($1,$2,$3) r', [T, P, camp]],
+    voucher_stores_list: ['SELECT voucher_stores_list($1,$2) r', [T, P]],
     voucher_redeem: ['SELECT voucher_redeem($1,$2,$3,$4,$5,$6) r', [T, P, 'ASEC-0002', 'evil', 1, c]],
     voucher_redemption_reverse: ['SELECT voucher_redemption_reverse($1,$2,$3)', [T, P, red.redemption_id]],
     web_push_offer_broadcast_send: ['SELECT web_push_offer_broadcast_send($1,$2,$3,$4,$5,$6,$7)', [T, P, '00000000-0000-0000-0000-00000000abcd', 'x', push, {}, { mode: 'fixed', offer_id: o }]],
@@ -424,7 +431,7 @@ await part('workspaces and roles', async () => {
   }
   ok(leaks.length === 0, "own workspace plus A's object ids reveals nothing of A", leaks);
   ok(await snap() === before, "and changes nothing of A");
-  const reads = ['decision_policies_list', 'decision_results', 'decisions_list', 'list_loyalty_offers', 'list_loyalty_programs', 'list_offer_decision_policies', 'loyalty_members_list', 'loyalty_overview', 'voucher_campaigns_list', 'voucher_codes_list', 'web_push_offer_preview'];
+  const reads = ['decision_policies_list', 'decision_results', 'decisions_list', 'list_loyalty_offers', 'list_loyalty_programs', 'list_offer_decision_policies', 'loyalty_members_list', 'loyalty_overview', 'voucher_campaigns_list', 'voucher_codes_list', 'voucher_stores_list', 'web_push_offer_preview'];
   const wrote = []; before = await snap();
   for (const [n, [sql, p]] of Object.entries(calls(A))) if (!reads.includes(n)) { try { await as(UV, sql, p); wrote.push(n); } catch { /* refused */ } }
   ok(wrote.length === 0 && await snap() === before, 'a viewer can change nothing through any function', wrote);

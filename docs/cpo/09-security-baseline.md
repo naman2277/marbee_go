@@ -82,6 +82,9 @@ tried as another workspace's admin, as a viewer and as a visitor: nothing readab
 written only through permission-checked functions. The tables of the older engines (SQL 61 and 70) could be written by any member of a workspace,
 also a viewer; SQL 202 closes that. Evidence: `specs/2026-12-decision-test-report.md`.
 
+**Store app, reviewed 2026-12-23 (SQL 205, `store-redeem`; code only, not yet on dev).** Public function: the secret key of a store link is the credential, only its hash is
+stored, and the workspace comes from it. Wrong key 401, 4 KB limit, 60 calls a minute per address, and a pause after 30 unknown codes kept in the database. See D-079.
+
 ## 3. High-risk change protocol
 
 Schema/data SQL, RLS, auth, secrets, deletions, deploys → written plan with rollback → founder approval in
