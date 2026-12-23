@@ -6,7 +6,7 @@ import { DEFAULT_FORM_THEME } from '@/lib/form-design';
 import { normalizeMapping } from '@/lib/form-mapping';
 import { formProblems } from '@/lib/form-checks';
 import type { AiFormDraft } from '@/lib/form-ai';
-import { Confirm } from '@/components/loyalty/kit';
+import { Confirm, Dialog } from '@/components/loyalty/kit';
 import { Button } from '@/components/ui';
 import { StudioTopBar, type Device, type StudioView } from './StudioTopBar';
 import { StudioCanvas } from './StudioCanvas';
@@ -214,16 +214,13 @@ export function FormStudio({ form, tenantId, environment, onSave, onRename, onRe
 
       {ask === 'offline' && <Confirm title="Take this form offline?" text="Visitors will see that the form is not available. All answers are kept, and you can publish it again at any time." action="Take offline" onConfirm={() => void save('draft')} onClose={() => setAsk(null)} busy={busy === 'offline'} />}
       {ask === 'problems' && (
-        <div role="dialog" aria-modal aria-label="Before you publish" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
-            <h2 className="text-lg font-semibold text-slate-900">{problems.some((p) => p.stop) ? 'Please fix this first' : 'Before you publish'}</h2>
-            <ul className="mt-4 max-h-80 space-y-2 overflow-y-auto">
+        <Dialog title={problems.some((p) => p.stop) ? 'Please fix this first' : 'Before you publish'} onClose={() => setAsk(null)}
+          footer={<><Button variant="secondary" onClick={() => setAsk(null)}>Back</Button>{!problems.some((p) => p.stop) && <Button onClick={() => void save('published')} disabled={busy !== null}>{busy ? 'Publishing…' : 'Publish anyway'}</Button>}</>}>
+            <ul className="space-y-2">
               {problems.map((p, i) => <li key={i} className={`flex gap-2 rounded-lg px-3 py-2 text-sm ${p.stop ? 'bg-red-50 text-red-800' : 'bg-amber-50 text-amber-900'}`}><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden /><span className="flex-1">{p.text}</span>
                 {p.fieldId && <button type="button" className="font-semibold underline" onClick={() => { setAsk(null); setView('build'); setPreviewing(false); setSelectedId(p.fieldId!); setSide('right'); }}>Show</button>}</li>)}
             </ul>
-            <div className="mt-6 flex justify-end gap-2"><Button variant="ghost" onClick={() => setAsk(null)}>Back</Button>{!problems.some((p) => p.stop) && <Button onClick={() => void save('published')} disabled={busy !== null}>{busy ? 'Publishing…' : 'Publish anyway'}</Button>}</div>
-          </div>
-        </div>
+        </Dialog>
       )}
     </div>
   );

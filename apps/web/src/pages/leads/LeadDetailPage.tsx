@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, ClipboardList, Lock, Mail, MessageSquare, Pencil, Phone, Star, Trash2, UserCheck, UserPlus, Workflow } from 'lucide-react';
@@ -9,6 +9,7 @@ import { when } from '@/components/forms/FormSubmissionsPanel';
 import { usePermission } from '@/hooks/usePermission';
 import { decryptSubmissionData, type MarbeeForm } from '@/lib/forms';
 import { addLeadNote, applyLeadDetail, deleteLeads, fetchLead, fetchLeadMembers, LEAD_STAGES, leadName, stageOf, updateLeads, type LeadActivity, type LeadAnswers, type LeadDetail, type LeadPatch, type LeadStage } from '@/lib/leads';
+import { setBreadcrumbOverride } from '@/lib/breadcrumb-override';
 import { LostDialog } from './LeadsPage';
 
 const ICON = { created: UserPlus, response: ClipboardList, stage: Workflow, owner: UserCheck, note: MessageSquare, profile: Pencil };
@@ -29,6 +30,8 @@ export function LeadDetailPage() {
   const [note, setNote] = useState(''), [busy, setBusy] = useState(''), [problem, setProblem] = useState<unknown>(null), [dialog, setDialog] = useState<'edit' | 'delete' | 'lost' | null>(null);
   const { data: lead, error, isLoading, refetch } = useQuery({ queryKey: ['lead', id], queryFn: () => fetchLead(id), enabled: Boolean(id), retry: 1 });
   const { data: members = [] } = useQuery({ queryKey: ['lead-members', lead?.tenant_id], queryFn: () => fetchLeadMembers(lead!.tenant_id), enabled: Boolean(lead) });
+  const title = lead ? leadName(lead) : '';
+  useEffect(() => { if (title) setBreadcrumbOverride({ path: `/leads/${id}`, crumbs: [{ label: 'Customer' }, { label: 'Leads', path: '/leads' }, { label: title }] }); return () => setBreadcrumbOverride(null); }, [id, title]);
   const run = async (name: string, job: () => Promise<unknown>) => {
     setBusy(name); setProblem(null);
     try { await job(); setDialog(null); void client.invalidateQueries({ queryKey: ['leads'] }); void client.invalidateQueries({ queryKey: ['lead-summary'] }); await refetch(); return true; } catch (e) { setProblem(e); return false; } finally { setBusy(''); }

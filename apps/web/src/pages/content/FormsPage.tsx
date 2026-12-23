@@ -12,12 +12,13 @@ import { useListBulkDelete } from '@/hooks/useListBulkDelete';
 import { useModuleDeleteAccess } from '@/hooks/useModuleDeleteAccess';
 import { usePermission } from '@/hooks/usePermission';
 import { useAuth } from '@/contexts/AuthContext';
-import { deleteForm, fetchForms, fetchFormStats, getFormPublicUrl, type MarbeeForm } from '@/lib/forms';
+import { deleteForm, fetchForms, fetchFormStats, getFormPublicUrl, NON_INPUT_FIELD_TYPES, type MarbeeForm } from '@/lib/forms';
 import { formatSchemaDate } from '@/lib/schema-stats';
 import { copyText } from '@/lib/schema-export';
 
 const SIZE = 24, input = 'h-9 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20';
 const target = (f: MarbeeForm) => f.schema_mapping.storage_target ?? 'customer';
+const questions = (f: MarbeeForm) => f.fields.filter((x) => !NON_INPUT_FIELD_TYPES.includes(x.field_type)).length;
 const iconButton = 'rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500';
 
 function StatusBadge({ form }: { form: MarbeeForm }) {
@@ -85,7 +86,7 @@ export function FormsPage() {
                     <li key={f.id} className={`flex min-w-0 flex-col rounded-xl border bg-white p-4 hover:border-slate-300 ${bulk.selection.isSelected(f.id) ? 'border-brand-500 ring-1 ring-brand-500' : 'border-slate-200'}`}>
                       <div className="flex items-start gap-3">{pick(f)}<Link to={`/content/forms/${f.id}`} title={f.name} className="line-clamp-2 min-w-0 flex-1 break-words font-semibold text-slate-900 hover:text-brand-700">{f.name}</Link><StatusBadge form={f} /></div>
                       <p className="mt-1.5 line-clamp-2 flex-1 text-sm text-slate-600">{f.settings.description}</p>
-                      <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-2 text-sm text-slate-600"><span><b className="font-semibold text-slate-900">{count(f.id)}</b> responses · {f.fields.length} fields{target(f) === 'schema' && ' · own table'}</span>{actions(f)}</div>
+                      <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-2 text-sm text-slate-600"><span><b className="font-semibold text-slate-900">{count(f.id)}</b> {count(f.id) === '1' ? 'response' : 'responses'} · {questions(f)} {questions(f) === 1 ? 'question' : 'questions'}{target(f) === 'schema' && ' · own table'}</span>{actions(f)}</div>
                     </li>
                   ))}
                 </ul>

@@ -9,7 +9,7 @@ import {
   Database, Search, Plug, Clock, Workflow, ShieldCheck, Route,
   Megaphone, PieChart, IndianRupee, Settings, Share2, Key, Lock,
   Gauge, BookOpen, Shield, ChevronDown, Building2, LineChart,
-  Award, Brain, Layers, Tag, LayoutGrid, Gift, Cpu, Bot, CheckSquare, BellRing,
+  Award, Brain, Layers, Tag, LayoutGrid, Gift, Cpu, Bot, CheckSquare, BellRing, UserCheck, Menu,
 } from 'lucide-react';
 import { NAV_SECTIONS } from '@marbee/shared';
 import { cn } from '@/lib/utils';
@@ -36,7 +36,7 @@ const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   Database, Search, Plug, Clock, Workflow, ShieldCheck, Route,
   Megaphone, PieChart, IndianRupee, Settings, Share2, Key, Lock,
   Gauge, BookOpen, Shield, LineChart, Award, Brain, Layers, Tag, LayoutGrid,
-  Gift, Cpu, Bot, CheckSquare, BellRing,
+  Gift, Cpu, Bot, CheckSquare, BellRing, UserCheck,
 };
 
 export function Sidebar() {
@@ -246,7 +246,7 @@ function useBreadcrumbs() {
   return crumbs;
 }
 
-export function TopBar() {
+export function TopBar({ onMenu }: { onMenu?: () => void }) {
   const clock = useClock();
   const dateLabel = useFormattedDate();
   const { tenantId, environment, user } = useAuth();
@@ -289,7 +289,8 @@ export function TopBar() {
   }, [tenantId, userId]);
 
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-6">
+    <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 md:px-6">
+      <button type="button" onClick={onMenu} aria-label="Open the menu" className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 md:hidden"><Menu className="h-5 w-5" /></button>
       <nav className="hidden md:flex items-center gap-1.5 text-sm text-slate-400">
         <Link to="/" className="font-medium text-slate-600 hover:text-slate-900 transition-colors">{environment === 'production' ? 'Prod' : environment === 'staging' ? 'Staging' : 'Dev'}</Link>
         {breadcrumbs.map((crumb, i) => (
@@ -381,6 +382,13 @@ export function TopBar() {
 
 export function AppLayout({ children }: { children: React.ReactNode }) {
   const location = useLocation();
+  const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuOpen(false); };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [menuOpen]);
   const isTemplateStudio =
     location.pathname.startsWith('/content/templates/') &&
     location.pathname !== '/content/templates';
@@ -411,13 +419,16 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-slate-50">
-      <Sidebar />
+      {/* On a phone the menu opens over the page; from 768px on it always stands beside it. */}
+      <div className={cn('max-md:fixed max-md:inset-0 max-md:z-40 max-md:bg-slate-950/40', !menuOpen && 'max-md:hidden')} onClick={() => setMenuOpen(false)}>
+        <div className="h-full w-64" onClick={(e) => { if (!(e.target as HTMLElement).closest('a')) e.stopPropagation(); }}><Sidebar /></div>
+      </div>
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <TopBar />
+        <TopBar onMenu={() => setMenuOpen(true)} />
         <WebPushProvider>
           <main className={cn(
             "min-w-0 flex-1",
-            isWorkflowBuilder ? "min-h-0 overflow-hidden p-0" : isAiAssistant ? "h-full overflow-hidden p-4 sm:p-5" : "overflow-y-auto p-8"
+            isWorkflowBuilder ? "min-h-0 overflow-hidden p-0" : isAiAssistant ? "h-full overflow-hidden p-4 sm:p-5" : "overflow-y-auto p-4 md:p-8"
           )}>
             {children}
           </main>

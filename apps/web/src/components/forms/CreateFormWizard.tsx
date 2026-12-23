@@ -1,8 +1,9 @@
 import { useState, useMemo } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { Code2, FilePlus, LayoutTemplate, Sparkles, X } from 'lucide-react';
+import { Code2, FilePlus, LayoutTemplate, Sparkles, } from 'lucide-react';
 import { Button } from '@/components/ui';
+import { Dialog } from '@/components/loyalty/kit';
 import {
   AI_FORM_EXAMPLES,
   generateAndUploadBanner,
@@ -86,10 +87,10 @@ export function CreateFormWizard({ onClose }: Props) {
         settings = { ...settings, ...selectedTemplate.settings, template_id: selectedTemplate.id };
         schema_mapping = selectedTemplate.schema_mapping ?? {};
       } else if (mode === 'html') {
-        settings = { ...settings, html_content: htmlContent, description: 'Custom HTML form layout' };
+        settings = { ...settings, html_content: htmlContent };
         fields = parseHtmlFormFields(htmlContent);
       } else {
-        settings = { ...settings, description: 'Start from scratch and add fields' };
+        fields = [];
       }
 
       return createForm(tenantId, environment, formName, { fields, settings, schema_mapping });
@@ -127,7 +128,6 @@ export function CreateFormWizard({ onClose }: Props) {
       settings: {
         build_mode: 'html',
         html_content: htmlContent,
-        description: 'Custom HTML form layout',
         submit_label: 'Submit',
       },
       status: 'draft',
@@ -138,27 +138,18 @@ export function CreateFormWizard({ onClose }: Props) {
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div
-        className={`flex max-h-[90vh] w-full flex-col rounded-xl bg-white shadow-xl ${mode === 'html' ? 'max-w-6xl' : 'max-w-xl'}`}
-      >
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-          <div>
-            <h2 className="text-lg font-semibold text-slate-900">Create form</h2>
-            <p className="text-sm text-slate-500">Choose how you want to start</p>
-          </div>
-          <button type="button" onClick={onClose} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100">
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        <div className="flex gap-1 border-b border-slate-100 px-5 pt-3">
+    <Dialog title="Create form" description="Choose how you want to start" wide={mode === 'html'} onClose={onClose} footer={<>
+      <Button variant="secondary" onClick={onClose}>Cancel</Button>
+      <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !canCreate}>{mutation.isPending ? (mode === 'ai' ? 'Creating with AI…' : 'Creating…') : mode === 'ai' ? 'Create with AI' : 'Create form'}</Button></>}>
+        <div role="tablist" aria-label="How to start" className="mb-5 flex flex-wrap gap-1">
           {MODES.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
+              role="tab"
+              aria-selected={mode === id}
               onClick={() => setMode(id)}
-              className={`flex items-center gap-1.5 rounded-t-lg px-3 py-2 text-sm font-medium transition-colors ${
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
                 mode === id
                   ? 'bg-brand-50 text-brand-700'
                   : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700'
@@ -170,7 +161,7 @@ export function CreateFormWizard({ onClose }: Props) {
           ))}
         </div>
 
-        <div className="flex-1 overflow-y-auto px-5 py-5">
+        <div>
           {mode === 'ai' && (
             <div className="space-y-4">
               <p className="text-sm text-slate-600">
@@ -180,7 +171,7 @@ export function CreateFormWizard({ onClose }: Props) {
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 rows={5}
-                placeholder="e.g. Webinar signup with name, email, company, and job title"
+                aria-label="What should the form ask?" placeholder="e.g. Webinar signup with name, email, company, and job title"
                 className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm focus:border-brand-300 focus:outline-none focus:ring-2 focus:ring-brand-100"
                 autoFocus
               />
@@ -199,7 +190,7 @@ export function CreateFormWizard({ onClose }: Props) {
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Form name (optional — AI will suggest one)"
+                aria-label="Form name" placeholder="Form name (optional, AI will suggest one)"
                 className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm"
               />
               <label className="flex items-center gap-2 text-sm text-slate-600">
@@ -218,6 +209,7 @@ export function CreateFormWizard({ onClose }: Props) {
             <div className="space-y-4">
               <p className="text-sm text-slate-600">Pick a ready-made template and customize it after creation.</p>
               <select
+                aria-label="Template"
                 value={templateId}
                 onChange={(e) => {
                   setTemplateId(e.target.value);
@@ -228,7 +220,7 @@ export function CreateFormWizard({ onClose }: Props) {
               >
                 {FORM_TEMPLATES.map((t) => (
                   <option key={t.id} value={t.id}>
-                    {t.name} — {t.category}
+                    {t.name} ({t.category})
                   </option>
                 ))}
               </select>
@@ -240,7 +232,7 @@ export function CreateFormWizard({ onClose }: Props) {
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Form name"
+                aria-label="Form name" placeholder="Form name"
                 className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm"
               />
             </div>
@@ -254,7 +246,7 @@ export function CreateFormWizard({ onClose }: Props) {
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Form name"
+                aria-label="Form name" placeholder="Form name"
                 className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm"
                 autoFocus
               />
@@ -268,12 +260,12 @@ export function CreateFormWizard({ onClose }: Props) {
                   Paste your full HTML form. Fields are auto-detected from{' '}
                   <code className="rounded bg-slate-100 px-1">&lt;input name=&quot;…&quot;&gt;</code>,{' '}
                   <code className="rounded bg-slate-100 px-1">&lt;textarea&gt;</code>, and{' '}
-                  <code className="rounded bg-slate-100 px-1">&lt;select&gt;</code> — nothing extra is added.
+                  <code className="rounded bg-slate-100 px-1">&lt;select&gt;</code>. You can change the code later.
                 </p>
                 <input
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="Form name"
+                  aria-label="Form name" placeholder="Form name"
                   className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm"
                 />
                 <textarea
@@ -282,11 +274,11 @@ export function CreateFormWizard({ onClose }: Props) {
                   rows={16}
                   className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm leading-relaxed"
                   spellCheck={false}
-                  placeholder="<!DOCTYPE html>…"
+                  aria-label="HTML" placeholder="<!DOCTYPE html>…"
                 />
               </div>
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                <p className="mb-2 text-xs font-medium uppercase tracking-wide text-slate-500">Live preview</p>
+                <p className="mb-2 text-xs font-medium text-slate-500">Live preview</p>
                 <FormHtmlLivePreview
                   html={htmlContent}
                   form={htmlPreviewForm}
@@ -297,28 +289,8 @@ export function CreateFormWizard({ onClose }: Props) {
             </div>
           )}
 
-          {error && <p className="mt-4 text-sm text-red-600">{error}</p>}
+          {error && <p role="alert" className="mt-4 text-sm text-red-700">{error}</p>}
         </div>
-
-        <div className="flex justify-end gap-2 border-t border-slate-100 px-5 py-4">
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            onClick={() => mutation.mutate()}
-            disabled={mutation.isPending || !canCreate}
-            
-          >
-            {mutation.isPending
-              ? mode === 'ai'
-                ? 'Creating with AI…'
-                : 'Creating…'
-              : mode === 'ai'
-                ? 'Create with AI'
-                : 'Create form'}
-          </Button>
-        </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

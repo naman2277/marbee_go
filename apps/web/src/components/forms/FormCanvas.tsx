@@ -48,7 +48,7 @@ function fieldInputPreview(field: FormField) {
     case 'select':
       return (
         <select disabled className={base}>
-          <option>Select…</option>
+          <option>Please choose</option>
           {(field.options ?? []).map((o) => (
             <option key={o}>{o}</option>
           ))}
@@ -134,7 +134,7 @@ function fieldInputPreview(field: FormField) {
                       : 'text'
           }
           disabled
-          placeholder={field.placeholder ?? 'Enter value…'}
+          placeholder={field.placeholder ?? ''}
           className={base}
         />
       );

@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { setup, A, UA } from '../../supabase/tests/sql/_loyalty_harness.mjs';
 import { seed, history } from './seed.mjs';
+import { answer, startForms } from './forms.mjs';
 
 const PORT = Number(process.argv[2] ?? 5191), API = PORT + 1;
 const ctx = await setup({ twice: false }); const { db, q } = ctx;
@@ -15,6 +16,7 @@ const ctx = await setup({ twice: false }); const { db, q } = ctx;
 await db.exec(`CREATE SCHEMA IF NOT EXISTS vault; CREATE TABLE vault.secrets (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text UNIQUE, description text, secret text); CREATE VIEW vault.decrypted_secrets AS SELECT *, secret AS decrypted_secret FROM vault.secrets;
   CREATE FUNCTION vault.create_secret(new_secret text, new_name text, new_description text) RETURNS uuid LANGUAGE sql AS 'INSERT INTO vault.secrets (secret, name, description) VALUES ($1,$2,$3) RETURNING id';`);
 try { await seed(ctx, A); if (!process.argv.includes('--empty')) await history(ctx, A); } catch (e) { console.log('seed failed:', e.message, e.where ?? ''); process.exit(1); }
+const forms = await startForms(ctx).catch((e) => { console.log('forms failed:', e.message, e.where ?? ''); process.exit(1); });
 const fns = {}; for (const f of await q(`SELECT p.proname, p.proretset, p.proargnames AS names, p.proargmodes AS modes, (SELECT array_agg(format_type(t, NULL) ORDER BY o) FROM unnest(p.proargtypes) WITH ORDINALITY u(t, o)) AS types, t.typtype, format_type(p.prorettype, NULL) AS ret
   FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace JOIN pg_type t ON t.oid = p.prorettype WHERE s.nspname = 'public'`)) (fns[f.proname] ??= []).push(f);
 const cols = {}; for (const c of await q(`SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'`)) (cols[c.table_name] ??= new Set()).add(c.column_name);
@@ -48,7 +50,9 @@ async function table(name, req, url, body) {
     const rows = req.method === 'HEAD' ? [] : (await db.query(`SELECT to_jsonb(t)${sub ? ` || jsonb_build_object(${sub})` : ''} AS r FROM public.${id(name)} t ${w.sql} ${order ? `ORDER BY ${order}` : ''} LIMIT ${limit} OFFSET ${offset}`, w.vals)).rows.map((r) => r.r);
     const total = /count=/.test(req.headers.prefer ?? '') ? Number((await db.query(`SELECT count(*) c FROM public.${id(name)} t ${w.sql}`, w.vals)).rows[0].c) : null; return { rows, total };
   }
-  if (req.method === 'PATCH') { const k = Object.keys(body); const r = await db.query(`UPDATE public.${id(name)} t SET ${k.map((c, i) => `${id(c)} = $${w.vals.length + i + 1}`).join(', ')} ${w.sql} RETURNING to_jsonb(t) AS r`, [...w.vals, ...k.map((c) => body[c])]); return { rows: r.rows.map((x) => x.r) }; }
+  const cell = (v) => (Array.isArray(v) ? JSON.stringify(v) : v);
+  if (req.method === 'POST') { const out = []; for (const b of Array.isArray(body) ? body : [body]) { const k = Object.keys(b); out.push((await db.query(`INSERT INTO public.${id(name)} AS t (${k.map(id).join(', ')}) VALUES (${k.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING to_jsonb(t) AS r`, k.map((c) => cell(b[c])))).rows[0].r); } return { rows: out }; }
+  if (req.method === 'PATCH') { const k = Object.keys(body); const r = await db.query(`UPDATE public.${id(name)} t SET ${k.map((c, i) => `${id(c)} = $${w.vals.length + i + 1}`).join(', ')} ${w.sql} RETURNING to_jsonb(t) AS r`, [...w.vals, ...k.map((c) => cell(body[c]))]); return { rows: r.rows.map((x) => x.r) }; }
   if (req.method === 'DELETE') { if (!w.sql) throw new Error('DELETE requires a WHERE clause'); const r = await db.query(`DELETE FROM public.${id(name)} t ${w.sql} RETURNING to_jsonb(t) AS r`, w.vals); return { rows: r.rows.map((x) => x.r) }; }
   throw new Error('not supported by the local copy');
 }
@@ -57,7 +61,8 @@ const user = { id: UA, aud: 'authenticated', role: 'authenticated', email: 'admi
 createServer((req, res) => {
   const h = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*', 'access-control-expose-headers': '*', 'content-type': 'application/json' };
   if (req.method === 'OPTIONS') { res.writeHead(200, h); return res.end(); }
-  let raw = ''; req.on('data', (c) => (raw += c)); req.on('end', async () => {
+  const parts = []; req.on('data', (c) => parts.push(c)); req.on('end', async () => {
+    const bytes = Buffer.concat(parts), raw = bytes.toString();
     const url = new URL(req.url, 'http://x'); const send = (s, o, extra = {}) => { res.writeHead(s, { ...h, ...extra }); res.end(o === undefined ? '' : JSON.stringify(o)); };
     try {
       if (url.pathname.startsWith('/auth/v1/token')) return send(200, { access_token: `${b64({ alg: 'none' })}.${b64({ sub: UA, role: 'authenticated', exp: exp() })}.x`, token_type: 'bearer', expires_in: 86400, expires_at: exp(), refresh_token: 'local', user });
@@ -66,6 +71,10 @@ createServer((req, res) => {
         const b = JSON.parse(raw || '{}'); const run = (sql, v) => (chain = chain.then(() => q(sql, v), () => q(sql, v)));
         const [x] = b.action === 'open' ? await run('SELECT store_open($1) r', [b.key]) : await run('SELECT store_redeem($1,$2,$3,$4) r', [b.key, b.code, b.order, b.amount ?? null]);
         return x.r ? send(200, x.r) : send(401, { error: 'This link does not work' });
+      }
+      if (url.pathname === '/functions/v1/form-submit' || url.pathname.includes('/object/sign/form-files/')) {
+        const run = () => answer(forms, req, url, bytes); const a = await (chain = chain.then(run, run));
+        res.writeHead(a.status, { ...h, 'content-type': a.type, ...(a.name ? { 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(a.name)}` } : {}) }); return res.end(a.body);
       }
       const m = /^\/rest\/v1\/(rpc\/)?(\w+)/.exec(url.pathname); if (!m) return send(404, { message: 'not part of the local copy' });
       const body = raw ? JSON.parse(raw) : {};

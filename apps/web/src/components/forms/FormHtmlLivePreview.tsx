@@ -61,11 +61,11 @@ export function FormHtmlLivePreview({
           title="Form HTML preview"
           srcDoc={iframeDoc}
           className="block h-[min(560px,70vh)] w-full border-0 bg-white"
-          sandbox={mappingMode ? 'allow-same-origin allow-scripts' : 'allow-same-origin'}
+          sandbox=""
         />
       </div>
 
-      <p className="text-center text-[10px] text-slate-400">Your HTML is shown exactly as pasted — no extra fields added</p>
+      <p className="text-center text-xs text-slate-500">A picture of your HTML. You can try it after creating the form.</p>
     </div>
   );
 }

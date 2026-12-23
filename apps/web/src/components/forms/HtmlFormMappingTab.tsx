@@ -6,6 +6,7 @@ import { FormMappingTable } from '@/components/forms/FormMappingTable';
 import { FormMappingVisualFlow } from '@/components/forms/FormMappingVisualFlow';
 import { FormPayloadPreviewDrawer } from '@/components/forms/FormPayloadPreviewDrawer';
 import {
+  NON_INPUT_FIELD_TYPES,
   updateForm,
   type FormFieldMapping,
   type FormSchemaMapping,
@@ -35,10 +36,11 @@ type Props = {
 };
 
 export function HtmlFormMappingTab({ form, html = '', schemas = [], isHtmlMode = true, onSaved, onNext }: Props) {
-  const fields = useMemo(
+  const allFields = useMemo(
     () => (isHtmlMode ? syncFieldsFromHtml(html ?? '', form?.fields ?? []) : form?.fields ?? []),
     [html, form?.fields, isHtmlMode]
   );
+  const fields = useMemo(() => allFields.filter((f) => !NON_INPUT_FIELD_TYPES.includes(f.field_type) && f.field_type !== 'file' && f.field_type !== 'consent'), [allFields]);
   const customSchemas = useMemo(() => customSchemaOptions(schemas ?? []), [schemas]);
 
   const [mapping, setMapping] = useState(() => normalizeMapping(form?.schema_mapping));
@@ -101,7 +103,7 @@ export function HtmlFormMappingTab({ form, html = '', schemas = [], isHtmlMode =
     },
     onSuccess: (normalized) => {
       setMapping(normalized);
-      setMessage('✓ Saved to database');
+      setMessage('Saved');
       onSaved?.();
       setTimeout(() => setMessage(''), 2500);
     },
@@ -171,9 +173,9 @@ export function HtmlFormMappingTab({ form, html = '', schemas = [], isHtmlMode =
       <div className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-4 text-sm text-slate-700">
         <Info className="mt-0.5 h-5 w-5 shrink-0 text-slate-500" />
         <div className="flex-1">
-          <p className="font-medium text-slate-900">Map form inputs to database schema columns</p>
+          <p className="font-medium text-slate-900">Email, phone and name are found by themselves</p>
           <p className="mt-1 text-slate-600">
-            Select your storage target, then use Visual Flow or Data Table view to map inputs. Use AI Auto-Map to instantly match detected fields!
+            Match other questions with a detail of the customer, for example City. Answers without a match are still kept with the response.
           </p>
         </div>
         <Button
@@ -183,13 +185,13 @@ export function HtmlFormMappingTab({ form, html = '', schemas = [], isHtmlMode =
           className="gap-1.5 shrink-0 text-xs bg-slate-900 text-white hover:bg-slate-800"
         >
           <Sparkles className="h-3.5 w-3.5 text-brand-400" />
-          Test Payload Playground
+          Try with sample answers
         </Button>
       </div>
 
       {/* Storage Destination Selection */}
       <Card>
-        <CardHeader title="Storage destination" subtitle="Where form responses are written" />
+        <CardHeader title="Where to" subtitle="Every response is also kept under “Responses”" />
         <div className="space-y-4 border-t border-slate-100 p-6">
           <div className="grid gap-3 sm:grid-cols-2">
             <button
@@ -202,7 +204,7 @@ export function HtmlFormMappingTab({ form, html = '', schemas = [], isHtmlMode =
               }`}
             >
               <p className="font-semibold text-slate-900">Customer 360</p>
-              <p className="mt-1 text-xs text-slate-500">Upsert customer profiles by email or mobile</p>
+              <p className="mt-1 text-xs text-slate-500">Finds the customer by email or phone, or makes a new one</p>
             </button>
             <button
               type="button"
@@ -213,8 +215,8 @@ export function HtmlFormMappingTab({ form, html = '', schemas = [], isHtmlMode =
                   : 'border-slate-200 hover:border-slate-300'
               }`}
             >
-              <p className="font-semibold text-slate-900">Custom schema table</p>
-              <p className="mt-1 text-xs text-slate-500">Store in a published data schema</p>
+              <p className="font-semibold text-slate-900">Own table</p>
+              <p className="mt-1 text-xs text-slate-500">Stores the answers in one of your published schemas</p>
             </button>
           </div>
 
@@ -293,9 +295,9 @@ export function HtmlFormMappingTab({ form, html = '', schemas = [], isHtmlMode =
 
           {storageTarget === 'customer' && (
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
-              <p className="text-sm font-medium text-slate-800">Customer match key</p>
+              <p className="text-sm font-medium text-slate-800">How a customer is found</p>
               <p className="mt-1 text-xs text-slate-500">
-                Used to update an existing profile instead of creating duplicates.
+                Empty details of a known customer are filled in. Existing details are never overwritten by a form; differences are shown on the lead.
               </p>
               <select
                 value={matchKey}
@@ -314,8 +316,8 @@ export function HtmlFormMappingTab({ form, html = '', schemas = [], isHtmlMode =
       {/* Field Mapping Section */}
       <Card>
         <CardHeader
-          title="Field mapping"
-          subtitle={`${validCount} of ${fields.length} configured`}
+          title="Questions"
+          subtitle={`${validCount} of ${fields.length} matched`}
           action={
             <div className="flex items-center gap-3">
               {allMapped && (
@@ -388,8 +390,9 @@ export function HtmlFormMappingTab({ form, html = '', schemas = [], isHtmlMode =
       {/* Action Footer */}
       <div className="flex items-center justify-between gap-4">
         <p className="text-sm text-slate-500">
-          {validCount}/{fields.length} fields configured
-          {message && <span className="ml-3 text-emerald-600 font-medium">{message}</span>}
+          {validCount} of {fields.length} matched
+          {message && <span role="status" className="ml-3 text-emerald-700 font-medium">{message}</span>}
+          {saveMutation.error && <span role="alert" className="ml-3 font-medium text-red-700">{saveMutation.error.message}</span>}
         </p>
         <div className="flex gap-2">
           <Button
@@ -399,10 +402,10 @@ export function HtmlFormMappingTab({ form, html = '', schemas = [], isHtmlMode =
           >
             {saveMutation.isPending ? 'Saving…' : 'Save mapping'}
           </Button>
-          <Button onClick={goNext} disabled={saveMutation.isPending || fields.length === 0}>
+          {onNext && <Button onClick={goNext} disabled={saveMutation.isPending || fields.length === 0}>
             Next: Submit
             <ChevronRight className="ml-1 h-4 w-4" />
-          </Button>
+          </Button>}
         </div>
       </div>
 
