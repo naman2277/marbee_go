@@ -1,56 +1,61 @@
-import { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
+  ArrowUpRight,
   BarChart3,
   Bell,
-  Check,
-  Copy,
-  Globe,
+  CheckCheck,
+  ChevronLeft,
+  ChevronRight,
   History,
-  Monitor,
+  Mail,
+  MessageSquare,
   Plus,
-  Send,
+  Search,
   Settings,
   Shield,
   Smartphone,
-  Tablet,
   Trash2,
   UserMinus,
   Users,
-  X,
 } from 'lucide-react';
 import { Badge, Button, Card, CardHeader } from '@/components/ui';
 import { AuditTrailPanel } from '@/components/audit/AuditTrailPanel';
 import { ConfirmDialog } from '@/components/audiences/ConfirmDialog';
-import { SubscriberPickerModal } from '@/components/subscriptions/SubscriberPickerModal';
+import { AddSubscribersModal } from '@/components/subscriptions/AddSubscribersModal';
+import { PurposeAndConsentFields } from '@/components/subscriptions/CreateServiceModal';
 import { useAuth } from '@/contexts/AuthContext';
-import { getCustomerDisplayName } from '@/lib/customers';
-import { deleteWebPushSubscriber, sendTestWebPushNotification } from '@/lib/web-analytics';
 import {
   CONFIRMATION_MODES,
   DELIVERY_MODES,
   SERVICE_CHANNELS,
   channelLabel,
-  confirmSubscription,
+  confirmSubscriptions,
   deleteInformationService,
   fetchInformationService,
+  fetchServiceMembers,
   fetchServiceStats,
-  fetchServiceSubscriptions,
   fetchSubscriptionEvents,
   formatRelativeTime,
-  subscribeCustomers,
-  unsubscribeCustomers,
+  netChange,
+  reachReasonLabel,
+  reachablePct,
+  sourceLabel,
+  unsubscribeSubscriptions,
   updateInformationService,
   validityLabel,
   type ConfirmationMode,
   type DeliveryMode,
   type ServiceChannel,
+  type ServicePurpose,
   type SubscriptionStatus,
 } from '@/lib/subscriptions';
+import { cn } from '@/lib/utils';
 
 type DetailTab = 'subscribers' | 'history' | 'reports' | 'settings' | 'audit';
+const PAGE = 50;
 
 const STATUS_VARIANT: Record<SubscriptionStatus, 'success' | 'warning' | 'default' | 'error'> = {
   active: 'success',
@@ -59,164 +64,144 @@ const STATUS_VARIANT: Record<SubscriptionStatus, 'success' | 'warning' | 'defaul
   expired: 'error',
 };
 
+const CHANNEL_ICONS: Record<ServiceChannel, typeof Mail> = {
+  email: Mail, sms: MessageSquare, web_push: Bell, whatsapp: MessageSquare, mobile_app: Smartphone,
+};
+
+function personName(p: { first_name: string | null; last_name: string | null; email: string | null; mobile: string | null }) {
+  return [p.first_name, p.last_name].filter(Boolean).join(' ') || p.email || p.mobile || 'Unknown profile';
+}
+
+function useDebounced<T>(value: T, ms = 300): T {
+  const [v, setV] = useState(value);
+  useEffect(() => { const t = setTimeout(() => setV(value), ms); return () => clearTimeout(t); }, [value, ms]);
+  return v;
+}
+
 export function SubscriptionDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { tenantId, environment } = useAuth();
+  const { tenantId, environment, hasPermission } = useAuth();
+  const canWrite = hasPermission('customers.write');
   const queryClient = useQueryClient();
 
   const tabParam = searchParams.get('tab');
   const tab: DetailTab =
-    tabParam === 'history' || tabParam === 'reports' || tabParam === 'settings' || tabParam === 'audit'
-      ? tabParam
-      : 'subscribers';
+    tabParam === 'history' || tabParam === 'reports' || tabParam === 'settings' || tabParam === 'audit' ? tabParam : 'subscribers';
+  const setTab = (t: DetailTab) => setSearchParams(t === 'subscribers' ? {} : { tab: t }, { replace: true });
 
-  const [subscriberFilter, setSubscriberFilter] = useState<SubscriptionStatus | 'all'>('active');
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [selectedSubs, setSelectedSubs] = useState<Set<string>>(new Set());
+  const [statusFilter, setStatusFilter] = useState<SubscriptionStatus | 'all'>('active');
+  const [search, setSearch] = useState('');
+  const q = useDebounced(search);
+  const [page, setPage] = useState(0);
+  const [historyPage, setHistoryPage] = useState(0);
+  const [days, setDays] = useState(30);
+  const [addOpen, setAddOpen] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmUnsub, setConfirmUnsub] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  const setTab = (t: DetailTab) => {
-    setSearchParams(t === 'subscribers' ? {} : { tab: t }, { replace: true });
-  };
+  useEffect(() => { setPage(0); setSelected(new Set()); }, [statusFilter, q]);
 
-  const { data: service, isLoading } = useQuery({
+  const { data: service, isLoading, error: loadError } = useQuery({
     queryKey: ['information-service', id],
     queryFn: () => fetchInformationService(id!),
     enabled: Boolean(id),
   });
 
-  const { data: subscriptions, refetch: refetchSubs } = useQuery({
-    queryKey: ['service-subscriptions', id, subscriberFilter, tenantId, environment],
-    queryFn: () => fetchServiceSubscriptions(id!, subscriberFilter, tenantId, environment),
-    enabled: Boolean(id),
+  const { data: stats } = useQuery({
+    queryKey: ['service-stats', id, days],
+    queryFn: () => fetchServiceStats(id!, days),
+    enabled: Boolean(service),
+  });
+
+  const { data: members, isFetching: loadingMembers, error: membersError } = useQuery({
+    queryKey: ['service-members', id, statusFilter, q, page],
+    queryFn: () => fetchServiceMembers({ serviceId: id!, status: statusFilter, search: q, limit: PAGE, offset: page * PAGE }),
+    enabled: Boolean(service) && tab === 'subscribers',
+    placeholderData: keepPreviousData,
   });
 
   const { data: events } = useQuery({
-    queryKey: ['subscription-events', id, tenantId, environment],
-    queryFn: () => fetchSubscriptionEvents(id!),
-    enabled: Boolean(id) && (tab === 'history' || tab === 'reports'),
+    queryKey: ['subscription-events', id, historyPage],
+    queryFn: () => fetchSubscriptionEvents(id!, PAGE, historyPage * PAGE),
+    enabled: Boolean(service) && tab === 'history',
+    placeholderData: keepPreviousData,
   });
 
-  const { data: stats } = useQuery({
-    queryKey: ['service-stats', id, tenantId, environment],
-    queryFn: () => fetchServiceStats(id!, tenantId, environment),
-    enabled: Boolean(id),
-  });
-
-  const activeCustomerIds = useMemo(
-    () =>
-      (subscriptions ?? [])
-        .filter((s) => s.status === 'active' || s.status === 'pending')
-        .map((s) => s.customer_id),
-    [subscriptions],
-  );
-
-  const subscribeMutation = useMutation({
-    mutationFn: (customerIds: string[]) =>
-      subscribeCustomers({ service: service!, tenantId, environment, customerIds }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['service-subscriptions'] });
-      queryClient.invalidateQueries({ queryKey: ['information-service'] });
-      queryClient.invalidateQueries({ queryKey: ['information-services'] });
-      queryClient.invalidateQueries({ queryKey: ['subscription-events'] });
-      queryClient.invalidateQueries({ queryKey: ['service-stats'] });
-      setPickerOpen(false);
-    },
-  });
-
-  const unsubscribeMutation = useMutation({
-    mutationFn: (subscriptionIds: string[]) =>
-      unsubscribeCustomers({ service: service!, tenantId, environment, subscriptionIds }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['service-subscriptions'] });
-      queryClient.invalidateQueries({ queryKey: ['information-service'] });
-      queryClient.invalidateQueries({ queryKey: ['information-services'] });
-      queryClient.invalidateQueries({ queryKey: ['subscription-events'] });
-      queryClient.invalidateQueries({ queryKey: ['service-stats'] });
-      setSelectedSubs(new Set());
-      setConfirmUnsub(false);
-    },
-  });
-
-  const deleteMutation = useMutation({
-    mutationFn: () => deleteInformationService(service!, tenantId, environment),
-    onSuccess: () => navigate('/subscriptions'),
-  });
-
-  const confirmMutation = useMutation({
-    mutationFn: (subscriptionId: string) =>
-      confirmSubscription({ service: service!, tenantId, environment, subscriptionId }),
-    onSuccess: () => {
-      refetchSubs();
-      queryClient.invalidateQueries({ queryKey: ['service-stats'] });
-      queryClient.invalidateQueries({ queryKey: ['information-service'] });
-    },
-  });
-
-  const [testingToken, setTestingToken] = useState<string | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
-
-  const handleCopy = (key: string, text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 2000);
-  };
-
-  const handleTestWebPush = async (fcmToken?: string) => {
-    if (!fcmToken) return;
-    setTestingToken(fcmToken);
-    try {
-      await sendTestWebPushNotification({
-        title: '🔔 Marbee Web Push Test',
-        body: 'Live test notification dispatched to subscriber device',
-        clickUrl: window.location.href,
-        tenantId,
-        environment,
-        fcmToken,
-      });
-      queryClient.invalidateQueries({ queryKey: ['service-subscriptions'] });
-      queryClient.invalidateQueries({ queryKey: ['service-stats'] });
-      refetchSubs();
-    } catch {}
-    finally {
-      setTestingToken(null);
+  const refreshAll = () => {
+    setActionError(null);
+    for (const key of ['service-members', 'service-stats', 'subscription-events', 'information-service', 'services-overview']) {
+      queryClient.invalidateQueries({ queryKey: [key] });
     }
   };
 
-  const handleDeletePushToken = async (subId: string, fcmToken?: string) => {
-    await deleteWebPushSubscriber(tenantId, environment, subId, fcmToken);
-    queryClient.invalidateQueries({ queryKey: ['service-subscriptions'] });
-    queryClient.invalidateQueries({ queryKey: ['service-stats'] });
-    refetchSubs();
-  };
+  const unsubscribeMutation = useMutation({
+    mutationFn: () => unsubscribeSubscriptions({ service: service!, subscriptionIds: [...selected] }),
+    onSuccess: () => { setSelected(new Set()); setConfirmUnsub(false); refreshAll(); },
+    onError: (e: Error) => { setConfirmUnsub(false); setActionError(e.message); },
+  });
+  const confirmMutation = useMutation({
+    mutationFn: (ids: string[]) => confirmSubscriptions({ service: service!, subscriptionIds: ids }),
+    onSuccess: () => { setSelected(new Set()); refreshAll(); },
+    onError: (e: Error) => setActionError(e.message),
+  });
+  const deleteMutation = useMutation({
+    mutationFn: () => deleteInformationService(service!, tenantId, environment),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['services-overview'] }); navigate('/subscriptions'); },
+    onError: (e: Error) => { setConfirmDelete(false); setActionError(e.message); },
+  });
 
   if (isLoading || !service) {
     return (
       <div className="mx-auto max-w-6xl px-6 py-8">
-        <p className="text-sm text-slate-500">{isLoading ? 'Loading…' : 'Service not found.'}</p>
+        <Link to="/subscriptions" className="mb-4 inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-800">
+          <ArrowLeft className="h-4 w-4" />All services
+        </Link>
+        <p className="text-sm text-slate-500">{isLoading ? 'Loading…' : loadError ? (loadError as Error).message : 'Service not found.'}</p>
       </div>
     );
   }
 
+  const Icon = CHANNEL_ICONS[service.channel];
+  const net = netChange(
+    stats?.trend.reduce((s, d) => s + d.joined, 0) ?? 0,
+    stats?.trend.reduce((s, d) => s + d.left, 0) ?? 0,
+  );
+  const rows = members?.rows ?? [];
+  const total = members?.total ?? 0;
+  const selectedRows = rows.filter((r) => selected.has(r.id));
+  const selectedPending = selectedRows.filter((r) => r.status === 'pending').map((r) => r.id);
+  const selectable = rows.filter((r) => r.status === 'active' || r.status === 'pending');
+  const allSelected = selectable.length > 0 && selectable.every((r) => selected.has(r.id));
+
+  const toggle = (subId: string) => setSelected((prev) => {
+    const next = new Set(prev);
+    if (next.has(subId)) next.delete(subId); else next.add(subId);
+    return next;
+  });
+
   const tabs: { id: DetailTab; label: string; icon: typeof Users }[] = [
-    { id: 'subscribers', label: 'Active subscriptions', icon: Users },
+    { id: 'subscribers', label: 'Subscribers', icon: Users },
     { id: 'history', label: 'History', icon: History },
     { id: 'reports', label: 'Reports', icon: BarChart3 },
     { id: 'settings', label: 'Settings', icon: Settings },
     { id: 'audit', label: 'Audit trail', icon: Shield },
   ];
 
-  const toggleSub = (subId: string) => {
-    setSelectedSubs((prev) => {
-      const next = new Set(prev);
-      if (next.has(subId)) next.delete(subId);
-      else next.add(subId);
-      return next;
-    });
-  };
+  const kpis = [
+    { label: 'Active', value: (stats?.active ?? service.subscriber_count).toLocaleString() },
+    {
+      label: 'Reachable', value: (stats?.reachable ?? 0).toLocaleString(),
+      sub: stats ? `${reachablePct(stats.reachable, stats.active)}% of active` : undefined,
+      hint: 'Subscribed, consented to this channel, has contact details and not excluded',
+    },
+    { label: 'Pending', value: (stats?.pending ?? 0).toLocaleString(), sub: service.confirmation_mode === 'double_opt_in' ? 'awaiting confirmation' : undefined },
+    { label: 'Unsubscribed', value: (stats?.unsubscribed ?? 0).toLocaleString(), sub: stats?.expired ? `${stats.expired.toLocaleString()} expired` : undefined },
+    { label: `Net (${days}d)`, value: net.label, tone: net.tone },
+  ];
 
   return (
     <div className="mx-auto max-w-6xl px-6 py-8">
@@ -229,340 +214,174 @@ export function SubscriptionDetailPage() {
         <div>
           <div className="flex items-center gap-3">
             <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-blue-100 text-blue-600">
-              <Bell className="h-6 w-6" />
+              <Icon className="h-6 w-6" />
             </div>
             <div>
-              <h1 className="text-2xl font-bold text-slate-900">{service.name}</h1>
+              <div className="flex items-center gap-2">
+                <h1 className="text-2xl font-bold text-slate-900">{service.name}</h1>
+                {service.status === 'archived' && <Badge>archived</Badge>}
+                {service.confirmation_mode === 'double_opt_in' && <Badge variant="warning">Double opt-in</Badge>}
+              </div>
               <p className="text-sm text-slate-500">
                 {channelLabel(service.channel)}
                 {service.delivery_mode ? ` · ${service.delivery_mode}` : ''}
-                · {validityLabel(service)}
+                {' · '}{validityLabel(service)}
               </p>
             </div>
           </div>
-          {service.description && (
-            <p className="mt-3 max-w-2xl text-sm text-slate-600">{service.description}</p>
-          )}
+          {service.description && <p className="mt-3 max-w-2xl text-sm text-slate-600">{service.description}</p>}
         </div>
-        <div className="flex gap-2">
-          <Button variant="secondary" onClick={() => setConfirmDelete(true)}>
-            <Trash2 className="mr-1.5 h-4 w-4" />
-            Delete
-          </Button>
-        </div>
+        {canWrite && (
+          <div className="flex gap-2">
+            {service.status === 'active' && (
+              <Button onClick={() => setAddOpen(true)}>
+                <Plus className="mr-1.5 h-4 w-4" />Add subscribers
+              </Button>
+            )}
+            <Button variant="secondary" onClick={() => setConfirmDelete(true)}>
+              <Trash2 className="mr-1.5 h-4 w-4" />Delete
+            </Button>
+          </div>
+        )}
       </div>
 
-      <div className="mb-6 grid gap-4 sm:grid-cols-4">
-        {[
-          { label: 'Active', value: stats?.activeCount ?? service.subscriber_count },
-          { label: 'Pending', value: stats?.pendingCount ?? 0 },
-          { label: 'Unsubscribed', value: stats?.unsubscribedCount ?? 0 },
-          { label: 'New (30d)', value: stats?.subscribedLast30Days ?? 0 },
-        ].map((s) => (
-          <Card key={s.label} className="p-4">
-            <p className="text-xs font-medium uppercase tracking-wide text-slate-400">{s.label}</p>
-            <p className="mt-1 text-2xl font-bold tabular-nums text-slate-900">{s.value}</p>
+      {service.channel === 'web_push' && (
+        <div className="mb-6 flex items-center justify-between gap-3 rounded-xl border border-violet-200 bg-violet-50/60 px-4 py-3 text-sm text-violet-900">
+          <span>Website visitors who allowed browser notifications are managed in Web Push. This service lists customer profiles you subscribe here.</span>
+          <Link to="/campaigns/web-push" className="inline-flex shrink-0 items-center gap-1 font-medium text-violet-700 hover:underline">
+            Open Web Push <ArrowUpRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
+      )}
+
+      <div className="mb-6 grid gap-4 sm:grid-cols-3 lg:grid-cols-5">
+        {kpis.map((k) => (
+          <Card key={k.label} className="p-4">
+            <p className="text-xs font-medium uppercase tracking-wide text-slate-400" title={k.hint}>{k.label}</p>
+            <p className={cn('mt-1 text-2xl font-bold tabular-nums',
+              k.tone === 'up' ? 'text-emerald-600' : k.tone === 'down' ? 'text-red-600' : 'text-slate-900')}>{k.value}</p>
+            {k.sub && <p className="mt-0.5 text-[11px] text-slate-400">{k.sub}</p>}
           </Card>
         ))}
       </div>
 
       <div className="mb-6 flex flex-wrap gap-1 border-b border-slate-200">
-        {tabs.map(({ id: tabId, label, icon: Icon }) => (
+        {tabs.map(({ id: tabId, label, icon: TabIcon }) => (
           <button
             key={tabId}
             type="button"
             onClick={() => setTab(tabId)}
             className={`flex items-center gap-1.5 border-b-2 px-4 py-2.5 text-sm font-medium transition-colors ${
-              tab === tabId
-                ? 'border-blue-600 text-blue-600'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
+              tab === tabId ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            <Icon className="h-4 w-4" />
+            <TabIcon className="h-4 w-4" />
             {label}
           </button>
         ))}
       </div>
 
+      {actionError && (
+        <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700">{actionError}</div>
+      )}
+
       {tab === 'subscribers' && (
         <Card>
           <CardHeader
             title="Subscribers"
-            subtitle={service.channel === 'web_push' ? 'Live browser subscriber tokens and opt-in origins' : 'Add or remove profiles subscribed to this information service'}
-            action={
-              service.channel !== 'web_push' ? (
-                <div className="flex gap-2">
-                  {selectedSubs.size > 0 && (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      className="text-red-600"
-                      onClick={() => setConfirmUnsub(true)}
-                    >
-                      <UserMinus className="mr-1 h-3.5 w-3.5" />
-                      Unsubscribe ({selectedSubs.size})
-                    </Button>
-                  )}
-                  <Button size="sm" onClick={() => setPickerOpen(true)}>
-                    <Plus className="mr-1 h-3.5 w-3.5" />
-                    Add subscribers
+            subtitle={`${total.toLocaleString()} ${statusFilter === 'all' ? 'in total' : statusFilter}${q ? ` matching "${q}"` : ''}`}
+            action={canWrite && selected.size > 0 ? (
+              <div className="flex gap-2">
+                {selectedPending.length > 0 && (
+                  <Button size="sm" variant="secondary" disabled={confirmMutation.isPending} onClick={() => confirmMutation.mutate(selectedPending)}>
+                    <CheckCheck className="mr-1 h-3.5 w-3.5" />Confirm ({selectedPending.length})
                   </Button>
-                </div>
-              ) : null
-            }
+                )}
+                <Button size="sm" variant="secondary" className="text-red-600" onClick={() => setConfirmUnsub(true)}>
+                  <UserMinus className="mr-1 h-3.5 w-3.5" />Unsubscribe ({selected.size})
+                </Button>
+              </div>
+            ) : null}
           />
-          <div className="flex gap-2 border-b border-slate-100 px-6 py-3">
-            {(['active', 'pending', 'unsubscribed', 'expired', 'all'] as const).map((f) => (
-              <button
-                key={f}
-                type="button"
-                onClick={() => setSubscriberFilter(f)}
-                className={`rounded-full px-3 py-1 text-xs font-medium capitalize ${
-                  subscriberFilter === f ? 'bg-blue-100 text-blue-700' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
-              >
-                {f}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 px-6 py-3">
+            <div className="relative min-w-[220px] flex-1 max-w-sm">
+              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, email or mobile…"
+                className="w-full rounded-lg border border-slate-200 py-1.5 pl-9 pr-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500" />
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {(['active', 'pending', 'unsubscribed', 'expired', 'all'] as const).map((f) => (
+                <button key={f} type="button" onClick={() => setStatusFilter(f)}
+                  className={`rounded-full px-3 py-1 text-xs font-medium capitalize ${
+                    statusFilter === f ? 'bg-blue-100 text-blue-700' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>
+                  {f}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="overflow-x-auto">
-            {service.channel === 'web_push' ? (
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+          <div className={cn('overflow-x-auto transition-opacity', loadingMembers && 'opacity-60')}>
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-slate-100 text-left text-xs uppercase tracking-wide text-slate-400">
+                  <th className="w-10 px-6 py-3">
+                    {canWrite && selectable.length > 0 && (
+                      <input type="checkbox" aria-label="Select all on this page" checked={allSelected} className="rounded border-slate-300"
+                        onChange={() => setSelected(allSelected ? new Set() : new Set(selectable.map((r) => r.id)))} />
+                    )}
+                  </th>
+                  <th className="px-4 py-3">Profile</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3">Reachable</th>
+                  <th className="px-4 py-3">Source</th>
+                  <th className="px-4 py-3">Subscribed</th>
+                  <th className="px-4 py-3">Expires</th>
+                </tr>
+              </thead>
+              <tbody>
+                {membersError ? (
+                  <tr><td colSpan={7} className="px-6 py-12 text-center text-red-600">{(membersError as Error).message}</td></tr>
+                ) : !rows.length ? (
                   <tr>
-                    <th className="px-4 py-2.5">Device & Browser</th>
-                    <th className="px-4 py-2.5">Origin Website</th>
-                    <th className="px-4 py-2.5">Opt-in Page</th>
-                    <th className="px-4 py-2.5">Opt-in</th>
-                    <th className="px-4 py-2.5">Delivery Status</th>
-                    <th className="px-4 py-2.5">Test Token</th>
-                    <th className="px-4 py-2.5">Push Token</th>
-                    <th className="px-4 py-2.5">Subscribed</th>
-                    <th className="px-4 py-2.5 text-right">Actions</th>
+                    <td colSpan={7} className="px-6 py-12 text-center text-slate-500">
+                      {loadingMembers ? 'Loading…' : q ? 'No subscribers match your search.' : 'No subscribers in this view.'}
+                      {!loadingMembers && !q && canWrite && service.status === 'active' && statusFilter === 'active' && (
+                        <button type="button" onClick={() => setAddOpen(true)} className="ml-1 font-medium text-blue-600 hover:underline">Add subscribers</button>
+                      )}
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                  {!subscriptions?.length ? (
-                    <tr>
-                      <td colSpan={9} className="px-6 py-12 text-center text-slate-500">
-                        No web push subscribers in this view.
-                      </td>
-                    </tr>
-                  ) : (
-                    subscriptions.map((sub) => {
-                      const isFailed = sub.status === 'unsubscribed' || sub.lastDeliveryStatus === 'failed';
-                      const isTest = Boolean(sub.isTestToken || sub.fcmToken?.startsWith('TEST_TOKEN_') || sub.fcmToken?.startsWith('fcm_sim_'));
-                      return (
-                        <tr key={sub.id} className="hover:bg-slate-50/80 transition">
-                          <td className="px-4 py-2.5">
-                            <div className="flex items-center gap-2">
-                              {sub.device === 'mobile' ? (
-                                <Smartphone className="h-3.5 w-3.5 text-purple-600 shrink-0" />
-                              ) : sub.device === 'tablet' ? (
-                                <Tablet className="h-3.5 w-3.5 text-purple-600 shrink-0" />
-                              ) : (
-                                <Monitor className="h-3.5 w-3.5 text-purple-600 shrink-0" />
-                              )}
-                              <div>
-                                <span className="font-bold text-slate-900 block">{sub.browser || 'Browser'}</span>
-                                <span className="text-[10px] text-slate-400">{sub.os || 'Desktop'}</span>
-                              </div>
-                            </div>
-                          </td>
-                          <td className="px-4 py-2.5 font-medium text-slate-800">
-                            <div className="flex items-center gap-1">
-                              <Globe className="h-3 w-3 text-slate-400" />
-                              <span>{sub.websiteDomain || 'Website'}</span>
-                            </div>
-                          </td>
-                          <td className="px-4 py-2.5">
-                            <span className="font-mono text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-100 rounded-md px-1.5 py-0.5">
-                              {sub.optinPage || '/'}
-                            </span>
-                          </td>
-                          <td className="px-4 py-2.5">
-                            {sub.optinStatus === 'denied' ? (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-bold text-red-700 border border-red-200">
-                                <X className="h-2.5 w-2.5" />
-                                No
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 border border-emerald-200">
-                                <Check className="h-2.5 w-2.5" />
-                                Yes
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-4 py-2.5">
-                            {isFailed ? (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-bold text-red-700 border border-red-200" title={sub.lastFailureReason || 'Delivery failed'}>
-                                <X className="h-2.5 w-2.5 text-red-500" />
-                                Inactive (Failed)
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 border border-emerald-200">
-                                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                                Active
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-4 py-2.5">
-                            {isTest ? (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700 border border-amber-200" title="Diagnostic test token">
-                                <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                                Yes
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700 border border-blue-200" title="Real browser subscriber token">
-                                <Check className="h-2.5 w-2.5 text-blue-600" />
-                                Live Device
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-4 py-2.5 font-mono text-[11px]">
-                            {sub.fcmToken ? (
-                              <div className="flex items-center gap-1.5">
-                                <span className="bg-slate-100 px-2 py-0.5 rounded text-slate-800 font-mono text-[10px] max-w-[130px] truncate" title={sub.fcmToken}>
-                                  {sub.fcmToken.length > 18 ? `${sub.fcmToken.substring(0, 15)}…` : sub.fcmToken}
-                                </span>
-                                <span className="text-[9px] font-semibold text-slate-400">
-                                  ({sub.fcmToken.length}c)
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => handleCopy(`tok_${sub.id}`, sub.fcmToken!)}
-                                  className="text-slate-400 hover:text-indigo-600 p-0.5 transition"
-                                  title="Copy full token string"
-                                >
-                                  {copiedKey === `tok_${sub.id}` ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
-                                </button>
-                              </div>
-                            ) : (
-                              <span className="text-slate-400">—</span>
-                            )}
-                          </td>
-                          <td className="px-4 py-2.5 text-slate-600 text-[11px] whitespace-nowrap">
-                            {new Date(sub.subscribed_at || sub.created_at).toLocaleString(undefined, {
-                              year: 'numeric',
-                              month: 'short',
-                              day: 'numeric',
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
-                          </td>
-                          <td className="px-4 py-2.5 text-right">
-                            <div className="flex items-center justify-end gap-1.5">
-                              {sub.fcmToken && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleTestWebPush(sub.fcmToken)}
-                                  disabled={testingToken === sub.fcmToken}
-                                  className="inline-flex items-center justify-center h-7 w-7 rounded-lg text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-200 shadow-2xs hover:scale-105 active:scale-95 transition"
-                                  title="Test Push Notification on this Device"
-                                >
-                                  <Send className={`h-3.5 w-3.5 ${testingToken === sub.fcmToken ? 'animate-pulse text-purple-400' : ''}`} />
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => handleDeletePushToken(sub.id, sub.fcmToken)}
-                                className="inline-flex items-center justify-center h-7 w-7 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 border border-transparent hover:border-red-200 transition"
-                                title="Delete token"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            ) : (
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-slate-100 text-left text-xs uppercase tracking-wide text-slate-400">
-                    <th className="px-6 py-3 w-10" />
-                    <th className="px-6 py-3">Profile</th>
-                    <th className="px-6 py-3">Status</th>
-                    <th className="px-6 py-3">Source</th>
-                    <th className="px-6 py-3">Subscribed</th>
-                    <th className="px-6 py-3">Expires</th>
-                    <th className="px-6 py-3" />
+                ) : rows.map((m) => (
+                  <tr key={m.id} className="border-b border-slate-50 hover:bg-slate-50/50">
+                    <td className="px-6 py-3">
+                      {canWrite && (m.status === 'active' || m.status === 'pending') && (
+                        <input type="checkbox" aria-label={`Select ${personName(m)}`} checked={selected.has(m.id)}
+                          onChange={() => toggle(m.id)} className="rounded border-slate-300" />
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <Link to={`/customers/${m.customer_id}`} className="font-medium text-blue-600 hover:underline">{personName(m)}</Link>
+                      <p className="text-xs text-slate-500">{[m.email, m.mobile].filter(Boolean).join(' · ')}</p>
+                    </td>
+                    <td className="px-4 py-3"><Badge variant={STATUS_VARIANT[m.status]}>{m.status}</Badge></td>
+                    <td className="px-4 py-3 text-xs">
+                      {m.status !== 'active' ? <span className="text-slate-300">—</span>
+                        : m.reachable ? <span className="font-medium text-emerald-600">Yes</span>
+                        : <span className="text-amber-700">{reachReasonLabel(m.reason)}</span>}
+                    </td>
+                    <td className="px-4 py-3 text-slate-600">{sourceLabel(m.source)}</td>
+                    <td className="px-4 py-3 text-slate-600" title={new Date(m.subscribed_at).toLocaleString()}>{formatRelativeTime(m.subscribed_at)}</td>
+                    <td className="px-4 py-3 text-slate-600">{m.expires_at ? new Date(m.expires_at).toLocaleDateString() : '—'}</td>
                   </tr>
-                </thead>
-                <tbody>
-                  {!subscriptions?.length ? (
-                    <tr>
-                      <td colSpan={7} className="px-6 py-12 text-center text-slate-500">
-                        No subscribers in this view.
-                      </td>
-                    </tr>
-                  ) : (
-                    subscriptions.map((sub) => {
-                      const customer = sub.customers;
-                      const name = customer ? getCustomerDisplayName(customer) : 'Unknown';
-                      return (
-                        <tr key={sub.id} className="border-b border-slate-50 hover:bg-slate-50/50">
-                          <td className="px-6 py-3">
-                            {sub.status === 'active' || sub.status === 'pending' ? (
-                              <input
-                                type="checkbox"
-                                checked={selectedSubs.has(sub.id)}
-                                onChange={() => toggleSub(sub.id)}
-                                className="rounded border-slate-300"
-                              />
-                            ) : null}
-                          </td>
-                          <td className="px-6 py-3">
-                            {customer ? (
-                              <Link to={`/customers/${customer.id}`} className="font-medium text-blue-600 hover:underline">
-                                {name}
-                              </Link>
-                            ) : (
-                              name
-                            )}
-                            {customer?.email && (
-                              <p className="text-xs text-slate-500">{customer.email}</p>
-                            )}
-                          </td>
-                          <td className="px-6 py-3">
-                            <Badge variant={STATUS_VARIANT[sub.status]}>{sub.status}</Badge>
-                          </td>
-                          <td className="px-6 py-3 capitalize text-slate-600">{sub.source}</td>
-                          <td className="px-6 py-3 text-slate-600">
-                            {formatRelativeTime(sub.subscribed_at)}
-                          </td>
-                          <td className="px-6 py-3 text-slate-600">
-                            {sub.expires_at ? new Date(sub.expires_at).toLocaleDateString() : '—'}
-                          </td>
-                          <td className="px-6 py-3">
-                            {sub.status === 'pending' && (
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                disabled={confirmMutation.isPending}
-                                onClick={() => confirmMutation.mutate(sub.id)}
-                              >
-                                Confirm
-                              </Button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            )}
+                ))}
+              </tbody>
+            </table>
           </div>
+          <Pager page={page} total={total} onPage={setPage} />
         </Card>
       )}
 
       {tab === 'history' && (
         <Card>
-          <CardHeader title="Subscription history" subtitle="Subscribe, unsubscribe, and confirmation events" />
+          <CardHeader title="Subscription history" subtitle="Every subscribe, unsubscribe, confirmation and expiry — recorded by the server and cannot be edited" />
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
@@ -575,109 +394,79 @@ export function SubscriptionDetailPage() {
                 </tr>
               </thead>
               <tbody>
-                {!events?.length ? (
-                  <tr>
-                    <td colSpan={5} className="px-6 py-12 text-center text-slate-500">No history yet.</td>
+                {!events?.rows.length ? (
+                  <tr><td colSpan={5} className="px-6 py-12 text-center text-slate-500">No history yet.</td></tr>
+                ) : events.rows.map((ev) => (
+                  <tr key={ev.id} className="border-b border-slate-50">
+                    <td className="px-6 py-3 font-medium capitalize text-slate-900">{ev.event_type}</td>
+                    <td className="px-6 py-3">
+                      <Link to={`/customers/${ev.customer_id}`} className="text-blue-600 hover:underline">{personName(ev)}</Link>
+                    </td>
+                    <td className="px-6 py-3 text-slate-600">{ev.source === 'system' ? 'System' : sourceLabel(ev.source)}</td>
+                    <td className="px-6 py-3 text-slate-600">{ev.actor_email ?? (ev.source === 'system' ? 'Daily expiry' : '—')}</td>
+                    <td className="px-6 py-3 text-slate-600" title={new Date(ev.created_at).toLocaleString()}>{formatRelativeTime(ev.created_at)}</td>
                   </tr>
-                ) : (
-                  events.map((ev) => (
-                    <tr key={ev.id} className="border-b border-slate-50">
-                      <td className="px-6 py-3 capitalize font-medium text-slate-900">{ev.event_type.replace('_', ' ')}</td>
-                      <td className="px-6 py-3">
-                        {ev.customers ? getCustomerDisplayName(ev.customers) : 'Unknown'}
-                      </td>
-                      <td className="px-6 py-3 capitalize text-slate-600">{ev.source}</td>
-                      <td className="px-6 py-3 text-slate-600">{ev.actor_email ?? '—'}</td>
-                      <td className="px-6 py-3 text-slate-600">{formatRelativeTime(ev.created_at)}</td>
-                    </tr>
-                  ))
-                )}
+                ))}
               </tbody>
             </table>
           </div>
+          <Pager page={historyPage} total={events?.total ?? 0} onPage={setHistoryPage} />
         </Card>
       )}
 
-      {tab === 'reports' && (
-        <div className="grid gap-6 md:grid-cols-2">
+      {tab === 'reports' && stats && (
+        <div className="space-y-6">
           <Card className="p-6">
-            <h3 className="font-semibold text-slate-900">Subscription trends (30 days)</h3>
-            <dl className="mt-4 space-y-3">
-              <div className="flex justify-between">
-                <dt className="text-sm text-slate-500">New subscriptions</dt>
-                <dd className="font-semibold text-emerald-600">{stats?.subscribedLast30Days ?? 0}</dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-sm text-slate-500">Unsubscriptions</dt>
-                <dd className="font-semibold text-red-600">{stats?.unsubscribedLast30Days ?? 0}</dd>
-              </div>
-              <div className="flex justify-between border-t border-slate-100 pt-3">
-                <dt className="text-sm text-slate-500">Net change</dt>
-                <dd className="font-semibold text-slate-900">
-                  {(stats?.subscribedLast30Days ?? 0) - (stats?.unsubscribedLast30Days ?? 0)}
-                </dd>
-              </div>
-            </dl>
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="font-semibold text-slate-900">Joins and leaves per day</h3>
+              <select value={days} onChange={(e) => setDays(Number(e.target.value))} className="rounded-lg border border-slate-200 px-2 py-1 text-xs">
+                <option value={30}>Last 30 days</option>
+                <option value={90}>Last 90 days</option>
+              </select>
+            </div>
+            <TrendBars trend={stats.trend} />
           </Card>
-          <Card className="p-6">
-            <h3 className="font-semibold text-slate-900">Loyalty snapshot</h3>
-            <dl className="mt-4 space-y-3">
-              <div className="flex justify-between">
-                <dt className="text-sm text-slate-500">Active subscribers</dt>
-                <dd className="font-semibold">{stats?.activeCount ?? 0}</dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-sm text-slate-500">Pending confirmation</dt>
-                <dd className="font-semibold">{stats?.pendingCount ?? 0}</dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-sm text-slate-500">Churn (unsubscribed)</dt>
-                <dd className="font-semibold">{stats?.unsubscribedCount ?? 0}</dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-sm text-slate-500">Expired (limited-time)</dt>
-                <dd className="font-semibold">{stats?.expiredCount ?? 0}</dd>
-              </div>
-            </dl>
-          </Card>
+          <div className="grid gap-6 md:grid-cols-2">
+            <Card className="p-6">
+              <h3 className="font-semibold text-slate-900">Where active subscribers came from</h3>
+              <Breakdown entries={Object.entries(stats.sources).map(([k, v]) => [sourceLabel(k), v])} total={stats.active} color="bg-blue-500" empty="No active subscribers yet." />
+            </Card>
+            <Card className="p-6">
+              <h3 className="font-semibold text-slate-900">Why some can't be reached</h3>
+              <p className="mt-1 text-xs text-slate-500">{reachablePct(stats.reachable, stats.active)}% of active subscribers can be messaged on {channelLabel(service.channel)}.</p>
+              <Breakdown entries={Object.entries(stats.unreachable).map(([k, v]) => [reachReasonLabel(k), v ?? 0])} total={stats.active} color="bg-amber-500" empty="Everyone active is reachable." />
+              {stats.expiring_7d > 0 && <p className="mt-4 text-xs text-slate-500">{stats.expiring_7d.toLocaleString()} subscription(s) expire in the next 7 days.</p>}
+            </Card>
+          </div>
         </div>
       )}
 
-      {tab === 'settings' && service && (
-        <ServiceSettingsForm
-          service={service}
-          tenantId={tenantId}
-          environment={environment}
-          onSaved={() => {
-            queryClient.invalidateQueries({ queryKey: ['information-service', id] });
-            queryClient.invalidateQueries({ queryKey: ['information-services'] });
-          }}
-        />
+      {tab === 'settings' && (
+        canWrite ? (
+          <ServiceSettingsForm
+            service={service}
+            tenantId={tenantId}
+            environment={environment}
+            onSaved={() => {
+              queryClient.invalidateQueries({ queryKey: ['information-service', id] });
+              queryClient.invalidateQueries({ queryKey: ['services-overview'] });
+            }}
+          />
+        ) : (
+          <Card className="p-6 text-sm text-slate-500">You can view this service but not change its settings (needs “Edit customers”).</Card>
+        )
       )}
 
       {tab === 'audit' && (
-        <AuditTrailPanel
-          tenantId={tenantId}
-          environment={environment}
-          resourceType="information_service"
-          resourceId={service.id}
-        />
+        <AuditTrailPanel tenantId={tenantId} environment={environment} resourceType="information_service" resourceId={service.id} />
       )}
 
-      <SubscriberPickerModal
-        open={pickerOpen}
-        tenantId={tenantId}
-        environment={environment}
-        loading={subscribeMutation.isPending}
-        excludeCustomerIds={activeCustomerIds}
-        onClose={() => setPickerOpen(false)}
-        onConfirm={(ids) => subscribeMutation.mutate(ids)}
-      />
+      <AddSubscribersModal open={addOpen} service={service} onClose={() => setAddOpen(false)} onDone={refreshAll} />
 
       <ConfirmDialog
         open={confirmDelete}
         title="Delete information service?"
-        message={`"${service.name}" and all subscriber data will be permanently removed.`}
+        message={`"${service.name}" and all its subscriptions and history will be permanently removed. Profiles themselves are not deleted.`}
         loading={deleteMutation.isPending}
         onCancel={() => setConfirmDelete(false)}
         onConfirm={() => deleteMutation.mutate()}
@@ -686,12 +475,74 @@ export function SubscriptionDetailPage() {
       <ConfirmDialog
         open={confirmUnsub}
         title="Unsubscribe selected profiles?"
-        message={`Remove ${selectedSubs.size} profile(s) from "${service.name}"?`}
+        message={`Remove ${selected.size} profile(s) from "${service.name}"? They can be subscribed again later.`}
         confirmLabel="Unsubscribe"
+        loadingLabel="Unsubscribing…"
         loading={unsubscribeMutation.isPending}
         onCancel={() => setConfirmUnsub(false)}
-        onConfirm={() => unsubscribeMutation.mutate([...selectedSubs])}
+        onConfirm={() => unsubscribeMutation.mutate()}
       />
+    </div>
+  );
+}
+
+function Pager({ page, total, onPage }: { page: number; total: number; onPage: (p: number) => void }) {
+  if (total <= PAGE) return null;
+  const last = Math.max(0, Math.ceil(total / PAGE) - 1);
+  return (
+    <div className="flex items-center justify-between border-t border-slate-100 px-6 py-3 text-xs text-slate-500">
+      <span>{(page * PAGE + 1).toLocaleString()}–{Math.min(total, (page + 1) * PAGE).toLocaleString()} of {total.toLocaleString()}</span>
+      <div className="flex gap-1">
+        <button type="button" aria-label="Previous page" disabled={page === 0} onClick={() => onPage(page - 1)}
+          className="rounded-md p-1.5 hover:bg-slate-100 disabled:opacity-40"><ChevronLeft className="h-4 w-4" /></button>
+        <button type="button" aria-label="Next page" disabled={page >= last} onClick={() => onPage(page + 1)}
+          className="rounded-md p-1.5 hover:bg-slate-100 disabled:opacity-40"><ChevronRight className="h-4 w-4" /></button>
+      </div>
+    </div>
+  );
+}
+
+function TrendBars({ trend }: { trend: { day: string; joined: number; left: number }[] }) {
+  const max = Math.max(1, ...trend.map((d) => Math.max(d.joined, d.left)));
+  const joined = trend.reduce((s, d) => s + d.joined, 0);
+  const left = trend.reduce((s, d) => s + d.left, 0);
+  return (
+    <div>
+      <div className="flex h-36 items-stretch gap-[2px]">
+        {trend.map((d) => (
+          <div key={d.day} className="flex flex-1 flex-col justify-center" title={`${new Date(d.day).toLocaleDateString()}: +${d.joined} / −${d.left}`}>
+            <div className="flex flex-1 items-end"><div className="w-full rounded-t-sm bg-emerald-500" style={{ height: `${(d.joined / max) * 100}%` }} /></div>
+            <div className="h-px bg-slate-200" />
+            <div className="flex flex-1 items-start"><div className="w-full rounded-b-sm bg-red-400" style={{ height: `${(d.left / max) * 100}%` }} /></div>
+          </div>
+        ))}
+      </div>
+      <div className="mt-3 flex gap-4 text-xs text-slate-500">
+        <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-sm bg-emerald-500" />Joined {joined.toLocaleString()}</span>
+        <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-sm bg-red-400" />Left (unsubscribed or expired) {left.toLocaleString()}</span>
+      </div>
+    </div>
+  );
+}
+
+function Breakdown({ entries, total, color, empty }: { entries: [string, number][]; total: number; color: string; empty: string }) {
+  if (!entries.length) return <p className="mt-4 text-sm text-slate-400">{empty}</p>;
+  return (
+    <div className="mt-4 space-y-3">
+      {entries.sort((a, b) => b[1] - a[1]).map(([label, value]) => {
+        const pct = total > 0 ? Math.round((value / total) * 100) : 0;
+        return (
+          <div key={label}>
+            <div className="mb-1 flex justify-between text-sm">
+              <span className="text-slate-700">{label}</span>
+              <span className="font-semibold tabular-nums text-slate-900">{value.toLocaleString()} <span className="font-normal text-slate-400">({pct}%)</span></span>
+            </div>
+            <div className="h-1.5 overflow-hidden rounded-full bg-slate-100">
+              <div className={cn('h-full rounded-full', color)} style={{ width: `${Math.max(pct, 1)}%` }} />
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -720,13 +571,17 @@ function ServiceSettingsForm({
   const [validityValue, setValidityValue] = useState(service.validity_value ?? 30);
   const [validityUnit, setValidityUnit] = useState<'days' | 'months'>(service.validity_unit ?? 'days');
   const [status, setStatus] = useState(service.status);
+  const [purpose, setPurpose] = useState<ServicePurpose>(service.purpose ?? 'marketing');
+  const [consentText, setConsentText] = useState(service.consent_text ?? '');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setSaved(false);
+    setSaveError(null);
     try {
       await updateInformationService(service, {
         id: service.id,
@@ -745,9 +600,13 @@ function ServiceSettingsForm({
         validityValue: unlimited ? null : validityValue,
         validityUnit: unlimited ? null : validityUnit,
         status,
+        purpose,
+        consentText,
       });
       setSaved(true);
       onSaved();
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -776,6 +635,7 @@ function ServiceSettingsForm({
             className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
           />
         </label>
+        <PurposeAndConsentFields purpose={purpose} onPurpose={setPurpose} consentText={consentText} onConsentText={setConsentText} version={service.consent_version} />
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block">
             <span className="text-sm font-medium text-slate-700">Channel</span>
@@ -859,6 +719,7 @@ function ServiceSettingsForm({
         <div className="flex items-center gap-3 pt-2">
           <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save settings'}</Button>
           {saved && <span className="text-sm text-emerald-600">Saved</span>}
+          {saveError && <span className="text-sm text-red-600">{saveError}</span>}
         </div>
       </form>
     </Card>
