@@ -2,401 +2,57 @@
 // Source of truth: supabase/functions/form-submit/ (+ inlined _shared modules).
 // Deploy: Supabase Dashboard → Edge Functions → form-submit → paste → Deploy.
 
-import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
+import { createClient, SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 
-// ---- _shared/form-security.ts ----------------------------------------------------------------
-/**
- * _shared/form-security.ts — server-side enforcement of form anti-abuse rules.
- *
- * This is the security boundary. The browser-side copy in
- * `apps/web/src/lib/form-security.ts` improves the respondent's experience by
- * failing fast, but every check that matters is repeated here, because a bot
- * posts to this endpoint directly and never runs the page's JavaScript.
- *
- * Challenge tokens are HMAC-SHA256 signed with FORM_CHALLENGE_SECRET so the
- * expected answer can travel through an untrusted client without being forged.
- */
-
-const encoder = new TextEncoder();
-
-type CaptchaProvider =
-  | 'none'
-  | 'smart_math'
-  | 'proof_of_work'
-  | 'turnstile'
-  | 'hcaptcha'
-  | 'recaptcha_v3';
-
-type CaptchaConfig = {
-  provider?: CaptchaProvider;
-  trigger?: 'always' | 'suspicious';
-  difficulty?: 'easy' | 'medium' | 'hard';
-  site_key?: string;
-  secret_variable?: string;
-  score_threshold?: number;
-  ttl_seconds?: number;
-};
-
-type BotProtectionConfig = {
-  honeypot_enabled?: boolean;
-  honeypot_field?: string;
-  min_fill_seconds?: number;
-  max_fill_seconds?: number;
-  require_nonce?: boolean;
-  rate_limit_per_hour?: number;
-  rate_limit_per_day?: number;
-  duplicate_window_minutes?: number;
-  block_disposable_email?: boolean;
-  enforce_origin?: boolean;
-  blocked_ips?: string[];
-};
-
-type InputHardeningConfig = {
-  strict_field_whitelist?: boolean;
-  max_field_length?: number;
-  max_payload_kb?: number;
-  sanitize_html?: boolean;
-  reject_control_chars?: boolean;
-  injection_scan?: 'off' | 'flag' | 'block';
-};
-
-type FormSecurityConfig = {
-  captcha?: CaptchaConfig;
-  bot?: BotProtectionConfig;
-  input?: InputHardeningConfig;
-};
-
-const DIFFICULTY_SPEC = {
-  easy: { mathMax: 10, mathOps: 1, powBits: 12 },
-  medium: { mathMax: 25, mathOps: 2, powBits: 16 },
-  hard: { mathMax: 60, mathOps: 2, powBits: 20 },
-} as const;
-
-// -----------------------------------------------------------------------------
-// Signed challenge tokens
-// -----------------------------------------------------------------------------
-
-function b64url(bytes: Uint8Array): string {
-  let bin = '';
-  for (const b of bytes) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function unb64url(value: string): Uint8Array {
-  const padded = value.replace(/-/g, '+').replace(/_/g, '/');
-  const bin = atob(padded + '='.repeat((4 - (padded.length % 4)) % 4));
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-function challengeSecret(): string {
-  const secret = Deno.env.get('FORM_CHALLENGE_SECRET');
-  if (!secret) {
-    throw new Error(
-      'FORM_CHALLENGE_SECRET is not set. Add it to the edge function secrets before enabling challenges.',
-    );
-  }
-  return secret;
-}
-
-async function hmac(payload: string): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(challengeSecret()),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
+// ---- _shared/supabase.ts --------------------------------------
+function getServiceClient(): SupabaseClient {
+  return createClient(
+    Deno.env.get('SUPABASE_URL') ?? '',
+    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
   );
-  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(payload));
-  return b64url(new Uint8Array(sig));
 }
 
-/** Constant-time string comparison, so signature checks leak no timing signal. */
-function timingSafeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
+/**
+ * Connection string for functions that talk raw Postgres (deno-postgres / pg).
+ * At 1000+ tenants you MUST go through Supavisor in TRANSACTION mode (port 6543)
+ * so a burst of concurrent functions doesn't exhaust backend connections.
+ * Set SUPABASE_DB_POOL_URL to the "Transaction pooler" URI from
+ * Dashboard -> Project Settings -> Database. Falls back to the direct URL.
+ * RLS in v2 reads the JWT (no session GUCs) so transaction pooling is safe.
+ */
+function getPooledConnectionString(): string {
+  return (
+    Deno.env.get('SUPABASE_DB_POOL_URL') ??
+    Deno.env.get('SUPABASE_DB_URL') ??
+    ''
+  );
 }
 
-type ChallengePayload = {
-  /** Expected answer for smart_math, or the puzzle input for proof_of_work. */
-  a: string;
-  /** Required leading zero bits for proof_of_work. */
-  b?: number;
-  /** Form this challenge was issued for. */
-  f: string;
-  /** Expiry, epoch seconds. */
-  e: number;
-  /** Random unique id, used to burn the token after one use. */
-  n: string;
-};
-
-async function signChallenge(payload: ChallengePayload): Promise<string> {
-  const body = b64url(encoder.encode(JSON.stringify(payload)));
-  return `${body}.${await hmac(body)}`;
+function corsHeaders(origin = '*') {
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-tenant-id, x-environment',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+  };
 }
 
-async function verifyChallengeToken(
-  token: string,
-  formId: string,
-): Promise<{ payload?: ChallengePayload; error?: string }> {
-  const [body, sig] = token.split('.');
-  if (!body || !sig) return { error: 'Malformed challenge token' };
-  if (!timingSafeEqual(sig, await hmac(body))) return { error: 'Challenge signature is invalid' };
-
-  let payload: ChallengePayload;
-  try {
-    payload = JSON.parse(new TextDecoder().decode(unb64url(body)));
-  } catch {
-    return { error: 'Malformed challenge token' };
-  }
-
-  if (payload.f !== formId) return { error: 'Challenge was issued for a different form' };
-  if (payload.e < Math.floor(Date.now() / 1000)) return { error: 'Challenge expired — please retry' };
-  return { payload };
-}
-
-/** Build a fresh challenge for the self-hosted providers. */
-async function issueChallenge(
-  provider: 'smart_math' | 'proof_of_work',
-  formId: string,
-  difficulty: 'easy' | 'medium' | 'hard' = 'medium',
-  ttlSeconds = 600,
-): Promise<{ token: string; question?: string; challenge?: string; bits?: number }> {
-  const spec = DIFFICULTY_SPEC[difficulty];
-  const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
-  const nonce = b64url(crypto.getRandomValues(new Uint8Array(12)));
-
-  if (provider === 'proof_of_work') {
-    const puzzle = b64url(crypto.getRandomValues(new Uint8Array(16)));
-    const token = await signChallenge({ a: puzzle, b: spec.powBits, f: formId, e: exp, n: nonce });
-    return { token, challenge: puzzle, bits: spec.powBits };
-  }
-
-  const rand = (max: number) => 1 + Math.floor(Math.random() * max);
-  const x = rand(spec.mathMax);
-  const y = rand(spec.mathMax);
-  let question: string;
-  let answer: number;
-
-  if (spec.mathOps === 1) {
-    question = `${x} + ${y}`;
-    answer = x + y;
-  } else {
-    const z = rand(9);
-    // Keep the result non-negative so the prompt stays friendly.
-    if (x >= y) {
-      question = `${x} - ${y} + ${z}`;
-      answer = x - y + z;
-    } else {
-      question = `${x} + ${y} - ${z}`;
-      answer = x + y - z;
-    }
-  }
-
-  const token = await signChallenge({ a: String(answer), f: formId, e: exp, n: nonce });
-  return { token, question: `${question} = ?` };
-}
-
-function leadingZeroBits(bytes: Uint8Array): number {
-  let count = 0;
-  for (const byte of bytes) {
-    if (byte === 0) {
-      count += 8;
-      continue;
-    }
-    for (let bit = 7; bit >= 0; bit -= 1) {
-      if ((byte >> bit) & 1) return count;
-      count += 1;
-    }
-    return count;
-  }
-  return count;
-}
-
-// -----------------------------------------------------------------------------
-// Hosted provider verification
-// -----------------------------------------------------------------------------
-
-const HOSTED_VERIFY_URL: Record<string, string> = {
-  turnstile: 'https://challenges.cloudflare.com/turnstile/v0/siteverify',
-  hcaptcha: 'https://api.hcaptcha.com/siteverify',
-  recaptcha_v3: 'https://www.google.com/recaptcha/api/siteverify',
-};
-
-async function verifyHostedCaptcha(
-  provider: 'turnstile' | 'hcaptcha' | 'recaptcha_v3',
-  responseToken: string,
-  secret: string,
-  remoteIp?: string,
-  scoreThreshold = 0.5,
-): Promise<{ ok: boolean; error?: string }> {
-  const params = new URLSearchParams({ secret, response: responseToken });
-  if (remoteIp) params.set('remoteip', remoteIp);
-
-  let result: { success?: boolean; score?: number; 'error-codes'?: string[] };
-  try {
-    const res = await fetch(HOSTED_VERIFY_URL[provider], {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: params.toString(),
-    });
-    result = await res.json();
-  } catch {
-    // Fail closed: an unreachable verifier must not become an open door.
-    return { ok: false, error: 'Could not reach the CAPTCHA verifier' };
-  }
-
-  if (!result.success) {
-    return { ok: false, error: `CAPTCHA verification failed (${(result['error-codes'] ?? []).join(', ') || 'rejected'})` };
-  }
-  if (provider === 'recaptcha_v3' && typeof result.score === 'number' && result.score < scoreThreshold) {
-    return { ok: false, error: `Score ${result.score.toFixed(2)} is below the ${scoreThreshold} threshold` };
-  }
-  return { ok: true };
-}
-
-// -----------------------------------------------------------------------------
-// Input hardening
-// -----------------------------------------------------------------------------
-
-const INJECTION_SIGNATURES: Array<{ name: string; pattern: RegExp }> = [
-  { name: 'sql_union', pattern: /\bunion\b[\s\S]{0,40}\bselect\b/i },
-  { name: 'sql_tautology', pattern: /(['"]\s*(or|and)\s*['"]?\d+['"]?\s*=\s*['"]?\d+)/i },
-  { name: 'sql_comment_terminator', pattern: /(--|#|\/\*)\s*$/ },
-  { name: 'sql_stacked', pattern: /;\s*(drop|delete|update|insert|alter|truncate)\s+/i },
-  { name: 'script_tag', pattern: /<\s*script\b/i },
-  { name: 'event_handler', pattern: /\bon(error|load|click|mouseover)\s*=/i },
-  { name: 'js_uri', pattern: /javascript\s*:/i },
-  { name: 'template_injection', pattern: /\{\{[\s\S]*?\}\}|\$\{[\s\S]*?\}/ },
-  { name: 'path_traversal', pattern: /\.\.[/\\]{1,2}(etc|windows|proc)\b/i },
-  { name: 'command_chain', pattern: /[;|&]{1,2}\s*(cat|curl|wget|nc|bash|sh|powershell)\s/i },
-];
-
-type SanitizeResult = {
-  data: Record<string, unknown>;
-  dropped: string[];
-  findings: Array<{ field: string; signature: string }>;
-  blocked?: string;
-};
-
-function sanitizeSubmission(
-  data: Record<string, unknown>,
-  allowedFields: string[],
-  config: InputHardeningConfig = {},
-): SanitizeResult {
-  const {
-    strict_field_whitelist = true,
-    max_field_length = 5000,
-    max_payload_kb = 256,
-    sanitize_html = true,
-    reject_control_chars = true,
-    injection_scan = 'flag',
-  } = config;
-
-  const sizeKb = encoder.encode(JSON.stringify(data)).length / 1024;
-  if (sizeKb > max_payload_kb) {
-    return {
-      data: {},
-      dropped: [],
-      findings: [],
-      blocked: `Payload is ${sizeKb.toFixed(0)}KB, over the ${max_payload_kb}KB limit`,
-    };
-  }
-
-  const allowed = new Set(allowedFields);
-  const out: Record<string, unknown> = {};
-  const dropped: string[] = [];
-
-  for (const [key, value] of Object.entries(data)) {
-    if (strict_field_whitelist && !allowed.has(key)) {
-      dropped.push(key);
-      continue;
-    }
-    if (typeof value !== 'string') {
-      out[key] = value;
-      continue;
-    }
-    let next = value;
-    if (reject_control_chars) next = next.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
-    if (sanitize_html) next = next.replace(/<[^>]*>/g, '').replace(/[<>]/g, '').trim();
-    if (next.length > max_field_length) next = next.slice(0, max_field_length);
-    out[key] = next;
-  }
-
-  const findings: Array<{ field: string; signature: string }> = [];
-  if (injection_scan !== 'off') {
-    for (const [field, value] of Object.entries(out)) {
-      const text = typeof value === 'string' ? value : JSON.stringify(value ?? '');
-      for (const { name, pattern } of INJECTION_SIGNATURES) {
-        if (pattern.test(text)) findings.push({ field, signature: name });
-      }
-    }
-  }
-
-  const blocked =
-    injection_scan === 'block' && findings.length > 0
-      ? `Submission rejected: ${findings[0].signature} detected in "${findings[0].field}"`
-      : undefined;
-
-  return { data: out, dropped, findings, blocked };
-}
-
-const DISPOSABLE_EMAIL_DOMAINS = new Set([
-  'mailinator.com',
-  'guerrillamail.com',
-  '10minutemail.com',
-  'tempmail.com',
-  'throwawaymail.com',
-  'yopmail.com',
-  'trashmail.com',
-  'sharklasers.com',
-  'getnada.com',
-  'temp-mail.org',
-  'fakeinbox.com',
-  'dispostable.com',
-]);
-
-function isDisposableEmail(email: string): boolean {
-  const domain = email.split('@')[1]?.toLowerCase().trim();
-  return domain ? DISPOSABLE_EMAIL_DOMAINS.has(domain) : false;
-}
-
-function isOriginAllowed(origin: string | null, allowed: string[]): boolean {
-  if (allowed.length === 0) return true;
-  if (!origin) return false;
-  let host: string;
-  try {
-    host = new URL(origin).hostname.toLowerCase();
-  } catch {
-    return false;
-  }
-  return allowed.some((entry) => {
-    const clean = entry.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-    if (!clean) return false;
-    if (clean.startsWith('*.')) return host === clean.slice(2) || host.endsWith(clean.slice(1));
-    return host === clean;
+function jsonResponse(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { ...corsHeaders(), 'Content-Type': 'application/json' },
   });
 }
 
-/** Stable hash of a payload, for duplicate detection. */
-async function payloadFingerprint(data: Record<string, unknown>): Promise<string> {
-  const canonical = JSON.stringify(data, Object.keys(data).sort());
-  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(canonical));
-  return b64url(new Uint8Array(digest));
+function errorResponse(message: string, status = 400) {
+  return jsonResponse({ error: message }, status);
 }
 
-/** Best-effort client IP from the proxy headers Supabase sets. */
-function clientIp(req: Request): string {
-  const fwd = req.headers.get('x-forwarded-for');
-  if (fwd) return fwd.split(',')[0].trim();
-  return req.headers.get('cf-connecting-ip') ?? req.headers.get('x-real-ip') ?? 'unknown';
-}
+// resolveTenantContext (trusted X-Tenant-Id) and validateApiKey (prefix-only check) were
+// removed in Phase 0 (SEC-02 / SEC-04). Use _shared/auth.ts for signed-in users, or
+// _shared/ingest-auth.ts (API keys via verify_api_key, site keys via resolve_ingest_site).
 
-// ---- _shared/secret-box.ts -------------------------------------------------------------------
+// ---- _shared/secret-box.ts ------------------------------------
 // Server-side secret sealing (Phase 0 · SEC-05/SEC-07).
 //
 // Seals tenant secrets (AI provider keys, global-variable secrets) with AES-256-GCM
@@ -478,7 +134,7 @@ function last4(plaintext: string): string {
   return t.length <= 4 ? '' : t.slice(-4);
 }
 
-// ---- _shared/global-vars.ts ------------------------------------------------------------------
+// ---- _shared/global-vars.ts -----------------------------------
 // Server-side access to tenant global variables (Phase 0 · SEC-05).
 // Values of kind `secret` / `encryption_key` are sealed with MARBEE_SECRETS_KEY
 // (secret-box.ts). Only edge functions (service role) can read the value column (sql/90).
@@ -514,7 +170,7 @@ async function loadVariablePlaintext(
   return { kind: String(data.kind), plaintext };
 }
 
-// ---- _shared/field-crypto.ts -----------------------------------------------------------------
+// ---- _shared/field-crypto.ts ----------------------------------
 // Field-level encryption with a tenant data key (Phase 0 · SEC-05).
 //
 // Same format the browser used (apps/web/src/lib/crypto-vault.ts), so existing data
@@ -589,773 +245,697 @@ async function decryptFieldsWithKey(
   return out;
 }
 
-// ---- _shared/auth.ts ---------------------------------
-// Shared caller authentication for edge functions (Phase 0, SEC-01).
-//
-// Rule (docs/cpo/09-security-baseline.md §2): a function derives tenant access
-// from a VERIFIED credential, never from a header or body. For calls made by a
-// signed-in app user, the safest pattern is to act AS that user: queries run
-// through a client carrying the user's JWT, so Postgres RLS enforces tenant
-// isolation even if function code has a bug. Use the service role only after
-// authentication, and only for work RLS can't express.
+// ---- _shared/form-rules.ts ------------------------------------
+// The rules of a form: which questions apply, which answers are right, what a visitor may see, what goes where.
+// One copy for the browser (apps/web imports this file) and the server (form-submit). The server decides.
+// No imports and no Deno here, so both can use it.
 
-
-class AuthError extends Error {
-  status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
-
-type AuthedUser = {
-  userId: string;
-  email: string | null;
-  /** Client that runs every query as the caller — RLS applies. */
-  db: SupabaseClient;
+type RuleField = {
+  id?: string; name: string; label: string; field_type: string; required?: boolean; placeholder?: string; options?: string[]; sort_order?: number;
+  default_value?: string; min_length?: number; max_length?: number; min_value?: number; max_value?: number; pattern?: string; pattern_error?: string;
+  condition?: { field: string; operator: string; value?: string } | null;
+  accept?: string[]; max_files?: number; max_size_mb?: number;
+  consent_purpose?: string; consent_channels?: string[]; consent_service_id?: string; consent_version?: number;
 };
+type RuleMapping = {
+  storage_target?: string; target_schema_slug?: string; upsert_customer?: boolean; customer_match_key?: string; customer_email_field?: string; customer_mobile_field?: string;
+  field_mappings?: Array<{ form_field: string; schema_field: string; transform?: string; type_cast?: string }>;
+};
+type FieldProblem = { field: string; message: string };
+type ConsentGiven = { field: string; purpose: string | null; channels: string[]; text: string; version: number; given: boolean; notice_url?: string; service_id?: string };
 
-const AUTH_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Only shown, never answered. */
+const LAYOUT_TYPES = ['heading', 'divider', 'page_break'];
+const isLayoutType = (t: string): boolean => LAYOUT_TYPES.includes(t);
 
-function requireEnv(name: string): string {
-  const v = Deno.env.get(name);
-  if (!v) throw new AuthError(500, `Server misconfigured: ${name} is not set`);
-  return v;
-}
+// ---- which questions apply -------------------------------------------------------------------
+const asText = (v: unknown): string => (Array.isArray(v) ? v.join(', ') : v === true ? 'true' : v === false ? '' : String(v ?? '').trim());
 
-/** Verify the bearer token belongs to a real signed-in user (not the anon key). */
-async function authenticateUser(req: Request): Promise<AuthedUser> {
-  const header = req.headers.get('authorization') ?? '';
-  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  if (!token) throw new AuthError(401, 'Not signed in');
-
-  const db = createClient(requireEnv('SUPABASE_URL'), requireEnv('SUPABASE_ANON_KEY'), {
-    global: { headers: { Authorization: `Bearer ${token}` } },
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-
-  // getUser validates signature + expiry with Auth; the anon key has no user and fails here.
-  const { data, error } = await db.auth.getUser(token);
-  if (error || !data?.user) throw new AuthError(401, 'Session is invalid or expired');
-
-  return { userId: data.user.id, email: data.user.email ?? null, db };
-}
-
-/** Confirm the caller is an active member of the tenant (checked by the database as the caller). */
-async function requireTenantMember(user: AuthedUser, tenantId: unknown): Promise<string> {
-  if (typeof tenantId !== 'string' || !AUTH_UUID_RE.test(tenantId)) throw new AuthError(400, 'tenant_id must be a UUID');
-  const { data, error } = await user.db.rpc('user_has_tenant_access', { p_tenant_id: tenantId });
-  if (error) {
-    console.error('tenant membership check failed', error.message);
-    throw new AuthError(500, 'Could not verify tenant access');
+function conditionHolds(condition: RuleField['condition'], values: Record<string, unknown>): boolean {
+  if (!condition || !condition.field) return true;
+  const raw = values[condition.field];
+  const now = asText(raw).toLowerCase(), want = (condition.value ?? '').trim().toLowerCase();
+  switch (condition.operator) {
+    case 'is_empty': return now === '';
+    case 'is_not_empty': return now !== '';
+    case 'not_equals': return Array.isArray(raw) ? !raw.some((x) => String(x).trim().toLowerCase() === want) : now !== want;
+    case 'contains': return now.includes(want);
+    // A tick box counts as "true"/"yes"; one choice of a group counts as chosen.
+    default: return now === want || (raw === true && ['yes', 'on', '1', 'checked'].includes(want)) || (Array.isArray(raw) && raw.some((x) => String(x).trim().toLowerCase() === want));
   }
-  if (data !== true) throw new AuthError(403, 'No access to this tenant');
-  return tenantId.toLowerCase();
 }
 
-/** Tenant named by the caller (membership verified), or the caller's own active membership. */
-async function resolveTenant(user: AuthedUser, tenantId: unknown): Promise<string> {
-  if (tenantId !== undefined && tenantId !== null && tenantId !== '') return requireTenantMember(user, tenantId);
-  const { data, error } = await user.db.from('tenant_users').select('tenant_id')
-    .eq('user_id', user.userId).eq('status', 'active').order('created_at').limit(1);
-  if (error) throw new AuthError(500, 'Could not resolve your workspace');
-  const t = data?.[0]?.tenant_id as string | undefined;
-  if (!t) throw new AuthError(403, 'You are not a member of any workspace');
-  return t;
-}
-
-/** Throws 403 unless the caller holds `permission` in the tenant (tenant admins hold all). */
-async function requirePermission(user: AuthedUser, tenantId: string, permission: string, label?: string): Promise<void> {
-  const { data, error } = await user.db.rpc('user_has_permission', { p_tenant_id: tenantId, p_permission: permission });
-  if (error) throw new AuthError(500, 'Could not verify permissions');
-  if (data !== true) throw new AuthError(403, `You need the "${label ?? permission}" permission for this`);
-}
-
-// ---- _shared/webhook-sig.ts ------------------------------------------------------------------
-// Constant-time compare + HMAC signature verification (Phase 0 · SEC-18).
-// No imports, so it is easy to test and safe to share.
-
-function constantTimeEqual(a: string, b: string): boolean {
-  const ea = new TextEncoder().encode(a);
-  const eb = new TextEncoder().encode(b);
-  let diff = ea.length ^ eb.length;
-  for (let i = 0; i < Math.max(ea.length, eb.length); i += 1) diff |= (ea[i] ?? 0) ^ (eb[i] ?? 0);
-  return diff === 0;
-}
-
-/** HMAC-SHA* of `body` (the exact raw bytes received) with `secret`, as lowercase hex and base64. */
-async function hmacDigests(secret: string, body: string | Uint8Array, algorithm: string): Promise<{ hex: string; b64: string }> {
-  const algo = algorithm.toUpperCase();
-  const hash = algo === 'SHA512' ? 'SHA-512' : algo === 'SHA1' ? 'SHA-1' : 'SHA-256';
-  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash }, false, ['sign']);
-  const bytes: Uint8Array<ArrayBuffer> = typeof body === 'string' ? new TextEncoder().encode(body) : new Uint8Array(body);
-  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, bytes));
-  const hex = Array.from(sig, (b) => b.toString(16).padStart(2, '0')).join('');
-  let bin = '';
-  for (const b of sig) bin += String.fromCharCode(b);
-  return { hex, b64: btoa(bin) };
-}
-
-/**
- * Verify a webhook signature header. Accepts bare hex, bare base64, or
- * "<algo>=<hex>" (e.g. GitHub's "sha256=…"). Constant-time compare.
- */
-async function verifyHmacSignature(secret: string, body: string | Uint8Array, algorithm: string, provided: string): Promise<boolean> {
-  if (!secret || !provided) return false;
-  const value = provided.trim().replace(/^(sha1|sha256|sha512)=/i, '');
-  const { hex, b64 } = await hmacDigests(secret, body, algorithm);
-  return constantTimeEqual(value.toLowerCase(), hex) || constantTimeEqual(value, b64);
-}
-
-// ---- _shared/tenant-guard.ts -----------------------------------------------------------------
-// Workspace guards for edge functions that act with the service role
-// (Phase 0 · TD-12b, SEC-18).
-//
-// sql/91 makes suspension automatic for anything that goes through RLS or the
-// permission helpers. Functions that use the service role and find the tenant
-// themselves (a form id, a bot id, a webhook path, an asset id) must call
-// assertTenantActive() once they know the tenant. All checks fail CLOSED: if the
-// database can't answer, the request is refused.
-
-
-/** True only if the tenant exists and is not suspended. */
-async function tenantIsActive(service: SupabaseClient, tenantId: string): Promise<boolean> {
-  const { data, error } = await service.rpc('tenant_is_active', { p_tenant_id: tenantId });
-  if (error) {
-    console.error('tenant_is_active failed', error.message);
-    throw new AuthError(503, 'Workspace check unavailable — try again shortly');
+/** Fields that apply for these answers. A question that is hidden counts as not answered for the ones that depend on it. */
+function applicableFields<T extends RuleField>(fields: T[], values: Record<string, unknown>): T[] {
+  const gone = new Set<string>();
+  for (let round = 0; round <= fields.length; round += 1) {
+    const seen: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(values)) if (!gone.has(k)) seen[k] = v;
+    const before = gone.size;
+    for (const f of fields) if (!gone.has(f.name) && !conditionHolds(f.condition, seen)) gone.add(f.name);
+    if (gone.size === before) break;
   }
-  return data === true;
+  return fields.filter((f) => !gone.has(f.name));
 }
 
-/** Throws 403 "This workspace is suspended" (or 503 if the check can't run). */
-async function assertTenantActive(service: SupabaseClient, tenantId: string): Promise<void> {
-  if (!(await tenantIsActive(service, tenantId))) throw new AuthError(403, 'This workspace is suspended');
+// ---- cleaning --------------------------------------------------------------------------------
+/** No control characters, no characters that turn the reading direction around. */
+function plainText(value: string, stripTags: boolean): string {
+  // eslint-disable-next-line no-control-regex
+  let out = value.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u202A-\u202E\u2066-\u2069]/g, '');
+  if (stripTags) {
+    // Again until nothing changes: "<<b>script>" would leave a tag behind after one pass. "a < b" stays.
+    for (let i = 0; i < 20; i += 1) { const next = out.replace(/<\/?[a-z!][^<>]*>/gi, ''); if (next === out) break; out = next; }
+    out = out.replace(/<(?=[a-z!/])/gi, '');
+  }
+  return out.trim();
 }
 
-/** True when the caller presented the project's service-role key (internal engine calls). */
-function isServiceCaller(req: Request): boolean {
-  const key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
-  const header = req.headers.get('authorization') ?? '';
-  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  return key.length > 0 && token.length > 0 && constantTimeEqual(token, key);
+const ATTACKS: Array<[string, RegExp]> = [
+  ['sql_union', /\bunion\b[\s\S]{0,40}\bselect\b/i], ['sql_tautology', /(['"]\s*(or|and)\s*['"]?\d+['"]?\s*=\s*['"]?\d+)/i], ['sql_stacked', /;\s*(drop|delete|update|insert|alter|truncate)\s+/i],
+  ['script_tag', /<\s*script\b/i], ['event_handler', /\bon(error|load|click|mouseover)\s*=/i], ['js_uri', /javascript\s*:/i],
+  ['template_injection', /\{\{[\s\S]{0,200}?\}\}|\$\{[\s\S]{0,200}?\}/], ['path_traversal', /\.\.[/\\]{1,2}(etc|windows|proc)\b/i], ['command_chain', /[;|&]{1,2}\s*(cat|curl|wget|nc|bash|sh|powershell)\s/i],
+];
+type AttackFinding = { field: string; signature: string };
+function findAttacks(data: Record<string, unknown>): AttackFinding[] {
+  const out: AttackFinding[] = [];
+  for (const [field, value] of Object.entries(data)) {
+    const text = typeof value === 'string' ? value : JSON.stringify(value ?? '');
+    for (const [signature, pattern] of ATTACKS) if (pattern.test(text)) out.push({ field, signature });
+  }
+  return out;
 }
 
-/**
- * Signed-in user who is an ACTIVE member of an ACTIVE tenant and holds one of
- * `permissions` (tenant admins hold all). Returns the user id; throws AuthError.
- */
-async function requireMemberWithPermission(
-  service: SupabaseClient,
-  req: Request,
-  tenantId: string,
-  permissions: string[],
-): Promise<string> {
-  const header = req.headers.get('authorization') ?? '';
-  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  if (!token) throw new AuthError(401, 'Not signed in');
-  const { data, error } = await service.auth.getUser(token);
-  if (error || !data?.user) throw new AuthError(401, 'Session is invalid or expired');
-  for (const permission of permissions) {
-    const { data: ok, error: permErr } = await service.rpc('user_has_permission_as', {
-      p_user_id: data.user.id, p_tenant_id: tenantId, p_permission: permission,
-    });
-    if (permErr) {
-      console.error('user_has_permission_as failed', permErr.message);
-      throw new AuthError(503, 'Permission check unavailable — try again shortly');
+// ---- checking one answer ---------------------------------------------------------------------
+const EMAIL_PATTERN = /^[^\s@<>()",;:\\]+@[^\s@<>()",;:\\]+\.[^\s@<>()",;:\\.]{2,}$/;
+const isEmpty = (v: unknown): boolean => v === undefined || v === null || v === '' || v === false || (Array.isArray(v) && v.length === 0);
+
+/** A pattern written by the form's author, tested on a visitor's text: short texts only, and none that can hang the server. */
+function patternFails(pattern: string, value: string): boolean {
+  if (pattern.length > 500 || value.length > 1000 || /\([^()]*[+*}][^()]*\)\s*[+*{]/.test(pattern)) return false;
+  try { return !new RegExp(pattern).test(value); } catch { return false; }
+}
+
+/** The answer as it will be stored, or what is wrong with it. `loose` is for pasted HTML, where the author's own code decides. */
+function checkAnswer(field: RuleField, raw: unknown, opts: { loose?: boolean; stripTags?: boolean; maxLength?: number } = {}): { value?: unknown; error?: string } {
+  const label = field.label || 'This field', strip = opts.stripTags !== false, max = opts.maxLength ?? 5000, t = field.field_type;
+  const need = () => (field.required ? { error: t === 'consent' ? 'Please tick this box to continue' : `${label} is required` } : {});
+  if (isLayoutType(t)) return {};
+  if (typeof raw === 'string') { raw = plainText(raw, strip); }
+
+  if (t === 'consent' || (t === 'checkbox' && !opts.loose)) {
+    const yes = raw === true || (typeof raw === 'string' && ['true', 'on', 'yes', '1'].includes(raw.toLowerCase()));
+    return yes ? { value: true } : { ...need(), ...(field.required ? {} : { value: false }) };
+  }
+  if (isEmpty(raw)) return need();
+
+  if (t === 'file') {
+    const ids = Array.isArray(raw) ? raw : [raw];
+    if (ids.some((x) => typeof x !== 'string' || !/^[0-9a-f-]{36}$/i.test(x))) return { error: `Please choose the file for ${label} again` };
+    if (new Set(ids).size > (field.max_files ?? 1)) return { error: `${label}: at most ${field.max_files ?? 1} file${(field.max_files ?? 1) === 1 ? '' : 's'}` };
+    return { value: [...new Set(ids)] };
+  }
+  if (t === 'multiselect' || Array.isArray(raw)) {
+    if (!opts.loose && t !== 'multiselect') return { error: `${label} has an answer that is not possible` };
+    const list = [...new Set((Array.isArray(raw) ? raw : [raw]).slice(0, 200).filter((x) => typeof x !== 'object').map((x) => plainText(String(x), strip)).filter(Boolean))];
+    if (!list.length) return need();
+    if (!opts.loose && list.some((x) => !(field.options ?? []).includes(x))) return { error: `${label} has a choice that is not in the list` };
+    if (list.join('').length > max) return { error: `${label} is too long` };
+    return { value: list };
+  }
+  if (typeof raw === 'object') return { error: `${label} has an answer that is not possible` };
+  if (opts.loose && typeof raw === 'boolean') return { value: raw };
+
+  if (t === 'number' || t === 'rating') {
+    const n = typeof raw === 'number' ? raw : Number(String(raw).replace(/\s/g, ''));
+    if (!Number.isFinite(n)) return { error: `${label} must be a number` };
+    const low = field.min_value ?? (t === 'rating' ? 1 : undefined), high = field.max_value ?? (t === 'rating' ? 5 : undefined);
+    if (t === 'rating' && !Number.isInteger(n)) return { error: `${label} must be a whole number of stars` };
+    if (typeof low === 'number' && n < low) return { error: `${label} must be at least ${low}` };
+    if (typeof high === 'number' && n > high) return { error: `${label} must be at most ${high}` };
+    return { value: n };
+  }
+
+  const text = String(raw);
+  if (t === 'select' || t === 'radio') {
+    return !opts.loose && !(field.options ?? []).includes(text) ? { error: `${label} has a choice that is not in the list` } : { value: text.slice(0, max) };
+  }
+  if (typeof field.min_length === 'number' && text.length < field.min_length) return { error: `${label} must be at least ${field.min_length} characters` };
+  const cap = Math.min(typeof field.max_length === 'number' ? field.max_length : max, max);
+  if (text.length > cap) return { error: `${label} must be at most ${cap} characters` };
+  if (t === 'email') {
+    if (text.length > 254 || !EMAIL_PATTERN.test(text)) return { error: `${label} must be a valid email address` };
+  } else if (t === 'phone') {
+    const digits = text.replace(/\D/g, '').length;
+    if (!/^\+?[\d\s().\-/]+$/.test(text) || digits < 6 || digits > 15) return { error: `${label} must be a valid phone number` };
+  } else if (t === 'url') {
+    let u: URL | null = null;
+    try { u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(text) && !/^[^/:]+:\d+/.test(text) ? text : `https://${text}`); } catch { /* not an address */ }
+    if (!u || !/^https?:$/.test(u.protocol) || !u.hostname.includes('.')) return { error: `${label} must be a valid web address` };
+  } else if (t === 'date') {
+    const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+    const real = d && new Date(`${text}T00:00:00Z`);
+    if (!opts.loose && (!real || Number.isNaN(real.getTime()) || real.toISOString().slice(0, 10) !== text)) return { error: `${label} must be a real date` };
+  }
+  if (field.pattern && patternFails(field.pattern, text)) return { error: field.pattern_error || `${label} is not in the expected format` };
+  return { value: text };
+}
+
+/** Checks a whole form. Only answers to questions that apply are kept; anything the form does not ask for is dropped. */
+function checkForm(fields: RuleField[], values: Record<string, unknown>, opts: { loose?: boolean; stripTags?: boolean; maxLength?: number; keepUnknown?: boolean } = {}): { data: Record<string, unknown>; problems: FieldProblem[] } {
+  const data: Record<string, unknown> = {}, problems: FieldProblem[] = [], names = new Set(fields.map((f) => f.name));
+  for (const f of applicableFields(fields, values)) {
+    if (isLayoutType(f.field_type) || !f.name) continue;
+    const r = checkAnswer(f, Object.prototype.hasOwnProperty.call(values, f.name) ? values[f.name] : undefined, opts);
+    if (r.error) problems.push({ field: f.name, message: r.error }); else if (r.value !== undefined) data[f.name] = r.value;
+  }
+  if (opts.keepUnknown) {
+    for (const [k, v] of Object.entries(values).slice(0, 100)) {
+      if (names.has(k) || !/^[\w .-]{1,80}$/.test(k) || k === '__proto__' || (typeof v === 'object' && v !== null)) continue;
+      const kept = typeof v === 'string' ? plainText(v, opts.stripTags !== false).slice(0, opts.maxLength ?? 5000) : v;
+      if (kept !== '' && kept !== undefined && kept !== null) data[k] = kept;
     }
-    if (ok === true) return data.user.id;
   }
-  throw new AuthError(403, 'You do not have permission for this in this workspace');
+  return { data, problems };
 }
 
-// ---- form-submit/index.ts --------------------------------------------------------------------
-// Deploy: Supabase Dashboard → Edge Functions → form-submit
-// Paste this entire file. Turn OFF "Enforce JWT Verification".
+// ---- settings --------------------------------------------------------------------------------
+type CaptchaSetup = { provider: string; trigger: 'always' | 'suspicious'; difficulty: 'easy' | 'medium' | 'hard'; ttl: number; site_key?: string; secret_variable?: string; score: number; label?: string; align?: string };
+const HOSTED_CAPTCHAS = ['turnstile', 'hcaptcha', 'recaptcha_v3'];
 
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
-
-function jsonResponse(data: unknown, status = 200) {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-  });
-}
-
-function errorResponse(message: string, status = 400) {
-  return jsonResponse({ error: message }, status);
-}
-
-function getServiceClient() {
-  return createClient(
-    Deno.env.get('SUPABASE_URL') ?? '',
-    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
-  );
-}
-
-const PROTECTED_CUSTOMER_COLUMNS = new Set([
-  'id',
-  'tenant_id',
-  'environment',
-  'created_at',
-  'updated_at',
-  'deleted_at',
-]);
-
-type FormFieldMapping = {
-  form_field: string;
-  schema_field: string;
-  transform?: string;
-  type_cast?: string;
-};
-
-type FormSchemaMapping = {
-  storage_target?: 'customer' | 'schema';
-  target_schema_slug?: string;
-  field_mappings?: FormFieldMapping[];
-  upsert_customer?: boolean;
-  customer_match_key?: 'email' | 'mobile' | 'email_or_mobile';
-  customer_email_field?: string;
-  customer_mobile_field?: string;
-};
-
-type FormField = {
-  name: string;
-  label: string;
-  field_type: string;
-  required?: boolean;
-};
-
-function getStorageTarget(mapping: FormSchemaMapping): 'customer' | 'schema' {
-  if (mapping.storage_target) return mapping.storage_target;
-  if (mapping.target_schema_slug) return 'schema';
-  if (mapping.upsert_customer) return 'customer';
-  return 'customer';
-}
-
-const IDENTITY_COLUMNS = new Set(['email', 'mobile']);
-
-function suggestIdentityField(fields: FormField[], kind: 'email' | 'mobile'): string | undefined {
-  if (kind === 'email') {
-    const typed = fields.find((f) => f.field_type === 'email');
-    if (typed) return typed.name;
-    return fields.find((f) => f.name.toLowerCase().includes('email'))?.name;
-  }
-  const typed = fields.find((f) => f.field_type === 'phone');
-  if (typed) return typed.name;
-  return fields.find((f) => {
-    if (f.field_type === 'email') return false;
-    const n = f.name.toLowerCase();
-    const label = f.label.toLowerCase();
-    return n.includes('mobile') || n.includes('phone') || label.includes('mobile') || label.includes('phone');
-  })?.name;
-}
-
-function resolveIdentityValues(
-  data: Record<string, unknown>,
-  fields: FormField[],
-  mapping: FormSchemaMapping,
-): { email?: string; mobile?: string } {
-  const emailField = mapping.customer_email_field ?? suggestIdentityField(fields, 'email');
-  const mobileField = mapping.customer_mobile_field ?? suggestIdentityField(fields, 'mobile');
-
-  const readField = (name: string | undefined): string | undefined => {
-    if (!name) return undefined;
-    if (!fields.some((f) => f.name === name)) return undefined;
-    const raw = data[name];
-    if (raw === undefined || raw === null || raw === '') return undefined;
-    return String(raw).trim() || undefined;
-  };
-
-  const email = readField(emailField);
-  const mobile = readField(mobileField);
+/** One answer to "which human check does this form use?". Forms saved with the old builder switch keep a check, now a real one. */
+function captchaSetup(settings: Record<string, unknown>): CaptchaSetup {
+  const c = ((settings.security as Record<string, unknown> | undefined)?.captcha ?? {}) as Record<string, unknown>;
+  let provider = typeof c.provider === 'string' ? c.provider : 'none';
+  // The old "smart" box was only a tick box and never had keys: the invisible check takes its place.
+  if (provider === 'none' && c.off !== true && settings.captcha_enabled === true) provider = settings.captcha_type === 'turnstile' ? 'proof_of_work' : 'smart_math';
+  if (!['smart_math', 'proof_of_work', ...HOSTED_CAPTCHAS].includes(provider)) provider = 'none';
+  const n = (v: unknown, low: number, high: number, d: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(Math.max(v, low), high) : d);
   return {
-    email: email ? email.toLowerCase() : undefined,
-    mobile,
+    provider, trigger: c.trigger === 'suspicious' ? 'suspicious' : 'always', difficulty: c.difficulty === 'easy' || c.difficulty === 'hard' ? c.difficulty : 'medium', ttl: n(c.ttl_seconds, 60, 3600, 600),
+    site_key: typeof c.site_key === 'string' && c.site_key.trim() ? c.site_key.trim() : undefined, secret_variable: typeof c.secret_variable === 'string' && c.secret_variable ? c.secret_variable : undefined,
+    score: n(c.score_threshold, 0, 1, 0.5), label: (c.label ?? settings.captcha_label) as string | undefined, align: (c.align ?? settings.captcha_align) as string | undefined,
   };
 }
 
-function buildCustomerPayloadFromForm(
-  data: Record<string, unknown>,
-  fields: FormField[],
-  mapping: FormSchemaMapping,
-  storageTarget: 'customer' | 'schema',
-): Record<string, unknown> {
-  const payload: Record<string, unknown> = {};
+/** Where to go after sending. Only a web address or a page on the same site; never a script. */
+function safeRedirect(url: unknown): string | null {
+  if (typeof url !== 'string' || !url.trim()) return null;
+  const u = url.trim();
+  if (/^\/(?![/\\])/.test(u)) return u;
+  try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.href : null; } catch { return null; }
+}
+const safeLink = (url: unknown): string | null => { const u = safeRedirect(url); return u && !u.startsWith('/') ? u : null; };
 
-  if (storageTarget === 'customer') {
-    for (const m of mapping.field_mappings ?? []) {
-      if (PROTECTED_CUSTOMER_COLUMNS.has(m.schema_field)) continue;
-      if (IDENTITY_COLUMNS.has(m.schema_field)) continue;
-      const raw = data[m.form_field];
-      if (raw !== undefined && raw !== null && raw !== '') {
-        payload[m.schema_field] = applyFieldMappingValue(raw, m);
-      }
-    }
-    if (!payload.first_name) {
-      const legacyName =
-        (data.first_name as string | undefined) ??
-        (data.name as string | undefined) ??
-        (data.full_name as string | undefined);
-      if (legacyName) payload.first_name = legacyName;
-    }
-  }
-
-  const { email, mobile } = resolveIdentityValues(data, fields, mapping);
-  if (email) payload.email = email;
-  if (mobile) payload.mobile = mobile;
-
-  return payload;
+function privacyNotice(settings: Record<string, unknown>): { url: string | null; text: string } {
+  const p = (settings.privacy ?? {}) as Record<string, unknown>;
+  return { url: safeLink(p.notice_url), text: typeof p.notice_text === 'string' ? p.notice_text.slice(0, 1000) : '' };
 }
 
-function applyFieldMappingValue(raw: unknown, mapping: FormFieldMapping): unknown {
-  let value = raw;
-  switch (mapping.transform) {
-    case 'trim':
-      if (typeof value === 'string') value = value.trim();
-      break;
-    case 'lowercase':
-      if (typeof value === 'string') value = value.toLowerCase();
-      break;
-    case 'uppercase':
-      if (typeof value === 'string') value = value.toUpperCase();
-      break;
-    default:
-      break;
-  }
-  const cast = mapping.type_cast ?? 'none';
-  if (cast === 'none' || value === null || value === undefined || value === '') return value;
-  if (cast === 'string') return String(value);
-  if (cast === 'number') {
-    const n = Number(value);
-    return Number.isNaN(n) ? value : n;
-  }
-  if (cast === 'boolean') {
-    if (typeof value === 'boolean') return value;
-    if (value === 'true' || value === '1' || value === 'on') return true;
-    if (value === 'false' || value === '0' || value === 'off') return false;
-    return Boolean(value);
-  }
-  if (cast === 'date') {
-    const d = new Date(String(value));
-    return Number.isNaN(d.getTime()) ? value : d.toISOString().slice(0, 10);
-  }
-  return value;
+const PUBLIC_SETTINGS = ['submit_label', 'success_message', 'submit_action', 'error_message', 'description', 'build_mode', 'html_content', 'theme', 'banner', 'show_progress_bar', 'save_and_resume', 'confirm_before_leaving', 'require_auth', 'live_version'];
+
+/** What a visitor's browser gets: the questions and the look. No mapping, notice addresses, limits, blocked addresses or names of secrets. */
+function publicForm(form: { id: string; name: string; slug: string; fields: unknown; settings: unknown }): Record<string, unknown> {
+  const s = (form.settings ?? {}) as Record<string, unknown>, out: Record<string, unknown> = {}, c = captchaSetup(s);
+  for (const k of PUBLIC_SETTINGS) if (s[k] !== undefined) out[k] = s[k];
+  out.redirect_url = s.submit_action === 'thank_you' ? null : safeRedirect(s.redirect_url);
+  out.privacy = privacyNotice(s);
+  out.captcha = { provider: c.provider, site_key: c.site_key, label: c.label, align: c.align, trigger: c.trigger };
+  const fields = (Array.isArray(form.fields) ? form.fields : []).map((f: Record<string, unknown>) => { const { consent_service_id: _s, ...rest } = f; return rest; });
+  return { id: form.id, name: form.name, slug: form.slug, status: 'published', fields, settings: out };
 }
 
-serve(async (req) => {
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+// ---- where answers go ------------------------------------------------------------------------
+function mapAnswer(raw: unknown, m: { transform?: string; type_cast?: string }): unknown {
+  let v = Array.isArray(raw) ? raw.join(', ') : raw;
+  if (typeof v === 'string') { if (m.transform === 'trim') v = v.trim(); else if (m.transform === 'lowercase') v = v.toLowerCase(); else if (m.transform === 'uppercase') v = v.toUpperCase(); }
+  if (v === null || v === undefined || v === '') return v;
+  switch (m.type_cast) {
+    case 'string': return String(v);
+    case 'number': return Number.isNaN(Number(v)) ? v : Number(v);
+    case 'boolean': return typeof v === 'boolean' ? v : !['false', '0', 'off', 'no'].includes(String(v).toLowerCase());
+    case 'date': { const d = new Date(String(v)); return Number.isNaN(d.getTime()) ? v : d.toISOString().slice(0, 10); }
+    default: return v;
   }
+}
 
+const byType = (fields: RuleField[], type: string, words: RegExp) => fields.find((f) => f.field_type === type)?.name ?? fields.find((f) => !['email', 'phone', 'consent', 'checkbox', 'file'].includes(f.field_type) && words.test(`${f.name} ${f.label}`.toLowerCase()))?.name;
+const emailField = (fields: RuleField[], m: RuleMapping): string | undefined => m.customer_email_field || byType(fields, 'email', /\be-?mail\b|email/);
+const mobileField = (fields: RuleField[], m: RuleMapping): string | undefined => m.customer_mobile_field || byType(fields, 'phone', /mobile|phone/);
+const CONSENT_COLUMNS: Record<string, string> = { consent_email: 'email', consent_sms: 'sms', consent_whatsapp: 'whatsapp', consent_web_push: 'web_push' };
+
+/** Every tick that is a permission, with the exact text the visitor saw. Boxes mapped to a consent column count too. */
+function consentsOf(fields: RuleField[], data: Record<string, unknown>, mapping: RuleMapping, noticeUrl: string | null): ConsentGiven[] {
+  return fields.filter((f) => f.name in data).flatMap((f) => {
+    const mapped = (mapping.field_mappings ?? []).filter((m) => m.form_field === f.name && CONSENT_COLUMNS[m.schema_field]).map((m) => CONSENT_COLUMNS[m.schema_field]);
+    if (f.field_type !== 'consent' && !mapped.length) return [];
+    const channels = [...new Set([...(f.consent_channels ?? []), ...mapped])];
+    const purpose = f.consent_purpose === 'marketing' || f.consent_purpose === 'transactional' ? f.consent_purpose : mapped.length || channels.length ? 'marketing' : null;
+    return [{ field: f.name, purpose, channels, text: (f.placeholder || f.label || '').slice(0, 2000), version: f.consent_version ?? 1, given: data[f.name] === true || data[f.name] === 'true' || data[f.name] === 'on', ...(noticeUrl ? { notice_url: noticeUrl } : {}), ...(f.consent_service_id ? { service_id: f.consent_service_id } : {}) }];
+  });
+}
+
+/** Customer details, the brand's own table row and the lead, from checked answers. */
+function destinations(fields: RuleField[], data: Record<string, unknown>, mapping: RuleMapping, settings: Record<string, unknown>, consents: ConsentGiven[]) {
+  const target = mapping.storage_target || (mapping.target_schema_slug ? 'schema' : 'customer'), maps = mapping.field_mappings ?? [];
+  const from: Record<string, string> = {};     // customer column -> the field it came from
+  const customer: Record<string, unknown> = {};
+  const put = (col: string, field: string | undefined, value?: unknown) => { const v = value ?? (field ? data[field] : undefined); if (field && v !== undefined && v !== null && v !== '' && typeof v !== 'object') { customer[col] = v; from[col] = field; } };
+  const eField = emailField(fields, mapping), mField = mobileField(fields, mapping);
+  put('email', eField, eField && data[eField] ? String(data[eField]).trim().toLowerCase() : undefined);
+  put('mobile', mField, mField && data[mField] ? String(data[mField]).trim() : undefined);
+  if (target === 'customer') {
+    for (const m of maps) if (!['email', 'mobile'].includes(m.schema_field) && !CONSENT_COLUMNS[m.schema_field] && data[m.form_field] !== undefined) put(m.schema_field, m.form_field, mapAnswer(data[m.form_field], m));
+    if (!customer.first_name) put('first_name', ['first_name', 'name', 'full_name'].find((k) => data[k]));
+  }
+  const record: Record<string, unknown> = {};
+  if (target === 'schema') for (const m of maps) if (data[m.form_field] !== undefined) record[m.schema_field] = mapAnswer(data[m.form_field], m);
+
+  const nameField = ['name', 'full_name', 'your_name'].find((k) => data[k]) ?? fields.find((f) => ['text'].includes(f.field_type) && /^(full |your )?name$/i.test(f.label.trim()) && data[f.name])?.name;
+  const first = data.first_name ?? customer.first_name, last = data.last_name ?? customer.last_name;
+  const companyField = fields.find((f) => ['text', 'select'].includes(f.field_type) && /\b(company|organi[sz]ation|business)\b/i.test(`${f.name.replace(/_/g, ' ')} ${f.label}`) && data[f.name])?.name;
+  const wanted = (settings.lead as { enabled?: boolean } | undefined)?.enabled;
+  const lead = {
+    // Without a choice in the settings: a response with an email or phone number is a lead, an anonymous survey is not.
+    enabled: wanted ?? Boolean(customer.email || customer.mobile),
+    name: [first, last].filter(Boolean).join(' ') || (nameField ? String(data[nameField]) : undefined), email: customer.email, phone: customer.mobile, company: companyField ? String(data[companyField]) : undefined,
+    marketing_ok: consents.some((c) => c.given && c.purpose === 'marketing'),
+  };
+  const leadFrom: Record<string, Array<string | undefined>> = { name: ['first_name', 'last_name', nameField, from.first_name, from.last_name], email: [eField], phone: [mField], company: [companyField] };
+  return { customer: target === 'customer' || mapping.upsert_customer ? customer : null, from, own_table: target === 'schema' && mapping.target_schema_slug ? { slug: mapping.target_schema_slug, record } : null, lead, leadFrom };
+}
+
+// ---- files -----------------------------------------------------------------------------------
+const FILE_KINDS: Record<string, { label: string; mimes: string[]; exts: string[] }> = {
+  image: { label: 'Images (JPG, PNG, WebP, GIF)', mimes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], exts: ['jpg', 'jpeg', 'png', 'webp', 'gif'] },
+  pdf: { label: 'PDF', mimes: ['application/pdf'], exts: ['pdf'] },
+  document: { label: 'Word (DOCX)', mimes: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'], exts: ['docx'] },
+  spreadsheet: { label: 'Excel (XLSX), CSV', mimes: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'text/csv'], exts: ['xlsx', 'csv'] },
+};
+const MAX_FILE_MB = 10;
+
+/** The real type, from the first bytes and the name. NULL when it is not allowed or pretends to be something else. */
+function fileType(name: string, bytes: Uint8Array, accept: string[] | undefined): { mime: string; ext: string } | null {
+  const ext = (/\.([a-z0-9]{1,5})$/i.exec(name)?.[1] ?? '').toLowerCase();
+  const kinds = (accept?.length ? accept : ['image', 'pdf']).map((k) => FILE_KINDS[k]).filter(Boolean);
+  if (!kinds.some((k) => k.exts.includes(ext))) return null;
+  const starts = (...b: number[]) => b.every((x, i) => bytes[i] === x), ascii = (from: number, s: string) => [...s].every((ch, i) => bytes[from + i] === ch.charCodeAt(0));
+  if ((ext === 'jpg' || ext === 'jpeg') && starts(0xff, 0xd8, 0xff)) return { mime: 'image/jpeg', ext: 'jpg' };
+  if (ext === 'png' && starts(0x89, 0x50, 0x4e, 0x47)) return { mime: 'image/png', ext };
+  if (ext === 'gif' && ascii(0, 'GIF8')) return { mime: 'image/gif', ext };
+  if (ext === 'webp' && ascii(0, 'RIFF') && ascii(8, 'WEBP')) return { mime: 'image/webp', ext };
+  if (ext === 'pdf' && ascii(0, '%PDF-')) return { mime: 'application/pdf', ext };
+  if ((ext === 'docx' || ext === 'xlsx') && starts(0x50, 0x4b, 0x03, 0x04)) return { mime: (ext === 'docx' ? FILE_KINDS.document : FILE_KINDS.spreadsheet).mimes[0], ext };
+  if (ext === 'csv' && !bytes.subarray(0, 4096).includes(0) && !ascii(0, 'MZ')) return { mime: 'text/csv', ext };
+  return null;
+}
+
+// ---- proof of work (the invisible check) -----------------------------------------------------
+function zeroBits(bytes: Uint8Array): number {
+  let n = 0;
+  for (const b of bytes) { if (b === 0) { n += 8; continue; } return n + Math.clz32(b) - 24; }
+  return n;
+}
+
+// ---- small lists -----------------------------------------------------------------------------
+const THROWAWAY = new Set(['mailinator.com', 'guerrillamail.com', '10minutemail.com', 'tempmail.com', 'throwawaymail.com', 'yopmail.com', 'trashmail.com', 'sharklasers.com', 'getnada.com', 'temp-mail.org', 'fakeinbox.com', 'dispostable.com']);
+const isThrowawayEmail = (email: string): boolean => THROWAWAY.has((email.split('@')[1] ?? '').toLowerCase().trim());
+
+function hostAllowed(origin: string | null | undefined, allowed: string[]): boolean {
+  if (!origin) return false;
+  let host: string;
+  try { host = new URL(origin).hostname.toLowerCase(); } catch { return false; }
+  return allowed.some((entry) => {
+    const e = entry.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/:].*$/, '');
+    return e.startsWith('*.') ? host === e.slice(2) || host.endsWith(e.slice(1)) : e !== '' && host === e;
+  });
+}
+
+// ---- form-submit/handler.ts -----------------------------------
+// The only public door to forms (D-091). Four actions, all POST:
+//   open       the questions and the look of a published form, a signed token for one response, and the human check if any
+//   challenge  a new human check for the same opened form
+//   upload     one file (multipart), kept private until the form is sent
+//   submit     one response
+// The link or the body only finds the form; workspace, environment and every rule come from the stored row.
+// Everything from outside (database, storage, network, clock) comes in through Deps, so the tests run this same code.
+
+type Row = Record<string, unknown>;
+type FormRow = { id: string; tenant_id: string; environment: string; name: string; slug: string; status: string; fields: RuleField[]; schema_mapping: RuleMapping | null; settings: Row | null; tenant_active: boolean; full: boolean };
+type Deps = {
+  rpc: (name: string, args: Row) => Promise<{ data: unknown; error: { message: string } | null }>;
+  /** Plain value of a workspace variable; null when missing or not readable. */
+  variable: (tenantId: string, environment: string, name: string) => Promise<{ kind: string; plaintext: string } | null>;
+  encrypt: (data: Row, fields: string[], key: string) => Promise<Row>;
+  store: { put: (path: string, bytes: Uint8Array, mime: string) => Promise<string | null>; remove: (paths: string[]) => Promise<string | null> };
+  /** Is the caller signed in and a member of this workspace? */
+  isMember: (req: Request, tenantId: string) => Promise<boolean>;
+  secret: string;
+  fetch: typeof fetch;
+  now: () => number;
+  /** Work that may finish after the answer. */
+  later: (p: Promise<unknown>) => void;
+};
+
+const MAX_BODY = 300 * 1024;
+const HEADERS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+/** code tells the page what to do; error is a sentence for the visitor. */
+const reply = (body: Row, status = 200) => new Response(JSON.stringify(body), { status, headers: HEADERS });
+const refuse = (code: string, error: string, status: number, more: Row = {}) => reply({ code, error, ...more }, status);
+
+// ---- signing
+const utf8 = new TextEncoder();
+const b64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const toHex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+async function hmac(secret: string, text: string): Promise<Uint8Array> {
+  const key = await crypto.subtle.importKey('raw', utf8.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return new Uint8Array(await crypto.subtle.sign('HMAC', key, utf8.encode(text)));
+}
+const same = (a: string, b: string) => { let d = a.length ^ b.length; for (let i = 0; i < a.length; i += 1) d |= a.charCodeAt(i) ^ b.charCodeAt(i % (b.length || 1)); return d === 0; };
+async function sign(secret: string, payload: Row): Promise<string> { const body = b64url(utf8.encode(JSON.stringify(payload))); return `${body}.${b64url(await hmac(secret, body))}`; }
+async function unsign(secret: string, token: unknown): Promise<Row | null> {
+  if (typeof token !== 'string' || token.length > 2000) return null;
+  const [body, mark] = token.split('.');
+  if (!body || !mark || !same(mark, b64url(await hmac(secret, body)))) return null;
+  try { return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(body.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)))) as Row; } catch { return null; }
+}
+
+// ---- the human check
+const LEVELS = { easy: { max: 9, bits: 12 }, medium: { max: 20, bits: 15 }, hard: { max: 60, bits: 17 } };
+const pick = (n: number) => crypto.getRandomValues(new Uint32Array(1))[0] % n;
+
+/** The token carries a code of the answer, never the answer. `fallback` marks a check the server itself chose instead of the hosted one. */
+async function newChallenge(d: Pick<Deps, 'secret' | 'now'>, formId: string, c: CaptchaSetup, kind: 'smart_math' | 'proof_of_work', fallback = false): Promise<Row> {
+  const n = toHex(crypto.getRandomValues(new Uint8Array(16))), e = d.now() + c.ttl * 1000, level = LEVELS[c.difficulty];
+  if (kind === 'proof_of_work') return { provider: kind, challenge: n, bits: level.bits, token: await sign(d.secret, { t: 'pow', f: formId, n, e, b: level.bits, ...(fallback ? { fb: 1 } : {}) }), ...(fallback ? { fallback: true } : {}) };
+  const a = 2 + pick(level.max - 1), b = 1 + pick(level.max), minus = c.difficulty !== 'easy' && pick(2) === 1;
+  const [x, y] = minus && b > a ? [b, a] : [a, b], answer = minus ? x - y : x + y;
+  return { provider: kind, question: `What is ${x} ${minus ? 'minus' : 'plus'} ${y}?`, token: await sign(d.secret, { t: 'math', f: formId, n, e, h: toHex(await hmac(d.secret, `answer:${n}:${answer}`)) }) };
+}
+
+const VERIFY: Record<string, string> = { turnstile: 'https://challenges.cloudflare.com/turnstile/v0/siteverify', hcaptcha: 'https://api.hcaptcha.com/siteverify', recaptcha_v3: 'https://www.google.com/recaptcha/api/siteverify' };
+type Verdict = { ok: true } | { ok: false; why: 'visitor' | 'expired' | 'setup' | 'down' };
+async function askProvider(d: Deps, provider: string, token: string, secret: string, ip: string, score: number): Promise<Verdict> {
   try {
-    const supabase = getServiceClient();
-    const body = await req.json();
-    const formId = body.form_id as string;
-    const tenantId = body.tenant_id as string;
-    const environment = (body.environment as string) ?? 'production';
+    const body = new URLSearchParams({ secret, response: token.slice(0, 4096) });
+    if (ip !== 'unknown') body.set('remoteip', ip);
+    const res = await d.fetch(VERIFY[provider], { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: AbortSignal.timeout(6000) });
+    if (res.status >= 500) return { ok: false, why: 'down' };
+    const r = await res.json() as { success?: boolean; score?: number; 'error-codes'?: string[] };
+    const codes = r['error-codes'] ?? [];
+    if (r.success) return provider === 'recaptcha_v3' && (r.score ?? 0) < score ? { ok: false, why: 'visitor' } : { ok: true };
+    if (codes.some((x) => /secret|sitekey|bad-request/.test(x))) return { ok: false, why: 'setup' };
+    if (codes.includes('internal-error')) return { ok: false, why: 'down' };
+    return { ok: false, why: codes.some((x) => /timeout|duplicate|expired|already-seen/.test(x)) ? 'expired' : 'visitor' };
+  } catch { return { ok: false, why: 'down' }; }
+}
 
-    if (!formId || !tenantId) {
-      return errorResponse('form_id and tenant_id are required', 400);
-    }
+/** Cloudflare (in front of Supabase) sets the first; the caller controls only the LEFT of the second, so take its last entry. */
+function visitorIp(h: Headers): string {
+  const cf = h.get('cf-connecting-ip')?.trim();
+  if (cf && /^[0-9a-f.:]{3,45}$/i.test(cf)) return cf;
+  const last = h.get('x-forwarded-for')?.split(',').pop()?.trim() ?? '';
+  return /^[0-9a-f.:]{3,45}$/i.test(last) ? last : 'unknown';
+}
 
-    const { data: form, error: formErr } = await supabase
-      .from('forms')
-      .select('id, name, tenant_id, environment, status, fields, schema_mapping, settings')
-      .eq('id', formId)
-      .eq('tenant_id', tenantId)
-      .eq('environment', environment)
-      .eq('status', 'published')
-      .maybeSingle();
+const recent = new Map<string, { at: number; n: number }>();
+function tooMany(key: string, max: number, now: number): boolean {
+  const w = recent.get(key);
+  if (!w || now - w.at > 60_000) { if (recent.size > 10_000) recent.clear(); recent.set(key, { at: now, n: 1 }); return false; }
+  w.n += 1; return w.n > max;
+}
 
-    if (formErr) return errorResponse(formErr.message, 500);
-    if (!form) return errorResponse('Form not found or not published', 404);
-    if (!(await tenantIsActive(supabase, tenantId))) return errorResponse('This form is not available', 403);
+const num = (v: unknown, low: number, high: number, d: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(Math.max(v, low), high) : d);
+const DAY = 86_400_000;
 
-    const fields = (form.fields ?? []) as FormField[];
-    const settings = (form.settings ?? {}) as Record<string, unknown>;
-    const security = (settings.security ?? {}) as FormSecurityConfig;
-    const captcha = security.captcha ?? {};
-    const bot = security.bot ?? {};
-    const hardening = security.input ?? {};
+function createFormHandler(d: Deps) {
+  const call = async <T>(name: string, args: Row): Promise<T> => { const { data, error } = await d.rpc(name, args); if (error) throw new Error(`${name}: ${error.message}`); return data as T; };
+  const secretOf = async (f: FormRow, c: CaptchaSetup) => (c.secret_variable ? (await d.variable(f.tenant_id, f.environment, c.secret_variable))?.plaintext ?? null : null);
 
-    // --- Challenge issuance -------------------------------------------------
-    // The page asks for a challenge before rendering. Signed here so the
-    // expected answer can round-trip through an untrusted client.
-    if (body.action === 'challenge') {
-      const provider = captcha.provider;
-      if (provider !== 'smart_math' && provider !== 'proof_of_work') {
-        return jsonResponse({ provider: provider ?? 'none' });
-      }
-      const issued = await issueChallenge(
-        provider,
-        form.id,
-        captcha.difficulty ?? 'medium',
-        captcha.ttl_seconds ?? 600,
-      );
-      return jsonResponse({ provider, ...issued });
-    }
-
-    const data = body.data as Record<string, unknown>;
-    if (!data || typeof data !== 'object') {
-      return errorResponse('data is required', 400);
-    }
-
-    const ip = clientIp(req);
-
-    // --- Availability -------------------------------------------------------
-    if (settings.accepting_responses === false) {
-      return errorResponse(
-        (settings.closed_message as string) ?? 'This form is no longer accepting responses.',
-        403,
-      );
-    }
-    const nowMs = Date.now();
-    if (settings.opens_at && nowMs < Date.parse(settings.opens_at as string)) {
-      return errorResponse('This form is not open yet.', 403);
-    }
-    if (settings.closes_at && nowMs > Date.parse(settings.closes_at as string)) {
-      return errorResponse(
-        (settings.closed_message as string) ?? 'This form is no longer accepting responses.',
-        403,
-      );
-    }
-
-    // --- Origin allowlist ---------------------------------------------------
-    const allowedDomains = (settings.allowed_domains as string[]) ?? [];
-    if (bot.enforce_origin && allowedDomains.length > 0) {
-      const origin = req.headers.get('origin') ?? req.headers.get('referer');
-      if (!isOriginAllowed(origin, allowedDomains)) {
-        return errorResponse('Submissions are not accepted from this origin.', 403);
-      }
-    }
-
-    // --- IP blocklist -------------------------------------------------------
-    if ((bot.blocked_ips ?? []).includes(ip)) {
-      return errorResponse('Submission rejected.', 403);
-    }
-
-    // --- Honeypot -----------------------------------------------------------
-    // Accept and discard, so the bot sees success and does not retune.
-    const honeypotField = bot.honeypot_field ?? 'mb_contact_pref';
-    if (bot.honeypot_enabled && String(data[honeypotField] ?? '').trim() !== '') {
-      return jsonResponse({ submissionId: crypto.randomUUID(), customerId: null, customerAction: null });
-    }
-    delete data[honeypotField];
-
-    // --- Timing trap --------------------------------------------------------
-    const renderedAt = Number(body.rendered_at ?? 0);
-    if (renderedAt > 0) {
-      const elapsed = (nowMs - renderedAt) / 1000;
-      if (bot.min_fill_seconds && elapsed < bot.min_fill_seconds) {
-        return errorResponse('That was too quick — please try again.', 429);
-      }
-      if (bot.max_fill_seconds && elapsed > bot.max_fill_seconds) {
-        return errorResponse('This form session expired. Please reload and try again.', 419);
-      }
-    }
-
-    // --- CAPTCHA (server-verified) -----------------------------------------
-    const provider = captcha.provider ?? 'none';
-    if (provider !== 'none') {
-      const captchaToken = String(body.captcha_token ?? '');
-      if (!captchaToken) return errorResponse('CAPTCHA verification is required.', 400);
-
-      if (provider === 'smart_math' || provider === 'proof_of_work') {
-        const { payload, error: tokenErr } = await verifyChallengeToken(captchaToken, form.id);
-        if (tokenErr || !payload) return errorResponse(tokenErr ?? 'Challenge failed', 400);
-
-        // Burn the nonce so a captured token cannot be replayed.
-        const { error: burnErr } = await supabase
-          .from('form_challenge_nonces')
-          .insert({ nonce: payload.n, form_id: form.id, expires_at: new Date(payload.e * 1000).toISOString() });
-        if (burnErr) return errorResponse('This challenge was already used. Please retry.', 409);
-
-        if (provider === 'smart_math') {
-          if (String(body.captcha_answer ?? '').trim() !== payload.a) {
-            return errorResponse('Incorrect answer — please try again.', 400);
-          }
-        } else {
-          const nonce = String(body.captcha_answer ?? '');
-          const digest = new Uint8Array(
-            await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${payload.a}${nonce}`)),
-          );
-          if (leadingZeroBits(digest) < (payload.b ?? 16)) {
-            return errorResponse('Proof of work is invalid.', 400);
-          }
-        }
-      } else {
-        // Hosted provider — the secret lives in a global variable, never in settings.
-        const secretVar = captcha.secret_variable;
-        if (!secretVar) return errorResponse('CAPTCHA secret is not configured.', 500);
-
-        // Secret variables are sealed with MARBEE_SECRETS_KEY (SEC-05); open them server-side.
-        // (Before, the sealed envelope itself was sent to the CAPTCHA provider and always failed.)
-        const varRow = await loadVariablePlaintext(supabase, tenantId, environment, secretVar, 'forms');
-        const secret = varRow?.plaintext ?? Deno.env.get(secretVar);
-        if (!secret) return errorResponse('CAPTCHA secret could not be resolved.', 500);
-
-        const verified = await verifyHostedCaptcha(
-          provider,
-          captchaToken,
-          secret,
-          ip === 'unknown' ? undefined : ip,
-          captcha.score_threshold ?? 0.5,
-        );
-        if (!verified.ok) return errorResponse(verified.error ?? 'CAPTCHA verification failed.', 400);
-      }
-    }
-
-    // --- Rate limiting ------------------------------------------------------
-    if (bot.rate_limit_per_hour || bot.rate_limit_per_day) {
-      const windows: Array<{ limit: number; sinceMs: number; label: string }> = [];
-      if (bot.rate_limit_per_hour)
-        windows.push({ limit: bot.rate_limit_per_hour, sinceMs: 3600_000, label: 'hour' });
-      if (bot.rate_limit_per_day)
-        windows.push({ limit: bot.rate_limit_per_day, sinceMs: 86_400_000, label: 'day' });
-
-      for (const w of windows) {
-        const { count } = await supabase
-          .from('form_submission_attempts')
-          .select('id', { count: 'exact', head: true })
-          .eq('form_id', form.id)
-          .eq('ip', ip)
-          .gte('created_at', new Date(nowMs - w.sinceMs).toISOString());
-        if ((count ?? 0) >= w.limit) {
-          return errorResponse(`Too many submissions from this address this ${w.label}.`, 429);
-        }
-      }
-    }
-
-    // --- Input hardening ----------------------------------------------------
-    const allowedFields = fields.map((f) => f.name);
-    const sanitized = sanitizeSubmission(data, allowedFields, hardening);
-    if (sanitized.blocked) return errorResponse(sanitized.blocked, 400);
-    const cleanData = sanitized.data;
-
-    // --- Required fields (checked after sanitizing) -------------------------
-    for (const field of fields) {
-      if (!field.required) continue;
-      const val = cleanData[field.name];
-      if (val === undefined || val === null || val === '') {
-        return errorResponse(`${field.label} is required`, 400);
-      }
-    }
-
-    // --- Disposable email ---------------------------------------------------
-    if (bot.block_disposable_email) {
-      for (const f of fields) {
-        if (f.field_type !== 'email') continue;
-        const value = String(cleanData[f.name] ?? '');
-        if (value && isDisposableEmail(value)) {
-          return errorResponse('Please use a permanent email address.', 400);
-        }
-      }
-    }
-
-    // --- Duplicate suppression ---------------------------------------------
-    const fingerprint = await payloadFingerprint(cleanData);
-    if (bot.duplicate_window_minutes && bot.duplicate_window_minutes > 0) {
-      const { data: dupe } = await supabase
-        .from('form_submission_attempts')
-        .select('id')
-        .eq('form_id', form.id)
-        .eq('fingerprint', fingerprint)
-        .gte('created_at', new Date(nowMs - bot.duplicate_window_minutes * 60_000).toISOString())
-        .limit(1)
-        .maybeSingle();
-      if (dupe) return errorResponse('This response was already submitted.', 409);
-    }
-
-    // Record the attempt for rate limiting and duplicate detection. Non-fatal:
-    // losing the audit row must not cost a legitimate respondent their answer.
-    await supabase.from('form_submission_attempts').insert({
-      form_id: form.id,
-      tenant_id: tenantId,
-      environment,
-      ip,
-      fingerprint,
-      flagged: sanitized.findings.length > 0 ? sanitized.findings : null,
-    });
-
-    const mapping = (form.schema_mapping ?? {}) as FormSchemaMapping;
-    const storageTarget = getStorageTarget(mapping);
-    const shouldUpsertCustomer = storageTarget === 'customer' || Boolean(mapping.upsert_customer);
-
-    let customerId: string | null = null;
-    let customerAction: 'created' | 'updated' | null = null;
-
-    if (shouldUpsertCustomer) {
-      const matchKey = mapping.customer_match_key ?? 'email_or_mobile';
-      const payload = buildCustomerPayloadFromForm(cleanData, fields, mapping, storageTarget);
-      const email = payload.email as string | undefined;
-      const mobile = payload.mobile as string | undefined;
-
-      const canMatch =
-        (matchKey === 'email' && email) ||
-        (matchKey === 'mobile' && mobile) ||
-        (matchKey === 'email_or_mobile' && (email || mobile));
-
-      if (canMatch) {
-        const baseRow = {
-          tenant_id: tenantId,
-          environment,
-          status: 'active',
-          ...payload,
-        };
-
-        let existingId: string | null = null;
-
-        if (email && (matchKey === 'email' || matchKey === 'email_or_mobile')) {
-          const { data: existing, error: lookupErr } = await supabase
-            .from('customers')
-            .select('id')
-            .eq('tenant_id', tenantId)
-            .eq('environment', environment)
-            .eq('email', email.trim().toLowerCase()) // TD-17: stored emails are lower-case (sql/92), so look up the same way.
-            .is('deleted_at', null)
-            .order('created_at', { ascending: true })
-            .limit(1)
-            .maybeSingle();
-          if (lookupErr) return errorResponse(lookupErr.message, 500);
-          existingId = existing?.id ?? null;
-        } else if (mobile && (matchKey === 'mobile' || matchKey === 'email_or_mobile')) {
-          const { data: existing, error: lookupErr } = await supabase
-            .from('customers')
-            .select('id')
-            .eq('tenant_id', tenantId)
-            .eq('environment', environment)
-            .eq('mobile', mobile)
-            .is('deleted_at', null)
-            .order('created_at', { ascending: true })
-            .limit(1)
-            .maybeSingle();
-          if (lookupErr) return errorResponse(lookupErr.message, 500);
-          existingId = existing?.id ?? null;
-        }
-
-        if (existingId) {
-          const { error: updateErr } = await supabase.from('customers').update(payload).eq('id', existingId);
-          if (updateErr) return errorResponse(updateErr.message, 500);
-          customerId = existingId;
-          customerAction = 'updated';
-        } else {
-          const { data: created, error: insertErr } = await supabase
-            .from('customers')
-            .insert(baseRow)
-            .select('id')
-            .single();
-          if (insertErr) return errorResponse(insertErr.message, 500);
-          customerId = created.id;
-          customerAction = 'created';
-        }
-      }
-    }
-
-    if (storageTarget === 'schema' && mapping.target_schema_slug && mapping.field_mappings?.length) {
-      const { data: schemaDef } = await supabase
-        .from('schema_definitions')
-        .select('table_name, status')
-        .eq('tenant_id', tenantId)
-        .eq('environment', environment)
-        .eq('slug', mapping.target_schema_slug)
-        .eq('status', 'published')
-        .maybeSingle();
-
-      if (schemaDef?.table_name) {
-        const record: Record<string, unknown> = {};
-        for (const m of mapping.field_mappings) {
-          if (cleanData[m.form_field] !== undefined) {
-            record[m.schema_field] = applyFieldMappingValue(cleanData[m.form_field], m);
-          }
-        }
-        if (Object.keys(record).length) {
-          const { error: schemaErr } = await supabase
-            .from(schemaDef.table_name)
-            .insert({ ...record, tenant_id: tenantId, environment });
-          if (schemaErr) return errorResponse(schemaErr.message, 500);
-        }
-      }
-    }
-
-    // Field-level encryption of the stored submission (SEC-05). Before, public submissions
-    // were stored in plaintext because the key lived only in an admin's browser.
-    let storedData: Record<string, unknown> = cleanData;
-    const encryption = (settings.encryption ?? {}) as { enabled?: boolean; key_variable?: string; encrypt_all?: boolean; fields?: string[] };
-    if (encryption.enabled && encryption.key_variable) {
-      const keyVar = await loadVariablePlaintext(supabase, tenantId, environment, encryption.key_variable, 'forms');
-      if (!keyVar || keyVar.kind !== 'encryption_key') {
-        // Refuse rather than silently storing personal data unencrypted.
-        return errorResponse('This form cannot accept responses right now (encryption key unavailable).', 503);
-      }
-      const formFields = (Array.isArray(form.fields) ? form.fields : []) as Array<{ name?: string; field_type?: string }>;
-      const targets = encryption.encrypt_all
-        ? formFields.filter((f) => f.name && !['heading', 'divider'].includes(String(f.field_type))).map((f) => String(f.name))
-        : (encryption.fields ?? []);
-      storedData = await encryptFieldsWithKey(cleanData, targets, keyVar.plaintext);
-    }
-
-    const { data: submission, error: subErr } = await supabase
-      .from('form_submissions')
-      .insert({
-        form_id: form.id,
-        tenant_id: tenantId,
-        environment,
-        customer_id: customerId,
-        data: storedData,
-      })
-      .select('id')
-      .single();
-
-    if (subErr) return errorResponse(subErr.message, 500);
-
-    // Broadcast form trigger to any running pipelines with trigger_form nodes
-    try {
-      const { data: jobs } = await supabase
-        .from('data_jobs')
-        .select('id, workflow_json')
-        .eq('tenant_id', tenantId)
-        .eq('status', 'active')
-        .eq('pipeline_status', 'started');
-
-      if (jobs?.length) {
-        const triggerPayload = {
-          event_type: 'form_submission',
-          form_id: form.id,
-          form_name: form.name,
-          submission_id: submission.id,
-          data: cleanData,
-          submitted_at: new Date().toISOString(),
-        };
-
-        for (const job of jobs) {
-          const wf = job.workflow_json as { nodes?: { data?: { stepType?: string } }[] } | null;
-          const hasFormTrigger = wf?.nodes?.some((n: { data?: { stepType?: string } }) => n.data?.stepType === 'trigger_form');
-          if (!hasFormTrigger) continue;
-
-          const ch = supabase.channel(`workflow-trigger:${job.id}`);
-          await new Promise<void>((resolve) => {
-            ch.subscribe((status: string) => {
-              if (status === 'SUBSCRIBED') resolve();
-            });
-            setTimeout(resolve, 2000);
-          });
-          await ch.send({ type: 'broadcast', event: 'trigger_fire', payload: triggerPayload });
-          setTimeout(() => supabase.removeChannel(ch), 500);
-        }
-      }
-    } catch { /* best-effort trigger broadcast */ }
-
-    return jsonResponse({
-      submissionId: submission.id,
-      customerId,
-      customerAction,
-    });
-  } catch (err) {
-    return errorResponse(err instanceof Error ? err.message : 'Unknown error', 500);
+  /** Why this form takes no responses now, or null. */
+  function closed(f: FormRow): Response | null {
+    const s = f.settings ?? {}, now = d.now(), text = typeof s.closed_message === 'string' && s.closed_message ? s.closed_message : 'This form no longer accepts responses.';
+    if (f.status !== 'published') return refuse('draft', 'This form is not published yet.', 403);
+    if (!f.tenant_active) return refuse('unavailable', 'This form is not available at the moment.', 403);
+    if (s.accepting_responses === false) return refuse('closed', text, 403);
+    if (s.opens_at && now < Date.parse(String(s.opens_at))) return refuse('not_open', 'This form is not open yet.', 403, { opens_at: s.opens_at });
+    if (s.closes_at && now > Date.parse(String(s.closes_at))) return refuse('expired', text, 403);
+    if (f.full) return refuse('full', text, 403);
+    return null;
   }
-});
+
+  async function findForm(b: Row): Promise<FormRow | Response> {
+    const ref: Row = {};
+    for (const k of ['form_id', 'tenant_id', 'slug', 'environment']) if (typeof b[k] === 'string' && (b[k] as string).length <= 200) ref[k] = b[k];
+    const f = await call<FormRow | null>('form_find', { p_ref: ref });
+    if (!f) return refuse('not_found', 'We could not find this form. Please check the link.', 404);
+    f.fields = Array.isArray(f.fields) ? f.fields : []; f.settings = f.settings ?? {}; f.schema_mapping = f.schema_mapping ?? {};
+    return f;
+  }
+
+  const openToken = (f: FormRow) => sign(d.secret, { t: 'open', f: f.id, n: toHex(crypto.getRandomValues(new Uint8Array(16))), i: d.now() });
+
+  /** The check to show, or null. A hosted check without its two keys is replaced by the invisible one, so the form still works and is still guarded. */
+  async function challengeFor(f: FormRow, c: CaptchaSetup): Promise<Row | null> {
+    if (c.provider === 'none') return null;
+    if (HOSTED_CAPTCHAS.includes(c.provider)) {
+      if (c.site_key && await secretOf(f, c)) return { provider: c.provider, site_key: c.site_key };
+      return newChallenge(d, f.id, c, 'proof_of_work', true);
+    }
+    return newChallenge(d, f.id, c, c.provider as 'smart_math');
+  }
+
+  function embedRefused(f: FormRow, b: Row): Response | null {
+    const s = f.settings!, bot = ((s.security as Row | undefined)?.bot ?? {}) as Row, allowed = (Array.isArray(s.allowed_domains) ? s.allowed_domains : []).map(String).filter(Boolean);
+    // The page around the form; empty when somebody opens the form's own link.
+    return bot.enforce_origin && allowed.length && b.embedded_in && !hostAllowed(String(b.embedded_in), allowed) ? refuse('origin', 'This form cannot be used on this website.', 403) : null;
+  }
+
+  async function open(req: Request, b: Row, ip: string): Promise<Response> {
+    if (tooMany(`open:${ip}`, 120, d.now())) return refuse('limit', 'Too many requests. Please wait a minute.', 429);
+    const f = await findForm(b);
+    if (f instanceof Response) return f;
+    const no = closed(f) ?? embedRefused(f, b);
+    if (no) return no;
+    if (f.settings!.require_auth === true && !await d.isMember(req, f.tenant_id)) return refuse('sign_in', 'Please sign in to Marbee to answer this form.', 401);
+    const c = captchaSetup(f.settings!);
+    return reply({ form: publicForm(f), token: await openToken(f), challenge: c.trigger === 'always' ? await challengeFor(f, c) : null });
+  }
+
+  /** The signed token of this opened form, or the answer to give. */
+  async function readToken(f: FormRow, token: unknown, maxAge: number): Promise<{ n: string; i: number } | Response> {
+    const t = await unsign(d.secret, token);
+    if (!t || t.t !== 'open' || t.f !== f.id || d.now() - Number(t.i) > maxAge) return refuse('session', 'This page was open for a long time. Your answers are still here: please send the form again.', 419, { token: await openToken(f) });
+    return { n: String(t.n), i: Number(t.i) };
+  }
+
+  async function upload(req: Request, ip: string): Promise<Response> {
+    const size = Number(req.headers.get('content-length') ?? 0), limit = MAX_FILE_MB * 1024 * 1024;
+    if (size > limit + 20_000) return refuse('file', `A file can be at most ${MAX_FILE_MB} MB.`, 413);
+    if (tooMany(`up:${ip}`, 20, d.now())) return refuse('limit', 'Too many files at once. Please wait a minute.', 429);
+    const body = await req.formData().catch(() => null), file = body?.get('file');
+    if (!body || !file || typeof file === 'string') return refuse('file', 'No file arrived. Please try again.', 400);
+    const f = await findForm({ form_id: body.get('form_id') });
+    if (f instanceof Response) return f;
+    const no = closed(f) ?? embedRefused(f, { embedded_in: body.get('embedded_in') });
+    if (no) return no;
+    if (f.settings!.require_auth === true && !await d.isMember(req, f.tenant_id)) return refuse('sign_in', 'Please sign in to Marbee to answer this form.', 401);
+    const t = await readToken(f, body.get('token'), DAY);
+    if (t instanceof Response) return t;
+    const field = f.fields.find((x) => x.field_type === 'file' && x.name === body.get('field'));
+    if (!field) return refuse('file', 'This form does not ask for this file.', 400);
+    const maxMb = Math.min(field.max_size_mb ?? 5, MAX_FILE_MB);
+    if (file.size > maxMb * 1024 * 1024) return refuse('file', `This file is too big. At most ${maxMb} MB.`, 413);
+    if (file.size === 0) return refuse('file', 'This file is empty.', 400);
+    // Files cost storage before anything is sent: a limit per opened form and per form.
+    if (tooMany(`upt:${t.n}`, (field.max_files ?? 1) + 10, d.now()) || tooMany(`upf:${f.id}`, 200, d.now())) return refuse('limit', 'Too many files. Please wait a minute.', 429);
+    const bytes = new Uint8Array(await file.arrayBuffer()), name = plainText(file.name.replace(/[\\/:*?"<>|]/g, '_'), true).slice(-150) || 'file', type = fileType(name, bytes, field.accept);
+    if (!type) return refuse('file', 'This type of file is not allowed here.', 415);
+    const id = crypto.randomUUID(), path = `${f.tenant_id}/${f.id}/${id}.${type.ext}`;
+    const failed = await d.store.put(path, bytes, type.mime);
+    if (failed) { console.error('form upload failed', failed); return refuse('server', 'The file could not be saved. Please try again.', 503); }
+    try { await call('form_file_add', { p: { id, form_id: f.id, field_name: field.name, file_name: name, mime: type.mime, size_bytes: bytes.length, path } }); }
+    catch (e) { await d.store.remove([path]); throw e; }
+    d.later(sweep());
+    return reply({ file: { id, name, size: bytes.length } });
+  }
+
+  /** Removes stored files nobody needs any more. */
+  async function sweep(): Promise<void> {
+    const paths = await call<string[] | null>('form_files_expired', { p_limit: 50 });
+    if (paths?.length && !await d.store.remove(paths)) await call('form_files_forget', { p_paths: paths });
+  }
+
+  async function submit(req: Request, b: Row, ip: string): Promise<Response> {
+    const f = await findForm(b);
+    if (f instanceof Response) return f;
+    const s = f.settings!, security = (s.security ?? {}) as Row, bot = (security.bot ?? {}) as Row, input = (security.input ?? {}) as Row, c = captchaSetup(s);
+    const raw = b.data;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return refuse('data', 'The answers did not arrive. Please try again.', 400);
+    const values = { ...(raw as Row) };
+    const done = (id: string) => { d.later(sweep()); return reply({ ok: true, submissionId: id, message: s.success_message ?? null, redirect: s.submit_action === 'thank_you' ? null : safeRedirect(s.redirect_url) }); };
+
+    // Sent before, but the answer got lost on the way: say yes again, even when the form has closed since.
+    const seen = await unsign(d.secret, b.token);
+    if (seen?.t === 'open' && seen.f === f.id) { const id = await call<string | null>('form_token_used', { p_form_id: f.id, p_token: String(seen.n) }); if (id) return done(id); }
+
+    const no = closed(f);
+    if (no) return no;
+    const ipCode = ip === 'unknown' ? ip : toHex(await hmac(d.secret, `ip:${ip}`)).slice(0, 32);
+    const tries = await call<{ id?: string; limited: string | null; hour?: number }>('form_attempt', {
+      p_form_id: f.id, p_ip: ipCode, p_minute: num(bot.rate_limit_per_minute, 0, 1000, 10), p_hour: num(bot.rate_limit_per_hour, 0, 100000, 100), p_day: num(bot.rate_limit_per_day, 0, 1000000, 0), p_form_minute: num(bot.form_limit_per_minute, 0, 100000, 600),
+    });
+    const note = async (result: string, flagged: unknown = null) => { if (tries.id) await call('form_attempt_result', { p_id: tries.id, p_result: result, p_flagged: flagged }); };
+    const stop = async (code: string, error: string, status: number, more: Row = {}) => { await note(code); return refuse(code, error, status, more); };
+    if (tries.limited) return refuse('limit', tries.limited === 'form' ? 'Many people are answering right now. Please try again in a minute.' : `Too many responses from your network. Please try again ${tries.limited === 'minute' ? 'in a minute' : tries.limited === 'hour' ? 'in an hour' : 'tomorrow'}.`, 429);
+    if (ip !== 'unknown' && Array.isArray(bot.blocked_ips) && bot.blocked_ips.includes(ip)) return stop('blocked', 'This response cannot be accepted.', 403);
+    const foreign = embedRefused(f, b);
+    if (foreign) { await note('origin'); return foreign; }
+    if (s.require_auth === true && !await d.isMember(req, f.tenant_id)) return stop('sign_in', 'Please sign in to Marbee to answer this form.', 401);
+
+    const t = await readToken(f, b.token, num(bot.max_fill_seconds, 60, 7 * 86400, 86400) * 1000);
+    if (t instanceof Response) { await note('session'); return t; }
+
+    // A robot filled the field that people cannot see: it hears "thank you", nothing is kept.
+    const trap = typeof bot.honeypot_field === 'string' && bot.honeypot_field ? bot.honeypot_field : 'mb_contact_pref';
+    if (bot.honeypot_enabled !== false && !f.fields.some((x) => x.name === trap) && String(values[trap] ?? b[trap] ?? '').trim() !== '') { await note('robot'); return reply({ ok: true, submissionId: crypto.randomUUID(), message: s.success_message ?? null, redirect: null }); }
+    delete values[trap];
+    const wait = num(bot.min_fill_seconds, 0, 60, 1) * 1000 - (d.now() - t.i);
+    if (wait > 0) return stop('too_fast', 'That was very quick. Please try again in a moment.', 425, { wait });
+
+    // ---- the answers
+    const loose = s.build_mode === 'html';
+    const checked = checkForm(f.fields, values, { loose, stripTags: input.sanitize_html !== false, maxLength: num(input.max_field_length, 1, 50000, 5000), keepUnknown: input.strict_field_whitelist === false });
+    if (checked.problems.length) { await note('answers'); return refuse('answers', checked.problems[0].message, 422, { problems: checked.problems }); }
+    const data = checked.data;
+    if (!Object.values(data).some((v) => v !== false && v !== '')) return stop('answers', 'Please fill in the form first.', 422);
+    const attacks = input.injection_scan === 'off' ? [] : findAttacks(values);
+    if (attacks.length && input.injection_scan === 'block') { await note('attack', attacks); return refuse('attack', 'Some of your answers contain text that is not allowed here.', 400); }
+    if (bot.block_disposable_email && f.fields.some((x) => x.field_type === 'email' && isThrowawayEmail(String(data[x.name] ?? '')))) return stop('throwaway', 'Please use an email address that you keep.', 422);
+
+    // ---- the human check
+    if (c.provider !== 'none' && (c.trigger === 'always' || b.captcha_token || (tries.hour ?? 0) > 3 || attacks.length > 0)) {
+      const again = async (code: string, error: string, fallback = false) => stop(code, error, 428, { challenge: fallback ? await newChallenge(d, f.id, c, 'proof_of_work', true) : await challengeFor(f, c) });
+      if (!b.captcha_token) return again('captcha_needed', 'Please confirm that you are a person.');
+      const own = await unsign(d.secret, b.captcha_token), hosted = HOSTED_CAPTCHAS.includes(c.provider);
+      if (own && (own.t === 'math' || own.t === 'pow')) {
+        // The hosted check is replaced only when this server said so (fb), never because a browser asks.
+        const right = own.f === f.id && (own.t === 'pow' ? c.provider === 'proof_of_work' || (hosted && own.fb === 1) : c.provider === 'smart_math');
+        if (!right) return again('captcha_wrong', 'Please do the check again.');
+        if (d.now() > Number(own.e)) return again('captcha_expired', 'The check has expired. Please do it once more.', own.fb === 1);
+        const answer = String(b.captcha_answer ?? '').trim().slice(0, 40);
+        const good = own.t === 'math' ? same(toHex(await hmac(d.secret, `answer:${own.n}:${answer}`)), String(own.h))
+          : zeroBits(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8.encode(`${own.n}${answer}`)))) >= Number(own.b);
+        // One check belongs to one opened form. A wrong answer uses it up, so it cannot be guessed.
+        const mine = await call<boolean>('form_nonce_use', { p_nonce: String(own.n), p_form_id: f.id, p_expires: new Date(Number(own.e)).toISOString(), p_holder: good ? t.n : `wrong:${crypto.randomUUID()}` });
+        if (!good) return again('captcha_wrong', own.t === 'math' ? 'That answer is not right. Please try the new question.' : 'Please do the check again.', own.fb === 1);
+        if (!mine) return again('captcha_used', 'This check was used already. Please do the new one.', own.fb === 1);
+      } else if (!hosted) { return again('captcha_wrong', 'Please do the check again.'); }
+      else {
+        const secret = c.site_key ? await secretOf(f, c) : null;
+        const v: Verdict = secret ? await askProvider(d, c.provider, String(b.captcha_token), secret, ip, c.score) : { ok: false, why: 'setup' };
+        if (!v.ok) {
+          // Two sends at the same moment: the provider accepts the first one only.
+          const id = v.why === 'expired' ? await call<string | null>('form_token_used', { p_form_id: f.id, p_token: t.n }) : null;
+          if (id) return done(id);
+          if (v.why === 'setup' || v.why === 'down') { console.error('hosted captcha not usable', { form: f.id, provider: c.provider, why: v.why }); return again(v.why === 'setup' ? 'captcha_setup' : 'captcha_down', 'One moment, we are checking in another way. Please send again.', true); }
+          return again(v.why === 'expired' ? 'captcha_expired' : 'captcha_wrong', v.why === 'expired' ? 'The check has expired. Please do it once more.' : 'The check was not successful. Please try again.');
+        }
+      }
+    }
+
+    // ---- where everything goes
+    const mapping = f.schema_mapping!, consents = consentsOf(f.fields, data, mapping, privacyNotice(s).url), to = destinations(f.fields, data, mapping, s, consents);
+    const crypt = (s.encryption ?? {}) as { enabled?: boolean; key_variable?: string; encrypt_all?: boolean; fields?: string[] };
+    const coded = crypt.enabled && crypt.key_variable ? f.fields.filter((x) => !isLayoutType(x.field_type) && x.field_type !== 'file' && (crypt.encrypt_all || crypt.fields?.includes(x.name))).map((x) => x.name) : [];
+    let stored = data;
+    if (coded.length) {
+      const key = await d.variable(f.tenant_id, f.environment, crypt.key_variable!);
+      if (key?.kind !== 'encryption_key') return stop('server', 'This form cannot take responses right now. Please try again later.', 503);
+      stored = await d.encrypt(data, coded, key.plaintext);
+    }
+    const lead: Row = { ...to.lead };
+    for (const [k, sources] of Object.entries(to.leadFrom)) if (sources.some((x) => x && coded.includes(x))) delete lead[k];
+    const files = f.fields.filter((x) => x.field_type === 'file').flatMap((x) => (data[x.name] as string[] | undefined) ?? []);
+    const person = [to.lead.email ?? '', String(to.lead.phone ?? '').replace(/\D/g, '')], canonical = JSON.stringify(Object.keys(data).sort().map((k) => [k, data[k]]));
+    const meta: Row = {}, from = (b.source ?? {}) as Row;
+    for (const k of ['page', 'referrer_host', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content']) if (typeof from[k] === 'string' && from[k]) meta[k] = plainText(from[k] as string, true).replace(k === 'page' ? /[?#].*$/ : /$^/, '').slice(0, 200);
+
+    const saved = await call<{ ok: boolean; reason?: string; submission_id?: string; failed?: string[] }>('form_save', { p: {
+      form_id: f.id, token_key: t.n, data: stored, version: Number(s.live_version) || 1, consents, customer: to.customer, match_key: mapping.customer_match_key ?? 'email_or_mobile', own_table: to.own_table, lead, files, meta,
+      fingerprint: toHex(await hmac(d.secret, `answers:${f.id}:${canonical}`)), duplicate_minutes: num(bot.duplicate_window_minutes, 0, 43200, 0),
+      person_key: person.some(Boolean) ? toHex(await hmac(d.secret, `person:${f.id}:${person[0] || person[1]}`)) : null, one_per_person: s.allow_multiple_submissions === false,
+      ...(coded.length ? { coded_keys: Object.entries(to.from).filter(([, x]) => coded.includes(x)).map(([k]) => k) } : {}),
+    } });
+    if (!saved.ok) {
+      const text: Record<string, [string, number]> = {
+        full: [String(s.closed_message || 'This form no longer accepts responses.'), 403], not_published: ['This form is not published any more.', 403],
+        already_answered: ['You have already answered this form. Thank you!', 409], duplicate: ['We already have this response. Thank you!', 409], files: ['Please choose your files again.', 422],
+      };
+      const [error, status] = text[saved.reason ?? ''] ?? ['Your response could not be saved. Please try again.', 503];
+      return stop(saved.reason ?? 'server', error, status);
+    }
+    await note('saved', attacks.length ? attacks : null);
+    if (saved.failed?.length) console.error('form steps to try again', { submission: saved.submission_id, steps: saved.failed });
+    return done(saved.submission_id!);
+  }
+
+  return async (req: Request): Promise<Response> => {
+    if (req.method === 'OPTIONS') return new Response('ok', { headers: HEADERS });
+    if (req.method !== 'POST') return refuse('method', 'Method not allowed', 405);
+    try {
+      const ip = visitorIp(req.headers);
+      if ((req.headers.get('content-type') ?? '').startsWith('multipart/form-data')) return await upload(req, ip);
+      if (Number(req.headers.get('content-length') ?? 0) > MAX_BODY) return refuse('too_big', 'Your answers are too long to send.', 413);
+      const text = await req.text();
+      if (text.length > MAX_BODY) return refuse('too_big', 'Your answers are too long to send.', 413);
+      let b: Row;
+      try { b = JSON.parse(text); if (!b || typeof b !== 'object' || Array.isArray(b)) throw new Error(); } catch { return refuse('data', 'The answers did not arrive. Please try again.', 400); }
+      if (b.action === 'open') return await open(req, b, ip);
+      if (b.action === 'challenge') {
+        if (tooMany(`ch:${ip}`, 30, d.now())) return refuse('limit', 'Too many requests. Please wait a minute.', 429);
+        const f = await findForm(b);
+        return f instanceof Response ? f : closed(f) ?? reply({ challenge: await challengeFor(f, captchaSetup(f.settings!)) });
+      }
+      if (b.action !== undefined && b.action !== 'submit') return refuse('data', 'Unknown action', 400);
+      return await submit(req, b, ip);
+    } catch (e) {
+      // The reason goes to the log, never to the visitor.
+      console.error('form-submit', e instanceof Error ? e.message : e);
+      return refuse('server', 'Something went wrong on our side. Your answers are still here: please try again.', 503);
+    }
+  };
+}
+
+// ---- form-submit/index.ts -------------------------------------
+// Public forms: open, human check, file upload, submit. The work is in handler.ts; this file connects it to Supabase.
+// Settings (all optional): FORM_CHALLENGE_SECRET, a long random text. Without it the signing key is derived from the service key.
+
+const db = getServiceClient();
+const bucket = () => db.storage.from('form-files');
+
+serve(createFormHandler({
+  rpc: async (name, args) => await db.rpc(name, args),
+  variable: (tenantId, environment, name) => loadVariablePlaintext(db, tenantId, environment, name, 'forms'),
+  encrypt: encryptFieldsWithKey,
+  store: {
+    put: async (path, bytes, mime) => (await bucket().upload(path, bytes, { contentType: mime, upsert: false })).error?.message ?? null,
+    remove: async (paths) => (await bucket().remove(paths)).error?.message ?? null,
+  },
+  isMember: async (req, tenantId) => {
+    const token = (req.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '');
+    if (!token) return false;
+    const { data } = await db.auth.getUser(token);
+    if (!data?.user) return false;
+    const { data: row } = await db.from('tenant_users').select('user_id').eq('tenant_id', tenantId).eq('user_id', data.user.id).eq('status', 'active').maybeSingle();
+    return Boolean(row);
+  },
+  secret: `form:${Deno.env.get('FORM_CHALLENGE_SECRET') || Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}`,
+  fetch: (...a) => fetch(...a),
+  now: () => Date.now(),
+  later: (p) => {
+    const safe = p.catch((e) => console.error('form-submit later', e instanceof Error ? e.message : e));
+    const rt = (globalThis as { EdgeRuntime?: { waitUntil?: (p: Promise<unknown>) => void } }).EdgeRuntime;
+    rt?.waitUntil?.(safe);
+  },
+}));

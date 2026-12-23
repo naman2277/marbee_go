@@ -55,7 +55,8 @@ ok((await save(await form({}, { status: 'draft' }))).reason === 'not_published',
 const lim = []; for (let i = 0; i < 4; i += 1) lim.push((await one("SELECT form_attempt($1, 'ip-a', 3, 100, 1000, 100)", [F3])).limited);
 ok(lim.join() === ',,,minute', 'limit per visitor per minute', lim);
 ok((await one("SELECT form_attempt($1, 'ip-b', 3, 100, 1000, 4)", [F3])).limited === 'form' && (await one("SELECT form_attempt($1, 'unknown', 1, 1, 1, 0)", [F3])).limited === null, 'limit per form; no shared counter for unknown addresses');
-ok(await one("SELECT form_nonce_use('n1', $1, now())", [F]) === true && await one("SELECT form_nonce_use('n1', $1, now())", [F]) === false, 'a check is used once');
+const nonce = (h) => one("SELECT form_nonce_use('n1', $1, now(), $2)", [F, h]);
+ok(await nonce('a') === true && await nonce('b') === false && await nonce('a') === true, 'a check belongs to one opened form');
 
 // ---- unclear person
 await q("INSERT INTO customers (tenant_id, environment, mobile) VALUES ($1,'production','+918888888888'), ($1,'production','918888888888')", [A]);

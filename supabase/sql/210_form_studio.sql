@@ -4,7 +4,8 @@
 -- What the form-submit function calls (service key only):
 --   form_find              the stored form behind a link or an id
 --   form_attempt           limits per visitor and per form; form_attempt_result notes how it ended
---   form_nonce_use         a human check can be used once
+--   form_nonce_use         a human check can be used by one opened form only
+--   form_token_used        was this opened form sent before?
 --   form_file_add          one uploaded file, not yet part of a response
 --   form_save              one response, in one go. The response is always kept; customer, own table, lead, event,
 --                          consent and notice are separate steps. A failed step is noted and tried again (form_retry_failed).
@@ -17,13 +18,14 @@
 --ROLLBACK SELECT cron.unschedule(jobname) FROM cron.job WHERE jobname IN ('form-retry-failed','form-retention');
 --ROLLBACK DROP TRIGGER IF EXISTS trg_journey_form_lead_late ON public.form_submissions;
 --ROLLBACK DROP TRIGGER IF EXISTS form_files_trash ON public.form_files;
---ROLLBACK DROP FUNCTION IF EXISTS public.form_find(JSONB), public.form_attempt(UUID, TEXT, INT, INT, INT, INT), public.form_attempt_result(UUID, TEXT, JSONB), public.form_nonce_use(TEXT, UUID, TIMESTAMPTZ), public.form_file_add(JSONB), public.form_save(JSONB), public.form_retry_failed(INT), public.form_retention_run(INT), public.form_files_expired(INT), public.form_files_forget(TEXT[]);
+--ROLLBACK DROP FUNCTION IF EXISTS public.form_find(JSONB), public.form_attempt(UUID, TEXT, INT, INT, INT, INT), public.form_attempt_result(UUID, TEXT, JSONB), public.form_nonce_use(TEXT, UUID, TIMESTAMPTZ, TEXT), public.form_token_used(UUID, TEXT), public.form_file_add(JSONB), public.form_save(JSONB), public.form_retry_failed(INT), public.form_retention_run(INT), public.form_files_expired(INT), public.form_files_forget(TEXT[]);
 --ROLLBACK DROP FUNCTION IF EXISTS public.forms_stats(UUID, TEXT), public.form_responses(UUID, TEXT, TIMESTAMPTZ, TIMESTAMPTZ, INT, INT), public.form_responses_delete(UUID, UUID[]), public.form_security_report(UUID), public.form_person_export(UUID, TEXT, JSONB), public.form_person_erase(UUID, TEXT, JSONB);
 --ROLLBACK DROP FUNCTION IF EXISTS public.form__run_steps(UUID, JSONB, JSONB), public.form__customer(public.forms, JSONB), public.form__own_table(public.forms, JSONB), public.form__consent(public.forms, UUID, UUID, JSONB), public.form__opted_out(UUID, TEXT, UUID, TEXT), public.form__forget(UUID[]), public.form__person_rows(UUID, TEXT, JSONB), public.form__cast(TEXT, TEXT), public.form_files_to_trash();
 --ROLLBACK DROP POLICY IF EXISTS "form_files_member_read" ON storage.objects;
 --ROLLBACK DROP TABLE IF EXISTS public.form_files, public.form_files_trash, public.form_save_retries;
 --ROLLBACK ALTER TABLE public.form_submissions DROP COLUMN IF EXISTS token_key, DROP COLUMN IF EXISTS fingerprint, DROP COLUMN IF EXISTS person_key, DROP COLUMN IF EXISTS form_version, DROP COLUMN IF EXISTS consents, DROP COLUMN IF EXISTS meta, DROP COLUMN IF EXISTS steps;
 --ROLLBACK ALTER TABLE public.form_submission_attempts DROP COLUMN IF EXISTS result;
+--ROLLBACK ALTER TABLE public.form_challenge_nonces DROP COLUMN IF EXISTS holder;
 -- =============================================================================
 
 -- ---------------------------------------------------------------------------
@@ -44,6 +46,7 @@ CREATE INDEX IF NOT EXISTS idx_form_submissions_person ON public.form_submission
 CREATE INDEX IF NOT EXISTS idx_form_submissions_customer ON public.form_submissions (customer_id) WHERE customer_id IS NOT NULL;
 
 ALTER TABLE public.form_submission_attempts ADD COLUMN IF NOT EXISTS result TEXT;
+ALTER TABLE public.form_challenge_nonces ADD COLUMN IF NOT EXISTS holder TEXT;
 ALTER TABLE public.form_submission_attempts ALTER COLUMN fingerprint SET DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_form_attempts_form ON public.form_submission_attempts (form_id, created_at DESC);
 
@@ -143,7 +146,7 @@ BEGIN
     IF v_all > p_form_minute THEN v_limit := 'form'; END IF;
   END IF;
   IF v_limit IS NOT NULL THEN UPDATE public.form_submission_attempts SET result = 'limit' WHERE id = v_id; END IF;
-  RETURN jsonb_build_object('id', v_id, 'limited', v_limit);
+  RETURN jsonb_build_object('id', v_id, 'limited', v_limit, 'hour', h);
 END $$;
 
 CREATE OR REPLACE FUNCTION public.form_attempt_result(p_id UUID, p_result TEXT, p_flagged JSONB DEFAULT NULL)
@@ -151,13 +154,19 @@ RETURNS VOID LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS 
   UPDATE public.form_submission_attempts SET result = left(p_result, 40), flagged = coalesce(p_flagged, flagged) WHERE id = p_id;
 $$;
 
--- TRUE the first time, FALSE for a replay.
-CREATE OR REPLACE FUNCTION public.form_nonce_use(p_nonce TEXT, p_form_id UUID, p_expires TIMESTAMPTZ)
+-- One check belongs to the opened form that used it first: TRUE for that one (also when it sends again), FALSE for others.
+CREATE OR REPLACE FUNCTION public.form_nonce_use(p_nonce TEXT, p_form_id UUID, p_expires TIMESTAMPTZ, p_holder TEXT)
 RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 BEGIN
-  INSERT INTO public.form_challenge_nonces (nonce, form_id, expires_at) VALUES (p_nonce, p_form_id, p_expires) ON CONFLICT DO NOTHING;
-  RETURN FOUND;
+  INSERT INTO public.form_challenge_nonces (nonce, form_id, expires_at, holder) VALUES (p_nonce, p_form_id, p_expires, p_holder) ON CONFLICT DO NOTHING;
+  RETURN (SELECT n.holder = p_holder FROM public.form_challenge_nonces n WHERE n.nonce = p_nonce);
 END $$;
+
+-- The response that this opened form already became, if any.
+CREATE OR REPLACE FUNCTION public.form_token_used(p_form_id UUID, p_token TEXT)
+RETURNS UUID LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+  SELECT s.id FROM public.form_submissions s WHERE s.form_id = p_form_id AND s.token_key = p_token;
+$$;
 
 CREATE OR REPLACE FUNCTION public.form_file_add(p JSONB)
 RETURNS UUID LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
@@ -409,7 +418,11 @@ BEGIN
 
   INSERT INTO public.form_submissions (id, form_id, tenant_id, environment, customer_id, data, token_key, fingerprint, person_key, form_version, consents, meta)
   VALUES (v, f.id, f.tenant_id, f.environment, who, coalesce(p -> 'data', '{}'), v_token, p ->> 'fingerprint', p ->> 'person_key', (p ->> 'version')::int, coalesce(p -> 'consents', '[]'), coalesce(p -> 'meta', '{}'));
-  UPDATE public.form_files SET submission_id = v WHERE id = ANY (v_files);
+  IF cardinality(v_files) > 0 THEN
+    UPDATE public.form_files SET submission_id = v WHERE id = ANY (v_files);
+    -- People read names, not ids.
+    UPDATE public.form_submissions SET data = data || (SELECT jsonb_object_agg(x.field_name, x.names) FROM (SELECT k.field_name, jsonb_agg(k.file_name ORDER BY k.created_at) AS names FROM public.form_files k WHERE k.submission_id = v GROUP BY k.field_name) x) WHERE id = v;
+  END IF;
 
   state := public.form__run_steps(v, CASE WHEN first_failed IS NULL THEN p ELSE p - 'customer' END, jsonb_build_object('customer', person, 'done', CASE WHEN first_failed IS NULL THEN '["customer"]'::jsonb ELSE '[]' END));
   IF first_failed IS NOT NULL THEN
@@ -584,7 +597,7 @@ END $$;
 -- ---------------------------------------------------------------------------
 DO $$ DECLARE r RECORD; BEGIN
   FOR r IN SELECT p.oid::regprocedure AS sig, p.proname FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN
-    ('form_find','form_attempt','form_attempt_result','form_nonce_use','form_file_add','form_files_expired','form_files_forget','form_save','form_retry_failed','form_retention_run','form_files_to_trash',
+    ('form_find','form_attempt','form_attempt_result','form_nonce_use','form_token_used','form_file_add','form_files_expired','form_files_forget','form_save','form_retry_failed','form_retention_run','form_files_to_trash',
      'form__cast','form__opted_out','form__customer','form__own_table','form__consent','form__run_steps','form__forget','form__person_rows',
      'forms_stats','form_responses','form_responses_delete','form_security_report','form_person_export','form_person_erase') LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', r.sig);
