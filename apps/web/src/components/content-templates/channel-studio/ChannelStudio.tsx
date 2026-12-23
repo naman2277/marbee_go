@@ -79,10 +79,10 @@ const CHANNEL_META: Record<
   Exclude<ContentChannel, 'email'>,
   { label: string; studio: string; accent: string; icon: typeof Bell; recipientLabel: string; recipientPlaceholder: string }
 > = {
-  whatsapp: { label: 'WhatsApp', studio: 'WhatsApp Studio', accent: '#25d366', icon: MessageSquare, recipientLabel: 'Test phone numbers', recipientPlaceholder: '+15551234567' },
-  rcs: { label: 'RCS', studio: 'RCS Studio', accent: '#1a73e8', icon: Smartphone, recipientLabel: 'Test phone numbers', recipientPlaceholder: '+15551234567' },
-  sms: { label: 'SMS', studio: 'SMS Studio', accent: '#2563eb', icon: Smartphone, recipientLabel: 'Test phone numbers', recipientPlaceholder: '+15551234567' },
-  web_push: { label: 'Web Push', studio: 'Web Push Studio', accent: '#f59e0b', icon: Bell, recipientLabel: 'Test subscriber IDs', recipientPlaceholder: 'you@company.com or subscriber ID' },
+  whatsapp: { label: 'WhatsApp', studio: 'WhatsApp Studio', accent: '#16a34a', icon: MessageSquare, recipientLabel: 'Test phone numbers', recipientPlaceholder: '+15551234567' },
+  rcs: { label: 'RCS', studio: 'RCS Studio', accent: '#7c3aed', icon: Smartphone, recipientLabel: 'Test phone numbers', recipientPlaceholder: '+15551234567' },
+  sms: { label: 'SMS', studio: 'SMS Studio', accent: '#d97706', icon: Smartphone, recipientLabel: 'Test phone numbers', recipientPlaceholder: '+15551234567' },
+  web_push: { label: 'Web Push', studio: 'Web Push Studio', accent: '#4f46e5', icon: Bell, recipientLabel: 'Test subscriber IDs', recipientPlaceholder: 'you@company.com or subscriber ID' },
 };
 
 type Tab = 'content' | 'settings' | 'test';
@@ -274,7 +274,7 @@ export function ChannelStudio({
     <div className="flex h-full w-full flex-col overflow-hidden bg-slate-50">
       {/* ---------- top bar ---------- */}
       <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 shadow-sm">
-        <div className="flex min-w-0 items-center gap-3">
+        <div className="flex min-w-0 flex-1 items-center gap-3 overflow-hidden lg:flex-none">
           <button
             type="button"
             onClick={onBack}
@@ -288,10 +288,10 @@ export function ChannelStudio({
           </span>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="whitespace-nowrap text-sm font-bold text-slate-900">{meta.studio}</span>
+              <span className="truncate text-sm font-bold text-slate-900">{meta.studio}</span>
               <span className="truncate text-xs font-medium text-slate-500">· {template.name}</span>
             </div>
-            <div className="text-[11px] font-medium text-slate-500">/{template.slug}</div>
+            <div className="truncate text-[11px] font-medium text-slate-500">/{template.slug}</div>
           </div>
         </div>
 
