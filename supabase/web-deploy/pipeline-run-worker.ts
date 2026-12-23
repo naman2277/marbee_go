@@ -5,7 +5,7 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 
-// ---- pipeline-run-worker/step-catalog.ts -----------------------------------------------------------------
+// ---- pipeline-run-worker/step-catalog.ts ---------------------------------------------------------------
 // Workflow step catalog (D-032, spec docs/cpo/specs/2026-12-05-workflow-nodes-v2.md §3).
 // Import-free so Node tests load it. The web app keeps an identical copy in
 // apps/web/src/lib/workflow-catalog.ts; tests/workflow-catalog.test.ts fails if they drift.
@@ -128,7 +128,7 @@ function workflowKindOf(
   return 'campaign';
 }
 
-// ---- pipeline-run-worker/graph.ts --------------------------------
+// ---- pipeline-run-worker/graph.ts ----------------------------------------------------------------------
 // Pipeline graph parsing + planning (Phase B).
 // Ports the shape produced by apps/web `serializeWorkflowGraph` and the legacy
 // `{ steps: [...] }` seed format.
@@ -308,7 +308,7 @@ function heldPaths(graph: Graph, order: string[], released: ReadonlySet<string>,
   return { held, waiting };
 }
 
-// ---- pipeline-run-worker/approval.ts ---------------------------------------------------------------------
+// ---- pipeline-run-worker/approval.ts -------------------------------------------------------------------
 // What a campaign approval covers (D-029 Phase B).
 //
 // content   = the Send step itself (type + config: title, body, links…).
@@ -376,7 +376,7 @@ function snapshotsEqual(a: unknown, b: unknown): boolean {
   return a !== null && a !== undefined && b !== null && b !== undefined && canonicalJson(a) === canonicalJson(b);
 }
 
-// ---- _shared/push-personalization.ts ---------------------------------------------------------------------
+// ---- _shared/push-personalization.ts -------------------------------------------------------------------
 // Web Push personalisation tokens (D-035). Pure: no imports, used by pipeline-run-worker and by the web app's tests.
 //
 //   {{first_name}}                a column of the rows that reach the Send step (saved per recipient when the
@@ -503,7 +503,7 @@ function valueText(v: unknown): string {
   return '';
 }
 
-// ---- pipeline-run-worker/campaign-send.ts ----------------------------------------------------------------
+// ---- pipeline-run-worker/campaign-send.ts --------------------------------------------------------------
 // Campaign Send steps (D-030, delivery lifecycle). Today: Web Push only.
 //
 // A Send step no longer sends. It PREPARES a delivery (SQL 105):
@@ -826,7 +826,7 @@ async function executeCampaignPush(ctx: ExecContext, node: GNode, input: Dataset
   };
 }
 
-// ---- _shared/net-guard.ts ----------------------------------------
+// ---- _shared/net-guard.ts --------------------------------------
 // Outbound request guard against SSRF (Phase 0 · SEC-08).
 //
 // Any edge function that fetches a URL supplied by a tenant (connector tests, outbound
@@ -949,7 +949,7 @@ async function assertPublicHttpUrl(raw: string): Promise<URL> {
   return url;
 }
 
-// ---- _shared/secret-box.ts ---------------------------------------
+// ---- _shared/secret-box.ts -------------------------------------
 // Server-side secret sealing (Phase 0 · SEC-05/SEC-07).
 //
 // Seals tenant secrets (AI provider keys, global-variable secrets) with AES-256-GCM
@@ -1031,7 +1031,7 @@ function last4(plaintext: string): string {
   return t.length <= 4 ? '' : t.slice(-4);
 }
 
-// ---- _shared/global-vars.ts --------------------------------------
+// ---- _shared/global-vars.ts ------------------------------------
 // Server-side access to tenant global variables (Phase 0 · SEC-05).
 // Values of kind `secret` / `encryption_key` are sealed with MARBEE_SECRETS_KEY
 // (secret-box.ts). Only edge functions (service role) can read the value column (sql/90).
@@ -1067,7 +1067,7 @@ async function loadVariablePlaintext(
   return { kind: String(data.kind), plaintext };
 }
 
-// ---- pipeline-run-worker/step-vars.ts --------------------------------------------------------------------
+// ---- pipeline-run-worker/step-vars.ts ------------------------------------------------------------------
 // Workspace variables in workflow steps (D-046, plan D-044 S2).
 //
 // Webhook and HTTP Request settings may use {{vars.NAME}}: a global variable from
@@ -1137,7 +1137,7 @@ async function signatureHeaders(secret: string, body: string, nowSec = Math.floo
   return { 'X-Marbee-Timestamp': String(nowSec), 'X-Marbee-Signature': `sha256=${hex}` };
 }
 
-// ---- pipeline-run-worker/audience-step.ts ----------------------------------------------------------------
+// ---- pipeline-run-worker/audience-step.ts --------------------------------------------------------------
 // Audience step (action_audience) — D-047, plan D-044 S3.
 //
 // Adds, removes or replaces the people in the stream in a STATIC audience (Customer → Audience, cohort_type
@@ -1353,7 +1353,7 @@ async function runAudienceStep(
   };
 }
 
-// ---- pipeline-run-worker/workflow-chain.ts ---------------------------------------------------------------
+// ---- pipeline-run-worker/workflow-chain.ts -------------------------------------------------------------
 // Workflow Finished trigger (trigger_workflow) — D-048, plan D-044 S4.
 //
 // When a full run of workflow A finishes, every started workflow in the same workspace whose enabled
@@ -1486,7 +1486,7 @@ function workflowTriggerRow(payload: unknown): Record<string, unknown> | null {
   return w && typeof w === 'object' ? { ...w } : null;
 }
 
-// ---- _shared/file-name-template.ts -------------------------------
+// ---- _shared/file-name-template.ts ---------------------------------------------------------------------
 // File Arrival "build a file name" patterns (sql/152). One definition used by the editor preview, the
 // worker and, mirrored in SQL, public.file_name_template_resolve(), so what the preview shows is what
 // the server matches.
@@ -1581,7 +1581,7 @@ function fileNameMatchesTemplate(name: string, pattern: string, now = new Date()
   return re.test(n) || re.test(n.replace(/\.[^.]+$/, ''));
 }
 
-// ---- pipeline-run-worker/file-step.ts --------------------------------------------------------------------
+// ---- pipeline-run-worker/file-step.ts ------------------------------------------------------------------
 // File source (source_file) and File Arrival trigger (trigger_file): D-049, plan D-044 S5.
 //
 // Files live in the Files module: a `file_entries` row (tenant, environment, folder, name, storage_path) and the
@@ -1839,16 +1839,13 @@ async function runFileSource(ctx: Ctx, node: { id: string; config: Row }): Promi
   return { rows, truncated, name: entry.name };
 }
 
-// ---- pipeline-run-worker/offer-decide.ts -----------------------------------------------------------------
-// Decision Engine step (decision_engine): D-050, plan D-044 S6.
+// ---- pipeline-run-worker/offer-decide.ts ---------------------------------------------------------------
+// Decision Engine step (decision_engine): D-075, replaces the scoring of D-050 that lived here.
 //
-// Picks the best offer per person with an Offers decision policy (offer_decision_policies, in the database).
-// Same ranking as public.decide_best_offer (sql/47): same candidate filters, the same score per strategy, the
-// policy's links and boosts, holdout and fallback offer. On top of that it applies each offer's own targeting,
-// which decide_best_offer skips: eligibility rules (offers editor, lib/offer-eligibility.ts) and the audience limit.
-// Everything is read with the service role, so every query is scoped to the run's workspace, and each person is
-// looked up in this workspace's customers (an id from another workspace gets no offer).
-// Real runs record each decision in offer_decision_log (frequency caps read it); tests and previews record nothing.
+// The decision itself is made in the database (public.decide_actions, sql/202): one engine for workflows, broadcasts,
+// journeys and the app. This step only passes the people on, in parts, and puts the answer into columns.
+// The request key is this run and this step: a retry or resume gives the same offers and the same codes.
+// Tests and previews reserve and record nothing. What is not sent is given back by decision_message_sync (sql/204).
 
 
 type Row = Record<string, unknown>;
@@ -1861,271 +1858,79 @@ type Ctx = {
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string, nodeId?: string) => Promise<void>;
 };
 
-type Offer = {
-  id: string; name: string; slug: string; offer_type: string; offer_value: number; priority: number;
-  channel: string; placement: string; starts_at: string | null; ends_at: string | null;
-  budget_total: number | null; budget_spent: number; max_redemptions: number | null; redemption_count: number;
-  min_purchase: number | null; required_tier_slug: string | null; frequency_cap_hours: number | null;
-  audience_id: string | null; eligibility_rules: unknown; expected_lift: number; margin_impact: number;
-  propensity_weight: number; image_url?: string | null;
-};
-type Policy = {
-  id: string; slug: string; name: string; strategy: string; channel: string; placement: string;
-  fallback_offer_id: string | null; settings: Row;
-};
-type Person = Row & { id: string; loyalty_tier_slug?: string | null };
-type Decision =
-  | { kind: 'offer'; offer: Offer; score: number; fallback: boolean; candidates: Array<{ offer_id: string; score: number }> }
-  | { kind: 'holdout' }
-  | { kind: 'none'; reason: string };
-
-const OD_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const OD_CHUNK = 500; // the API returns at most 1,000 rows per call
+const OD_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const odTxt = (v: unknown) => (v === null || v === undefined ? '' : String(v).trim());
-const num = (v: unknown, d = 0) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
-const odChunks = <T>(a: T[], n: number) => { const o: T[][] = []; for (let i = 0; i < a.length; i += n) o.push(a.slice(i, i + n)); return o; };
-
-// ─── Offer eligibility (same rules as apps/web/src/lib/offer-eligibility.ts) ──
-
-type Rule = { field: string; operator: string; value: string };
-const NUMBER_FIELDS = new Set(['loyalty_points', 'lifetime_points']);
-const DATE_FIELDS = new Set(['created_at']);
-
-function matchesOfferRule(rule: Rule, ctx: Row): boolean {
-  const raw = ctx[rule.field];
-  switch (rule.operator) {
-    case 'is_set': return raw != null && raw !== '';
-    case 'is_not_set': return raw == null || raw === '';
-    case 'is_true': return raw === true;
-    case 'is_false': return raw === false;
-  }
-  if (raw == null) return false;
-  if (NUMBER_FIELDS.has(rule.field)) {
-    const a = Number(raw), b = Number(rule.value);
-    if (Number.isNaN(a) || Number.isNaN(b)) return false;
-    return ({ eq: a === b, neq: a !== b, gt: a > b, gte: a >= b, lt: a < b, lte: a <= b } as Record<string, boolean>)[rule.operator] ?? false;
-  }
-  if (DATE_FIELDS.has(rule.field)) {
-    const a = new Date(String(raw)).getTime(), b = new Date(rule.value).getTime();
-    if (Number.isNaN(a) || Number.isNaN(b)) return false;
-    return rule.operator === 'gte' ? a >= b : a <= b;
-  }
-  const a = String(raw).toLowerCase(), b = String(rule.value).toLowerCase();
-  return ({ eq: a === b, neq: a !== b, contains: a.includes(b) } as Record<string, boolean>)[rule.operator] ?? false;
-}
-
-/** Offer rules are stored as [{ match }, ...rules]. No rules = open to everyone. */
-function passesOfferRules(stored: unknown, ctx: Row): boolean {
-  const raw = Array.isArray(stored) ? stored : [];
-  const match = (raw.find((r) => r && typeof r === 'object' && 'match' in (r as Row)) as { match?: string } | undefined)?.match ?? 'all';
-  const rules = raw.filter((r) => r && typeof r === 'object' && 'field' in (r as Row)) as Rule[];
-  if (!rules.length) return true;
-  return match === 'any' ? rules.some((r) => matchesOfferRule(r, ctx)) : rules.every((r) => matchesOfferRule(r, ctx));
-}
-
-// ─── Ranking (mirrors decide_best_offer, sql/47) ──────────────────────────────
-
-/** Offers that pass the policy-wide filters (status/dates already applied by the query). */
-function policyCandidates(offers: Offer[], links: Map<string, number>, s: { channel: string; placement: string }, now = new Date()): Offer[] {
-  const t = now.getTime();
-  return offers.filter((o) =>
-    (!o.starts_at || new Date(o.starts_at).getTime() <= t) &&
-    (!o.ends_at || new Date(o.ends_at).getTime() >= t) &&
-    (s.channel === 'any' || ['any', 'all', s.channel].includes(o.channel)) &&
-    (s.placement === 'any' || ['any', s.placement].includes(o.placement)) &&
-    (o.budget_total == null || num(o.budget_spent) < num(o.budget_total)) &&
-    (o.max_redemptions == null || num(o.redemption_count) < num(o.max_redemptions)) &&
-    (links.size === 0 || links.has(o.id)));
-}
-
-function offerScore(o: Offer, policy: Policy, boost: number, propensityCtx: number, rnd: () => number = Math.random): number {
-  const st = policy.settings ?? {};
-  const vw = num(st.value_weight, 0.4), mw = num(st.margin_weight, 0.3), pw = num(st.propensity_weight, 0.3);
-  const value = num(o.offer_value) * (1 + num(o.expected_lift) / 100);
-  const margin = num(o.margin_impact);
-  const propensity = num(o.propensity_weight, 1) * propensityCtx;
-  const pri = num(o.priority, 50);
-  switch (policy.strategy) {
-    case 'highest_value': return value + pri;
-    case 'margin_aware': return value - margin + pri * 0.5;
-    case 'explore_exploit': return value + rnd() * 20;
-    case 'personalized': return value * propensity + boost + pri;
-    default: return value * vw + propensity * 10 * pw - margin * mw + boost + pri;
-  }
-}
-
-type PersonInputs = {
-  person: Person;
-  cartValue: number;
-  propensity: number;
-  /** offer ids this person won within each offer's frequency cap */
-  recentWins: Set<string>;
-  /** audience ids this person belongs to */
-  audiences: Set<string>;
-};
-
-function decideFor(
-  p: PersonInputs, policy: Policy, candidates: Offer[], links: Map<string, number>, fallback: Offer | null,
-  rnd: () => number = Math.random,
-): Decision {
-  const holdout = num(policy.settings?.holdout_percent, 0);
-  if (holdout > 0 && rnd() * 100 < holdout) return { kind: 'holdout' };
-  const tier = odTxt(p.person.loyalty_tier_slug).toLowerCase();
-  const scored: Array<{ offer: Offer; score: number }> = [];
-  for (const o of candidates) {
-    if (o.min_purchase != null && p.cartValue < num(o.min_purchase)) continue;
-    if (o.required_tier_slug && o.required_tier_slug.toLowerCase() !== tier) continue;
-    if (o.frequency_cap_hours != null && p.recentWins.has(o.id)) continue;
-    if (o.audience_id && !p.audiences.has(o.audience_id)) continue;
-    if (!passesOfferRules(o.eligibility_rules, p.person)) continue;
-    scored.push({ offer: o, score: Math.round(offerScore(o, policy, links.get(o.id) ?? 0, p.propensity, rnd) * 100) / 100 });
-  }
-  scored.sort((a, b) => b.score - a.score || num(b.offer.priority) - num(a.offer.priority));
-  const top = scored.slice(0, 5).map((s) => ({ offer_id: s.offer.id, score: s.score }));
-  if (scored.length) return { kind: 'offer', offer: scored[0].offer, score: scored[0].score, fallback: false, candidates: top };
-  if (fallback) return { kind: 'offer', offer: fallback, score: 0, fallback: true, candidates: [] };
-  return { kind: 'none', reason: 'no_eligible_offer' };
-}
-
-// ─── Step settings ────────────────────────────────────────────────────────────
+// Names used by steps saved before D-075.
+const OD_CHANNELS: Record<string, string> = { push: 'web_push', web: 'any', app: 'any', journey: 'any' };
 
 function decisionSettings(c: Row) {
-  const policy = odTxt(c.policy_slug ?? c.policy);
-  if (!policy) throw new Error('Decision Engine: pick the offer decision policy (Offers → Decision policies)');
+  const mode = odTxt(c.mode) === 'fixed' ? 'fixed' : 'engine';
+  const policy = mode === 'fixed' ? '' : odTxt(c.policy_slug ?? c.policy);
+  const offerId = odTxt(c.offer_id).toLowerCase();
+  if (mode === 'engine' && !policy) throw new Error('Decision Engine: choose the decision policy (Loyalty → Decision engine)');
+  if (mode === 'fixed' && !OD_UUID.test(offerId)) throw new Error('Decision Engine: choose the offer');
+  const channel = odTxt(c.channel);
   return {
-    policy,
-    channel: odTxt(c.channel) || '',
-    placement: odTxt(c.placement) || '',
+    mode, policy, offerId,
+    channel: OD_CHANNELS[channel] ?? channel,
+    placement: odTxt(c.placement),
     idField: odTxt(c.customer_field) || 'customer_id',
     cartField: odTxt(c.cart_value_field),
-    propensityField: odTxt(c.propensity_field),
     prefix: odTxt(c.output_prefix) || 'offer_',
   };
 }
 
-const OFFER_COLS = 'id, name, slug, offer_type, offer_value, priority, channel, placement, starts_at, ends_at, budget_total, budget_spent, max_redemptions, redemption_count, min_purchase, required_tier_slug, frequency_cap_hours, audience_id, eligibility_rules, expected_lift, margin_impact, propensity_weight, image_url';
-const PERSON_COLS = 'id, email, mobile, first_name, last_name, city, state, country, pincode, gender, status, consent_email, consent_sms, consent_whatsapp, created_at';
-
 async function runDecisionStep(ctx: Ctx, node: { id: string; config: Row }, input: { rows: Row[]; truncated: boolean }) {
   const s = decisionSettings(node.config ?? {});
-  const db = ctx.supabase;
-  const T = ctx.tenantId, E = ctx.environment;
+  const recording = !['preview', 'dry_run'].includes(ctx.run?.runMode ?? '');
+  const idOf = (r: Row) => odTxt(r[s.idField] ?? r.customer_id ?? r.id).toLowerCase();
 
-  const { data: pol } = await db.from('offer_decision_policies')
-    .select('id, slug, name, strategy, channel, placement, fallback_offer_id, settings, status')
-    .eq('tenant_id', T).eq('environment', E).eq('slug', s.policy).maybeSingle();
-  if (!pol) throw new Error(`Decision Engine: policy "${s.policy}" was not found in this workspace`);
-  if ((pol as Row).status !== 'active') throw new Error(`Decision Engine: policy "${s.policy}" is not active`);
-  const policy = pol as unknown as Policy;
-  const channel = s.channel || odTxt(policy.channel) || 'any';
-  const placement = s.placement || odTxt(policy.placement) || 'any';
-
-  const { data: linkRows } = await db.from('offer_policy_links').select('offer_id, boost_score').eq('policy_id', policy.id);
-  const links = new Map(((linkRows ?? []) as Row[]).map((l) => [odTxt(l.offer_id), num(l.boost_score)]));
-  const { data: offerRows } = await db.from('loyalty_offers').select(OFFER_COLS)
-    .eq('tenant_id', T).eq('environment', E).eq('status', 'active');
-  const candidates = policyCandidates((offerRows ?? []) as Offer[], links, { channel, placement });
-  let fallback: Offer | null = null;
-  if (policy.fallback_offer_id) {
-    const { data: fb } = await db.from('loyalty_offers').select(OFFER_COLS)
-      .eq('tenant_id', T).eq('environment', E).eq('id', policy.fallback_offer_id).maybeSingle();
-    fallback = (fb as Offer | null) ?? null;
+  const carts = new Map<string, number>(); // one decision per person per run; the highest cart value counts
+  const ids = new Set<string>();
+  for (const r of input.rows) {
+    const id = idOf(r);
+    if (!OD_UUID.test(id)) continue;
+    ids.add(id);
+    const cart = s.cartField && odTxt(r[s.cartField]) !== '' ? Number(r[s.cartField]) : NaN;
+    if (Number.isFinite(cart) && cart >= 0) carts.set(id, Math.max(cart, carts.get(id) ?? 0));
   }
 
-  // People: the row's customer id, looked up in this workspace.
-  const idOf = (r: Row) => odTxt(r[s.idField] ?? r.customer_id ?? r.id);
-  const ids = [...new Set(input.rows.map(idOf).filter((v) => OD_UUID.test(v)))];
-  const people = new Map<string, Person>();
-  const audiences = new Map<string, Set<string>>();
-  const wins = new Map<string, Set<string>>();
-  const capHours = Math.max(0, ...candidates.map((o) => num(o.frequency_cap_hours, 0)));
-  const audienceIds = [...new Set(candidates.map((o) => o.audience_id).filter(Boolean) as string[])];
-  const needsTier = candidates.some((o) => o.required_tier_slug) || candidates.some((o) => JSON.stringify(o.eligibility_rules ?? '').includes('loyalty_'));
-  for (const chunk of odChunks(ids, 200)) {
-    const { data: ppl } = await db.from('customers').select(PERSON_COLS).eq('tenant_id', T).eq('environment', E).in('id', chunk);
-    for (const p of (ppl ?? []) as Person[]) people.set(p.id, { ...p });
-    const found = chunk.filter((id) => people.has(id));
-    if (!found.length) continue;
-    if (needsTier) {
-      const { data: lm } = await db.from('loyalty_members')
-        .select('customer_id, points_balance, lifetime_points, status, loyalty_tiers(slug)')
-        .eq('tenant_id', T).eq('environment', E).in('customer_id', found);
-      for (const m of (lm ?? []) as Row[]) {
-        const p = people.get(odTxt(m.customer_id));
-        if (!p) continue;
-        const tierRel = m.loyalty_tiers as Row | Row[] | null;
-        const tier = Array.isArray(tierRel) ? tierRel[0] : tierRel;
-        Object.assign(p, { loyalty_points: m.points_balance, lifetime_points: m.lifetime_points, loyalty_status: m.status, loyalty_tier_slug: tier?.slug ?? null });
-      }
+  const decided = new Map<string, Row>();
+  const list = [...ids].sort(); // the same parts on a retry
+  for (let i = 0; i < list.length; i += OD_CHUNK) {
+    const part = list.slice(i, i + OD_CHUNK);
+    const context: Row = { only_offers: true };
+    if (s.channel) context.channel = s.channel;
+    if (s.placement) context.placement = s.placement;
+    if (s.mode === 'fixed') context.offer_id = s.offerId;
+    if (s.cartField) context.carts = Object.fromEntries(part.filter((id) => carts.has(id)).map((id) => [id, carts.get(id)]));
+    const { data, error } = await ctx.supabase.rpc('decide_actions', {
+      p_tenant_id: ctx.tenantId, p_environment: ctx.environment, p_policy: s.policy || null, p_customer_ids: part,
+      p_context: context, p_request_key: recording ? `run:${ctx.runId}:${node.id}` : null, p_preview: !recording,
+    });
+    if (error) {
+      throw new Error(/decide_actions|PGRST202|42883/i.test(`${error.code ?? ''} ${error.message}`)
+        ? 'Decision Engine: run supabase/sql/200 to 204 first' : `Decision Engine: ${error.message}`);
     }
-    if (audienceIds.length) {
-      const { data: cm } = await db.from('cohort_members').select('cohort_id, customer_id')
-        .eq('tenant_id', T).in('cohort_id', audienceIds).in('customer_id', found);
-      for (const m of (cm ?? []) as Row[]) {
-        const k = odTxt(m.customer_id);
-        (audiences.get(k) ?? audiences.set(k, new Set()).get(k)!).add(odTxt(m.cohort_id));
-      }
-    }
-    if (capHours > 0) {
-      const since = new Date(Date.now() - capHours * 3600_000).toISOString();
-      const { data: log } = await db.from('offer_decision_log').select('customer_id, winner_offer_id, created_at')
-        .eq('tenant_id', T).in('customer_id', found).gte('created_at', since);
-      const capOf = new Map(candidates.map((o) => [o.id, num(o.frequency_cap_hours, 0)]));
-      for (const l of (log ?? []) as Row[]) {
-        const offer = odTxt(l.winner_offer_id);
-        const cap = capOf.get(offer);
-        if (!cap || new Date(String(l.created_at)).getTime() < Date.now() - cap * 3600_000) continue;
-        const k = odTxt(l.customer_id);
-        (wins.get(k) ?? wins.set(k, new Set()).get(k)!).add(offer);
-      }
-    }
+    for (const d of (data ?? []) as Row[]) decided.set(odTxt(d.customer_id), d);
   }
 
   const offerOut: Row[] = [], noOffer: Row[] = [], holdout: Row[] = [];
-  const logRows: Row[] = [];
-  const decided = new Map<string, Decision>(); // one decision per person per run
   const P = s.prefix;
   for (const r of input.rows) {
-    const id = idOf(r);
-    const person = people.get(id);
-    if (!person) { noOffer.push({ ...r, [`${P}reason`]: 'no_profile' }); continue; }
-    let d = decided.get(id);
-    if (!d) {
-      d = decideFor({
-        person,
-        cartValue: s.cartField ? num(r[s.cartField]) : 0,
-        propensity: s.propensityField ? num(r[s.propensityField], 1) : 1,
-        recentWins: wins.get(id) ?? new Set(),
-        audiences: audiences.get(id) ?? new Set(),
-      }, policy, candidates, links, fallback);
-      decided.set(id, d);
-      if (d.kind === 'offer') {
-        logRows.push({
-          tenant_id: T, environment: E, policy_id: policy.id, customer_id: id, placement, channel,
-          context: { source: 'workflow', run_id: ctx.runId, step_id: node.id }, candidates: d.candidates,
-          winner_offer_id: d.offer.id, score_breakdown: { strategy: policy.strategy, fallback: d.fallback, score: d.score },
-          strategy: policy.strategy,
-        });
-      }
-    }
-    if (d.kind === 'holdout') holdout.push({ ...r, [`${P}reason`]: 'holdout' });
-    else if (d.kind === 'none') noOffer.push({ ...r, [`${P}reason`]: d.reason });
+    const d = decided.get(idOf(r));
+    const base = { ...r, [`${P}reason`]: odTxt(d?.reason) || 'customer_missing', [`${P}decision_id`]: d?.decision_id ?? null };
+    if (d?.is_control === true) holdout.push(base);
+    else if (!d?.offer_id) noOffer.push(base);
     else offerOut.push({
-      ...r,
-      [`${P}id`]: d.offer.id, [`${P}name`]: d.offer.name, [`${P}slug`]: d.offer.slug, [`${P}type`]: d.offer.offer_type,
-      [`${P}value`]: d.offer.offer_value, [`${P}image_url`]: d.offer.image_url ?? null, [`${P}score`]: d.score,
-      [`${P}fallback`]: d.fallback,
+      ...base,
+      [`${P}id`]: d.offer_id, [`${P}name`]: d.offer_name, [`${P}type`]: d.offer_type, [`${P}value`]: d.offer_value, [`${P}text`]: d.offer_text,
+      voucher_code: d.voucher_code ?? null, voucher_expires_at: d.voucher_expires_at ?? null,
     });
   }
-
-  const recording = !['preview', 'dry_run'].includes(ctx.run?.runMode ?? '');
-  if (recording) {
-    for (const chunk of odChunks(logRows, 500)) {
-      const { error } = await db.from('offer_decision_log').insert(chunk);
-      if (error) await ctx.log('warn', `Decisions were made but not all were recorded (frequency caps may not see them): ${error.message}`, node.id);
-    }
-  }
   await ctx.log('info',
-    `Policy "${policy.name || policy.slug}" (${policy.strategy}): ${offerOut.length} with an offer, ${noOffer.length} without, ${holdout.length} in holdout · ${candidates.length} offer(s) considered${recording ? '' : ' · test run: decisions not recorded'}`,
+    `${s.mode === 'fixed' ? 'Fixed offer' : `Policy "${s.policy}"`}: ${offerOut.length} with an offer, ${noOffer.length} without, ${holdout.length} in the control group${recording ? '' : ' · test run: nothing reserved or recorded, no codes given'}`,
     node.id);
 
   return {
@@ -2138,11 +1943,11 @@ async function runDecisionStep(ctx: Ctx, node: { id: string; config: Row }, inpu
     recordsIn: input.rows.length,
     recordsOut: offerOut.length,
     recordsFailed: 0,
-    checkpoint: { policy: policy.slug, offered: offerOut.length, no_offer: noOffer.length, holdout: holdout.length },
+    checkpoint: { policy: s.policy || null, offer: s.offerId || null, offered: offerOut.length, no_offer: noOffer.length, holdout: holdout.length },
   };
 }
 
-// ---- _shared/llm.ts ----------------------------------------------
+// ---- _shared/llm.ts --------------------------------------------
 // Provider-agnostic LLM adapter shared by chatbot-runtime and ai-gateway.
 // Mirrors the endpoints used by apps/web/src/lib/ai-crm-context.ts, but runs
 // server-side only — the API key never leaves this Edge Function.
@@ -2365,7 +2170,7 @@ function resolveProviderApiKey(provider: string, dbFallbackKey?: string | null):
   return fromDb || null;
 }
 
-// ---- _shared/ai-access.ts ----------------------------------------
+// ---- _shared/ai-access.ts --------------------------------------
 // Which AI key a workspace uses, and charging AI credits: shared by ai-gateway and pipeline-run-worker (D-052).
 // Moved here from ai-gateway unchanged in behaviour (D-018), so the app and workflows follow one set of rules:
 //   1. the workspace's own sealed key (ai_engine_providers), else
@@ -2472,7 +2277,7 @@ async function debitAiCredits(
   return r?.ok ? 'debited' : 'no_wallet';
 }
 
-// ---- pipeline-run-worker/ai-step.ts ----------------------------------------------------------------------
+// ---- pipeline-run-worker/ai-step.ts --------------------------------------------------------------------
 // AI steps: AI Generate (ai_generate), AI Classify (ai_classify) and the AI Generate presets AI Translate
 // (ai_translate) and AI Personalize (ai_personalize): D-052, plan D-044 S7.
 //
@@ -2925,7 +2730,7 @@ async function runAiStep(
   };
 }
 
-// ---- ../../apps/web/src/lib/schema-expressions.ts -----------------------------------------
+// ---- ../../apps/web/src/lib/schema-expressions.ts ---------------------------------------
 type ExprNode =
   | { kind: 'field'; field: string }
   | { kind: 'literal'; value: string }
@@ -3405,7 +3210,7 @@ function formatExprCode(node: ExprNode): string {
   }
 }
 
-// ---- ../../apps/web/src/lib/schema-filters.ts ---------------------------------------------
+// ---- ../../apps/web/src/lib/schema-filters.ts -------------------------------------------
 type FieldType = 'string' | 'number' | 'timestamp' | 'date' | 'enum' | 'json' | 'boolean' | 'uuid';
 
 type FilterOperator =
@@ -3932,7 +3737,7 @@ function applyFilterRules(
   return applyFilterRoot(rows, root, fields);
 }
 
-// ---- pipeline-run-worker/read-audience.ts ----------------------------------------------------------------
+// ---- pipeline-run-worker/read-audience.ts --------------------------------------------------------------
 // Read Audience source (source_audience): D-053, phase A.
 //
 // Starts a workflow with the members of a Marbee audience (Customer → Audience):
@@ -4167,7 +3972,7 @@ async function runReadAudience(
   return finish(kept, !exhausted && kept.length >= wanted, scanned, 'rules');
 }
 
-// ---- _shared/transform-expr.ts -----------------------------------
+// ---- _shared/transform-expr.ts ---------------------------------
 // Column transforms for Database Write (and anything else that maps a source expression to a column).
 // Used by the browser (preview, function picker) and by pipeline-run-worker (the run), so a preview shows exactly
 // what the run writes. Safe by construction: a tiny parser for column names, text / number literals and a fixed
@@ -4562,7 +4367,7 @@ function tryTransform(src: string, row: TxRow, now = new Date()): { value?: unkn
   }
 }
 
-// ---- pipeline-run-worker/db-write.ts ---------------------------------------------------------------------
+// ---- pipeline-run-worker/db-write.ts -------------------------------------------------------------------
 // Database Write step (D-032; Configure popup D-058). Two targets:
 //  - 'table'   : a schema table of this workspace. Insert / Update / Insert or update / Delete, rows matched on one
 //                or more reconcile keys (inbound column = table column, each case sensitive or not), values from
@@ -4904,7 +4709,7 @@ async function runDatabaseWrite(
   };
 }
 
-// ---- pipeline-run-worker/read-schema.ts ------------------------------------------------------------------
+// ---- pipeline-run-worker/read-schema.ts ----------------------------------------------------------------
 // Read Schema ("Query") step — the pure parts, import-free so Node tests can load them.
 //
 // The builder's Read Schema inspector saves:
@@ -5118,7 +4923,7 @@ function routeFilterRow(
   return null;
 }
 
-// ---- pipeline-run-worker/row-steps.ts --------------------------------------------------------------------
+// ---- pipeline-run-worker/row-steps.ts ------------------------------------------------------------------
 // Row steps that need no database (D-041): Select Fields, Format, Union, Intersection, Exclusion,
 // Eligibility, Score and Batch. Import-free so Node tests load it. The web app keeps an identical
 // copy in apps/web/src/lib/row-steps.ts for the builder preview; tests/row-steps.test.ts fails if
@@ -6041,7 +5846,7 @@ function describeEngagement(config: Record<string, unknown>, names: Record<strin
   return `${action} ${n === 1 ? 'a' : `at least ${n}`} ${what}${n === 1 ? '' : 's'}${from.length ? ` from ${from.join(' or ')}` : ''}${delText} ${when}`;
 }
 
-// ---- pipeline-run-worker/executors.ts --------------------------------------------------------------------
+// ---- pipeline-run-worker/executors.ts ------------------------------------------------------------------
 // Node executors for the Phase B vertical slice.
 //
 // An executor is (ctx, node, input) => Promise<ExecResult>. Input and output are
@@ -7434,7 +7239,7 @@ function inferType(values: unknown[]): string {
 
 export { EMPTY };
 
-// ---- pipeline-run-worker/cron.ts ---------------------------------
+// ---- pipeline-run-worker/cron.ts -------------------------------
 // Compact standard 5-field cron support (minute hour day-of-month month day-of-week).
 // Per field: "*", "a", "a-b", "a-b/n", "star/n", "a,b,c". Evaluated in UTC or in an IANA timezone
 // (D-043: the schedule's timezone is honoured, e.g. 09:00 Asia/Kolkata fires at 03:30 UTC).
@@ -7661,7 +7466,7 @@ function cronDescribe(expr: string, tz = 'UTC'): string {
   return expr;
 }
 
-// ---- pipeline-run-worker/index.ts --------------------------------
+// ---- pipeline-run-worker/index.ts ----------------------------------------------------------------------
 // Pipeline run worker (Phase B) — turns a queued data_job_run into a real
 // execution: validate -> topological plan -> per-node executors -> node runs,
 // structured logs, checkpoints, final status + stats.

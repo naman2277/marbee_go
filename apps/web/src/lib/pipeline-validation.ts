@@ -103,9 +103,9 @@ const CONFIG_CHECKS: Record<string, (cfg: Record<string, unknown>, inputs: numbe
   },
   ai_translate: (c) => { aiCommon('AI Translate', c); if (!String(c.input_field ?? '').trim()) throw new Error('AI Translate: pick the column to translate'); },
   ai_personalize: (c) => { aiCommon('AI Personalize', c); if (!String(c.template ?? '').trim()) throw new Error('AI Personalize: write the instructions'); },
-  // Same rules as the worker's offer-decide.ts (D-050).
+  // Same rules as the worker's offer-decide.ts (D-075).
   decision_engine: (c) => {
-    if (!String(c.policy_slug ?? c.policy ?? '').trim()) throw new Error('Decision Engine: pick the offer decision policy (Offers → Decision policies)');
+    if (c.mode === 'fixed' ? !String(c.offer_id ?? '').trim() : !String(c.policy_slug ?? c.policy ?? '').trim()) throw new Error(c.mode === 'fixed' ? 'Decision Engine: choose the offer' : 'Decision Engine: choose the decision policy (Loyalty → Decision engine)');
   },
   // Same rules as the worker's db-write.ts (D-058).
   action_db_write: (c) => { dbWriteSettings(c); },

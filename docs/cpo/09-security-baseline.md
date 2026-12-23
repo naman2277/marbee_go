@@ -76,6 +76,11 @@ request, breach notification). PDPL (UAE/Saudi) before MENA, GDPR before EMEA �
 10. `npm audit` / Dependabot weekly; pin edge-function import versions (today `supabase-js@2` is unpinned).
 11. Client IP for any security decision (allowlists, rate limits): only from the proxy-set header verified for that platform (e.g. RTM `RTM_TRUSTED_IP_HEADER`), **never** the caller-controlled left of `X-Forwarded-For`; if no trusted IP is available, fail closed. IP allowlists are an extra layer on top of credentials, never instead of them; changes are admin-only and audited; IPs are personal data (masked in lists, retention-limited). Reference implementation: RTM per-source allowlist, `specs/2026-12-rtm-engine.md` §5.3.1.
 
+**Loyalty and decision engine, reviewed 2026-12-23 (SQL 200–204, code only, not yet on dev).** Every function a signed-in user can call was
+tried as another workspace's admin, as a viewer and as a visitor: nothing readable or changeable. Voucher codes, points and decisions are
+written only through permission-checked functions. The tables of the older engines (SQL 61 and 70) could be written by any member of a workspace,
+also a viewer; SQL 202 closes that. Evidence: `specs/2026-12-decision-test-report.md`.
+
 ## 3. High-risk change protocol
 
 Schema/data SQL, RLS, auth, secrets, deletions, deploys → written plan with rollback → founder approval in

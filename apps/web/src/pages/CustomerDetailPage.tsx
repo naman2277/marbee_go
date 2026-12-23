@@ -54,7 +54,7 @@ export function CustomerDetailPage() {
     { id: 'overview', label: '360° Overview' },
     { id: 'timeline', label: 'Activity Timeline', count: profile.timeline.length },
     { id: 'journeys', label: 'Journeys involved', count: profile.journeyInstances.length },
-    { id: 'offers', label: 'Offers & Eligibility' },
+    { id: 'offers', label: 'Best next action' },
     { id: 'subscriptions', label: 'Subscriptions' },
   ];
 

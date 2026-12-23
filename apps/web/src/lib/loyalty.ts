@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
+import { rpc } from './rpc';
 import { logAudit } from './audit';
-import type { LoyaltyMember, LoyaltyProgram, LoyaltyTier } from './loyalty-types';
+import type { LoyaltyProgram, LoyaltyTier } from './loyalty-types';
 
 function mapProgram(row: Record<string, unknown>): LoyaltyProgram {
   return {
@@ -13,6 +14,7 @@ function mapProgram(row: Record<string, unknown>): LoyaltyProgram {
     pointsCurrency: row.points_currency as string,
     earnRate: Number(row.earn_rate),
     status: row.status as LoyaltyProgram['status'],
+    settings: (row.settings as LoyaltyProgram['settings'] | null) ?? {},
     memberCount: Number(row.member_count ?? 0),
     createdAt: row.created_at as string,
     updatedAt: row.updated_at as string,
@@ -86,55 +88,6 @@ export async function fetchLoyaltyTiers(programId: string): Promise<LoyaltyTier[
   return (data ?? []).map((r) => mapTier(r as Record<string, unknown>));
 }
 
-export async function fetchLoyaltyMembers(
-  tenantId: string,
-  environment: string,
-  programId?: string,
-): Promise<LoyaltyMember[]> {
-  let query = supabase
-    .from('loyalty_members')
-    .select(`
-      id, program_id, customer_id, tier_id, points_balance, lifetime_points, status, enrolled_at,
-      customers (email, first_name, last_name),
-      loyalty_tiers (name, slug, color)
-    `)
-    .eq('tenant_id', tenantId)
-    .eq('environment', environment)
-    .order('enrolled_at', { ascending: false })
-    .limit(100);
-
-  if (programId) query = query.eq('program_id', programId);
-
-  const { data, error } = await query;
-  if (error) throw error;
-
-  return (data ?? []).map((row) => {
-    const r = row as Record<string, unknown>;
-    const customer = r.customers as Record<string, unknown> | null;
-    const tier = r.loyalty_tiers as Record<string, unknown> | null;
-    return {
-      id: r.id as string,
-      programId: r.program_id as string,
-      customerId: r.customer_id as string,
-      tierId: (r.tier_id as string | null) ?? null,
-      pointsBalance: Number(r.points_balance),
-      lifetimePoints: Number(r.lifetime_points),
-      status: r.status as LoyaltyMember['status'],
-      enrolledAt: r.enrolled_at as string,
-      customer: customer
-        ? {
-            email: customer.email as string | null,
-            first_name: customer.first_name as string | null,
-            last_name: customer.last_name as string | null,
-          }
-        : undefined,
-      tier: tier
-        ? { name: tier.name as string, slug: tier.slug as string, color: tier.color as string }
-        : undefined,
-    };
-  });
-}
-
 export async function enrollCustomerLoyalty(
   tenantId: string,
   environment: string,
@@ -151,24 +104,26 @@ export async function enrollCustomerLoyalty(
   return data as string;
 }
 
-export async function fetchLoyaltyOverviewStats(tenantId: string, environment: string) {
-  const [programs, offers, policies, members] = await Promise.all([
-    fetchLoyaltyPrograms(tenantId, environment),
-    supabase.from('loyalty_offers').select('id, status', { count: 'exact' }).eq('tenant_id', tenantId).eq('environment', environment),
-    supabase.from('offer_decision_policies').select('id, status', { count: 'exact' }).eq('tenant_id', tenantId).eq('environment', environment),
-    supabase.from('loyalty_members').select('points_balance').eq('tenant_id', tenantId).eq('environment', environment),
-  ]);
+/* ---- Points ledger, tiers and members (sql/200) ---- */
+export type LoyaltyOverview = { programs_live: number; members: number; points_open: number; offers_live: number; earned_30d: number; redeemed_30d: number; expired_30d: number };
+export type LedgerMember = { id: string; customer_id: string; name: string | null; email: string | null; mobile: string | null; tier: string | null; tier_color: string | null; balance: number; lifetime: number; status: string; enrolled_at: string; last_activity_at: string | null; expiring_30d: number };
+export type LedgerEntry = { id: string; entry_type: string; points: number; balance_after: number; reason: string | null; reference: string | null; expires_at: string | null; created_at: string };
+export type ProgramSettings = { auto_earn?: boolean; points_expiry_days?: number | null; tier_window_days?: number | null; point_value?: number | null };
 
-  const activeOffers = (offers.data ?? []).filter((o) => o.status === 'active').length;
-  const activePolicies = (policies.data ?? []).filter((p) => p.status === 'active').length;
-  const totalPoints = (members.data ?? []).reduce((s, m) => s + Number(m.points_balance), 0);
-
-  return {
-    programs: programs.length,
-    activePrograms: programs.filter((p) => p.status === 'active').length,
-    members: members.data?.length ?? 0,
-    totalPoints,
-    activeOffers,
-    activePolicies,
-  };
+const scope = (t: string, e: string) => ({ p_tenant_id: t, p_environment: e });
+export const fetchLoyaltyOverview = (t: string, e: string) => rpc<LoyaltyOverview>('loyalty_overview', scope(t, e));
+export const fetchMembers = (t: string, e: string, program: string, search: string, tier: string, page: number) =>
+  rpc<{ total: number; rows: LedgerMember[] }>('loyalty_members_list', { ...scope(t, e), p_program_id: program, p_search: search || null, p_tier: tier || null, p_page: page, p_page_size: 25 });
+export async function fetchLedger(memberId: string): Promise<LedgerEntry[]> {
+  const { data, error } = await supabase.from('loyalty_points_ledger').select('id, entry_type, points, balance_after, reason, reference, expires_at, created_at').eq('member_id', memberId).order('created_at', { ascending: false }).limit(100);
+  if (error) throw error;
+  return data as LedgerEntry[];
 }
+/** `key` makes a double click harmless: the same key changes the points once. */
+export const changePoints = (t: string, e: string, member: string, action: 'bonus' | 'redeem' | 'adjust', points: number, key: string, reason: string) =>
+  rpc<{ balance: number }>('loyalty_points_change', { ...scope(t, e), p_member_id: member, p_action: action, p_points: points, p_key: key, p_reason: reason || null });
+export const setMemberStatus = (t: string, e: string, member: string, status: string) => rpc<void>('loyalty_member_set_status', { ...scope(t, e), p_member_id: member, p_status: status });
+export const enrollMembers = (t: string, e: string, program: string, scopeName: 'buyers' | 'all') => rpc<number>('loyalty_enroll', { ...scope(t, e), p_program_id: program, p_scope: scopeName });
+export const saveProgramSettings = (t: string, e: string, program: string, s: ProgramSettings) => rpc<ProgramSettings>('loyalty_program_settings_save', { ...scope(t, e), p_program_id: program, p_settings: s });
+export const saveTiers = (t: string, e: string, program: string, tiers: Array<{ id?: string; name: string; min_points: number; points_multiplier: number; color: string }>) =>
+  rpc<number>('loyalty_tiers_save', { ...scope(t, e), p_program_id: program, p_tiers: tiers });
