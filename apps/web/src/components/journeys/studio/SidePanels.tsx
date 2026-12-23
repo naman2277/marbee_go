@@ -87,7 +87,7 @@ export function TestPanel({ nodes, tenantId, environment, onRun, onClose, onPath
   const label = new Map(nodes.map((n) => [n.id, n.data]));
   const run = async () => {
     let details: unknown;
-    if (byEvent && event.trim()) { try { details = JSON.parse(event); if (!details || typeof details !== 'object' || Array.isArray(details)) throw new Error(); } catch { setState({ busy: false, error: 'Event details must look like {"amount": 500}' }); return; } }
+    if (byEvent && event.trim()) { try { details = JSON.parse(event); if (!details || typeof details !== 'object' || Array.isArray(details)) throw new Error(); } catch { setState({ busy: false, error: 'Details must look like {"amount": 500}' }); return; } }
     setState({ busy: true, error: '' });
     try { setRes(await onRun(picked.map((x) => x.id), { ...Object.fromEntries(Object.entries(choices).filter(([, v]) => v)), ...(details ? { _event: details } : {}) })); setState({ busy: false, error: '' }); }
     catch (e) { setState({ busy: false, error: e instanceof Error ? e.message : String(e) }); }
@@ -104,7 +104,7 @@ export function TestPanel({ nodes, tenantId, environment, onRun, onClose, onPath
       </Group>
       {(forks.length > 0 || byEvent) && (
         <Group title="What happens in this test">
-          {byEvent && <Field label="Details of the entry event" hint="Optional"><input value={event} onChange={(e) => setEvent(e.target.value)} placeholder='{"amount": 500}' className={`${INPUT} font-mono`} /></Field>}
+          {byEvent && <Field label="Details of the event, form or chat" hint="Optional"><input value={event} onChange={(e) => setEvent(e.target.value)} placeholder='{"amount": 500}' className={`${INPUT} font-mono`} /></Field>}
           {forks.map((n) => <Field key={n.id} label={n.data.label}><Pick label={`Exit of ${n.data.label}`} empty={n.data.stepType === 'condition' ? 'Decide from the profile' : `${stepOuts(n.data.stepType, n.data.config)[0]?.label ?? ''} (default)`} value={choices[n.id] ?? ''} onChange={(v) => setChoices((c) => ({ ...c, [n.id]: v }))} options={stepOuts(n.data.stepType, n.data.config).map((o) => [o.id, o.label] as [string, string])} /></Field>)}
         </Group>
       )}

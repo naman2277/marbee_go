@@ -64,3 +64,16 @@ Every push has a key made of the visit and the step, so it cannot be queued twic
 
 The steps are at the top of script 181 (tested in `181_journey_ops.test.mjs`). It removes the engine and the visits; journeys,
 drawings, campaigns and sent messages stay. Pause live journeys first.
+
+## Starting from a form or chatbot (script 183)
+
+Run `183_journey_starts.sql` after 181, and again whenever 181 is run again (it replaces two of its functions).
+
+| Nobody enters from | Check |
+|---|---|
+| a form | the form is live; the person left an email or mobile number; the form is linked to Customer 360; the answers match the rules |
+| a chatbot | the chatbot is live and collects details; the chat has ended (closed pages: after the chatbot's time-out, checked every 5 minutes by `marbee_journey_chats`); the person gave an email or mobile number |
+| an audience, "as they join" | wait up to 15 minutes; "Next entry" on the canvas shows the time |
+
+Known: script 80 cannot add a new customer from a chat (it inserts a row without an id). The chatbot function does it a moment
+later, and 183 does it for chats whose visitor closed the page.

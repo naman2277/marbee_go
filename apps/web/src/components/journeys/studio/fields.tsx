@@ -45,15 +45,16 @@ export const COMPARE: [string, string][] = [['equals', 'is'], ['not_equals', 'is
 export const noValue = (op: unknown) => op === 'is_set' || op === 'is_not_set';
 
 /** Rules on an event's details, all of which must be true. */
-export function EventRules({ rules, onChange }: { rules: StepConfig[]; onChange: (r: StepConfig[]) => void }) {
+export function EventRules({ rules, onChange, details, label = "Only when the event's details match" }: { rules: StepConfig[]; onChange: (r: StepConfig[]) => void; details?: string[]; label?: string }) {
   const set = (i: number, p: StepConfig) => onChange(rules.map((r, k) => (k === i ? { ...r, ...p } : r)));
   return (
     <div className="space-y-2">
-      <span className="block text-[11px] font-medium text-gray-600">Only when the event's details match</span>
+      <span className="block text-[11px] font-medium text-gray-600">{label}</span>
       {rules.map((r, i) => (
         <div key={i} className="space-y-1.5 rounded-lg border border-gray-200 bg-gray-50 p-2">
           <div className="flex gap-1.5">
-            <input aria-label="Event detail" value={txt(r.property)} onChange={(e) => set(i, { property: e.target.value })} placeholder="e.g. amount" className={INPUT} />
+            {details ? <Pick label="Detail" empty="Choose a detail" value={txt(r.property)} onChange={(property) => set(i, { property })} options={details.map((d) => [d, d.replace(/_/g, ' ')] as [string, string])} />
+              : <input aria-label="Event detail" value={txt(r.property)} onChange={(e) => set(i, { property: e.target.value })} placeholder="e.g. amount" className={INPUT} />}
             <button type="button" aria-label="Remove rule" onClick={() => onChange(rules.filter((_, k) => k !== i))} className="rounded p-1.5 text-gray-400 hover:bg-gray-200 hover:text-gray-700"><X className="h-3.5 w-3.5" /></button>
           </div>
           <div className="flex gap-1.5">

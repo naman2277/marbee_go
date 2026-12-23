@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import ReactFlow, { applyEdgeChanges, applyNodeChanges, Background, BackgroundVariant, Controls, MiniMap, ReactFlowProvider, useReactFlow, type Connection, type EdgeChange, type NodeChange } from 'reactflow';
 import 'reactflow/dist/style.css';
 import { ArrowLeft, BarChart3, FlaskConical, Loader2, MoreHorizontal, Pause, Play, Plus, Redo2, Rocket, Search, Settings, ShieldCheck, Square, Undo2, X } from 'lucide-react';
-import { engineProblem, fetchAudiencesForJourney, journeyValues, makesLoop, newNode, stepDef, stepOuts, STATE_META, STEP_CATEGORIES, STEPS, txt, when, writeCanvas, type CheckResult, type JourneyCanvasJson, type JourneyEdge, type JourneyNode, type JourneyStats, type StateAction, type StepConfig, type TestResult } from '@/lib/journey-engine';
+import { engineProblem, entryRepeat, fetchAudiencesForJourney, journeyValues, makesLoop, newNode, PALETTE, startConfig, startKey, STARTS, stepDef, stepOuts, STATE_META, STEP_CATEGORIES, txt, when, writeCanvas, type CheckResult, type JourneyCanvasJson, type JourneyEdge, type JourneyNode, type JourneyStats, type StateAction, type StartKey, type TestResult } from '@/lib/journey-engine';
 import { cn } from '@/lib/utils';
 import { StepInspector } from './StepInspector';
 import { ProblemsPanel, SettingsPanel, TestPanel } from './SidePanels';
@@ -13,6 +13,8 @@ import { isCircle, NODE_W, nodeHeight, StepEdge, StepNode, StudioContext } from 
 const nodeTypes = { journeyStep: StepNode };
 const edgeTypes = { default: StepEdge };
 const DRAG = 'application/x-marbee-journey-step';
+/** The canvas opens with everything on screen, at 95% when it fits. */
+const FIT = { padding: 0.1, maxZoom: 0.95 };
 type Doc = Pick<JourneyCanvasJson, 'nodes' | 'edges' | 'settings'>;
 
 export type StudioProps = {
@@ -116,9 +118,11 @@ function Studio(p: StudioProps) {
     const { nodes, settings } = docRef.current;
     const c = nodes.find((n) => n.data.stepType === 'entry')?.data.config ?? {};
     const a = (audQ.data ?? []).find((x) => x.id === c.audience_id);
-    const repeat = txt((c.schedule as { repeat?: string } | undefined)?.repeat) || 'once';
+    const repeat = entryRepeat(c), from = startKey(c);
     const start = txt(settings.starts_at);
-    const who = c.kind === 'event' ? `From ${start ? when(start) : 'now'} on, everybody who does "${txt(c.event_type)}" enters`
+    const does = from === 'form' ? `submits the form "${txt(c.source_name)}"` : from === 'chatbot' ? `gives their details to the chatbot "${txt(c.source_name)}"` : `does "${txt(c.event_type)}"`;
+    const who = from !== 'audience' ? `From ${start ? when(start) : 'now'} on, everybody who ${does} enters`
+      : repeat === 'joins' ? `${a ? `"${a.name}" (about ${a.members.toLocaleString()} people)` : 'The audience'} enters ${start ? `on ${when(start)}` : 'now'}, people who join it later enter within 15 minutes,`
       : `${a ? `"${a.name}" (about ${a.members.toLocaleString()} people)` : 'The audience'} enters ${repeat === 'once' ? (start ? `on ${when(start)}` : 'now') : `${repeat}${start ? `, from ${when(start)}` : ''}`}`;
     return `Publish "${p.name}"?\n\n${who} and gets the messages of this journey.${state === 'paused' ? ' The journey is paused now: publishing starts it again.' : ''}${state === 'draft' ? '' : ' People already inside finish on the version they entered on. People who were in it before only enter again if the entry step allows it.'}`;
   };
@@ -144,7 +148,21 @@ function Studio(p: StudioProps) {
   };
 
   // ---- steps and links
+  /** A journey has one start. Choosing another way in changes that step; its place and its link stay. */
+  const setStart = (key: StartKey, at?: { x: number; y: number }) => {
+    const { nodes } = docRef.current;
+    const old = nodes.find((n) => n.data.stepType === 'entry');
+    setPanel(null);
+    if (!old) { const node = newNode('entry', at ?? { x: Math.min(400, ...nodes.map((n) => n.position.x)) - 320, y: nodes[0]?.position.y ?? 200 }, startConfig(key)); edit((d) => ({ ...d, nodes: [node, ...d.nodes] })); setSelected(node.id); return; }
+    setSelected(old.id);
+    if (startKey(old.data.config) === key) return;
+    const named = old.data.label !== 'Entry' && !STARTS.some((s) => s.label === old.data.label);
+    const def = STARTS.find((s) => s.key === key)!;
+    setNode(old.id, { config: startConfig(key, old.data.config), ...(named ? {} : { label: def.label }) });
+    setNotice(`The journey now starts with "${def.label}". Undo brings the old start back.`);
+  };
   const addStep = (type: string, at?: { x: number; y: number }) => {
+    if (type.startsWith('entry:')) { setStart(type.slice(6) as StartKey, at); return; }
     const { nodes, edges } = docRef.current;
     const from = !at ? nodes.find((n) => n.id === selected) ?? null : null;
     const free = from ? stepOuts(from.data.stepType, from.data.config).find((o) => !edges.some((e) => e.source === from.id && (e.sourceHandle ?? 'next') === o.id)) : undefined;
@@ -208,10 +226,12 @@ function Studio(p: StudioProps) {
   const counts = state === 'draft' ? null : p.stats?.nodes ?? {};
   const ctx = useMemo(() => ({ counts, problems, audiences, onPeople: p.onPeople }), [counts, problems, audiences, p.onPeople]);
   const node = doc.nodes.find((n) => n.id === selected) ?? null;
-  const shownNodes = useMemo(() => doc.nodes.map((n) => ({ ...n, selected: n.id === selected || testPath.includes(n.id), ariaLabel: `${n.data.label}, ${stepDef(n.data.stepType).label}. Press Enter to open its settings`, width: isCircle(n.data.stepType) ? 72 : NODE_W, height: nodeHeight(n) })), [doc.nodes, selected, testPath]);
-  const go = (id: string) => { setPanel(null); setSelected(id); const n = docRef.current.nodes.find((x) => x.id === id); if (n) flow.setCenter(n.position.x + 160, n.position.y + 40, { zoom: 1, duration: 300 }); };
+  const shownNodes = useMemo(() => doc.nodes.map((n) => ({ ...n, selected: n.id === selected || testPath.includes(n.id), ariaLabel: `${n.data.label}, ${stepDef(n.data.stepType, n.data.config).label}. Press Enter to open its settings`, width: isCircle(n.data.stepType) ? 72 : NODE_W, height: nodeHeight(n) })), [doc.nodes, selected, testPath]);
+  const go = (id: string) => { setPanel(null); setSelected(id); const n = docRef.current.nodes.find((x) => x.id === id); if (n) flow.setCenter(n.position.x + 160, n.position.y + 40, { zoom: 0.95, duration: 300 }); };
   const openPanel = (x: typeof panel) => { setSelected(null); setPanel((v) => (v === x ? null : x)); };
   const q = search.trim().toLowerCase();
+  const first = doc.nodes.find((n) => n.data.stepType === 'entry');
+  const startItem = first && `entry:${startKey(first.data.config)}`;
   const running = ['live', 'paused', 'closed'].includes(state);
   const unpublished = running && (p.stats?.draft_changed || dirty);
   const icon = 'rounded p-1.5 text-gray-500 hover:bg-gray-100 disabled:opacity-30';
@@ -256,13 +276,13 @@ function Studio(p: StudioProps) {
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto p-2">
                 {STEP_CATEGORIES.map((cat) => {
-                  const items = STEPS.filter((s) => s.category === cat && (!q || `${s.label} ${s.description}`.toLowerCase().includes(q)));
+                  const items = PALETTE.filter((s) => s.category === cat && (!q || `${s.label} ${s.description}`.toLowerCase().includes(q)));
                   return items.length > 0 && (
                     <div key={cat} className="mb-2">
                       <h3 className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-gray-500">{cat}</h3>
                       {items.map((s) => (
-                        <button key={s.type} type="button" draggable onDragStart={(e) => { e.dataTransfer.setData(DRAG, s.type); e.dataTransfer.effectAllowed = 'move'; }} onClick={() => addStep(s.type)} title={s.off ? 'You can draw it, but a journey with it cannot be published yet' : 'Click to add after the selected step, or drag onto the canvas'}
-                          className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-gray-50">
+                        <button key={s.key} type="button" draggable aria-current={s.key === startItem || undefined} onDragStart={(e) => { e.dataTransfer.setData(DRAG, s.key); e.dataTransfer.effectAllowed = 'move'; }} onClick={() => addStep(s.key)} title={s.type === 'entry' ? 'A journey has one start: this changes how people enter' : s.off ? 'You can draw it, but a journey with it cannot be published yet' : 'Click to add after the selected step, or drag onto the canvas'}
+                          className={cn('flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-gray-50', s.key === startItem && 'bg-emerald-50 ring-1 ring-inset ring-emerald-200')}>
                           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md" style={{ background: `${s.tint}1a`, color: s.tint }}><s.icon className="h-3.5 w-3.5" /></span>
                           <span className="min-w-0"><span className={cn('block truncate text-xs font-medium', s.off ? 'text-gray-500' : 'text-gray-800')}>{s.label}</span><span className={cn('block truncate text-[10px]', s.off ? 'text-amber-700' : 'text-gray-500')}>{s.description}</span></span>
                         </button>
@@ -279,16 +299,16 @@ function Studio(p: StudioProps) {
             <ReactFlow nodes={shownNodes} edges={doc.edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
               onConnect={(c: Connection) => c.source && c.target && link(c.source, c.sourceHandle ?? 'next', c.target)} isValidConnection={(c) => c.source !== c.target}
               onNodeClick={(_, n) => { setPanel(null); setTestPath([]); setSelectedEdge(null); setSelected(n.id); }} onEdgeClick={(_, e) => { setSelected(null); setSelectedEdge(e.id); }} onPaneClick={() => { setSelected(null); setSelectedEdge(null); setTestPath([]); }}
-              nodesDraggable={!ro} nodesConnectable={!ro} deleteKeyCode={null} fitView fitViewOptions={{ padding: 0.2, maxZoom: 1 }} minZoom={0.2} maxZoom={2} proOptions={{ hideAttribution: true }}>
+              nodesDraggable={!ro} nodesConnectable={!ro} deleteKeyCode={null} fitView fitViewOptions={FIT} minZoom={0.2} maxZoom={2} proOptions={{ hideAttribution: true }}>
               <Background variant={BackgroundVariant.Dots} gap={20} size={1.5} color="#d1d5db" />
-              <Controls showInteractive={false} />
+              <Controls showInteractive={false} fitViewOptions={FIT} />
               <MiniMap pannable zoomable nodeColor={(n) => stepDef(n.data?.stepType).tint} />
             </ReactFlow>
             {state !== 'draft' && p.stats?.totals && <p className="pointer-events-none absolute right-3 top-3 rounded-lg border border-gray-200 bg-white/95 px-3 py-1.5 text-[11px] text-gray-600 shadow-sm"><b className="text-gray-900">{p.stats.totals.inside.toLocaleString()}</b> inside, <b className="text-gray-900">{p.stats.totals.entered.toLocaleString()}</b> entered in total{p.stats.next_entry_at && state === 'live' ? `. Next entry ${when(p.stats.next_entry_at)}` : ''}</p>}
           </div>
           {node ? <StepInspector timezone={txt(doc.settings.timezone)} node={node} nodes={doc.nodes} edges={doc.edges} values={journeyValues(doc.nodes)} tenantId={p.tenantId} environment={p.environment} readOnly={ro}
               problems={[...(check?.errors ?? []).map((x) => ({ ...x, level: 'error' as const })), ...(check?.warnings ?? []).map((x) => ({ ...x, level: 'warning' as const }))].filter((x) => x.node_id === node.id)}
-              onChange={(config: StepConfig) => setNode(node.id, { config })} onLabel={(label) => setNode(node.id, { label })} onDelete={() => remove(node.id)} onClose={() => setSelected(null)} onLink={(out, t) => link(node.id, out, t)} />
+              onChange={(config, stepType) => setNode(node.id, { config, ...(stepType ? { stepType } : {}) })} onLabel={(label) => setNode(node.id, { label })} onDelete={() => remove(node.id)} onClose={() => setSelected(null)} onLink={(out, t) => link(node.id, out, t)} />
             : panel === 'settings' ? <SettingsPanel s={doc.settings} onChange={(settings) => edit((d) => ({ ...d, settings }))} onClose={() => setPanel(null)} tenantId={p.tenantId} environment={p.environment} readOnly={ro} />
             : panel === 'problems' ? <ProblemsPanel check={check} busy={busy === 'check'} error={error} onClose={() => setPanel(null)} onGo={go} />
             : panel === 'test' ? <TestPanel nodes={doc.nodes} tenantId={p.tenantId} environment={p.environment} onClose={() => { setPanel(null); setTestPath([]); }} onPath={setTestPath} onRun={async (ids, choices) => { await save(); return p.onTest(ids, choices); }} />

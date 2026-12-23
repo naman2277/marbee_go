@@ -4,21 +4,21 @@ import { SendPushActivityConfigurator } from '@/components/channels/SendPushActi
 import { AiStepConfig } from '@/components/data-jobs/AiStepConfig';
 import { Conditions } from '@/components/campaigns/broadcast/TargetingCard';
 import { fetchCustomerFields, newCondition, type ConditionGroup } from '@/lib/broadcast-targeting';
-import { fetchAudiencesForJourney, fetchEventTypes, fetchOfferPolicies, list, stepDef, stepOuts, txt, type JourneyEdge, type JourneyNode, type Problem, type SplitPath, type StepConfig } from '@/lib/journey-engine';
+import { entryRepeat, fetchAudiencesForJourney, fetchEventTypes, fetchLeadSources, fetchOfferPolicies, list, startKey, stepDef, stepOuts, txt, type JourneyEdge, type JourneyNode, type Problem, type SplitPath, type StepConfig } from '@/lib/journey-engine';
 import { AREA, Check, COMPARE, DayPicker, EventRules, Field, INPUT, noValue, Pick, Span } from './fields';
 
 type Props = {
   timezone?: string;
   node: JourneyNode; nodes: JourneyNode[]; edges: JourneyEdge[]; values: string[]; problems: (Problem & { level: 'error' | 'warning' })[];
   tenantId: string; environment: string; readOnly: boolean;
-  onChange: (config: StepConfig) => void; onLabel: (label: string) => void; onDelete: () => void; onClose: () => void; onLink: (out: string, target: string) => void;
+  onChange: (config: StepConfig, type?: string) => void; onLabel: (label: string) => void; onDelete: () => void; onClose: () => void; onLink: (out: string, target: string) => void;
 };
 const STALE = { staleTime: 60_000, retry: false };
 
 export function StepInspector(p: Props) {
   const { node, nodes, edges } = p;
   const { stepType: type, config: c, label } = node.data;
-  const def = stepDef(type);
+  const def = stepDef(type, c);
   const outs = stepOuts(type, c);
   const targets = nodes.filter((n) => n.id !== node.id && n.data.stepType !== 'entry');
   return (
@@ -73,6 +73,26 @@ export function EventPick({ tenantId, environment, value, onChange, label }: { t
   );
 }
 export { AudiencePick };
+/** The live form or chatbot people come from. Its name and details are kept with the step for the canvas and for messages. */
+function LeadPick({ kind, tenantId, environment, c, set }: { kind: 'form' | 'chatbot'; tenantId: string; environment: string; c: StepConfig; set: (p: StepConfig) => void }) {
+  const q = useQuery({ queryKey: ['journey-lead-sources', kind, tenantId, environment], queryFn: () => fetchLeadSources(kind, tenantId, environment), ...STALE });
+  const prefix = `marbee.${kind}:`;
+  const id = txt(c.event_type).startsWith(prefix) ? txt(c.event_type).slice(prefix.length) : '';
+  const now = q.data?.find((x) => x.id === id);
+  const details = now?.details ?? list<string>(c.details);
+  const label = kind === 'form' ? 'Form' : 'Chatbot';
+  return (
+    <>
+      <Field label={label} hint={q.error ? `Could not load: ${q.error.message}` : !q.isLoading && !q.data?.length ? (kind === 'form' ? 'There is no live form yet. Publish one under Content, Forms.' : 'There is no live chatbot yet. Publish one under Content, Chat Bots.')
+        : kind === 'form' ? 'A person enters when they submit it. They need to leave an email or mobile number.' : 'A person enters when the chat ends and they gave an email or mobile number.'}>
+        {q.isLoading ? <span className={`${INPUT} flex items-center text-gray-400`}>Loading…</span>
+          : <Pick label={label} empty={`Choose a live ${label.toLowerCase()}`} value={id} onChange={(v) => { const x = q.data?.find((y) => y.id === v); set({ event_type: prefix + v, source_name: x?.name ?? '', details: x?.details ?? [], rules: [] }); }} options={(q.data ?? []).map((x) => [x.id, x.name] as [string, string])} />}
+      </Field>
+      {now?.note && <p className="rounded-lg bg-amber-50 px-3 py-2 text-[11px] text-amber-800">{now.note}</p>}
+      {id && <EventRules rules={list<StepConfig>(c.rules)} onChange={(rules) => set({ rules })} details={details} label="Only when their answers match" />}
+    </>
+  );
+}
 
 function Settings(p: Props) {
   const { node, nodes, tenantId, environment, values } = p;
@@ -95,28 +115,29 @@ function Settings(p: Props) {
   switch (type) {
     case 'entry': {
       const s = (c.schedule ?? {}) as StepConfig;
-      const repeat = txt(s.repeat) || 'once';
+      const repeat = entryRepeat(c);
+      const start = startKey(c);
       const sched = (patch: StepConfig) => set({ schedule: { ...s, ...patch } });
       return (
         <>
-          <Field label="People enter"><Pick label="People enter" value={txt(c.kind) || 'audience'} onChange={(kind) => set({ kind })} options={[['audience', 'from an audience'], ['event', 'when something happens (event)']]} /></Field>
-          {c.kind === 'event' ? (
+          {start === 'form' || start === 'chatbot' ? <LeadPick key={start} kind={start} {...aud} c={c} set={set} /> : start === 'event' ? (
             <><EventPick {...aud} label="Event" value={txt(c.event_type)} onChange={(event_type) => set({ event_type })} /><EventRules rules={rules} onChange={(r) => set({ rules: r })} /></>
           ) : (
             <>
               <AudiencePick {...aud} value={txt(c.audience_id)} onChange={(audience_id) => set({ audience_id })} />
-              <Field label="Read the audience" hint={repeat === 'once' ? 'Everybody in it enters when the journey starts.' : 'Each time, people who are in the audience enter, following the re-entry rule below.'}>
-                <Pick label="Read the audience" value={repeat} onChange={(r) => sched({ repeat: r, ...(r === 'weekly' && !list<number>(s.days).length ? { days: [1] } : {}) })} options={[['once', 'once, at the start'], ['hourly', 'every hour'], ['daily', 'every day'], ['weekly', 'every week'], ['monthly', 'every month']]} />
+              <Field label="People enter" hint={repeat === 'joins' ? 'Everybody in the audience enters at the start. After that, people who join it enter within 15 minutes.' : repeat === 'once' ? 'Everybody in it enters when the journey starts.' : 'Each time, people who are in the audience enter, following the re-entry rule below.'}>
+                <Pick label="People enter" value={repeat} onChange={(r) => set({ schedule: { ...s, repeat: r === 'joins' ? 'hourly' : r, joins: r === 'joins', ...(r === 'weekly' && !list<number>(s.days).length ? { days: [1] } : {}) }, ...(r === 'joins' && c.reentry === 'always' ? { reentry: 'never' } : {}) })} options={[['joins', 'as they join the audience'], ['once', 'once, at the start'], ['hourly', 'every hour'], ['daily', 'every day'], ['weekly', 'every week'], ['monthly', 'every month']]} />
               </Field>
               {['daily', 'weekly', 'monthly'].includes(repeat) && <Field label="At"><input type="time" value={txt(s.time) || '09:00'} onChange={(e) => sched({ time: e.target.value })} className={INPUT} /></Field>}
               {repeat === 'weekly' && <DayPicker label="Days" value={list<number>(s.days)} onChange={(days) => sched({ days })} />}
               {repeat === 'monthly' && <Field label="Day of the month" hint="In shorter months, the last day is used."><input type="number" min={1} max={31} value={txt(s.day) || '1'} onChange={(e) => sched({ day: e.target.value })} className={INPUT} /></Field>}
             </>
           )}
-          <Field label="Can a person enter again?"><Pick label="Re-entry" value={txt(c.reentry) || 'never'} onChange={(reentry) => set({ reentry, ...(reentry === 'days' && !c.reentry_days ? { reentry_days: 30 } : {}) })} options={[['never', 'Never'], ['always', 'Yes, whenever they are not inside'], ['days', 'Yes, after some days']]} /></Field>
+          <Field label="Can a person enter again?"><Pick label="Re-entry" value={txt(c.reentry) || 'never'} onChange={(reentry) => set({ reentry, ...(reentry === 'days' && !c.reentry_days ? { reentry_days: 30 } : {}) })} options={([['never', 'Never'], ['always', 'Yes, whenever they are not inside'], ['days', 'Yes, after some days']] as [string, string][]).filter(([k]) => !(k === 'always' && start === 'audience' && repeat === 'joins'))} /></Field>
           {c.reentry === 'days' && <Field label="Days since they last entered"><input type="number" min={1} value={txt(c.reentry_days)} onChange={(e) => set({ reentry_days: e.target.value })} className={INPUT} /></Field>}
           <Field label="Most people who can enter" hint="Empty: no limit."><input type="number" min={1} value={txt(c.max_entries)} onChange={(e) => set({ max_entries: e.target.value })} className={INPUT} /></Field>
           {c.kind === 'event' && c.reentry && c.reentry !== 'never' && <Check checked={c.parallel === true} onChange={(parallel) => set({ parallel })} label="Allow the same person inside more than once" hint="For example one visit for each order." />}
+          {!p.readOnly && <p className="text-[10.5px] text-gray-500">To start the journey another way, choose one of the four under Start in the steps list.</p>}
         </>
       );
     }
@@ -127,12 +148,13 @@ function Settings(p: Props) {
           <p className="text-[10.5px] leading-snug text-gray-500">Opt-outs, exclusions, quiet hours and message limits are checked at the moment of sending. People without a device that accepts web push are counted as "not sent" and move on.</p>
         </>
       );
-    case 'wait': return <Span label="Wait for" value={c.value} unit={c.unit} onChange={(value, unit) => set({ value, unit })} />;
-    case 'wait_until':
+    case 'wait': case 'wait_until':
       return (
         <>
-          <Field label="Wait until"><Pick label="Wait until" value={txt(c.mode) || 'time'} onChange={(mode) => set({ mode })} options={[['time', 'the next time of day'], ['date', 'a date and time']]} /></Field>
-          {c.mode === 'date'
+          <Field label="Wait"><Pick label="Wait" value={type === 'wait' ? 'for' : c.mode === 'date' ? 'date' : 'time'} onChange={(m) => (m === 'for' ? p.onChange({ ...stepDef('wait').defaults }, 'wait') : p.onChange({ ...stepDef('wait_until').defaults, mode: m }, 'wait_until'))}
+            options={[['for', 'for some time'], ['time', 'until a time of day'], ['date', 'until a date and time']]} /></Field>
+          {type === 'wait' ? <Span label="How long" value={c.value} unit={c.unit} onChange={(value, unit) => set({ value, unit })} />
+            : c.mode === 'date'
             ? <Field label="Date and time" hint="People who get here later go straight on."><input type="datetime-local" value={txt(c.at)} onChange={(e) => set({ at: e.target.value })} className={INPUT} /></Field>
             : <><Field label="Time"><input type="time" value={txt(c.time)} onChange={(e) => set({ time: e.target.value })} className={INPUT} /></Field><div className="space-y-1"><span className="text-[11px] font-medium text-gray-600">On these days (none chosen: any day)</span><DayPicker label="Days" value={list<number>(c.days)} onChange={(days) => set({ days })} /></div></>}
         </>

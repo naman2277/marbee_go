@@ -1314,3 +1314,14 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Fix:** `WHERE TRUE` in both; the result is the same. SQL 207 repairs a database that already has 201 and 202; the two scripts are corrected for new installs.
 - **So it does not return:** `210_updates_have_where.test.mjs` reads every function of the database and fails on such a statement.
 - **Cost:** none. **Rollback:** not needed; the change does not alter any result.
+
+## D-083 · A journey starts in one of four ways: Audience Entry, Event Trigger, Form Lead, Chatbot Lead (2026-12-23)
+
+- **Status:** Approved (founder request) · **Validation:** tested on this computer, not yet on dev
+- **Problem:** one "Entry" step hid who enters behind a drop-down, and forms and chatbots could not start a journey.
+- **Decision:** four separate items under "Start" in the steps list. A journey still has exactly one start; choosing another one changes it. "Wait" and "Wait until" are one step in the list. The canvas opens with everything on screen, at 95% when it fits.
+- **How:** a form or chatbot is an event of its own (`marbee.form:<id>`, `marbee.chatbot:<id>`), so the engine of 181 is reused. SQL 183 writes it down when a live form is submitted or a chat with details ends. No function to deploy.
+- **As people join an audience:** the audience is read every 15 minutes. Reading it continuously was rejected for cost.
+- **Security:** script 14 lets the public key add rows to `form_submissions` with any customer id. Those rows never start a journey; only submissions accepted by `form-submit` do.
+- **Limits:** only people known as customers can enter. Opening a form without submitting it starts nothing, because the person is not known yet.
+- **Rollback:** top of `supabase/sql/183_journey_starts.sql`.

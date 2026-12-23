@@ -1,4 +1,4 @@
-// A stand-in for Supabase on this computer, to try the Journeys screens against the REAL SQL (scripts 01-181 in PGlite, with
+// A stand-in for Supabase on this computer, to try the Journeys screens against the REAL SQL (scripts 01-183 in PGlite, with
 // row level security on) without touching any project. Speaks the small part of the REST API these screens use.
 //   node supabase/tests/app/local-backend.mjs            (from the repo root; port 54399, only this computer)
 //   apps/web/.env.local:  VITE_SUPABASE_URL=http://localhost:54399   VITE_SUPABASE_ANON_KEY=local
@@ -37,6 +37,11 @@ const pub = await T.publish(j); if (!pub.ok) throw new Error(JSON.stringify(pub)
 await T.run(); const sent = await T.deliver(j); for (const m of sent.slice(0, 14)) await T.react(m, 'clicked'); for (const m of sent.slice(14, 22)) await T.react(m, 'opened'); await T.run();
 await db.query("UPDATE journey_instances SET next_run_at = next_run_at - interval '3 days', step_entered_at = step_entered_at - interval '3 days' WHERE journey_id = $1 AND status = 'waiting' AND customer_id < $2", [j, cust(31)]); await T.run();
 const d = await T.journey(T.canvas({ in: ['entry', { kind: 'event', event_type: 'signup' }], p: push('Hello') }, ['in>p'])); await db.query("UPDATE journeys SET name = 'Signup hello' WHERE id = $1", [d]);
+
+// Live forms and chatbots to start a journey from, and one of each that is not live.
+for (const [name, st] of [['Diwali offer sign-up', 'published'], ['Old contest', 'draft']]) await db.query("INSERT INTO forms (tenant_id, environment, name, slug, status, fields) VALUES ($1,'production',$2,$2,$3,$4)", [A, name, st, JSON.stringify([['email', 'Email', 'email'], ['first_name', 'First name', 'text'], ['favourite_colour', 'Favourite colour', 'select']].map(([n, label, field_type]) => ({ name: n, label, field_type })))]);
+for (const [name, st] of [['Shop helper', 'published'], ['Test bot', 'draft']]) { const b = await one("INSERT INTO mb_chatbots (tenant_id, environment, name, slug, status) VALUES ($1,'production',$2,$2,$3) RETURNING id", [A, name, st]); for (const k of ['email', 'budget']) await db.query("INSERT INTO mb_chatbot_fields (chatbot_id, tenant_id, environment, field_key, display_label) VALUES ($1,$2,'production',$3,$3)", [b, A, k]); }
+await db.exec('GRANT SELECT ON forms, mb_chatbots, mb_chatbot_fields TO authenticated');
 
 // A campaign with a workflow (editors only, sql/182) and a pipeline without a campaign (every member).
 await db.exec('GRANT ALL ON data_jobs, data_job_versions, data_job_runs TO authenticated');

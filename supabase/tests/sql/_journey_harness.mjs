@@ -1,4 +1,4 @@
-// Shared set-up for the journey tests: a PGlite database with every script through 181, two workspaces and helpers.
+// Shared set-up for the journey tests: a PGlite database with every script through 181 and 183, two workspaces and helpers.
 // Time never has to pass: tests move a person's times back with later() and run the engine again.
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -24,6 +24,7 @@ export async function setup() {
   await db.exec(sql);
   await db.exec(sql);
   ok(true, '181 runs (twice)');
+  await db.exec(readFileSync('supabase/sql/183_journey_starts.sql', 'utf8'));  // replaces two functions of 181, as on a live project
 
   const A = 'aaaaaaaa-0000-0000-0000-00000000000a', B = 'bbbbbbbb-0000-0000-0000-00000000000b';
   const UA = 'a1a1a1a1-0000-0000-0000-0000000000a1', UV = 'a2a2a2a2-0000-0000-0000-0000000000a2', UB = 'b1b1b1b1-0000-0000-0000-0000000000b1';

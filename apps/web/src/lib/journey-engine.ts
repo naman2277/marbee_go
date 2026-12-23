@@ -1,8 +1,8 @@
 // Journeys (D-072): the step catalog, the drawing the canvas saves and the calls to the engine in SQL 181.
 // The server decides what is valid and moves people; the browser only draws, asks and shows.
 import {
-  Bell, CalendarClock, Clock, DoorOpen, FlaskConical, Gift, GitBranch, Mail, Merge, MessageCircle, MessageSquare, Play,
-  Shuffle, Smartphone, Sparkles, Tags, UserCog, UserMinus, UserPlus, Webhook, Zap, type LucideIcon,
+  Bell, Bot, ClipboardList, Clock, DoorOpen, FlaskConical, Gift, GitBranch, Mail, Merge, MessageCircle, MessageSquare, Play,
+  Shuffle, Smartphone, Sparkles, Tags, UserCog, UserMinus, UserPlus, Users, Webhook, Zap, type LucideIcon,
 } from 'lucide-react';
 import { supabase } from './supabase';
 
@@ -27,6 +27,23 @@ export type JourneyCanvasJson = { v: 2; nodes: JourneyNode[]; edges: JourneyEdge
 // ---------------------------------------------------------------------------
 export type StepDef = { type: string; label: string; description: string; category: string; icon: LucideIcon; tint: string; defaults: StepConfig; /** No provider: drawn and explained, blocks publishing. */ off?: boolean };
 const pushDefaults = { title: '', body: '', url: '', ttl_hours: 24 };
+/** The four ways to start a journey. In the drawing each is the one step of type 'entry'; its settings say which one it is.
+ *  A form or chatbot is an event with a name of its own (SQL 183), so the engine treats both like any event. */
+export type StartKey = 'audience' | 'event' | 'form' | 'chatbot';
+export const STARTS: (StepDef & { key: StartKey })[] = [
+  { key: 'audience', type: 'entry', label: 'Audience Entry', description: 'When someone joins an audience', category: 'Start', icon: Users, tint: '#16a34a', defaults: { kind: 'audience', schedule: { repeat: 'hourly', joins: true }, reentry: 'never' } },
+  { key: 'event', type: 'entry', label: 'Event Trigger', description: 'When an event happens', category: 'Start', icon: Zap, tint: '#16a34a', defaults: { kind: 'event', event_type: '', rules: [], reentry: 'never' } },
+  { key: 'form', type: 'entry', label: 'Form Lead', description: 'When someone submits a live form', category: 'Start', icon: ClipboardList, tint: '#16a34a', defaults: { kind: 'event', source: 'form', event_type: 'marbee.form:', rules: [], reentry: 'never' } },
+  { key: 'chatbot', type: 'entry', label: 'Chatbot Lead', description: 'Details given to a chatbot', category: 'Start', icon: Bot, tint: '#16a34a', defaults: { kind: 'event', source: 'chatbot', event_type: 'marbee.chatbot:', rules: [], reentry: 'never' } },
+];
+export const startKey = (c: StepConfig): StartKey => (c.kind !== 'event' ? 'audience' : c.source === 'form' || c.source === 'chatbot' ? c.source : 'event');
+/** Another way in: its own settings, but the rules for entering again and the maximum stay. */
+export const startConfig = (key: StartKey, old: StepConfig = {}): StepConfig => {
+  const c: StepConfig = structuredClone(STARTS.find((s) => s.key === key)!.defaults);
+  for (const k of ['reentry', 'reentry_days', 'max_entries']) if (old[k]) c[k] = old[k];
+  if (key === 'audience' && c.reentry === 'always') c.reentry = 'never';
+  return c;
+};
 export const STEPS: StepDef[] = [
   { type: 'entry', label: 'Entry', description: 'Who enters, and when', category: 'Start', icon: Play, tint: '#16a34a', defaults: { kind: 'audience', schedule: { repeat: 'once' }, reentry: 'never' } },
   { type: 'send_web_push', label: 'Web push', description: 'Send a browser notification', category: 'Messages', icon: Bell, tint: '#4f46e5', defaults: pushDefaults },
@@ -36,8 +53,9 @@ export const STEPS: StepDef[] = [
   { type: 'send_rcs', label: 'RCS', description: 'Not connected yet', category: 'Messages', icon: MessageSquare, tint: '#94a3b8', defaults: {}, off: true },
   { type: 'send_in_app', label: 'In-app message', description: 'Not connected yet', category: 'Messages', icon: Smartphone, tint: '#94a3b8', defaults: {}, off: true },
   { type: 'send_app_push', label: 'App push', description: 'Not connected yet', category: 'Messages', icon: Smartphone, tint: '#94a3b8', defaults: {}, off: true },
-  { type: 'wait', label: 'Wait', description: 'Wait minutes, hours, days or weeks', category: 'Waits', icon: Clock, tint: '#d97706', defaults: { value: 1, unit: 'days' } },
-  { type: 'wait_until', label: 'Wait until', description: 'Until a date, or a time of day', category: 'Waits', icon: CalendarClock, tint: '#d97706', defaults: { mode: 'time', time: '10:00', days: [] } },
+  { type: 'wait', label: 'Wait', description: 'For a time, or until a time or date', category: 'Waits', icon: Clock, tint: '#d97706', defaults: { value: 1, unit: 'days' } },
+  // Offered as part of Wait; the engine keeps it as a type of its own.
+  { type: 'wait_until', label: 'Wait', description: 'For a time, or until a time or date', category: 'Waits', icon: Clock, tint: '#d97706', defaults: { mode: 'time', time: '10:00', days: [] } },
   { type: 'wait_event', label: 'Wait for event', description: 'Until something happens, or time runs out', category: 'Waits', icon: Zap, tint: '#d97706', defaults: { source: 'event', event_type: '', rules: [], timeout_value: 3, timeout_unit: 'days' } },
   { type: 'condition', label: 'Condition', description: 'Yes or No for each person', category: 'Paths', icon: GitBranch, tint: '#0891b2', defaults: { check: 'profile', root: { kind: 'group', operator: 'and', children: [] } } },
   { type: 'split_ab', label: 'A/B test', description: 'Compare paths; a person always gets the same one', category: 'Paths', icon: FlaskConical, tint: '#0891b2', defaults: { paths: [{ id: 'a', label: 'A', weight: 50 }, { id: 'b', label: 'B', weight: 50 }] } },
@@ -52,9 +70,12 @@ export const STEPS: StepDef[] = [
   { type: 'webhook', label: 'Webhook', description: 'Call another system', category: 'Actions', icon: Webhook, tint: '#059669', defaults: { url: '', method: 'POST', headers: '', payload_template: '', retry: 3, timeout: 10 } },
   { type: 'exit', label: 'Exit', description: 'The person leaves the journey', category: 'End', icon: DoorOpen, tint: '#dc2626', defaults: {} },
 ];
-export const STEP_CATEGORIES = ['Messages', 'Waits', 'Paths', 'AI and offers', 'Actions', 'End'];
+/** What the canvas offers. A drawing has one start, so choosing a start changes the one that is there. */
+export const PALETTE: (StepDef & { key: string })[] = [...STARTS.map((s) => ({ ...s, key: `entry:${s.key}` })), ...STEPS.filter((s) => s.type !== 'entry' && s.type !== 'wait_until').map((s) => ({ ...s, key: s.type }))];
+export const STEP_CATEGORIES = ['Start', 'Messages', 'Waits', 'Paths', 'AI and offers', 'Actions', 'End'];
 const STEP_BY_TYPE = new Map(STEPS.map((s) => [s.type, s]));
-export const stepDef = (type: string): StepDef => STEP_BY_TYPE.get(type)
+/** With the settings of a start step: which of the four it is. */
+export const stepDef = (type: string, c?: StepConfig): StepDef => (type === 'entry' && c ? STARTS.find((s) => s.key === startKey(c)) : STEP_BY_TYPE.get(type))
   ?? { type, label: 'Old step', description: 'Not a journey step any more', category: 'Messages', icon: Zap, tint: '#94a3b8', defaults: {}, off: true };
 
 export const txt = (v: unknown) => (v === null || v === undefined ? '' : String(v));
@@ -77,14 +98,21 @@ export function stepOuts(type: string, c: StepConfig): { id: string; label: stri
 }
 
 const REACTION: Record<string, string> = { opened: 'opens', clicked: 'clicks' };
-const ENTRY_REPEAT: Record<string, string> = { once: 'once', hourly: 'every hour', daily: 'every day', weekly: 'every week', monthly: 'every month' };
+const ENTRY_REPEAT: Record<string, string> = { joins: 'as people join', once: 'once', hourly: 'every hour', daily: 'every day', weekly: 'every week', monthly: 'every month' };
+/** How often an audience is read: joins, once, hourly, daily, weekly or monthly. */
+export const entryRepeat = (c: StepConfig): string => { const s = (c.schedule ?? {}) as StepConfig; return s.repeat === 'hourly' && s.joins === true ? 'joins' : txt(s.repeat) || 'once'; };
 /** One line under the step's name. `names` maps audience ids to names. */
 export function stepSummary(type: string, c: StepConfig, names: Record<string, string> = {}): string {
   const aud = names[txt(c.audience_id)] ?? (c.audience_id ? 'Chosen audience' : '');
   const span = (v: unknown, u: unknown) => (v ? `${txt(v)} ${Number(v) === 1 ? txt(u).replace(/s$/, '') : txt(u)}` : '');
   if (stepDef(type).off) return 'Not connected yet';
   switch (type) {
-    case 'entry': return c.kind === 'event' ? (c.event_type ? `When "${txt(c.event_type)}" happens` : 'Choose the event') : aud ? `${aud}, ${ENTRY_REPEAT[txt((c.schedule as StepConfig)?.repeat) || 'once']}` : 'Choose who enters';
+    case 'entry': switch (startKey(c)) {
+      case 'form': return c.source_name ? `"${txt(c.source_name)}" is submitted` : 'Choose the form';
+      case 'chatbot': return c.source_name ? `Details given to "${txt(c.source_name)}"` : 'Choose the chatbot';
+      case 'event': return c.event_type ? `When "${txt(c.event_type)}" happens` : 'Choose the event';
+      default: return aud ? `${aud}, ${ENTRY_REPEAT[entryRepeat(c)]}` : 'Choose the audience';
+    }
     case 'send_web_push': return txt(c.title) || 'Write the message';
     case 'wait': return span(c.value, c.unit) || 'Choose how long';
     case 'wait_until': return c.mode === 'date' ? (c.at ? txt(c.at).replace('T', ' ') : 'Choose a date') : `Next ${txt(c.time) || 'time of day'}`;
@@ -114,7 +142,7 @@ export function stepSummary(type: string, c: StepConfig, names: Record<string, s
 export function journeyValues(nodes: JourneyNode[]): string[] {
   const out = new Set<string>();
   for (const { data: { stepType: t, config: c } } of nodes) {
-    if (t === 'entry' && c.kind === 'event') { out.add('event.name'); list<StepConfig>(c.rules).forEach((r) => r.property && out.add(`event.${txt(r.property)}`)); }
+    if (t === 'entry' && c.kind === 'event') { if (startKey(c) === 'event') out.add('event.name'); list<string>(c.details).forEach((d) => out.add(`event.${d}`)); list<StepConfig>(c.rules).forEach((r) => r.property && out.add(`event.${txt(r.property)}`)); }
     if (t === 'wait_event' && c.source !== 'message') list<StepConfig>(c.rules).forEach((r) => r.property && out.add(`event.${txt(r.property)}`));
     if (t === 'ai_generate') { const o = list<StepConfig>(c.outputs); if (o.length) o.forEach((x) => out.add(txt(x.name))); else out.add(txt(c.output_field) || 'ai_text'); }
     if (t === 'ai_classify') out.add(txt(c.output_field) || 'category');
@@ -128,13 +156,13 @@ export function journeyValues(nodes: JourneyNode[]): string[] {
 // ---------------------------------------------------------------------------
 export const newId = (type: string) => `${type.replace(/^(send|audience|split)_/, '')}-${crypto.randomUUID().slice(0, 6)}`;
 export const newNode = (type: string, position: { x: number; y: number }, extra: StepConfig = {}): JourneyNode =>
-  ({ id: newId(type), type: 'journeyStep', position, data: { label: stepDef(type).label, stepType: type, config: { ...structuredClone(stepDef(type).defaults), ...extra } } });
+  ({ id: newId(type), type: 'journeyStep', position, data: { label: type === 'entry' ? stepDef(type, extra).label : stepDef(type).label, stepType: type, config: { ...structuredClone(stepDef(type).defaults), ...extra } } });
 
 export function starterJourney(): JourneyCanvasJson {
   const at = (type: string, x: number, id: string) => ({ ...newNode(type, { x, y: 200 }), id });
   return {
     v: 2, settings: { timezone: 'Asia/Kolkata' },
-    nodes: [at('entry', 80, 'entry'), at('send_web_push', 400, 'message'), at('exit', 720, 'exit')],
+    nodes: [{ ...newNode('entry', { x: 80, y: 200 }, startConfig('audience')), id: 'entry' }, at('send_web_push', 400, 'message'), at('exit', 720, 'exit')],
     edges: [{ id: 'e-entry', source: 'entry', target: 'message', sourceHandle: 'next' }, { id: 'e-message', source: 'message', target: 'exit', sourceHandle: 'next' }],
   };
 }
@@ -236,7 +264,7 @@ export type TestStep = { n: string; e: string; d: Record<string, unknown> };
 export type TestResult = CheckResult & { people?: { customer_id: string; name: string; steps: TestStep[] }[] };
 
 export class EngineMissingError extends Error {
-  constructor() { super('The journey engine is not installed in this database yet. Run supabase/sql/181_journey_engine.sql once in the SQL editor.'); }
+  constructor() { super('The journey engine is not installed in this database yet. Run supabase/sql/181_journey_engine.sql and 183_journey_starts.sql once in the SQL editor.'); }
 }
 async function call<T>(fn: string, args: Record<string, unknown>): Promise<T> {
   const { data, error } = await supabase.rpc(fn, args);
@@ -289,6 +317,22 @@ export async function fetchEventTypes(tenantId: string, environment: string): Pr
   const { data } = await supabase.from('events').select('event_type').eq('tenant_id', tenantId).eq('environment', environment).order('timestamp', { ascending: false }).limit(500);
   return [...new Set((data ?? []).map((r) => txt(r.event_type)))].filter(Boolean).sort();
 }
+/** Live forms and chatbots a journey can start from, with the names of the details people give. */
+export type LeadSource = { id: string; name: string; details: string[]; /** Something to know before choosing it. */ note: string };
+export async function fetchLeadSources(kind: 'form' | 'chatbot', tenantId: string, environment: string): Promise<LeadSource[]> {
+  if (kind === 'form') {
+    const { data, error } = await supabase.from('forms').select('id, name, fields, schema_mapping').eq('tenant_id', tenantId).eq('environment', environment).eq('status', 'published').order('name');
+    if (error) throw new Error(error.message);
+    return (data ?? []).map((f) => ({ id: f.id, name: f.name, details: list<{ name?: string }>(f.fields).map((x) => txt(x.name)).filter((n) => DETAIL.test(n)), note: '' }));
+  }
+  const { data, error } = await supabase.from('mb_chatbots').select('id, name, target_schema_id').eq('tenant_id', tenantId).eq('environment', environment).eq('status', 'published').order('name');
+  if (error) throw new Error(error.message);
+  const f = data?.length ? await supabase.from('mb_chatbot_fields').select('chatbot_id, field_key').in('chatbot_id', data.map((b) => b.id)) : { data: [], error: null };
+  if (f.error) throw new Error(f.error.message);
+  return (data ?? []).map((b) => ({ id: b.id, name: b.name, details: (f.data ?? []).filter((x) => x.chatbot_id === b.id).map((x) => txt(x.field_key)).filter((n) => DETAIL.test(n)), note: b.target_schema_id ? '' : 'This chatbot does not save people as customers, so only people you already know can enter.' }));
+}
+/** Names the engine accepts as {{event.name}} (journey__event_vars, SQL 181). */
+const DETAIL = /^[A-Za-z0-9_]{1,50}$/;
 /** Fixed lists can be changed by hand; rule audiences are worked out again each time. */
 export async function fetchAudiencesForJourney(tenantId: string, environment: string): Promise<{ id: string; name: string; fixed: boolean; members: number }[]> {
   const { data, error } = await supabase.from('audiences').select('id, name, cohort_type, schema_slug, member_count').eq('tenant_id', tenantId).eq('environment', environment).order('name');
@@ -315,7 +359,7 @@ export function describeEvent(e: { event: string; details?: Record<string, unkno
   const why = txt(d.why ?? d.reason ?? d.error);
   const until = d.until ? ` until ${when(txt(d.until))}` : '';
   switch (e.event) {
-    case 'entered': return { text: d.event ? `Entered the journey because "${txt(d.event)}" happened` : d.version ? 'Entered the journey' : 'Reached this step', tone: 'plain' };
+    case 'entered': return { text: txt(d.event).startsWith('marbee.form:') ? 'Entered the journey by submitting the form' : txt(d.event).startsWith('marbee.chatbot:') ? 'Entered the journey by giving their details to the chatbot' : d.event ? `Entered the journey because "${txt(d.event)}" happened` : d.version ? 'Entered the journey' : 'Reached this step', tone: 'plain' };
     case 'waiting': return { text: `Waiting${until}`, tone: 'wait' };
     case 'held': return { text: `Message held${until}${why ? `: ${why}` : ''}`, tone: 'wait' };
     case 'queued': return d.test

@@ -36,7 +36,7 @@ function Counts({ id, type }: { id: string; type: string }) {
 /** The same cards and circles as the campaign canvas. */
 export const StepNode = memo(function StepNode({ id, data, selected, isConnectable }: NodeProps<JourneyNode['data']>) {
   const { counts, problems, audiences } = useContext(StudioContext);
-  const def = stepDef(data.stepType);
+  const def = stepDef(data.stepType, data.config);
   const Icon = def.icon;
   const outs = stepOuts(data.stepType, data.config);
   const problem = problems[id];
