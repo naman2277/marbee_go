@@ -73,7 +73,7 @@ export function JourneyReportPage() {
       </div>
       {error && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700">{error.message}</p>}
       {!error && (!r || !s) ? <p className="py-12 text-center text-sm text-slate-500">Working out the report…</p>
-        : r?.people && s?.totals ? <Body r={r} steps={steps} metric={metric} setMetric={setMetric} map={<JourneyMap journeyId={id} stats={s} draft={draft} tenantId={tenantId} environment={environment} onPeople={people} />} inside={s.totals.inside} onPeople={people} />
+        : r?.people && s?.totals ? <Body r={r} steps={steps} metric={metric} setMetric={setMetric} map={<JourneyMap journeyId={id} name={name ?? 'Journey'} stats={s} draft={draft} tenantId={tenantId} environment={environment} onPeople={people} />} inside={s.totals.inside} onPeople={people} />
         : !error && <SectionCard><p className="py-8 text-center text-sm text-slate-500">The report fills once the journey is published and people enter.</p></SectionCard>}
     </div>
   );
