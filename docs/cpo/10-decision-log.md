@@ -1387,3 +1387,10 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Not changed:** when what the text is about is blank (a review, a ticket, a product, or `{{name}}`, which can be a product), the AI is still not called. Translate and Classify still need their input.
 - **Applies to** AI Generate and AI Personalize in campaigns, pipelines and journeys. **Cost:** one AI call more for each such person; "Max rows" still caps it.
 - **Rollback:** revert the commit and deploy `journey-worker` and `pipeline-run-worker` again. No SQL.
+
+## D-088 · Journeys use the one eligibility check (2026-12-23) — APPROVED by the founder 2026-12-23
+- **Problem:** journeys ignore the Suppression hub and suppression rules; campaigns only record matches and no screen says so; the frequency-cap rule counts one row per device, so one push to two devices counts twice. Spec: `specs/2026-12-23-journeys-eligibility.md` (extends D-056).
+- **Selected:** fix the count (sql/151, edited in place); one check per batch inside the journey engine (sql/181); a visible Recording only / Blocking switch for campaigns and journeys; marketing or transactional per message step.
+- **Rejected:** a check per person (about 90 times slower in the local measurement); a separate override of sql/181 (lost when 181 is re-run); blocking by default (would change live sends without warning).
+- **Cost:** ₹0. **Priority:** P1.
+- **Verdict (CTO):** APPROVE WITH CONDITIONS — recording stays the default; starts after the Journeys session's current work is merged; founder validates on dev.

@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { Badge, Button, EmptyState } from '@/components/ui';
 import { CreateServiceModal } from '@/components/subscriptions/CreateServiceModal';
+import { EligibilityModeStrip } from '@/components/subscriptions/EligibilityModeStrip';
 import { SuppressionHubTab } from '@/components/subscriptions/SuppressionHubTab';
 import { SuppressionRulesTab } from '@/components/subscriptions/SuppressionRulesTab';
 import { useAuth } from '@/contexts/AuthContext';
@@ -157,6 +158,7 @@ export function SubscriptionsPage() {
       {/* Content */}
       <div className="flex-1 overflow-y-auto">
         <div className="max-w-7xl mx-auto px-6 py-6">
+          {(tab === 'suppressions' || tab === 'rules') && <EligibilityModeStrip />}
           {tab === 'suppressions' ? (
             <SuppressionHubTab />
           ) : tab === 'rules' ? (
