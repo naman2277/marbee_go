@@ -227,13 +227,13 @@ BEGIN
         WHEN 'profile' THEN
           IF jsonb_typeof(c -> 'root' -> 'children') IS DISTINCT FROM 'array' OR jsonb_array_length(c -> 'root' -> 'children') = 0 THEN e := e || 'Add at least one rule'::text;
           ELSE
-            BEGIN PERFORM public.audience_compile(jsonb_build_object('schemaSlug', 'customer', 'root', c -> 'root'), p_tenant, p_env);
+            BEGIN PERFORM public.journey__rule(jsonb_build_object('schemaSlug', 'customer', 'root', c -> 'root'), p_tenant, p_env);
             EXCEPTION WHEN others THEN e := e || regexp_replace(split_part(SQLERRM, E'\n', 1), '^AUD_[A-Z_]+:\s*', ''); END;
           END IF;
         WHEN 'audience' THEN
           IF public.journey__fixed_audience(p_tenant, p_env, c ->> 'audience_id') = 'none' THEN e := e || 'Choose an audience'::text;
           ELSE
-            BEGIN PERFORM public.audience_compile(jsonb_build_object('audience_id', c ->> 'audience_id'), p_tenant, p_env);
+            BEGIN PERFORM public.journey__rule(jsonb_build_object('audience_id', c ->> 'audience_id'), p_tenant, p_env);
             EXCEPTION WHEN others THEN e := e || regexp_replace(split_part(SQLERRM, E'\n', 1), '^AUD_[A-Z_]+:\s*', ''); END;
           END IF;
         WHEN 'event' THEN

@@ -407,13 +407,31 @@ RETURNS JSONB LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $$
 $$;
 
 -- Is one person in an audience now? Fixed lists read the list; rule audiences check the rules on this person.
+-- Rules as a check on c (the customer). An audience on the Web Push Subscriber schema (176) is a set of devices: a customer is in it when one
+-- of their devices matches. Profile rules may use the subscriber's fields too (push.browser ...); rules in one group look at the same device.
+CREATE OR REPLACE FUNCTION public.journey__push_audience(p_tenant UUID, p_env TEXT, p_id UUID)
+RETURNS BOOLEAN LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
+  SELECT EXISTS (SELECT 1 FROM public.audiences a WHERE a.id = p_id AND a.tenant_id = p_tenant AND a.environment = p_env AND public.push_audience__is(p_tenant, p_env, a.schema_slug));
+$$;
+CREATE OR REPLACE FUNCTION public.journey__rule(p_def JSONB, p_tenant UUID, p_env TEXT)
+RETURNS TEXT LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
+DECLARE own TEXT := 's.customer_id = c.id AND s.tenant_id = c.tenant_id AND s.environment = c.environment';
+BEGIN
+  IF p_def ? 'audience_id' AND public.journey__push_audience(p_tenant, p_env, (p_def ->> 'audience_id')::uuid) THEN
+    RETURN 'EXISTS (SELECT 1 FROM public.web_push_subscribers s WHERE ' || own || ' AND (' || public.push_audience_compile(p_def, p_tenant, p_env) || '))';
+  ELSIF p_def ? 'root' AND jsonb_path_exists(p_def -> 'root', 'strict $.**.property ? (@ starts with "push.")', silent => TRUE) THEN
+    RETURN 'EXISTS (SELECT 1 FROM (SELECT 1) z LEFT JOIN public.web_push_subscribers s ON ' || own || ' WHERE (' || public.push_audience_compile(p_def, p_tenant, p_env) || '))';
+  END IF;
+  RETURN public.audience_compile(p_def, p_tenant, p_env);
+END $$;
+
 CREATE OR REPLACE FUNCTION public.journey__in_audience(p_tenant UUID, p_env TEXT, p_audience UUID, p_customer UUID)
 RETURNS BOOLEAN LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
 DECLARE kind TEXT; r BOOLEAN;
 BEGIN
   SELECT cohort_type INTO kind FROM public.audiences WHERE id = p_audience AND tenant_id = p_tenant AND environment = p_env;
   IF NOT FOUND THEN RAISE EXCEPTION 'The audience used by this step no longer exists'; END IF;
-  IF kind = 'static' THEN
+  IF kind = 'static' AND NOT public.journey__push_audience(p_tenant, p_env, p_audience) THEN
     -- The same source the entry reads: the imported rows, else the saved list, else the member table.
     IF EXISTS (SELECT 1 FROM public.audience_lists l WHERE l.audience_id = p_audience) THEN
       RETURN EXISTS (SELECT 1 FROM public.audience_list_members m WHERE m.audience_id = p_audience AND m.customer_id = p_customer);
@@ -425,7 +443,7 @@ BEGIN
     RETURN EXISTS (SELECT 1 FROM public.cohort_members m WHERE m.cohort_id = p_audience AND m.customer_id = p_customer);
   END IF;
   EXECUTE 'SELECT EXISTS (SELECT 1 FROM public.customers c WHERE c.id = $3 AND c.tenant_id = $1 AND c.environment = $2 AND '
-    || public.audience_compile(jsonb_build_object('audience_id', p_audience), p_tenant, p_env) || ')' INTO r USING p_tenant, p_env, p_customer;
+    || public.journey__rule(jsonb_build_object('audience_id', p_audience), p_tenant, p_env) || ')' INTO r USING p_tenant, p_env, p_customer;
   RETURN r;
 END $$;
 
@@ -462,7 +480,7 @@ BEGIN
   IF p_id IS NULL OR p_id !~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN RETURN 'none'; END IF;
   SELECT cohort_type, schema_slug INTO a FROM public.audiences WHERE id = p_id::uuid AND tenant_id = p_tenant AND environment = p_env;
   IF NOT FOUND THEN RETURN 'none'; END IF;
-  RETURN a.cohort_type;
+  RETURN CASE WHEN public.push_audience__is(p_tenant, p_env, a.schema_slug) THEN 'push' ELSE a.cohort_type END;
 END $$;
 
 -- Problems of one step's settings (empty = fine).
@@ -506,13 +524,13 @@ BEGIN
         WHEN 'profile' THEN
           IF jsonb_typeof(c -> 'root' -> 'children') IS DISTINCT FROM 'array' OR jsonb_array_length(c -> 'root' -> 'children') = 0 THEN e := e || 'Add at least one rule'::text;
           ELSE
-            BEGIN PERFORM public.audience_compile(jsonb_build_object('schemaSlug', 'customer', 'root', c -> 'root'), p_tenant, p_env);
+            BEGIN PERFORM public.journey__rule(jsonb_build_object('schemaSlug', 'customer', 'root', c -> 'root'), p_tenant, p_env);
             EXCEPTION WHEN others THEN e := e || regexp_replace(split_part(SQLERRM, E'\n', 1), '^AUD_[A-Z_]+:\s*', ''); END;
           END IF;
         WHEN 'audience' THEN
           IF public.journey__fixed_audience(p_tenant, p_env, c ->> 'audience_id') = 'none' THEN e := e || 'Choose an audience'::text;
           ELSE
-            BEGIN PERFORM public.audience_compile(jsonb_build_object('audience_id', c ->> 'audience_id'), p_tenant, p_env);
+            BEGIN PERFORM public.journey__rule(jsonb_build_object('audience_id', c ->> 'audience_id'), p_tenant, p_env);
             EXCEPTION WHEN others THEN e := e || regexp_replace(split_part(SQLERRM, E'\n', 1), '^AUD_[A-Z_]+:\s*', ''); END;
           END IF;
         WHEN 'event' THEN
@@ -730,7 +748,7 @@ BEGIN
     IF public.journey__fixed_audience(p_tenant, p_env, ent ->> 'audience_id') = 'none' THEN
       err := err || jsonb_build_object('node_id', start_id, 'message', 'Choose the audience that enters');
     ELSE
-      BEGIN PERFORM public.audience_compile(jsonb_build_object('audience_id', ent ->> 'audience_id'), p_tenant, p_env);
+      BEGIN PERFORM public.journey__rule(jsonb_build_object('audience_id', ent ->> 'audience_id'), p_tenant, p_env);
       EXCEPTION WHEN others THEN err := err || jsonb_build_object('node_id', start_id, 'message', regexp_replace(split_part(SQLERRM, E'\n', 1), '^AUD_[A-Z_]+:\s*', '')); END;
     END IF;
     IF coalesce(ent -> 'schedule' ->> 'repeat', 'once') NOT IN ('once', 'hourly', 'daily', 'weekly', 'monthly')
@@ -801,8 +819,9 @@ BEGIN
   END IF;
   SELECT array_agg(w.id) INTO devs FROM (SELECT w.id FROM public.web_push_subscribers w
     WHERE w.tenant_id = p_i.tenant_id AND w.environment = p_i.environment AND w.customer_id = p_i.customer_id
+      AND (p_i.context -> '_devs' IS NULL OR p_i.context -> '_devs' ? w.id::text)  -- entered from an audience of devices
       AND w.subscription_status = 'active' AND coalesce(w.permission_status, 'granted') = 'granted' ORDER BY w.last_seen DESC NULLS LAST LIMIT 20) w;
-  IF devs IS NULL THEN RETURN '{"r":"skipped","why":"No device that accepts web push"}'; END IF;
+  IF devs IS NULL THEN RETURN jsonb_build_object('r', 'skipped', 'why', CASE WHEN p_i.context ? '_devs' THEN 'The device they entered with does not accept web push any more' ELSE 'No device that accepts web push' END); END IF;
   content := public.push_render_content(cfg -> 'content', p_vars, tz, p_node ->> 'label');
   IF p_test THEN RETURN jsonb_build_object('r', 'queued', 'devices', cardinality(devs), 'title', content ->> 'title', 'body', content ->> 'body'); END IF;
 
@@ -967,7 +986,7 @@ BEGIN
           CASE coalesce(cfg ->> 'check', 'profile')
             WHEN 'profile' THEN
               EXECUTE 'SELECT EXISTS (SELECT 1 FROM public.customers c WHERE c.id = $3 AND c.tenant_id = $1 AND c.environment = $2 AND '
-                || coalesce(node ->> 'pred', public.audience_compile(jsonb_build_object('schemaSlug', 'customer', 'root', cfg -> 'root'), i.tenant_id, i.environment)) || ')' INTO b USING i.tenant_id, i.environment, i.customer_id;
+                || coalesce(node ->> 'pred', public.journey__rule(jsonb_build_object('schemaSlug', 'customer', 'root', cfg -> 'root'), i.tenant_id, i.environment)) || ')' INTO b USING i.tenant_id, i.environment, i.customer_id;
             WHEN 'audience' THEN b := public.journey__in_audience(i.tenant_id, i.environment, (cfg ->> 'audience_id')::uuid, i.customer_id);
             WHEN 'reachable' THEN
               EXECUTE 'SELECT EXISTS (SELECT 1 FROM public.customers c WHERE c.id = $3 AND ' || public.audience__reach('web_push') || ')' INTO b USING i.tenant_id, i.environment, i.customer_id;
@@ -1385,14 +1404,28 @@ END $$;
 -- One audience entry that is due.
 CREATE OR REPLACE FUNCTION public.journey__run_entry()
 RETURNS INT LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-DECLARE r public.journey_runtime; ids UUID[];
+DECLARE r public.journey_runtime; ids UUID[]; aud UUID;
 BEGIN
   SELECT * INTO r FROM public.journey_runtime q WHERE q.state = 'live' AND q.next_entry_at <= now() AND public.tenant_is_active(q.tenant_id)
   ORDER BY q.next_entry_at LIMIT 1 FOR UPDATE SKIP LOCKED;
   IF NOT FOUND THEN RETURN 0; END IF;
   BEGIN
-    ids := ARRAY(SELECT public.audience_members_for(r.tenant_id, r.environment, (r.entry ->> 'audience_id')::uuid, 10, 1000000));
-    PERFORM public.journey__enter(r, ids);
+    aud := (r.entry ->> 'audience_id')::uuid;
+    IF public.journey__push_audience(r.tenant_id, r.environment, aud) THEN
+      -- The known customers of its devices, without those on the general exclusion list (as audience_members_for).
+      EXECUTE 'SELECT array_agg(c.id) FROM public.customers c WHERE c.tenant_id = $1 AND c.environment = $2 AND c.deleted_at IS NULL AND c.status <> ''merged'''
+        || ' AND NOT EXISTS (SELECT 1 FROM public.exclusions x WHERE x.tenant_id = $1 AND x.environment = $2 AND x.customer_id = c.id AND x.channel IS NULL AND x.start_date <= current_date AND (x.end_date IS NULL OR x.end_date >= current_date))'
+        || ' AND ' || public.journey__rule(jsonb_build_object('audience_id', aud), r.tenant_id, r.environment) INTO ids USING r.tenant_id, r.environment;
+      PERFORM public.journey__enter(r, coalesce(ids, '{}'));
+      -- Their messages go to the devices that matched, not to every device they have.
+      EXECUTE 'UPDATE public.journey_instances i SET context = coalesce(i.context, ''{}'') || jsonb_build_object(''_devs'', d.ids) FROM (SELECT s.customer_id, jsonb_agg(s.id) AS ids'
+        || ' FROM public.web_push_subscribers s JOIN public.customers c ON c.id = s.customer_id AND c.tenant_id = s.tenant_id AND c.environment = s.environment'
+        || ' WHERE s.tenant_id = $1 AND s.environment = $2 AND (' || public.push_audience_compile(jsonb_build_object('audience_id', aud), r.tenant_id, r.environment) || ') GROUP BY 1) d'
+        || ' WHERE i.journey_id = $3 AND i.customer_id = d.customer_id AND i.step_state = ''new'' AND i.step_entered_at = now() AND i.published_version_id IS NOT NULL' USING r.tenant_id, r.environment, r.journey_id;
+    ELSE
+      ids := ARRAY(SELECT public.audience_members_for(r.tenant_id, r.environment, aud, 10, 1000000));
+      PERFORM public.journey__enter(r, ids);
+    END IF;
     UPDATE public.journey_runtime SET last_entry_at = now(), next_entry_at = public.journey__next_entry(entry, timezone, now()), last_error = NULL WHERE journey_id = r.journey_id;
   EXCEPTION WHEN others THEN
     UPDATE public.journey_runtime SET next_entry_at = now() + interval '15 minutes', last_error_at = now(),
@@ -1421,7 +1454,7 @@ DECLARE k TEXT; n JSONB;
 BEGIN
   FOR k, n IN SELECT key, value FROM jsonb_each(p_g -> 'nodes') WHERE value ->> 'type' = 'condition' AND coalesce(value -> 'config' ->> 'check', 'profile') = 'profile' LOOP
     BEGIN
-      p_g := jsonb_set(p_g, ARRAY['nodes', k, 'pred'], to_jsonb(public.audience_compile(jsonb_build_object('schemaSlug', 'customer', 'root', n -> 'config' -> 'root'), p_tenant, p_env)));
+      p_g := jsonb_set(p_g, ARRAY['nodes', k, 'pred'], to_jsonb(public.journey__rule(jsonb_build_object('schemaSlug', 'customer', 'root', n -> 'config' -> 'root'), p_tenant, p_env)));
     EXCEPTION WHEN others THEN NULL;  -- the step itself reports it, per person
     END;
   END LOOP;

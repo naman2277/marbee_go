@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import ReactFlow, { applyEdgeChanges, applyNodeChanges, Background, BackgroundVariant, Controls, MiniMap, ReactFlowProvider, useReactFlow, type Connection, type EdgeChange, type NodeChange } from 'reactflow';
+import ReactFlow, { applyNodeChanges, Background, BackgroundVariant, Controls, MiniMap, ReactFlowProvider, useReactFlow, type Connection, type Edge, type NodeChange } from 'reactflow';
 import 'reactflow/dist/style.css';
 import { ArrowLeft, BarChart3, FlaskConical, Loader2, MoreHorizontal, Pause, Play, Plus, Redo2, Rocket, Search, Settings, ShieldCheck, Square, Undo2, X } from 'lucide-react';
-import { engineProblem, entryRepeat, fetchAudiencesForJourney, makesLoop, newNode, ownName, PALETTE, startConfig, startKey, STARTS, stepDef, stepOuts, STATE_META, STEP_CATEGORIES, txt, when, writeCanvas, type CheckResult, type JourneyCanvasJson, type JourneyEdge, type JourneyNode, type JourneyStats, type StateAction, type StartKey, type TestResult } from '@/lib/journey-engine';
+import { engineProblem, entryRepeat, fetchAudiencesForJourney, makesLoop, newNode, ownName, PALETTE, startConfig, startKey, STARTS, stepDef, stepOuts, STATE_META, STEP_CATEGORIES, txt, when, writeCanvas, type CheckResult, type JourneyCanvasJson, type JourneyNode, type JourneyStats, type StateAction, type StartKey, type TestResult } from '@/lib/journey-engine';
 import { cn } from '@/lib/utils';
 import { StepInspector } from './StepInspector';
 import { ProblemsPanel, SettingsPanel, TestPanel } from './SidePanels';
@@ -47,7 +47,10 @@ function Studio(p: StudioProps) {
   const [doc, setDocRaw] = useState<Doc>(() => ({ nodes: p.initial.nodes, edges: p.initial.edges, settings: p.initial.settings }));
   const docRef = useRef(doc); docRef.current = doc;
   const history = useRef<{ past: Doc[]; future: Doc[]; at: number }>({ past: [], future: [], at: 0 });
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setOpen] = useState<string | null>(null);
+  /** What Delete, copy and dragging work on: one step or several. The open step is always one of them. */
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  const setSelected = useCallback((id: string | null) => { setOpen(id); setPicked(new Set(id ? [id] : [])); }, []);
   const [selectedEdge, setSelectedEdge] = useState<string | null>(null);
   const [panel, setPanel] = useState<'settings' | 'problems' | 'test' | null>(null);
   const [palette, setPalette] = useState(p.canEdit);
@@ -178,15 +181,56 @@ function Studio(p: StudioProps) {
     setError('');
     edit((d) => ({ ...d, edges: [...d.edges.filter((e) => !(e.source === source && (e.sourceHandle ?? 'next') === out)), ...(target ? [{ id: `e-${source}-${out}-${target}`, source, target, sourceHandle: out }] : [])] }));
   };
-  const remove = (id: string) => {
-    if (docRef.current.nodes.find((n) => n.id === id)?.data.stepType === 'entry') return;
-    edit((d) => {
-      // Close the gap when one step led straight on.
-      const into = d.edges.filter((e) => e.target === id), out = d.edges.filter((e) => e.source === id);
-      const rest = d.edges.filter((e) => e.source !== id && e.target !== id);
-      return { ...d, nodes: d.nodes.filter((n) => n.id !== id), edges: out.length === 1 ? [...rest, ...into.map((e) => ({ ...e, id: `e-${e.source}-${e.sourceHandle ?? 'next'}-${out[0].target}`, target: out[0].target }))] : rest };
-    });
+  /** As in campaigns: the steps go, with the links on them. */
+  const remove = (ids: ReadonlySet<string>) => {
+    const start = docRef.current.nodes.some((n) => ids.has(n.id) && n.data.stepType === 'entry');
+    edit((d) => ({ ...d, nodes: d.nodes.filter((n) => !ids.has(n.id)), edges: d.edges.filter((e) => !ids.has(e.source) && !ids.has(e.target)) }));
     setSelected(null);
+    if (start && !ro) setNotice('The journey has no start now. Choose one under Start, or press Undo.');
+  };
+  const cut = (id: string) => { edit((d) => ({ ...d, edges: d.edges.filter((e) => e.id !== id) })); setSelectedEdge(null); };
+  const clip = useRef<Pick<Doc, 'nodes' | 'edges'>>({ nodes: [], edges: [] });
+  const copy = () => { const { nodes, edges } = docRef.current; if (picked.size) clip.current = { nodes: nodes.filter((n) => picked.has(n.id)), edges: edges.filter((e) => picked.has(e.source) && picked.has(e.target)) }; };
+  const paste = () => {
+    if (ro) return;
+    const { nodes } = docRef.current, ids = new Map<string, string>(), added: JourneyNode[] = [];
+    for (const n of clip.current.nodes) {
+      if (n.data.stepType === 'entry' && nodes.some((x) => x.data.stepType === 'entry')) continue;  // a journey has one start
+      const fresh = newNode(n.data.stepType, { x: n.position.x + 40, y: n.position.y + 40 }, structuredClone(n.data.config));
+      ids.set(n.id, fresh.id);
+      added.push(ownName({ ...fresh, data: { ...fresh.data, label: n.data.label } }, [...nodes, ...added]));
+    }
+    if (!added.length) return;
+    const links = clip.current.edges.flatMap((e) => { const source = ids.get(e.source), target = ids.get(e.target); return source && target ? [{ id: `e-${source}-${e.sourceHandle ?? 'next'}-${target}`, source, target, sourceHandle: e.sourceHandle }] : []; });
+    edit((d) => ({ ...d, nodes: [...d.nodes, ...added], edges: [...d.edges, ...links] }));
+    setSelected(added.length === 1 ? added[0].id : null);
+    setPicked(new Set(added.map((n) => n.id)));
+  };
+  // ---- taking a link off: drop its end on another step to move it, or on empty canvas to remove it
+  const grabbed = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const spot = (e: MouseEvent | TouchEvent | React.MouseEvent) => { const t = 'changedTouches' in e ? e.changedTouches[0] : e; return { x: t.clientX, y: t.clientY }; };
+  const onGrab = (nodeId: string, out: string | null, e: React.MouseEvent) => {
+    if (ro) return false;
+    const mine = docRef.current.edges.filter((x) => (out === null ? x.target === nodeId : x.source === nodeId && (x.sourceHandle ?? 'next') === out));
+    const edge = mine.find((x) => x.id === selectedEdge) ?? mine[mine.length - 1];
+    const end = edge && document.querySelector(`[data-testid="rf__edge-${CSS.escape(edge.id)}"] .react-flow__edgeupdater-target`);
+    if (!end) return false;
+    end.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: e.clientX, clientY: e.clientY, view: window }));
+    return true;
+  };
+  const relink = (old: Edge, c: Connection) => {
+    if (grabbed.current) grabbed.current.moved = true;
+    const source = c.source, target = c.target, out = c.sourceHandle ?? 'next';
+    if (!source || !target || (old.source === source && old.target === target && (old.sourceHandle ?? 'next') === out)) return;
+    const rest = docRef.current.edges.filter((e) => e.id !== old.id && !(e.source === source && (e.sourceHandle ?? 'next') === out));
+    if (source === target || makesLoop(rest, source, target)) { setError('A path cannot lead back to an earlier step. Journeys only move forward.'); return; }
+    setError('');
+    edit((d) => ({ ...d, edges: [...rest, { id: `e-${source}-${out}-${target}`, source, target, sourceHandle: out }] }));
+  };
+  const dropped = (e: MouseEvent | TouchEvent, edge: Edge) => {
+    const g = grabbed.current, at = spot(e);
+    grabbed.current = null;
+    if (g && !g.moved && Math.hypot(at.x - g.x, at.y - g.y) > 8) cut(edge.id);
   };
   const setNode = (id: string, data: Partial<JourneyNode['data']>) => edit((d) => {
     const nodes = d.nodes.map((n) => (n.id === id ? { ...n, data: { ...n.data, ...data } } : n));
@@ -194,21 +238,38 @@ function Studio(p: StudioProps) {
     return { ...d, nodes, edges: d.edges.filter((e) => e.source !== id || outs.has(e.sourceHandle ?? 'next')) };
   });
   const onNodesChange = (ch: NodeChange[]) => {
-    const own = ch.filter((c) => c.type !== 'remove');
+    const picks = ch.flatMap((c) => (c.type === 'select' ? [c] : []));
+    if (picks.length) setPicked((s) => { const n = new Set(s); picks.forEach((c) => (c.selected ? n.add(c.id) : n.delete(c.id))); return n; });
+    const own = ch.filter((c) => c.type !== 'remove' && c.type !== 'select');
     if (own.some((c) => c.type === 'position' && c.position)) edit((d) => ({ ...d, nodes: applyNodeChanges(own, d.nodes as never) as unknown as JourneyNode[] }));
     else if (own.length) setDocRaw((d) => ({ ...d, nodes: applyNodeChanges(own, d.nodes as never) as unknown as JourneyNode[] }));
   };
-  const onEdgesChange = (ch: EdgeChange[]) => { const own = ch.filter((c) => c.type === 'select'); if (own.length) setDocRaw((d) => ({ ...d, edges: applyEdgeChanges(own, d.edges as never) as unknown as JourneyEdge[] })); };
+  /** A click opens the step. With Shift or Ctrl it is added to the selection, or taken out. */
+  const clickNode = (e: React.MouseEvent, id: string) => {
+    setPanel(null); setTestPath([]); setSelectedEdge(null);
+    if (!(e.shiftKey || e.ctrlKey || e.metaKey)) { setSelected(id); return; }
+    const next = new Set(pickedBefore.current);
+    if (!next.delete(id)) next.add(id);
+    setOpen(null); setPicked(next);
+  };
+  /** The selection when the mouse went down: the canvas library changes it before the click arrives. */
+  const pickedBefore = useRef<ReadonlySet<string>>(new Set());
+  const dragFrom = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     const f = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
       if (el.closest('input, textarea, select, [contenteditable], [role="dialog"]')) return;
-      const mod = e.ctrlKey || e.metaKey;
+      const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+      if (document.body.getAttribute('data-email-studio-active') === 'true') return;
+      if (mod && k === 'a') { e.preventDefault(); setSelected(null); setPicked(new Set(docRef.current.nodes.map((n) => n.id))); return; }
+      if (mod && k === 'c' && picked.size && !window.getSelection()?.toString()) { e.preventDefault(); copy(); return; }
+      if (mod && k === 'x' && picked.size && !ro) { e.preventDefault(); copy(); remove(picked); return; }
+      if (mod && k === 'v' && !ro) { e.preventDefault(); paste(); return; }
       if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) travel('future', 'past'); else travel('past', 'future'); }
       else if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); travel('future', 'past'); }
-      else if ((e.key === 'Delete' || e.key === 'Backspace') && !ro) { if (selectedEdge) { edit((d) => ({ ...d, edges: d.edges.filter((x) => x.id !== selectedEdge) })); setSelectedEdge(null); } else if (selected) remove(selected); }
-      else if (e.key === 'Escape') { setSelected(null); setPanel(null); setMenu(false); }
+      else if ((e.key === 'Delete' || e.key === 'Backspace') && !ro) { e.preventDefault(); if (selectedEdge) cut(selectedEdge); else if (picked.size) remove(picked); }
+      else if (e.key === 'Escape') { setSelected(null); setSelectedEdge(null); setPanel(null); setMenu(false); }
       else if (e.key === 'Enter') { const id = el.closest<HTMLElement>('.react-flow__node')?.dataset.id; if (id) { setPanel(null); setSelected(id); } }
     };
     document.addEventListener('keydown', f);
@@ -224,9 +285,11 @@ function Studio(p: StudioProps) {
     return out;
   }, [check]);
   const counts = state === 'draft' ? null : p.stats?.nodes ?? {};
-  const ctx = useMemo(() => ({ counts, problems, audiences, onPeople: p.onPeople }), [counts, problems, audiences, p.onPeople]);
+  const act = useRef({ onGrab, cut }); act.current = { onGrab, cut };
+  const ctx = useMemo(() => ({ counts, problems, audiences, onPeople: p.onPeople, onGrab: (n: string, o: string | null, e: React.MouseEvent) => act.current.onGrab(n, o, e), onCut: ro ? undefined : (id: string) => act.current.cut(id) }), [counts, problems, audiences, p.onPeople, ro]);
   const node = doc.nodes.find((n) => n.id === selected) ?? null;
-  const shownNodes = useMemo(() => doc.nodes.map((n) => ({ ...n, selected: n.id === selected || testPath.includes(n.id), ariaLabel: `${n.data.label}, ${stepDef(n.data.stepType, n.data.config).label}. Press Enter to open its settings`, width: isCircle(n.data.stepType) ? 72 : NODE_W, height: nodeHeight(n) })), [doc.nodes, selected, testPath]);
+  const shownNodes = useMemo(() => doc.nodes.map((n) => ({ ...n, selected: picked.has(n.id) || testPath.includes(n.id), ariaLabel: `${n.data.label}, ${stepDef(n.data.stepType, n.data.config).label}. Press Enter to open its settings`, width: isCircle(n.data.stepType) ? 72 : NODE_W, height: nodeHeight(n) })), [doc.nodes, picked, testPath]);
+  const shownEdges = useMemo(() => doc.edges.map((e) => ({ ...e, selected: e.id === selectedEdge })), [doc.edges, selectedEdge]);
   const go = (id: string) => { setPanel(null); setSelected(id); const n = docRef.current.nodes.find((x) => x.id === id); if (n) flow.setCenter(n.position.x + 160, n.position.y + 40, { zoom: 0.95, duration: 300 }); };
   const openPanel = (x: typeof panel) => { setSelected(null); setPanel((v) => (v === x ? null : x)); };
   const q = search.trim().toLowerCase();
@@ -296,10 +359,13 @@ function Studio(p: StudioProps) {
           <div className="relative min-w-0 flex-1 bg-gray-100" onDragOver={(e) => { if (!ro) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; } }}
             onDrop={(e) => { const t = e.dataTransfer.getData(DRAG); if (t && !ro) { e.preventDefault(); const at = flow.screenToFlowPosition({ x: e.clientX, y: e.clientY }); addStep(t, { x: at.x - 40, y: at.y - 40 }); } }}>
             {!palette && !ro && <button type="button" aria-label="Add step" onClick={() => setPalette(true)} className="absolute left-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-indigo-600 text-white shadow-lg hover:bg-indigo-700"><Plus className="h-5 w-5" /></button>}
-            <ReactFlow nodes={shownNodes} edges={doc.edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
+            <ReactFlow nodes={shownNodes} edges={shownEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={onNodesChange}
+              onEdgeUpdate={ro ? undefined : relink} onEdgeUpdateStart={(e) => { grabbed.current = { ...spot(e), moved: false }; }} onEdgeUpdateEnd={dropped} connectionRadius={40}
               onConnect={(c: Connection) => c.source && c.target && link(c.source, c.sourceHandle ?? 'next', c.target)} isValidConnection={(c) => c.source !== c.target}
-              onNodeClick={(_, n) => { setPanel(null); setTestPath([]); setSelectedEdge(null); setSelected(n.id); }} onEdgeClick={(_, e) => { setSelected(null); setSelectedEdge(e.id); }} onPaneClick={() => { setSelected(null); setSelectedEdge(null); setTestPath([]); }}
-              nodesDraggable={!ro} nodesConnectable={!ro} deleteKeyCode={null} fitView fitViewOptions={FIT} minZoom={0.2} maxZoom={2} proOptions={{ hideAttribution: true }}>
+              onNodeClick={(e, n) => clickNode(e, n.id)}
+              onNodeDragStart={(e) => { dragFrom.current = spot(e); }} onNodeDragStop={(e, n, all) => { const a = dragFrom.current, b = spot(e); dragFrom.current = null; if (a && all.length < 2 && Math.hypot(b.x - a.x, b.y - a.y) < 6) clickNode(e, n.id); }}
+              onMouseDownCapture={() => { pickedBefore.current = picked; const el = document.activeElement; if (el instanceof HTMLElement && el.matches('input, textarea, select')) el.blur(); }} onEdgeClick={(_, e) => { setSelected(null); setSelectedEdge(e.id); }} onPaneClick={() => { setSelected(null); setSelectedEdge(null); setTestPath([]); }}
+              nodesDraggable={!ro} nodesConnectable={!ro} deleteKeyCode={null} multiSelectionKeyCode={['Shift', 'Control', 'Meta']} fitView fitViewOptions={FIT} minZoom={0.2} maxZoom={2} proOptions={{ hideAttribution: true }}>
               <Background variant={BackgroundVariant.Dots} gap={20} size={1.5} color="#d1d5db" />
               <Controls showInteractive={false} fitViewOptions={FIT} />
               <MiniMap pannable zoomable nodeColor={(n) => stepDef(n.data?.stepType).tint} />
@@ -308,7 +374,7 @@ function Studio(p: StudioProps) {
           </div>
           {node ? <StepInspector timezone={txt(doc.settings.timezone)} node={node} nodes={doc.nodes} edges={doc.edges} tenantId={p.tenantId} environment={p.environment} readOnly={ro}
               problems={[...(check?.errors ?? []).map((x) => ({ ...x, level: 'error' as const })), ...(check?.warnings ?? []).map((x) => ({ ...x, level: 'warning' as const }))].filter((x) => x.node_id === node.id)}
-              onChange={(config, stepType) => setNode(node.id, { config, ...(stepType ? { stepType } : {}) })} onLabel={(label) => setNode(node.id, { label })} onDelete={() => remove(node.id)} onClose={() => setSelected(null)} onLink={(out, t) => link(node.id, out, t)} />
+              onChange={(config, stepType) => setNode(node.id, { config, ...(stepType ? { stepType } : {}) })} onLabel={(label) => setNode(node.id, { label })} onDelete={() => remove(new Set([node.id]))} onClose={() => setSelected(null)} onLink={(out, t) => link(node.id, out, t)} />
             : panel === 'settings' ? <SettingsPanel s={doc.settings} onChange={(settings) => edit((d) => ({ ...d, settings }))} onClose={() => setPanel(null)} tenantId={p.tenantId} environment={p.environment} readOnly={ro} />
             : panel === 'problems' ? <ProblemsPanel check={check} busy={busy === 'check'} error={error} onClose={() => setPanel(null)} onGo={go} />
             : panel === 'test' ? <TestPanel nodes={doc.nodes} tenantId={p.tenantId} environment={p.environment} onClose={() => { setPanel(null); setTestPath([]); }} onPath={setTestPath} onRun={async (ids, choices) => { await save(); return p.onTest(ids, choices); }} />

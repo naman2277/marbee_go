@@ -6,6 +6,7 @@ import { AiStepConfig } from '@/components/data-jobs/AiStepConfig';
 import { Conditions } from '@/components/campaigns/broadcast/TargetingCard';
 import { fetchCustomerFields, newCondition, type ConditionGroup } from '@/lib/broadcast-targeting';
 import { entryRepeat, fetchAudiencesForJourney, fetchEventTypes, fetchLeadSources, flatKeys, keepsValues, list, saveAs, startKey, stepDef, stepOuts, txt, type JourneyEdge, type JourneyNode, type Problem, type SplitPath, type StepConfig } from '@/lib/journey-engine';
+import { PUSH_FIELDS } from '@/lib/push-audiences';
 import { DecisionPickerField } from '@/components/data-jobs/DecisionPickerField';
 import { ChannelDraft } from './ChannelDraft';
 import { AREA, Check, COMPARE, DayPicker, EventRules, Field, INPUT, noValue, Pick, Span, TokenField } from './fields';
@@ -50,7 +51,7 @@ export function StepInspector(p: Props) {
             ))}
           </section>
         )}
-        {type !== 'entry' && !p.readOnly && (
+        {!p.readOnly && (
           <button type="button" onClick={p.onDelete} className="inline-flex items-center gap-1.5 text-xs font-medium text-red-600 hover:text-red-800"><Trash2 className="h-3.5 w-3.5" /> Delete step</button>
         )}
       </fieldset>
@@ -58,13 +59,21 @@ export function StepInspector(p: Props) {
   );
 }
 
+/** Entering from an audience of devices: its rules also decide which devices get the messages. */
+function PushNote({ tenantId, environment, id }: { tenantId: string; environment: string; id: string }) {
+  const q = useQuery({ queryKey: ['journey-audiences', tenantId, environment], queryFn: () => fetchAudiencesForJourney(tenantId, environment), ...STALE });
+  if (!q.data?.find((a) => a.id === id)?.push) return null;
+  return <p className="rounded-lg bg-indigo-50 px-3 py-2 text-[11px] leading-relaxed text-indigo-900">Web push messages of this journey go only to the devices that match this audience, not to every device of the person.</p>;
+}
 function AudiencePick({ tenantId, environment, value, onChange, fixedOnly, label = 'Audience' }: { tenantId: string; environment: string; value: string; onChange: (v: string) => void; fixedOnly?: boolean; label?: string }) {
   const q = useQuery({ queryKey: ['journey-audiences', tenantId, environment], queryFn: () => fetchAudiencesForJourney(tenantId, environment), ...STALE });
   const rows = (q.data ?? []).filter((a) => !fixedOnly || a.fixed);
+  const push = rows.find((a) => a.id === value)?.push;
   return (
-    <Field label={label} hint={q.error ? `Could not load audiences: ${q.error.message}` : q.isLoading ? 'Loading audiences…' : !rows.length ? (fixedOnly ? 'There is no fixed-list audience yet. Create one under Audiences.' : 'There is no audience yet. Create one under Audiences.') : fixedOnly ? 'Only fixed lists can be changed by a journey.' : undefined}>
+    <Field label={label} hint={q.error ? `Could not load audiences: ${q.error.message}` : q.isLoading ? 'Loading audiences…' : !rows.length ? (fixedOnly ? 'There is no fixed-list audience yet. Create one under Audiences.' : 'There is no audience yet. Create one under Audiences.') : fixedOnly ? 'Only fixed lists can be changed by a journey.'
+      : push?.error ? push.error : push ? `Web push subscribers: ${(push.devices ?? 0).toLocaleString()} devices, ${(push.customers ?? 0).toLocaleString()} known customers. Only known customers can be in a journey.` : undefined}>
       {q.isLoading ? <span className={`${INPUT} flex items-center text-gray-400`}>Loading…</span>
-        : <Pick label={label} empty="Choose an audience" value={value} onChange={onChange} options={rows.map((a) => [a.id, `${a.name} (${a.members.toLocaleString()})`] as [string, string])} />}
+        : <Pick label={label} empty="Choose an audience" value={value} onChange={onChange} options={rows.map((a) => [a.id, `${a.name} (${a.members.toLocaleString()}${a.push ? ' known push subscribers' : ''})`] as [string, string])} />}
     </Field>
   );
 }
@@ -135,6 +144,7 @@ function Settings(p: Props) {
           ) : (
             <>
               <AudiencePick {...aud} value={txt(c.audience_id)} onChange={(audience_id) => set({ audience_id })} />
+              <PushNote tenantId={tenantId} environment={environment} id={txt(c.audience_id)} />
               <Field label="People enter" hint={repeat === 'joins' ? 'Everybody in the audience enters at the start. After that, people who join it enter within 15 minutes.' : repeat === 'once' ? 'Everybody in it enters when the journey starts.' : 'Each time, people who are in the audience enter, following the re-entry rule below.'}>
                 <Pick label="People enter" value={repeat} onChange={(r) => set({ schedule: { ...s, repeat: r === 'joins' ? 'hourly' : r, joins: r === 'joins', ...(r === 'weekly' && !list<number>(s.days).length ? { days: [1] } : {}) }, ...(r === 'joins' && c.reentry === 'always' ? { reentry: 'never' } : {}) })} options={[['joins', 'as they join the audience'], ['once', 'once, at the start'], ['hourly', 'every hour'], ['daily', 'every day'], ['weekly', 'every week'], ['monthly', 'every month']]} />
               </Field>
@@ -183,9 +193,9 @@ function Settings(p: Props) {
       const root = (c.root ?? { kind: 'group', operator: 'and', children: [] }) as ConditionGroup;
       return (
         <>
-          <Field label="Check"><Pick label="Check" value={check} onChange={(k) => set({ check: k })} options={[['profile', 'the profile'], ['audience', 'if they are in an audience'], ['event', 'if they did something'], ['message', 'if they reacted to a message'], ['value', 'a value from this journey'], ['reachable', 'if they can get web push']]} /></Field>
+          <Field label="Check"><Pick label="Check" value={check} onChange={(k) => set({ check: k })} options={[['profile', 'the profile or push subscription'], ['audience', 'if they are in an audience'], ['event', 'if they did something'], ['message', 'if they reacted to a message'], ['value', 'a value from this journey'], ['reachable', 'if they can get web push']]} /></Field>
           {check === 'profile' && (root.children.length
-            ? <Conditions tenantId={tenantId} environment={environment} group={root} onChange={(g) => set({ root: g })} who="People" />
+            ? <Conditions tenantId={tenantId} environment={environment} group={root} onChange={(g) => set({ root: g })} who="People" extraFields={PUSH_FIELDS} />
             : <button type="button" onClick={() => set({ root: { ...root, children: [newCondition()] } })} className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800"><Plus className="h-3.5 w-3.5" /> Add a rule</button>)}
           {check === 'audience' && <AudiencePick {...aud} value={txt(c.audience_id)} onChange={(audience_id) => set({ audience_id })} />}
           {check === 'event' && (

@@ -4,6 +4,7 @@ import {
   Bell, Bot, ClipboardList, Clock, DoorOpen, FlaskConical, Gift, GitBranch, Mail, Merge, MessageCircle, MessageSquare, Play,
   Shuffle, Smartphone, Sparkles, Tags, UserCog, UserMinus, UserPlus, Users, Webhook, Zap, type LucideIcon,
 } from 'lucide-react';
+import { fetchPushAudiences, type PushAudience } from './push-audiences';
 import { supabase } from './supabase';
 
 export type StepConfig = Record<string, unknown>;
@@ -58,7 +59,7 @@ export const STEPS: StepDef[] = [
   { type: 'wait_until', label: 'Wait', description: 'For a time, or until a time or date', category: 'Waits', icon: Clock, tint: '#d97706', defaults: { mode: 'time', time: '10:00', days: [] } },
   { type: 'wait_event', label: 'Wait for event', description: 'Until something happens, or time runs out', category: 'Waits', icon: Zap, tint: '#d97706', defaults: { source: 'event', event_type: '', rules: [], timeout_value: 3, timeout_unit: 'days' } },
   { type: 'condition', label: 'Condition', description: 'Yes or No for each person', category: 'Paths', icon: GitBranch, tint: '#0891b2', defaults: { check: 'profile', root: { kind: 'group', operator: 'and', children: [] } } },
-  { type: 'split_ab', label: 'A/B test', description: 'Compare paths; a person always gets the same one', category: 'Paths', icon: FlaskConical, tint: '#0891b2', defaults: { paths: [{ id: 'a', label: 'A', weight: 50 }, { id: 'b', label: 'B', weight: 50 }] } },
+  { type: 'split_ab', label: 'A/B test', description: 'Test two messages, see which one works', category: 'Paths', icon: FlaskConical, tint: '#0891b2', defaults: { paths: [{ id: 'a', label: 'A', weight: 50 }, { id: 'b', label: 'B', weight: 50 }] } },
   { type: 'split_random', label: 'Random split', description: 'Send a share down each path', category: 'Paths', icon: Shuffle, tint: '#0891b2', defaults: { paths: [{ id: 'p1', label: 'Path 1', weight: 50 }, { id: 'p2', label: 'Path 2', weight: 50 }] } },
   { type: 'merge', label: 'Merge', description: 'Bring paths back together', category: 'Paths', icon: Merge, tint: '#0891b2', defaults: {} },
   { type: 'ai_generate', label: 'AI Generate', description: 'Write text for each person', category: 'AI and offers', icon: Sparkles, tint: '#c026d3', defaults: { prompt: '', output_field: 'ai_text' } },
@@ -71,7 +72,8 @@ export const STEPS: StepDef[] = [
   { type: 'exit', label: 'Exit', description: 'The person leaves the journey', category: 'End', icon: DoorOpen, tint: '#dc2626', defaults: {} },
 ];
 /** What the canvas offers. A drawing has one start, so choosing a start changes the one that is there. */
-export const PALETTE: (StepDef & { key: string })[] = [...STARTS.map((s) => ({ ...s, key: `entry:${s.key}` })), ...STEPS.filter((s) => s.type !== 'entry' && s.type !== 'wait_until').map((s) => ({ ...s, key: s.type }))];
+/** What can be added. Wait until is part of Wait; Random split and Merge are only kept for journeys drawn before D-085. */
+export const PALETTE: (StepDef & { key: string })[] = [...STARTS.map((s) => ({ ...s, key: `entry:${s.key}` })), ...STEPS.filter((s) => !['entry', 'wait_until', 'split_random', 'merge'].includes(s.type)).map((s) => ({ ...s, key: s.type }))];
 export const STEP_CATEGORIES = ['Start', 'Messages', 'Waits', 'Paths', 'AI and offers', 'Actions', 'End'];
 const STEP_BY_TYPE = new Map(STEPS.map((s) => [s.type, s]));
 /** With the settings of a start step: which of the four it is. */
@@ -382,10 +384,19 @@ export async function fetchLeadSources(kind: 'form' | 'chatbot', tenantId: strin
 /** Names the engine accepts as {{event.name}} (journey__event_vars, SQL 181). */
 const DETAIL = /^[A-Za-z0-9_]{1,50}$/;
 /** Fixed lists can be changed by hand; rule audiences are worked out again each time. */
-export async function fetchAudiencesForJourney(tenantId: string, environment: string): Promise<{ id: string; name: string; fixed: boolean; members: number }[]> {
-  const { data, error } = await supabase.from('audiences').select('id, name, cohort_type, schema_slug, member_count').eq('tenant_id', tenantId).eq('environment', environment).order('name');
+/** `members` are customers. `push`: an audience of web push devices (SQL 176); only the known customers behind them can enter. */
+export type JourneyAudience = { id: string; name: string; fixed: boolean; members: number; push?: PushAudience };
+export async function fetchAudiencesForJourney(tenantId: string, environment: string): Promise<JourneyAudience[]> {
+  const [{ data, error }, push] = await Promise.all([
+    supabase.from('audiences').select('id, name, cohort_type, schema_slug, member_count').eq('tenant_id', tenantId).eq('environment', environment).order('name'),
+    fetchPushAudiences(tenantId, environment).catch(() => null),
+  ]);
   if (error) throw new Error(error.message);
-  return (data ?? []).filter((a) => !a.schema_slug || ['customer', 'customers'].includes(a.schema_slug)).map((a) => ({ id: a.id, name: a.name, fixed: a.cohort_type === 'static', members: a.member_count ?? 0 }));
+  return (data ?? []).flatMap((a): JourneyAudience[] => {
+    if (!a.schema_slug || ['customer', 'customers'].includes(a.schema_slug)) return [{ id: a.id, name: a.name, fixed: a.cohort_type === 'static', members: a.member_count ?? 0 }];
+    const p = push?.find((x) => x.id === a.id);
+    return p ? [{ id: a.id, name: a.name, fixed: false, members: p.customers ?? 0, push: p }] : [];
+  });
 }
 export async function searchProfiles(tenantId: string, environment: string, q: string): Promise<{ id: string; name: string; email: string | null }[]> {
   let query = supabase.from('customers').select('id, first_name, last_name, email, mobile').eq('tenant_id', tenantId).eq('environment', environment).is('deleted_at', null);

@@ -1337,3 +1337,12 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Also for campaigns:** in a webhook body, an object outside quotes is sent as JSON. Before, it gave a broken body.
 - **Cost:** none. **Rollback:** revert the commit, run 181 and 183 of the version before, paste its `journey-worker`.
 - **Tests:** `181_journey_values.test.mjs`, `181_journey_offers.test.mjs`, `journey-worker.test.mjs`.
+
+## D-085 · Journey canvas is edited like a campaign; push subscriber audiences can enter (2026-12-23)
+
+- **Status:** Approved (founder request) · **Validation:** tested on this computer, not yet on dev
+- **Canvas:** start and end are solid. Delete and Backspace remove the selected steps with their links, the start included. Shift/Ctrl-click, Ctrl+A, copy, cut and paste work. Dragging the dot of a linked step takes the link off: drop it on another step to move it, on empty canvas to remove it. Deleting a step no longer joins its neighbours, the same as in campaigns.
+- **A/B test stays, Random split and Merge leave the steps list.** Each person follows their own path, but an A/B test decides which path that is, so two messages can be compared. Random split did almost the same. Merge did nothing: several links can end at any step. The engine still runs both in journeys that already use them.
+- **Audiences on the Web Push Subscriber schema** can start a journey, be checked in a condition and end a visit. Only devices linked to a known customer count, because a journey follows a customer. Web push then goes only to the devices that matched when the person entered. Conditions can use subscriber fields (browser, operating system ...) next to profile fields.
+- **Rejected:** anonymous devices in a journey. Waits, conditions, offers and history all belong to a customer; Broadcast reaches anonymous devices.
+- **Cost:** none. **Rollback:** revert the commit and run 181 and 183 of the version before. **Tests:** `181_journey_push_audience.test.mjs`.
