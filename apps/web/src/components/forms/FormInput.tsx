@@ -87,7 +87,7 @@ export function FormInput({ field, value, onChange, id, error, describedBy, disa
       const kinds = (field.accept?.length ? field.accept : ['image', 'pdf']).map((k) => FILE_KINDS[k]).filter(Boolean), max = field.max_files ?? 1;
       const take = async (list: FileList | null) => {
         const chosen = Array.from(list ?? []); if (!chosen.length || !onPick) return;
-        setBusy(true); try { await onPick(chosen.slice(0, max - files.length)); } finally { setBusy(false); if (pick.current) pick.current.value = ''; }
+        setBusy(true); try { await onPick(chosen); } finally { setBusy(false); if (pick.current) pick.current.value = ''; }
       };
       return (
         <div className="space-y-2" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); if (!busy && !disabled) void take(e.dataTransfer.files); }}>

@@ -20,7 +20,7 @@
 --ROLLBACK DROP TRIGGER IF EXISTS form_files_trash ON public.form_files; DROP TRIGGER IF EXISTS form_keep_home ON public.forms;
 --ROLLBACK DROP FUNCTION IF EXISTS public.form_find(JSONB), public.form_attempt(UUID, TEXT, INT, INT, INT, INT), public.form_attempt_result(UUID, TEXT, JSONB), public.form_nonce_use(TEXT, UUID, TIMESTAMPTZ, TEXT), public.form_token_used(UUID, TEXT), public.form_file_add(JSONB), public.form_save(JSONB), public.form_retry_failed(INT), public.form_retention_run(INT), public.form_files_expired(INT), public.form_files_forget(TEXT[]);
 --ROLLBACK DROP FUNCTION IF EXISTS public.forms_stats(UUID, TEXT), public.form_responses(UUID, TEXT, TIMESTAMPTZ, TIMESTAMPTZ, INT, INT), public.form_responses_delete(UUID, UUID[]), public.form_security_report(UUID), public.form_person_export(UUID, TEXT, JSONB), public.form_person_erase(UUID, TEXT, JSONB);
---ROLLBACK DROP FUNCTION IF EXISTS public.form__run_steps(UUID, JSONB, JSONB), public.form__customer(public.forms, JSONB), public.form__own_table(public.forms, JSONB), public.form__consent(public.forms, UUID, UUID, JSONB, JSONB), public.form__own_rows(UUID[], BOOLEAN), public.form__keep_home(), public.form_files_sweep_kick(), public.form_delete(UUID), public.form__opted_out(UUID, TEXT, UUID, TEXT), public.form__forget(UUID[]), public.form__person_rows(UUID, TEXT, JSONB), public.form__cast(TEXT, TEXT), public.form_files_to_trash();
+--ROLLBACK DROP FUNCTION IF EXISTS public.form__run_steps(UUID, JSONB, JSONB), public.form__customer(public.forms, JSONB), public.form__own_table(public.forms, JSONB), public.form__consent(public.forms, UUID, UUID, JSONB, JSONB), public.form__own_rows(UUID[], BOOLEAN), public.form__keep_home(), public.form_files_sweep_kick(), public.form_delete(UUID), public.form__opted_out(UUID, TEXT, UUID, TEXT), public.form__forget(UUID[]), public.form__person_rows(UUID, TEXT, JSONB), public.form__cast(TEXT, TEXT), public.form__phone(TEXT), public.form_files_to_trash();
 --ROLLBACK DROP POLICY IF EXISTS "form_files_member_read" ON storage.objects;
 --ROLLBACK DROP TABLE IF EXISTS public.form_files, public.form_files_trash, public.form_save_retries;
 --ROLLBACK ALTER TABLE public.form_submissions DROP COLUMN IF EXISTS token_key, DROP COLUMN IF EXISTS fingerprint, DROP COLUMN IF EXISTS person_key, DROP COLUMN IF EXISTS form_version, DROP COLUMN IF EXISTS consents, DROP COLUMN IF EXISTS meta, DROP COLUMN IF EXISTS steps;
@@ -222,6 +222,12 @@ EXCEPTION WHEN data_exception OR invalid_text_representation OR datetime_field_o
 END $$;
 REVOKE ALL ON FUNCTION public.form__cast(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 
+-- One way to write a phone number: digits, with + when it was given (or 00).
+CREATE OR REPLACE FUNCTION public.form__phone(p TEXT)
+RETURNS TEXT LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $$
+  SELECT CASE WHEN length(d) < 7 THEN nullif(btrim(p), '') WHEN btrim(p) LIKE '+%' THEN '+' || d WHEN d LIKE '00%' THEN '+' || substr(d, 3) ELSE d END FROM (SELECT regexp_replace(coalesce(p, ''), '\D', '', 'g') AS d) x;
+$$;
+
 -- Did this person say no to this channel before? A form anybody can fill in must not undo that.
 CREATE OR REPLACE FUNCTION public.form__opted_out(p_tenant UUID, p_env TEXT, p_customer UUID, p_channel TEXT)
 RETURNS BOOLEAN LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
@@ -245,6 +251,7 @@ DECLARE
   locked CONSTANT TEXT[] := ARRAY['id','tenant_id','environment','created_at','updated_at','deleted_at','status','source','global_consent'];
 BEGIN
   IF who IS NULL OR jsonb_typeof(who) <> 'object' THEN RETURN jsonb_build_object('state', 'none'); END IF;
+  IF who ? 'mobile' THEN who := who || jsonb_build_object('mobile', public.form__phone(who ->> 'mobile')); END IF;
   ref := jsonb_strip_nulls(jsonb_build_object('email', CASE WHEN mk <> 'mobile' THEN nullif(who ->> 'email', '') END, 'mobile', CASE WHEN mk <> 'email' THEN nullif(who ->> 'mobile', '') END));
   IF ref = '{}' THEN RETURN jsonb_build_object('state', 'none'); END IF;
   -- Two forms at the same moment for the same new person: one customer.
@@ -273,6 +280,7 @@ BEGIN
   SELECT to_jsonb(c) INTO cur FROM public.customers c WHERE c.id = v FOR UPDATE;
   FOR k, val IN SELECT * FROM jsonb_each(vals) LOOP
     IF nullif(cur ->> k, '') IS NULL AND k NOT IN ('email', 'mobile', 'mobile_country_code') THEN fill := fill || jsonb_build_object(k, val);
+    ELSIF k = 'mobile' AND public.form__phone(cur ->> k) = val #>> '{}' THEN CONTINUE;
     ELSIF lower(btrim(coalesce(cur ->> k, ''))) <> lower(btrim(val #>> '{}')) THEN IF NOT coalesce(p -> 'coded_keys', '[]') ? k THEN differs := differs || jsonb_build_object(k, val); END IF; END IF;
   END LOOP;
   IF fill <> '{}' THEN
@@ -372,6 +380,8 @@ BEGIN
   who := sub.customer_id;
   FOREACH st IN ARRAY ARRAY['customer', 'own_table', 'consent', 'lead', 'event', 'notice'] LOOP
     CONTINUE WHEN done ? st;
+    -- What is stored coded is never kept in plain text for a later try: say so, never call it done.
+    IF p -> 'sealed' ? st THEN failed := failed || jsonb_build_object(st, 'The answers for this are encrypted, so Marbee cannot repeat it by itself. Please add it by hand.'); CONTINUE; END IF;
     BEGIN
       IF st = 'customer' THEN
         person := public.form__customer(f, p);
@@ -451,7 +461,8 @@ BEGIN
 
   SELECT coalesce(array_agg(x::uuid), '{}') INTO v_files FROM jsonb_array_elements_text(coalesce(p -> 'files', '[]')) x;
   IF cardinality(v_files) > 0 THEN
-    SELECT count(*) INTO n FROM (SELECT 1 FROM public.form_files WHERE id = ANY (v_files) AND form_id = f.id AND submission_id IS NULL FOR UPDATE) x;
+    SELECT count(*) INTO n FROM (SELECT 1 FROM public.form_files WHERE id = ANY (v_files) AND form_id = f.id AND submission_id IS NULL
+      AND (p -> 'file_fields' IS NULL OR field_name = p -> 'file_fields' ->> id::text) FOR UPDATE) x;   -- checked for the question it was chosen for
     IF n <> cardinality(v_files) THEN RETURN jsonb_build_object('ok', FALSE, 'reason', 'files'); END IF;
   END IF;
 
@@ -479,7 +490,8 @@ BEGIN
     safe := p - 'data' - 'coded_keys';
     IF p ? 'coded_keys' THEN
       safe := jsonb_set(safe, '{customer}', coalesce(p -> 'customer', '{}') - ARRAY(SELECT jsonb_array_elements_text(p -> 'coded_keys')));
-      safe := safe - 'own_table';
+      safe := safe - 'own_table' || jsonb_build_object('sealed', (CASE WHEN p #> '{own_table,record}' IS NOT NULL AND NOT state -> 'done' ? 'own_table' THEN '["own_table"]'::jsonb ELSE '[]' END)
+        || CASE WHEN coalesce(p #>> '{customer,email}', p #>> '{customer,mobile}') IS NOT NULL AND coalesce(safe #>> '{customer,email}', safe #>> '{customer,mobile}') IS NULL AND NOT state -> 'done' ? 'customer' THEN '["customer"]'::jsonb ELSE '[]' END);
       safe := jsonb_set(safe, '{lead}', coalesce(p -> 'lead', '{}') - ARRAY(SELECT jsonb_array_elements_text(coalesce(p -> 'coded_lead_keys', '[]'))));
     END IF;
     INSERT INTO public.form_save_retries (submission_id, tenant_id, environment, payload) VALUES (v, f.tenant_id, f.environment, safe) ON CONFLICT DO NOTHING;
@@ -684,7 +696,7 @@ END $$;
 DO $$ DECLARE r RECORD; BEGIN
   FOR r IN SELECT p.oid::regprocedure AS sig, p.proname FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN
     ('form_find','form_attempt','form_attempt_result','form_nonce_use','form_token_used','form_file_add','form_files_expired','form_files_forget','form_save','form_retry_failed','form_retention_run','form_files_to_trash',
-     'form__cast','form__opted_out','form__customer','form__own_table','form__consent','form__run_steps','form__forget','form__person_rows','form__own_rows','form__keep_home','form_files_sweep_kick','form_delete',
+     'form__cast','form__phone','form__opted_out','form__customer','form__own_table','form__consent','form__run_steps','form__forget','form__person_rows','form__own_rows','form__keep_home','form_files_sweep_kick','form_delete',
      'forms_stats','form_responses','form_responses_delete','form_security_report','form_person_export','form_person_erase') LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', r.sig);
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %s', r.sig, CASE WHEN r.proname IN ('form_delete','forms_stats','form_responses','form_responses_delete','form_security_report','form_person_export','form_person_erase') THEN 'authenticated' ELSE 'service_role' END);

@@ -105,7 +105,7 @@ function ResponseDialog({ response: r, form, fields, onClose, onDelete }: { resp
       {state && state !== 'busy' && <p role="alert" className="mb-3 text-sm text-red-700">{state}</p>}
       <ResponseAnswers fields={fields} data={data} files={r.files} consents={r.consents} />
       <h3 className="mb-2 mt-5 text-sm font-semibold text-slate-900">Where it came from</h3><ResponseSource meta={r.meta} />
-      {failed.length > 0 && <div className="mt-5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><p className="font-semibold">Not everything is done yet</p><p className="mt-0.5">The response is safe. Marbee tries these steps again by itself:</p><ul className="mt-1 list-disc pl-5">{failed.map(([k, v]) => <li key={k}>{STEP[k] ?? k}: {v}</li>)}</ul></div>}
+      {failed.length > 0 && <div className="mt-5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><p className="font-semibold">Not everything is done yet</p><p className="mt-0.5">The response is safe. Marbee tries these steps again up to five times:</p><ul className="mt-1 list-disc pl-5">{failed.map(([k, v]) => <li key={k}>{STEP[k] ?? k}: {v}</li>)}</ul></div>}
     </Dialog>
   );
 }

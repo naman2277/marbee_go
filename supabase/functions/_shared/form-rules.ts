@@ -41,7 +41,7 @@ export function conditionHolds(condition: RuleField['condition'], values: Record
 export function applicableFields<T extends RuleField>(fields: T[], values: Record<string, unknown>): T[] {
   const gone = new Set<string>();
   for (let round = 0; round <= fields.length; round += 1) {
-    const seen: Record<string, unknown> = {};
+    const seen: Record<string, unknown> = Object.create(null); // a plain list: a key such as __proto__ is only a key
     for (const [k, v] of Object.entries(values)) if (!gone.has(k)) seen[k] = v;
     const before = gone.size;
     for (const f of fields) if (!gone.has(f.name) && !conditionHolds(f.condition, seen)) gone.add(f.name);
@@ -231,6 +231,9 @@ export function captchaSetup(settings: Record<string, unknown>): CaptchaSetup {
 export function safeRedirect(url: unknown): string | null {
   if (typeof url !== 'string' || !url.trim()) return null;
   const u = url.trim();
+  // Browsers drop tabs and line breaks, which could turn a page on this site into another website.
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(u)) return null;
   if (/^\/(?![/\\])/.test(u)) return u;
   try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.href : null; } catch { return null; }
 }
@@ -284,6 +287,12 @@ export function consentsOf(fields: RuleField[], data: Record<string, unknown>, m
   });
 }
 
+/** One way to write a phone number, so the same number typed with spaces is the same person. */
+export function phoneKey(v: string): string {
+  const digits = v.replace(/\D/g, '');
+  return digits.length < 7 ? v.trim() : v.trim().startsWith('+') ? `+${digits}` : digits.startsWith('00') ? `+${digits.slice(2)}` : digits;
+}
+
 /** Customer details, the brand's own table row and the lead, from checked answers. */
 export function destinations(fields: RuleField[], data: Record<string, unknown>, mapping: RuleMapping, settings: Record<string, unknown>, consents: ConsentGiven[]) {
   const target = mapping.storage_target || (mapping.target_schema_slug ? 'schema' : 'customer'), maps = mapping.field_mappings ?? [];
@@ -292,7 +301,7 @@ export function destinations(fields: RuleField[], data: Record<string, unknown>,
   const put = (col: string, field: string | undefined, value?: unknown) => { const v = value ?? (field ? data[field] : undefined); if (field && v !== undefined && v !== null && v !== '' && typeof v !== 'object') { customer[col] = v; from[col] = field; } };
   const eField = emailField(fields, mapping), mField = mobileField(fields, mapping);
   put('email', eField, eField && data[eField] ? String(data[eField]).trim().toLowerCase() : undefined);
-  put('mobile', mField, mField && data[mField] ? String(data[mField]).trim() : undefined);
+  put('mobile', mField, mField && data[mField] ? phoneKey(String(data[mField])) : undefined);
   if (target === 'customer') {
     for (const m of maps) if (!['email', 'mobile'].includes(m.schema_field) && !CONSENT_COLUMNS[m.schema_field] && data[m.form_field] !== undefined) put(m.schema_field, m.form_field, mapAnswer(data[m.form_field], m));
     if (!customer.first_name) put('first_name', ['first_name', 'name', 'full_name'].find((k) => data[k]));

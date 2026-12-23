@@ -172,6 +172,8 @@ export function FormPreview({ form, preview, session, embedded, mappingMode, map
 
   const refresh = async () => { const r = await newChallenge(form.id); if (r.challenge) setChallenge(r.challenge); else setProblem(r.error ?? 'Please try again.'); };
   const pickFiles = (f: FormField) => async (list: File[]) => {
+    const most = f.max_files ?? 1;
+    if ((files[f.name]?.length ?? 0) + list.length > most) { const text = `At most ${most} file${most === 1 ? '' : 's'}. Please choose again.`; setErrors((x) => ({ ...x, [f.name]: text })); return text; }
     for (const file of list) {
       const max = Math.min(f.max_size_mb ?? 5, MAX_FILE_MB), wrong = file.size > max * 1048576 ? `This file is too big. At most ${max} MB.` : !fileType(file.name, new Uint8Array(await file.slice(0, 4096).arrayBuffer()), f.accept) ? 'This type of file is not allowed here.' : '';
       if (wrong) { setErrors((x) => ({ ...x, [f.name]: wrong })); return wrong; }

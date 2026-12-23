@@ -324,6 +324,7 @@ export function createFormHandler(d: Deps) {
 
     const saved = await call<{ ok: boolean; reason?: string; submission_id?: string; failed?: string[] }>('form_save', { p: {
       form_id: f.id, token_key: t.n, data: stored, version: Number(s.live_version) || 1, consents, customer: to.customer, match_key: mapping.customer_match_key ?? 'email_or_mobile', own_table: to.own_table, lead, files, meta,
+      file_fields: Object.fromEntries(f.fields.filter((x) => x.field_type === 'file').flatMap((x) => ((data[x.name] as string[] | undefined) ?? []).map((id) => [id, x.name]))),
       fingerprint: toHex(await hmac(d.secret, `answers:${f.id}:${canonical}`)), duplicate_minutes: num(bot.duplicate_window_minutes, 0, 43200, 0),
       person_key: person.some(Boolean) ? toHex(await hmac(d.secret, `person:${f.id}:${person[0] || person[1]}`)) : null, one_per_person: s.allow_multiple_submissions === false,
       ...(coded.length ? { coded_keys: Object.entries(to.from).filter(([, x]) => coded.includes(x)).map(([k]) => k) } : {}),

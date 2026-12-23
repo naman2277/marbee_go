@@ -91,7 +91,7 @@ CREATE OR REPLACE FUNCTION public.lead__from_form(p_submission UUID, p_customer 
 RETURNS UUID LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE
   s public.form_submissions; l public.leads; v_form TEXT; is_new BOOLEAN := FALSE;
-  v_email TEXT := lower(nullif(left(btrim(p_lead ->> 'email'), 320), '')); v_phone TEXT := nullif(left(btrim(p_lead ->> 'phone'), 40), '');
+  v_email TEXT := lower(nullif(left(btrim(p_lead ->> 'email'), 320), '')); v_phone TEXT := left(public.form__phone(p_lead ->> 'phone'), 40);
 BEGIN
   SELECT * INTO s FROM public.form_submissions WHERE id = p_submission;
   SELECT name INTO v_form FROM public.forms WHERE id = s.form_id;
@@ -218,12 +218,16 @@ BEGIN
         END IF;
       END IF;
     ELSE v_owner := l.owner_id; END IF;
+    -- One open lead per person, also when an old one is opened again.
+    IF l.stage IN ('won', 'lost') AND v_stage NOT IN ('won', 'lost') AND EXISTS (SELECT 1 FROM public.leads x WHERE x.tenant_id = l.tenant_id AND x.environment = l.environment AND x.id <> l.id AND x.stage NOT IN ('won', 'lost')
+        AND (x.customer_id = l.customer_id OR x.email = l.email OR (l.email IS NULL AND x.phone = l.phone))) THEN
+      RAISE EXCEPTION 'This person already has an open lead. Please work on that one' USING ERRCODE = '23505'; END IF;
     IF v_stage IS NOT NULL AND v_stage <> l.stage THEN PERFORM public.lead__log(l, 'stage', CASE WHEN v_stage = 'lost' THEN left(p_patch ->> 'lost_reason', 300) END, jsonb_build_object('from', l.stage, 'to', v_stage)); END IF;
     UPDATE public.leads x SET owner_id = v_owner, stage = coalesce(v_stage, x.stage), stage_at = CASE WHEN v_stage IS NOT NULL AND v_stage <> x.stage THEN now() ELSE x.stage_at END,
       lost_reason = CASE WHEN coalesce(v_stage, x.stage) <> 'lost' THEN NULL WHEN p_patch ? 'lost_reason' THEN nullif(left(btrim(p_patch ->> 'lost_reason'), 300), '') ELSE x.lost_reason END,
       name = CASE WHEN p_patch ? 'name' THEN nullif(left(btrim(p_patch ->> 'name'), 200), '') ELSE x.name END,
       email = CASE WHEN p_patch ? 'email' THEN lower(nullif(left(btrim(p_patch ->> 'email'), 320), '')) ELSE x.email END,
-      phone = CASE WHEN p_patch ? 'phone' THEN nullif(left(btrim(p_patch ->> 'phone'), 40), '') ELSE x.phone END,
+      phone = CASE WHEN p_patch ? 'phone' THEN left(public.form__phone(p_patch ->> 'phone'), 40) ELSE x.phone END,
       company = CASE WHEN p_patch ? 'company' THEN nullif(left(btrim(p_patch ->> 'company'), 200), '') ELSE x.company END,
       last_activity_at = now(), updated_at = now() WHERE x.id = l.id;
     PERFORM public.lead__score(l.id);
@@ -245,7 +249,7 @@ END $$;
 
 CREATE OR REPLACE FUNCTION public.lead_create(p_tenant_id UUID, p_environment TEXT, p JSONB)
 RETURNS UUID LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-DECLARE l public.leads; v_email TEXT := lower(nullif(left(btrim(p ->> 'email'), 320), '')); v_phone TEXT := nullif(left(btrim(p ->> 'phone'), 40), ''); who UUID; ids UUID[];
+DECLARE l public.leads; v_email TEXT := lower(nullif(left(btrim(p ->> 'email'), 320), '')); v_phone TEXT := left(public.form__phone(p ->> 'phone'), 40); who UUID; ids UUID[];
 BEGIN
   IF auth.uid() IS NULL OR NOT public.user_has_permission(p_tenant_id, 'customers.write') THEN RAISE EXCEPTION 'You need permission to change customer data' USING ERRCODE = '42501'; END IF;
   IF p_environment NOT IN ('production', 'staging', 'development') THEN RAISE EXCEPTION 'Unknown environment' USING ERRCODE = '22023'; END IF;
