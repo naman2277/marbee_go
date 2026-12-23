@@ -18,7 +18,7 @@ BEGIN
   tz := coalesce(r.timezone, 'UTC');
   since := (date_trunc('day', now() AT TIME ZONE tz) - make_interval(days => d - 1)) AT TIME ZONE tz;
   ids := ARRAY(SELECT i.id FROM public.journey_instances i WHERE i.journey_id = j.id AND i.published_version_id IS NOT NULL AND i.entered_at >= since ORDER BY i.entered_at DESC, i.id LIMIT 5000);
-  res := jsonb_build_object('state', r.state, 'days', d, 'since', since, 'timezone', tz, 'sample', cardinality(ids));
+  res := jsonb_build_object('state', CASE WHEN r.stopping AND r.state = 'closed' THEN 'stopping' ELSE r.state END, 'days', d, 'since', since, 'timezone', tz, 'sample', cardinality(ids));
 
   -- people, by the day they entered
   WITH v AS MATERIALIZED (

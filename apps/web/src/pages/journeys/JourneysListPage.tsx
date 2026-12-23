@@ -7,12 +7,13 @@ import { JourneyFolderSidebar } from '@/components/journeys/JourneyFolderSidebar
 import { JourneyLibraryToolbar } from '@/components/journeys/JourneyLibraryToolbar';
 import { RenameModal } from '@/components/journeys/RenameModal';
 import { CreateFolderModal } from '@/components/assets/CreateFolderModal';
+import { AskDialog, StopDialog } from '@/components/journeys/studio/Dialogs';
 import { StateBadge } from '@/components/journeys/studio/JourneyStudio';
 import { useAuth } from '@/contexts/AuthContext';
 import { compactNumber, formatDate } from '@/lib/campaigns';
 import { buildJourneyFolderTree, folderNameFromPath, joinFolderPath, JOURNEY_DRAG_MIME, journeysInFolder, normalizeFolderPath, parentFolderPath, ROOT_FOLDER_LABEL } from '@/lib/journey-folders';
 import { createJourney, createJourneyFolder, deleteJourney, deleteJourneyFolder, duplicateJourney, fetchJourneyFolders, fetchJourneys, journeyType, moveJourneyToFolder, renameJourneyFolder, type JourneyRow } from '@/lib/journeys';
-import { fetchJourneyListStats, setJourneyState, STATE_META, when, type JourneyListStat, type JourneyState, type StateAction } from '@/lib/journey-engine';
+import { fetchJourneyListStats, isRunning, setJourneyState, STATE_META, when, type JourneyListStat, type JourneyState, type JourneyStats, type StateAction } from '@/lib/journey-engine';
 
 type Row = { j: JourneyRow; s: JourneyListStat | null; state: JourneyState };
 type Col = 'name' | 'state' | 'entered' | 'inside' | 'messages' | 'failed' | 'next' | 'updated';
@@ -31,6 +32,8 @@ export function JourneysListPage() {
   const [folder, setFolder] = useState('/');
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<JourneyState | 'all'>('all');
+  const [dropFolder, setDropFolder] = useState(false);
+  const [stopping, setStopping] = useState<Row | null>(null);
   const [sort, setSort] = useState<{ col: Col; asc: boolean }>({ col: 'updated', asc: false });
   const [page, setPage] = useState(1);
   const [menu, setMenu] = useState<string | null>(null);
@@ -101,7 +104,7 @@ export function JourneysListPage() {
           <div className="min-w-0 flex-1">
             <JourneyLibraryToolbar canEdit={canWrite} currentFolder={folder} folderLabel={label} folderTitle={isRoot ? 'All journeys' : label} itemCount={shown.length} onNavigateFolder={setFolder} onNewFolder={() => open({ kind: 'folder' })} canDeleteFolder={!isRoot}
               onRenameFolder={isRoot ? undefined : () => open({ kind: 'renameFolder', path: folder }, label)}
-              onDeleteFolder={() => { if (window.confirm(`Delete folder "${label}"? Journeys inside move to the parent folder.`)) act.mutate(async () => { must(await deleteJourneyFolder(tenantId, environment, folder)); setFolder(parentFolderPath(folder)); }); }} />
+              onDeleteFolder={() => setDropFolder(true)} />
             <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-4 py-3 sm:px-5">
               <div className="relative min-w-[220px] flex-1">
                 <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -134,7 +137,8 @@ export function JourneysListPage() {
                           {menu === r.j.id && <><div className="fixed inset-0 z-30" onClick={() => setMenu(null)} /><div role="menu" className="absolute right-5 top-9 z-40 w-44 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
                             <button role="menuitem" type="button" className={item} onClick={() => navigate(`/journeys/${r.j.id}`)}><ExternalLink className="h-3.5 w-3.5" />Results</button>
                             <button role="menuitem" type="button" className={item} onClick={() => navigate(`/journeys/${r.j.id}/canvas`)}><Pencil className="h-3.5 w-3.5" />Open canvas</button>
-                            {canPublish && ['live', 'closed', 'paused'].includes(r.state) && <button role="menuitem" type="button" className={item} onClick={() => { setMenu(null); const a: StateAction = r.state === 'paused' ? 'resume' : 'pause'; act.mutate(() => setJourneyState(r.j.id, a)); }}>{r.state === 'paused' ? <><Play className="h-3.5 w-3.5" />Resume</> : <><Pause className="h-3.5 w-3.5" />Pause</>}</button>}
+                            {canPublish && isRunning(r.state) && <button role="menuitem" type="button" className={item} onClick={() => { setMenu(null); const a: StateAction = r.state === 'paused' ? 'resume' : 'pause'; act.mutate(() => setJourneyState(r.j.id, a)); }}>{r.state === 'paused' ? <><Play className="h-3.5 w-3.5" />Resume</> : <><Pause className="h-3.5 w-3.5" />Pause</>}</button>}
+                            {canPublish && isRunning(r.state) && <button role="menuitem" type="button" className={item} onClick={() => { setMenu(null); setStopping(r); }}><X className="h-3.5 w-3.5" />Stop…</button>}
                             {canWrite && <button role="menuitem" type="button" className={item} onClick={() => { setMenu(null); act.mutate(() => duplicateJourney(r.j, tenantId, environment)); }}><Copy className="h-3.5 w-3.5" />Duplicate</button>}
                             {canWrite && <button role="menuitem" type="button" className={`${item} !text-red-600`} onClick={() => open({ kind: 'delete', row: r })}><Trash2 className="h-3.5 w-3.5" />Delete</button>}
                           </div></>}
@@ -149,6 +153,9 @@ export function JourneysListPage() {
         </div>
       </Card>
 
+      {stopping && <StopDialog name={stopping.j.name} stats={{ state: stopping.state, totals: { inside: stopping.s?.inside ?? 0 } } as JourneyStats} onClose={() => setStopping(null)}
+        onStop={async (a) => { await setJourneyState(stopping.j.id, a); await qc.invalidateQueries(); }} />}
+      {dropFolder && <AskDialog title={`Delete folder "${label}"?`} confirm="Delete folder" danger onClose={() => setDropFolder(false)} onConfirm={() => { setDropFolder(false); act.mutate(async () => { must(await deleteJourneyFolder(tenantId, environment, folder)); setFolder(parentFolderPath(folder)); }); }}><p>Journeys inside move to the parent folder.</p></AskDialog>}
       {dialog?.kind === 'create' && <RenameModal title="Create journey" subtitle="You draw the steps next. Nothing runs until you publish." name={name} onNameChange={setName} onSubmit={() => submit.mutate()} onClose={() => setDialog(null)} loading={submit.isPending} error={dialogError} placeholder="e.g. Welcome new customers" />}
       {dialog?.kind === 'renameFolder' && <RenameModal title="Rename folder" subtitle={label} name={name} onNameChange={setName} onSubmit={() => submit.mutate()} onClose={() => setDialog(null)} loading={submit.isPending} error={dialogError} placeholder="Folder name" />}
       {dialog?.kind === 'folder' && <CreateFolderModal parentPath={folder} name={name} onNameChange={setName} onSubmit={() => submit.mutate()} onClose={() => setDialog(null)} loading={submit.isPending} error={dialogError} />}
@@ -156,9 +163,9 @@ export function JourneysListPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4" onKeyDown={(e) => e.key === 'Escape' && setDialog(null)}>
           <div role="alertdialog" aria-modal="true" aria-labelledby="delete-journey" className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
             <h3 id="delete-journey" className="text-base font-bold text-slate-900">Delete "{dialog.row.j.name}"?</h3>
-            <p className="text-sm text-slate-600">{['live', 'paused', 'closed'].includes(dialog.row.state) ? 'This journey is running. Stop it first, then delete it.' : 'The drawing, its results and the path of everybody who was in it are deleted. This cannot be undone.'}</p>
+            <p className="text-sm text-slate-600">{isRunning(dialog.row.state) ? 'This journey is running. Stop it first, then delete it.' : 'The drawing, its results and the path of everybody who was in it are deleted. This cannot be undone.'}</p>
             {dialogError && <p role="alert" className="text-xs text-red-700">{dialogError}</p>}
-            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3"><Button autoFocus variant="ghost" onClick={() => setDialog(null)} className="text-xs">Cancel</Button><Button variant="danger" disabled={submit.isPending || ['live', 'paused', 'closed'].includes(dialog.row.state)} onClick={() => submit.mutate()} className="text-xs font-semibold">{submit.isPending ? 'Deleting…' : 'Delete journey'}</Button></div>
+            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3"><Button autoFocus variant="ghost" onClick={() => setDialog(null)} className="text-xs">Cancel</Button><Button variant="danger" disabled={submit.isPending || isRunning(dialog.row.state)} onClick={() => submit.mutate()} className="text-xs font-semibold">{submit.isPending ? 'Deleting…' : 'Delete journey'}</Button></div>
           </div>
         </div>
       )}

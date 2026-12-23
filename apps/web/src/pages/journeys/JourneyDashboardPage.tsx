@@ -5,13 +5,14 @@ import { AlertTriangle, BarChart3, MoreHorizontal, Pencil, RotateCcw, Search } f
 import { Button } from '@/components/ui';
 import { FunnelBars, KpiCard, SectionCard, TabBar } from '@/components/campaigns/CampaignUi';
 import { RenameModal } from '@/components/journeys/RenameModal';
+import { AskDialog, StopDialog } from '@/components/journeys/studio/Dialogs';
 import { JourneyMap } from '@/components/journeys/studio/JourneyMap';
 import { STATE_ACTIONS, StateBadge } from '@/components/journeys/studio/JourneyStudio';
 import { VisitBadge, VisitDrawer, whereNow } from '@/components/journeys/studio/VisitPath';
 import { useAuth } from '@/contexts/AuthContext';
 import { setBreadcrumbOverride } from '@/lib/breadcrumb-override';
 import { fetchJourneyDetail, journeyType, renameJourney, resolveJourneyVersion } from '@/lib/journeys';
-import { engineProblem, fetchJourneyCustomers, fetchJourneyStats, readCanvas, removeFromJourney, retryJourney, setJourneyState, STATE_META, stepDef, when, type JourneyStats, type JourneyVisitRow, type StateAction } from '@/lib/journey-engine';
+import { engineProblem, fetchJourneyCustomers, fetchJourneyStats, isRunning, readCanvas, removeFromJourney, retryJourney, setJourneyState, STATE_META, stepDef, when, type JourneyState, type JourneyStats, type JourneyVisitRow, type StateAction } from '@/lib/journey-engine';
 
 type Tab = 'overview' | 'customers' | 'versions';
 const FILTERS: [string, string][] = [['inside', 'Inside now'], ['completed', 'Completed'], ['exited', 'Left early'], ['failed', 'Failed'], ['all', 'Everybody']];
@@ -25,12 +26,17 @@ export function JourneyDashboardPage() {
   const tab = (['overview', 'customers', 'versions'].includes(params.get('tab') ?? '') ? params.get('tab') : 'overview') as Tab;
   const go = (p: Record<string, string>) => setParams(p, { replace: true });
   const [menu, setMenu] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [leaving, setLeaving] = useState<string | null>(null);
+  const [now, setNow] = useState<JourneyState | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [rename, setRename] = useState<string | null>(null);
   const q = useQuery({ queryKey: ['journey', id, tenantId, environment], queryFn: () => fetchJourneyDetail(id, tenantId, environment), enabled: Boolean(id && tenantId) });
   const statsQ = useQuery({ queryKey: ['journey-stats', id], queryFn: () => fetchJourneyStats(id), refetchInterval: 15_000, retry: false, enabled: Boolean(q.data) });
-  const s = statsQ.data;
+  // Shows the new status at once, before the numbers are read again.
+  const s = useMemo(() => (statsQ.data && now ? { ...statsQ.data, state: now } : statsQ.data), [statsQ.data, now]);
+  useEffect(() => setNow(null), [statsQ.dataUpdatedAt]);
   const name = q.data?.name;
   useEffect(() => {
     if (name) setBreadcrumbOverride({ path: `/journeys/${id}`, crumbs: [{ label: 'Journeys', path: '/journeys' }, { label: name }] });
@@ -40,7 +46,7 @@ export function JourneyDashboardPage() {
   const peopleAt = useCallback((step: string) => setParams({ tab: 'customers', status: 'inside', step }, { replace: true }), [setParams]);
   const refresh = () => ['journey', 'journey-stats', 'journey-people', 'journey-visit', 'journey-list-stats', 'journeys'].forEach((k) => void qc.invalidateQueries({ queryKey: [k] }));
   const act = useMutation({ mutationFn: (fn: () => Promise<string | void>) => fn(), onMutate: () => { setError(''); setNotice(''); }, onSuccess: (m) => { if (m) setNotice(m); refresh(); }, onError: (e: Error) => setError(e.message) });
-  const state = (a: StateAction) => { setMenu(false); const c = STATE_ACTIONS[a].confirm; if (!c || window.confirm(c)) act.mutate(async () => { await setJourneyState(id, a); }); };
+  const state = (a: StateAction) => { setMenu(false); if (a === 'stop') setStopping(true); else act.mutate(async () => { await setJourneyState(id, a); }); };
   const retry = (instances?: string[]) => act.mutate(async () => { const n = await retryJourney(id, instances); return n ? `${n} ${n === 1 ? 'person goes' : 'people go'} on from the step that failed.` : 'Nobody could be retried. They may already be in the journey again.'; });
 
   if (q.isLoading) return <p className="py-16 text-center text-sm text-slate-500">Loading the journey…</p>;
@@ -67,10 +73,16 @@ export function JourneyDashboardPage() {
       {trouble && <p role="alert" className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900"><AlertTriangle className="h-4 w-4 shrink-0" />{trouble}</p>}
       <TabBar<Tab> active={tab} onChange={(t) => go({ tab: t })} tabs={[{ id: 'overview', label: 'Overview' }, { id: 'customers', label: 'Customers', count: s?.totals?.entered }, { id: 'versions', label: 'Versions', count: s?.versions?.length }]} />
       {statsQ.isLoading ? <p className="py-12 text-center text-sm text-slate-500">Loading results…</p>
-        : tab === 'overview' ? <Overview s={s} nodes={canvas.nodes} map={s?.totals && <JourneyMap journeyId={id} name={j.name} stats={s} draft={canvas} tenantId={tenantId} environment={environment} onPeople={peopleAt} />} onStep={peopleAt} onStatus={(status) => go({ tab: 'customers', status })} onRetry={canPublish && s?.totals?.failed && ['live', 'closed', 'paused', 'finished'].includes(st) ? () => retry() : undefined} />
+        : tab === 'overview' ? <Overview s={s} nodes={canvas.nodes} map={s?.totals && <JourneyMap journeyId={id} name={j.name} stats={s} draft={canvas} tenantId={tenantId} environment={environment} onPeople={peopleAt} />} onStep={peopleAt} onStatus={(status) => go({ tab: 'customers', status })} onRetry={canPublish && s?.totals?.failed && (isRunning(st) || st === 'finished') ? () => retry() : undefined} />
         : tab === 'customers' ? <Customers id={id} s={s} labels={canvas.nodes.map((n) => [n.id, n.data.label])} status={params.get('status') ?? (params.get('step') ? 'inside' : 'all')} step={params.get('step') ?? ''} go={(p) => go({ tab: 'customers', ...p })}
-            onRetry={canPublish && ['live', 'closed', 'paused', 'finished'].includes(st) ? (v) => retry([v]) : undefined} onRemove={canPublish ? (v) => { if (window.confirm('Take this person out of the journey? Messages already sent stay sent.')) act.mutate(async () => { await removeFromJourney(v); }); } : undefined} />
+            onRetry={canPublish && (isRunning(st) || st === 'finished') ? (v) => retry([v]) : undefined} onRemove={canPublish ? (v) => { setLeaving(v); } : undefined} />
         : <Versions s={s} />}
+      {stopping && <StopDialog name={j.name} stats={s} onClose={() => setStopping(false)} onStop={async (a) => {
+        const inside = s?.totals?.inside ?? 0, r = await setJourneyState(id, a);
+        setNow(r.state); setError(''); refresh();
+        setNotice(r.state === 'stopping' ? `Stopped for new people. ${inside.toLocaleString()} ${inside === 1 ? 'person finishes' : 'people finish'} the remaining steps.` : inside ? `Stopped. ${inside.toLocaleString()} ${inside === 1 ? 'person was' : 'people were'} taken out.${inside > 2000 ? ' With this many it takes a few minutes.' : ''}` : 'Stopped.');
+      }} />}
+      {leaving && <AskDialog title="Take this person out?" confirm="Take out" danger onClose={() => setLeaving(null)} onConfirm={() => { const v = leaving; setLeaving(null); act.mutate(async () => { await removeFromJourney(v); }); }}><p>They leave the journey at the step where they are. Messages already sent stay sent.</p></AskDialog>}
       {rename !== null && <RenameModal title="Rename journey" subtitle={j.name} name={rename} onNameChange={setRename} onSubmit={() => act.mutate(async () => { const r = await renameJourney(id, tenantId, environment, rename); if (r.error) throw new Error(r.error); setRename(null); })} onClose={() => setRename(null)} loading={act.isPending} error={error} placeholder="Journey name" />}
     </div>
   );
