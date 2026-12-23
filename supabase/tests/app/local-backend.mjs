@@ -38,6 +38,12 @@ await T.run(); const sent = await T.deliver(j); for (const m of sent.slice(0, 14
 await db.query("UPDATE journey_instances SET next_run_at = next_run_at - interval '3 days', step_entered_at = step_entered_at - interval '3 days' WHERE journey_id = $1 AND status = 'waiting' AND customer_id < $2", [j, cust(31)]); await T.run();
 const d = await T.journey(T.canvas({ in: ['entry', { kind: 'event', event_type: 'signup' }], p: push('Hello') }, ['in>p'])); await db.query("UPDATE journeys SET name = 'Signup hello' WHERE id = $1", [d]);
 
+// A campaign with a workflow (editors only, sql/182) and a pipeline without a campaign (every member).
+await db.exec('GRANT ALL ON data_jobs, data_job_versions, data_job_runs TO authenticated');
+const camp = await one("INSERT INTO journeys (tenant_id, environment, name, status, settings) VALUES ($1,'production','Diwali sale','draft','{\"journey_type\":\"campaign\"}') RETURNING id", [A]);
+const flow = JSON.stringify({ nodes: [['a', 'source', 'Read customers'], ['b', 'filter', 'People in Pune']].map(([nid, stepType, label], i) => ({ id: nid, type: 'dataJobStep', position: { x: 100 + i * 300, y: 200 }, data: { label, stepType, config: {} } })), edges: [{ id: 'e1', source: 'a', target: 'b' }] });
+for (const [name, cid] of [['Diwali sale workflow', camp], ['Nightly import', null]]) await db.query("INSERT INTO data_jobs (tenant_id, environment, name, job_type, workflow_json, schedule_cron, campaign_id) VALUES ($1,'production',$2,'journey_workflow',$3,'0 9 * * *',$4)", [A, name, flow, cid]);
+
 // ---- REST
 let chain = Promise.resolve(); const lock = (f) => { const r = chain.then(f, f); chain = r.catch(() => undefined); return r; };
 const id = (s) => { if (!/^[a-z_][a-z0-9_]*$/i.test(s)) throw new Error(`bad name ${s}`); return `"${s}"`; };
