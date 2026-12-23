@@ -10,7 +10,7 @@ P1 MVP · P2 post-launch · P3 enterprise.
 | Edge functions derive tenant from verified JWT / hashed API key, never header/body (A1, A3) | **P0** |
 | Remove auto-admin-to-demo-tenant signup; real "create organization" onboarding (A2) | **P0** |
 | Server-side secrets: master key in Supabase Vault / function secret; AI keys only in edge functions (A4) | **P0** |
-| Rate limiting on public endpoints (ingest, form submit, push subscribe, chat) | P1 |
+| Rate limiting on public endpoints (ingest, push subscribe, chat; forms built 2026-12-24, D-091) | P1 |
 | RLS regression tests (one tenant can never read another) | P1 |
 | Audit-log coverage for admin actions (exists in part) | P1 |
 | SSO/SAML, data residency, per-tenant projects | P3 |

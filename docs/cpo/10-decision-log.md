@@ -1403,3 +1403,28 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **"Close to new people" left the menu:** "Let them finish" does the same and ends as Stopped. Journeys closed before keep working.
 - **How:** `journey_set_state` knows `finish`; `journey_runtime.stopping` marks a journey that is ending (SQL 181). Same permission as before (`journeys.publish`).
 - **Cost:** none. **Rollback:** revert the commit, run 181, 183 and 184 of the version before; the extra column can stay. **Tests:** `181_journey_stop.test.mjs`.
+
+## D-091 · Public forms go only through the form function (2026-12-24)
+
+- **Problem:** anybody could read whole form rows (settings included) and write responses straight into the table, past every rule. The rules lived in the visitor's browser only.
+- **Now:** the page asks the function `form-submit` for the published form and sends the answers there. The same rule file runs in the browser (quick help) and on the server (the decision). Workspace and environment come from the stored form, never from the link or the body. Direct public access to forms and responses is closed (SQL 212, run last).
+- **One response, then separate steps:** the response is always saved. Customer, lead, event, consent and notice each run on their own; a failed one is noted and tried again.
+- **Cost:** none. **Rollback:** the old access is in SQL 212 as commented lines; put back the earlier function. Spec: `specs/2026-12-form-lead-studio.md`. **Tests:** `211_forms_leads`, `form-submit`, `form-cases`.
+
+## D-092 · Captcha: works without an account; Turnstile recommended (2026-12-24)
+
+- **Problem:** two captcha settings that did not know each other. The page never asked for or sent the check, so every form with it on refused everybody. On a pasted HTML form the page even said "thank you" first.
+- **Selected:** a simple question or an invisible check, both made and checked by the server, no account needed. Cloudflare Turnstile (free) for a form that is attacked. hCaptcha and reCAPTCHA v3 stay possible. The secret key is stored encrypted and never returned to a browser.
+- **Keys missing, wrong, or the service down:** the server switches to the invisible check and the form's settings say so. A visitor cannot ask for that switch.
+- **Cost:** ₹0.
+
+## D-093 · A form never overwrites a known customer (2026-12-24)
+
+- **Why:** anybody can type somebody else's email. A form fills empty details of a known customer and offers differences on the lead; a team member decides. A tick in a form never brings back a person who unsubscribed.
+- **Also:** one open lead per person; a second response is added to it.
+
+## D-094 · Leads module, first version (2026-12-24)
+
+- Fixed stages: New, Contacted, Qualified, Proposal, Won, Lost (with a reason). Owner, notes, history, a score with its reasons, list, board, CSV.
+- Permissions: the ones for customers (`customers.read`, `customers.write`). Forms need `content.manage`.
+- **Not now:** own stages, several pipelines, tasks per lead, email from the lead.

@@ -29,7 +29,7 @@ export function ResponseAnswers({ fields, data, files, consents }: { fields: For
           return (
             <div key={r.name} className="grid gap-1 py-2.5 sm:grid-cols-[180px_1fr] sm:gap-4">
               <dt className="break-words text-sm text-slate-600">{r.label}{r.old && <span className="block text-xs text-slate-500">no longer in the form</span>}</dt>
-              <dd className="min-w-0 space-y-1.5 whitespace-pre-wrap break-words text-sm font-medium text-slate-900">{mine.length ? mine.map((f) => <FileButton key={f.id} file={f} />) : isLocked(v) ? <span className="inline-flex items-center gap-1 text-slate-500"><Lock className="h-3.5 w-3.5" aria-hidden /> Encrypted</span> : answerText(v) || <span className="font-normal text-slate-400">No answer</span>}</dd>
+              <dd className="min-w-0 space-y-1.5 whitespace-pre-wrap break-words text-sm font-medium text-slate-900">{mine.length ? <>{mine.map((f) => <FileButton key={f.id} file={f} />)}<span className="block text-xs font-normal text-slate-500">Sent by a visitor and not checked for viruses.</span></> : isLocked(v) ? <span className="inline-flex items-center gap-1 text-slate-500"><Lock className="h-3.5 w-3.5" aria-hidden /> Encrypted</span> : answerText(v) || <span className="font-normal text-slate-400">No answer</span>}</dd>
             </div>
           );
         })}
