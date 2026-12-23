@@ -1231,3 +1231,12 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Goal "profit" needs a margin.** Older policies without one become "sales value", which is what they really counted.
 - **A failed order amount is "unknown"**, never a reason for a job to stop for all workspaces.
 - **Cost:** none. **Rollback:** as in D-075. **Evidence:** `specs/2026-12-decision-test-report.md`.
+
+## D-077 · Loyalty and decision screens: the rich look is back (2026-12-23)
+
+- **Verdict:** APPROVE. Changes only how the screens of D-075 look; the engine and the SQL stay the same.
+- **Why:** the founder found the new screens too basic next to the old ones, and was right: plain tables had replaced the banner, cards and pictures.
+- **What:** one dark banner with the four areas; offers as picture cards (a list is one click away); vouchers as tickets with their codes beside them; a
+  tier ladder and member card; a live preview beside every form; the best next action and the results as large panels.
+- **Kept:** brand indigo for the main action, text of 12px or more, and no number on a screen that does not come from the database.
+- **Cost:** none. **Rollback:** revert the commit; no SQL or function is involved.

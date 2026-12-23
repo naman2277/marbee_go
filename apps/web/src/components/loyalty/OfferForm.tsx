@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Trash2 } from 'lucide-react';
+import { CalendarDays, Gift, Palette, Plus, ShieldCheck, Ticket, Trash2, Users } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { useAuth } from '@/contexts/AuthContext';
 import { PERMISSIONS } from '@/lib/permissions';
@@ -9,8 +9,9 @@ import { fetchAudiences } from '@/lib/audiences';
 import { fetchLoyaltyPrograms, fetchLoyaltyTiers } from '@/lib/loyalty';
 import { OFFER_TYPE_LABELS, type LoyaltyOffer, type OfferType } from '@/lib/loyalty-types';
 import { ELIGIBILITY_FIELDS, EMPTY_ELIGIBILITY, FIELD_GROUPS, eligibilityFromOffer, eligibilityToRules, needsValue, newRule, operatorsForField, type EligibilityOperator, type OfferEligibility } from '@/lib/offer-eligibility';
-import { OFFER_CHANNEL_GROUPS, placementOptionsForChannel, saveOffer } from '@/lib/offers';
-import { Dialog, ErrorState, Field, NumberField, Status, inputClass } from './kit';
+import { OFFER_CHANNEL_GROUPS, formatOfferValue, offerChannelLabel, placementOptionsForChannel, saveOffer } from '@/lib/offers';
+import { Dialog, ErrorState, Field, NumberField, Status, day, inputClass, money } from './kit';
+import { Choice, Group, OFFER_LOOK, OfferArt } from './visuals';
 
 const NEEDS_COST: OfferType[] = ['cashback', 'bogo', 'bundle', 'tier_upgrade', 'custom'];
 const str = (n: number | null | undefined) => (n === null || n === undefined ? '' : String(n));
@@ -43,31 +44,40 @@ export function OfferForm({ offer: o, onClose }: { offer: LoyaltyOffer | null; o
   const noValue = f.type === 'free_shipping' || f.type === 'bogo';
   const wrongDates = Boolean(f.starts && f.ends && f.ends < f.starts); const badRule = who.rules.some((r) => needsValue(r.operator) && !r.value.trim());
   const ready = f.name.trim() && (noValue || Number(f.value) > 0) && !wrongDates && !badRule && !save.isPending; const live = o?.status === 'active';
-  const h = 'mb-3 text-base font-semibold text-slate-900'; const grid = 'grid gap-4 sm:grid-cols-2';
+  const grid = 'grid gap-4 sm:grid-cols-2';
   return (
-    <Dialog side title={o ? o.name : 'Create offer'} description={o ? undefined : 'It is not given to anyone until you make it live.'} onClose={onClose} footer={<>
+    <Dialog side icon={Gift} preview={<div className="space-y-4">
+      <p className="text-sm font-semibold text-slate-900">What the customer sees</p>
+      <div className="overflow-hidden rounded-2xl border border-slate-200 shadow-sm"><OfferArt tall type={f.type} image={f.image || null} value={noValue || Number(f.value) > 0 ? formatOfferValue({ offerType: f.type, offerValue: Number(f.value || 0) }) : '…'} />
+        <div className="space-y-2 p-4"><p className="font-semibold text-slate-900">{f.name || 'Name of the offer'}</p>{f.description && <p className="text-sm text-slate-600">{f.description}</p>}{f.cta && <p className="rounded-lg bg-brand-600 px-4 py-2 text-center text-sm font-semibold text-white">{f.cta}</p>}
+          <p className="text-xs text-slate-600">{Number(f.min) > 0 ? `Orders from ${money(f.min)}. ` : ''}{f.type === 'discount_percent' && Number(f.max) > 0 ? `At most ${money(f.max)} off. ` : ''}{f.ends && !wrongDates ? `Until ${day(f.ends)}.` : ''}</p></div></div>
+      <div className="rounded-2xl bg-slate-50 p-4 text-sm"><p className="mb-2 font-semibold text-slate-900">In short</p><ul className="space-y-2 text-slate-700">
+        <li className="flex gap-2"><Users aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />{who.audienceId || who.requiredTierSlug || who.rules.length ? 'Only customers who match your rules' : 'Every customer may get it'}</li>
+        <li className="flex gap-2"><ShieldCheck aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />{Number(f.budget) > 0 ? `Never costs more than ${money(f.budget)}` : 'No budget limit is set'}</li>
+        <li className="flex gap-2"><CalendarDays aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />{f.starts || f.ends ? `${f.starts ? day(f.starts) : 'Now'} to ${f.ends ? day(f.ends) : 'no end'}` : 'Always, until you pause it'}</li>
+        <li className="flex gap-2"><Gift aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />{offerChannelLabel(f.channel)}</li></ul></div></div>} title={o ? o.name : 'Create offer'} description={o ? undefined : 'It is not given to anyone until you make it live.'} onClose={onClose} footer={<>
       <Button variant="secondary" onClick={onClose}>Cancel</Button>
       {live ? <Button disabled={!ready} onClick={() => save.mutate('active')}>{save.isPending ? 'Saving…' : 'Save changes'}</Button> : <><Button variant="secondary" disabled={!ready} onClick={() => save.mutate(o?.status ?? 'draft')}>Save{o ? '' : ' as draft'}</Button><Button disabled={!ready || !canPublish} title={canPublish ? undefined : 'You need permission to publish'} onClick={() => save.mutate('active')}>{save.isPending ? 'Saving…' : 'Save and make live'}</Button></>}</>}>
-      <div className="space-y-8">
-        <section className="space-y-4">
+      <div className="space-y-5">
+        <Group icon={Gift} title="The offer" hint="What the customer gets"><div className="space-y-4">
           <div className="flex items-end gap-3"><Field label="Name" className="flex-1">{(id) => <input id={id} className={inputClass} value={f.name} maxLength={120} onChange={(e) => set({ name: e.target.value })} />}</Field>{o && <div className="pb-2.5"><Status value={o.status} /></div>}</div>
+          <div role="group" aria-label="Type" className="grid grid-cols-2 gap-2 sm:grid-cols-3">{(Object.entries(OFFER_TYPE_LABELS) as Array<[OfferType, string]>).map(([k, l]) => <Choice key={k} icon={OFFER_LOOK[k].icon} label={l} on={f.type === k} onClick={() => set({ type: k })} />)}</div>
           <div className={grid}>
-            <Field label="Type">{(id) => <select id={id} className={inputClass} value={f.type} onChange={(e) => set({ type: e.target.value as OfferType })}>{Object.entries(OFFER_TYPE_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>}</Field>
             {!noValue && <NumberField label={f.type === 'points_bonus' ? 'Bonus points' : 'Value'} value={f.value} onChange={(value) => set({ value })} suffix={f.type === 'discount_percent' ? '%' : f.type === 'points_bonus' ? 'points' : undefined} prefix={['discount_fixed', 'cashback'].includes(f.type) ? '₹' : undefined} hint={f.type === 'points_bonus' ? 'Given after the customer orders' : undefined} />}
             {f.type === 'discount_percent' && <NumberField label="Largest discount" prefix="₹" placeholder="No maximum" value={f.max} onChange={(max) => set({ max })} />}
             <NumberField label="Smallest order" prefix="₹" placeholder="No minimum" value={f.min} onChange={(min) => set({ min })} />
             <NumberField label="What one use costs you" prefix="₹" value={f.cost} placeholder={NEEDS_COST.includes(f.type) ? 'Needed' : 'Worked out for you'} onChange={(cost) => set({ cost })} hint={NEEDS_COST.includes(f.type) ? 'Without it, the decision engine cannot give this offer' : 'Leave empty unless you know better'} />
           </div>
           <Field label="Description">{(id) => <textarea id={id} rows={2} className={`${inputClass} h-auto py-2`} value={f.description} onChange={(e) => set({ description: e.target.value })} />}</Field>
-          <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">{o?.voucherCampaignId ? 'This offer comes with a voucher code. ' : 'Should each customer get their own code? '}<Link to="/loyalty/coupons" className="font-medium text-brand-600 hover:underline">{o?.voucherCampaignId ? 'See the voucher' : 'Link a voucher after saving'}</Link></p>
-        </section>
-        <section><h3 className={h}>Limits</h3><div className={grid}>
+          <p className="flex items-start gap-2 rounded-xl border border-violet-100 bg-violet-50 p-3 text-sm text-slate-700"><Ticket aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-violet-600" /><span>{o?.voucherCampaignId ? 'This offer comes with a voucher code. ' : 'Should each customer get their own code? '}<Link to="/loyalty/coupons" className="font-medium text-brand-600 hover:underline">{o?.voucherCampaignId ? 'See the voucher' : 'Link a voucher after saving'}</Link></span></p>
+        </div></Group>
+        <Group icon={ShieldCheck} tone="emerald" title="Limits" hint="When it runs and what it may cost"><div className={grid}>
           <Field label="First day">{(id) => <input id={id} type="date" className={inputClass} value={f.starts} onChange={(e) => set({ starts: e.target.value })} />}</Field>
           <Field label="Last day" hint={wrongDates ? 'The last day is before the first day' : undefined}>{(id) => <input id={id} type="date" aria-invalid={wrongDates} className={inputClass} value={f.ends} onChange={(e) => set({ ends: e.target.value })} />}</Field>
           <NumberField label="Budget" prefix="₹" placeholder="No limit" value={f.budget} onChange={(budget) => set({ budget })} hint="Never passed: open offers are counted too" /><NumberField label="Uses in total" placeholder="No limit" value={f.uses} onChange={(uses) => set({ uses })} />
           <NumberField label="Uses per customer" placeholder="No limit" value={f.per} onChange={(per) => set({ per })} /><NumberField label="Not again within" suffix="hours" placeholder="0" value={f.gap} onChange={(gap) => set({ gap })} />
-        </div></section>
-        <section><h3 className={h}>Who may get it</h3>
+        </div></Group>
+        <Group icon={Users} tone="sky" title="Who may get it" hint="Leave it open for everyone, or add rules">
           <div className={grid}>
             <Field label="Audience">{(id) => <select id={id} className={inputClass} value={who.audienceId ?? ''} onChange={(e) => setWho({ ...who, audienceId: e.target.value || null })}><option value="">Everyone</option>{(audiences.data ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select>}</Field>
             <Field label="Loyalty tier">{(id) => <select id={id} className={inputClass} value={who.requiredTierSlug ?? ''} onChange={(e) => setWho({ ...who, requiredTierSlug: e.target.value || null })}><option value="">Any tier</option>{(tiers.data ?? []).map((t) => <option key={t.id} value={t.slug}>{t.name}</option>)}</select>}</Field>
@@ -85,8 +95,8 @@ export function OfferForm({ offer: o, onClose }: { offer: LoyaltyOffer | null; o
               </div>))}
             <Button size="sm" variant="secondary" onClick={() => setWho({ ...who, rules: [...who.rules, newRule()] })}><Plus className="mr-1 h-4 w-4" />Add rule</Button>
           </div>
-        </section>
-        <details><summary className="cursor-pointer text-base font-semibold text-slate-900">Where it shows, texts and more</summary>
+        </Group>
+        <Group icon={Palette} tone="rose" title="Look and place" hint="Channel, picture, button and terms"><details open={Boolean(f.image || f.cta)}><summary className="cursor-pointer text-sm font-semibold text-brand-700">Show these settings</summary>
           <div className={`${grid} mt-4`}>
             <Field label="Channel">{(id) => <select id={id} className={inputClass} value={f.channel} onChange={(e) => set({ channel: e.target.value, placement: 'any' })}>{OFFER_CHANNEL_GROUPS.map((g) => <optgroup key={g.group} label={g.group}>{g.options.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</optgroup>)}</select>}</Field>
             <Field label="Place">{(id) => <select id={id} className={inputClass} value={f.placement} onChange={(e) => set({ placement: e.target.value })}>{placementOptionsForChannel(f.channel).map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</select>}</Field>
@@ -96,7 +106,7 @@ export function OfferForm({ offer: o, onClose }: { offer: LoyaltyOffer | null; o
             <Field label="Image address">{(id) => <input id={id} type="url" className={inputClass} value={f.image} placeholder="https://" onChange={(e) => set({ image: e.target.value })} />}</Field><Field label="Tags" hint="Separate with commas">{(id) => <input id={id} className={inputClass} value={f.tags} onChange={(e) => set({ tags: e.target.value })} />}</Field>
             <Field label="How to use it" className="sm:col-span-2">{(id) => <input id={id} className={inputClass} value={f.how} onChange={(e) => set({ how: e.target.value })} />}</Field>
             <Field label="Terms" className="sm:col-span-2">{(id) => <textarea id={id} rows={3} className={`${inputClass} h-auto py-2`} value={f.terms} onChange={(e) => set({ terms: e.target.value })} />}</Field>
-          </div></details>
+          </div></details></Group>
         {save.isError && <ErrorState error={save.error} />}
       </div>
     </Dialog>

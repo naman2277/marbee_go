@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { NavLink } from 'react-router-dom';
-import { AlertTriangle, X } from 'lucide-react';
-import { Badge, Button, Card, type BadgeVariant } from '@/components/ui';
+import { AlertTriangle, Award, Brain, Gift, Ticket, X, type LucideIcon } from 'lucide-react';
+import { Badge, Button, type BadgeVariant } from '@/components/ui';
 import { cn } from '@/lib/utils';
+import { IconTile, TONE, type Tone } from './visuals';
 
 /** Small building blocks shared by the loyalty and decision screens (docs/cpo/06-design-system.md). */
 
@@ -17,34 +18,38 @@ export function errorText(e: unknown): string {
 }
 
 const SECTIONS = [
-  { to: '/loyalty', label: 'Loyalty program' },
-  { to: '/loyalty/offers', label: 'Offers' },
-  { to: '/loyalty/coupons', label: 'Vouchers' },
-  { to: '/loyalty/decision-engine', label: 'Decision engine' },
+  { to: '/loyalty', label: 'Loyalty program', icon: Award },
+  { to: '/loyalty/offers', label: 'Offers', icon: Gift },
+  { to: '/loyalty/coupons', label: 'Vouchers', icon: Ticket },
+  { to: '/loyalty/decision-engine', label: 'Decision engine', icon: Brain },
 ];
 
-/** Title, one primary action, and the four areas of the section. */
-export function SectionHeader({ title, description, action }: { title: string; description: string; action?: ReactNode }) {
+/** A second button on the dark banner. */
+export const bannerButton = 'border-white/20 bg-white/10 text-white hover:bg-white/20';
+
+/** The banner of the section: title, one primary action, and the four areas. */
+export function SectionHeader({ title, description, action, icon: Icon }: { title: string; description: string; action?: ReactNode; icon: LucideIcon }) {
   return (
-    <div className="mb-6 space-y-4">
-      <nav aria-label="Loyalty and decisions" className="flex flex-wrap gap-x-6 border-b border-slate-200">
-        {SECTIONS.map((s) => (
-          <NavLink key={s.to} to={s.to} end className={({ isActive }) => cn('-mb-px border-b-2 px-0.5 pb-2.5 text-sm font-medium focus-visible:outline-2 focus-visible:outline-brand-600',
-            isActive ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-900')}>{s.label}</NavLink>
-        ))}
-      </nav>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">{title}</h1>
-          <p className="mt-1 max-w-2xl text-sm text-slate-600">{description}</p>
+    <header className="relative mb-6 overflow-hidden rounded-2xl bg-gradient-to-r from-slate-950 via-indigo-950 to-violet-950 text-white shadow-lg">
+      <span aria-hidden className="absolute -right-16 -top-24 h-72 w-72 rounded-full bg-brand-500/30 blur-3xl" /><span aria-hidden className="absolute -bottom-28 left-1/3 h-56 w-56 rounded-full bg-violet-500/20 blur-3xl" />
+      <div className="relative flex flex-wrap items-center justify-between gap-4 px-6 pb-5 pt-6">
+        <div className="flex min-w-0 flex-1 basis-72 items-start gap-4">
+          <span aria-hidden className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-white/10 text-indigo-200 ring-1 ring-white/20"><Icon className="h-6 w-6" /></span>
+          <div className="min-w-0"><h1 className="text-2xl font-bold tracking-tight">{title}</h1><p className="mt-1 max-w-2xl text-sm text-indigo-100/90">{description}</p></div>
         </div>
         {action}
       </div>
-    </div>
+      <nav aria-label="Loyalty and decisions" className="relative flex flex-wrap gap-1 border-t border-white/10 bg-black/20 px-4 py-2">
+        {SECTIONS.map((s) => (
+          <NavLink key={s.to} to={s.to} end className={({ isActive }) => cn('inline-flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition focus-visible:outline-2 focus-visible:outline-white',
+            isActive ? 'bg-white text-slate-900 shadow-sm' : 'text-indigo-100 hover:bg-white/10 hover:text-white')}><s.icon aria-hidden className="h-4 w-4" />{s.label}</NavLink>
+        ))}
+      </nav>
+    </header>
   );
 }
 
-export function Tabs<T extends string>({ tabs, value, onChange, label }: { tabs: Array<{ id: T; label: string }>; value: T; onChange: (id: T) => void; label: string }) {
+export function Tabs<T extends string>({ tabs, value, onChange, label }: { tabs: Array<{ id: T; label: string; icon?: LucideIcon; count?: number }>; value: T; onChange: (id: T) => void; label: string }) {
   const refs = useRef<Record<string, HTMLButtonElement | null>>({});
   const move = (step: number) => {
     const next = tabs[(tabs.findIndex((t) => t.id === value) + step + tabs.length) % tabs.length];
@@ -52,32 +57,55 @@ export function Tabs<T extends string>({ tabs, value, onChange, label }: { tabs:
     refs.current[next.id]?.focus();
   };
   return (
-    <div role="tablist" aria-label={label} className="mb-5 inline-flex flex-wrap gap-1 rounded-xl border border-slate-200 bg-white p-1"
+    <div role="tablist" aria-label={label} className="mb-5 inline-flex max-w-full flex-wrap gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-sm"
       onKeyDown={(e) => { if (e.key === 'ArrowRight') move(1); if (e.key === 'ArrowLeft') move(-1); }}>
       {tabs.map((t) => (
         <button key={t.id} ref={(el) => { refs.current[t.id] = el; }} type="button" role="tab" aria-selected={t.id === value} tabIndex={t.id === value ? 0 : -1} onClick={() => onChange(t.id)}
-          className={cn('rounded-lg px-4 py-1.5 text-sm font-medium focus-visible:outline-2 focus-visible:outline-brand-600', t.id === value ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100')}>
-          {t.label}
+          className={cn('inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition focus-visible:outline-2 focus-visible:outline-brand-600', t.id === value ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900')}>
+          {t.icon && <t.icon aria-hidden className="h-4 w-4" />}{t.label}{t.count !== undefined && <span className={cn('rounded-full px-1.5 text-xs tabular-nums', t.id === value ? 'bg-white/20' : 'bg-slate-100')}>{t.count}</span>}
         </button>
       ))}
     </div>
   );
 }
 
-export function Kpi({ label, value, hint }: { label: string; value: ReactNode; hint?: string }) {
+export function Kpi({ label, value, hint, icon, tone = 'brand', children }: { label: string; value: ReactNode; hint?: string; icon: LucideIcon; tone?: Tone; children?: ReactNode }) {
   return (
-    <Card className="p-4">
-      <p className="text-sm text-slate-600">{label}</p>
-      <p className="mt-1 text-2xl font-bold tabular-nums text-slate-900">{value ?? '—'}</p>
-      {hint && <p className="mt-0.5 text-xs text-slate-500">{hint}</p>}
-    </Card>
+    <div className={cn('rounded-2xl border border-slate-200 bg-gradient-to-br via-white to-white p-5 shadow-sm', TONE[tone].glow)}>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0"><p className="text-sm font-medium text-slate-600">{label}</p><p className="mt-2 text-3xl font-bold tracking-tight text-slate-900">{value ?? '—'}</p></div>
+        <IconTile icon={icon} tone={tone} />
+      </div>
+      {children && <div className="mt-3">{children}</div>}
+      {hint && <p className="mt-1.5 text-xs text-slate-600">{hint}</p>}
+    </div>
+  );
+}
+
+/** A white card with an icon in its title. */
+export function Panel({ icon, tone, title, subtitle, action, children, className }: { icon: LucideIcon; tone?: Tone; title: string; subtitle?: string; action?: ReactNode; children: ReactNode; className?: string }) {
+  return (
+    <section className={cn('overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm', className)}>
+      <div className="flex items-center gap-3 border-b border-slate-100 px-5 py-4"><IconTile icon={icon} tone={tone} /><div className="min-w-0 flex-1"><h2 className="font-semibold text-slate-900">{title}</h2>{subtitle && <p className="text-sm text-slate-600">{subtitle}</p>}</div>{action}</div>
+      {children}
+    </section>
+  );
+}
+
+/** Nothing here yet: what it is for, and the one thing to do. */
+export function Nothing({ icon: Icon, title, text, action }: { icon: LucideIcon; title: string; text: string; action?: ReactNode }) {
+  return (
+    <div className="flex flex-col items-center rounded-2xl border border-dashed border-slate-300 bg-gradient-to-b from-brand-50/60 to-white px-6 py-14 text-center">
+      <span aria-hidden className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-brand-600 to-violet-700 text-white shadow-lg shadow-brand-600/20"><Icon className="h-8 w-8" /></span>
+      <h3 className="text-lg font-semibold text-slate-900">{title}</h3><p className="mt-1.5 max-w-md text-sm text-slate-600">{text}</p>{action && <div className="mt-5">{action}</div>}
+    </div>
   );
 }
 
 export function Loading({ rows = 4 }: { rows?: number }) {
   return (
     <div role="status" aria-label="Loading" className="space-y-3">
-      {Array.from({ length: rows }, (_, i) => <div key={i} className="h-14 animate-pulse rounded-xl bg-slate-100" />)}
+      {Array.from({ length: rows }, (_, i) => <div key={i} className="h-14 animate-pulse rounded-2xl bg-slate-200/70" />)}
     </div>
   );
 }
@@ -130,7 +158,7 @@ export function Check({ label, hint, checked, onChange, disabled }: { label: str
 }
 
 /** Dialog on the right (long forms) or in the centre. Esc closes; focus stays inside and returns afterwards. */
-export function Dialog({ title, description, onClose, children, footer, side, wide }: { title: string; description?: string; onClose: () => void; children: ReactNode; footer?: ReactNode; side?: boolean; wide?: boolean }) {
+export function Dialog({ title, description, onClose, children, footer, side, wide, icon, preview }: { title: string; description?: string; onClose: () => void; children: ReactNode; footer?: ReactNode; side?: boolean; wide?: boolean; icon?: LucideIcon; /** shown beside the form on wide screens */ preview?: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const id = useId();
   const close = useRef(onClose);
@@ -151,13 +179,13 @@ export function Dialog({ title, description, onClose, children, footer, side, wi
     return () => { document.removeEventListener('keydown', key); before?.focus(); };
   }, []);
   return (
-    <div className={cn('fixed inset-0 z-50 flex bg-slate-900/40', side ? 'justify-end' : 'items-center justify-center p-4')} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div ref={box} role="dialog" aria-modal="true" aria-labelledby={id} className={cn('flex flex-col bg-white shadow-xl', side ? 'h-full w-full max-w-2xl' : cn('max-h-[90vh] w-full rounded-2xl', wide ? 'max-w-3xl' : 'max-w-lg'))}>
-        <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-4">
-          <div><h2 id={id} className="text-lg font-semibold text-slate-900">{title}</h2>{description && <p className="mt-0.5 text-sm text-slate-600">{description}</p>}</div>
+    <div className={cn('fixed inset-0 z-50 flex bg-slate-950/50 backdrop-blur-[2px]', side ? 'justify-end' : 'items-center justify-center p-4')} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div ref={box} role="dialog" aria-modal="true" aria-labelledby={id} className={cn('flex flex-col bg-white shadow-xl', side ? cn('h-full w-full', preview ? 'max-w-5xl' : 'max-w-2xl') : cn('max-h-[90vh] w-full rounded-2xl', wide ? 'max-w-3xl' : 'max-w-lg'))}>
+        <div className="flex items-center gap-3 border-b border-slate-200 px-6 py-4">
+          {icon && <IconTile icon={icon} />}<div className="min-w-0 flex-1"><h2 id={id} className="text-lg font-semibold text-slate-900">{title}</h2>{description && <p className="mt-0.5 text-sm text-slate-600">{description}</p>}</div>
           <button type="button" aria-label="Close" onClick={onClose} className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button>
         </div>
-        <div data-body className="flex-1 overflow-y-auto px-6 py-5">{children}</div>
+        <div className="flex min-h-0 flex-1"><div data-body className={cn('min-w-0 flex-1 overflow-y-auto px-6 py-5', preview && 'bg-slate-50')}>{children}</div>{preview && <aside aria-label="Preview" className="hidden w-80 shrink-0 overflow-y-auto border-l border-slate-200 bg-white p-5 lg:block">{preview}</aside>}</div>
         {footer && <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 px-6 py-4">{footer}</div>}
       </div>
     </div>
@@ -176,7 +204,7 @@ export function Confirm({ title, text, action, onConfirm, onClose, busy, error }
 const STATUS: Record<string, [string, BadgeVariant]> = { draft: ['Draft', 'neutral'], scheduled: ['Scheduled', 'info'], active: ['Live', 'success'], paused: ['Paused', 'warning'], expired: ['Ended', 'neutral'], exhausted: ['Used up', 'neutral'], archived: ['Archived', 'neutral'], suspended: ['Suspended', 'warning'], churned: ['Left', 'neutral'] };
 export function Status({ value, member }: { value: string; member?: boolean }) {
   const [label, variant] = STATUS[value] ?? [value, 'neutral' as BadgeVariant];
-  return <Badge variant={variant}>{member && value === 'active' ? 'Active' : label}</Badge>;
+  return <Badge variant={variant} className="gap-1.5"><span aria-hidden className="h-1.5 w-1.5 rounded-full bg-current" />{member && value === 'active' ? 'Active' : label}</Badge>;
 }
 
 export function Pager({ page, size, total, onPage }: { page: number; size: number; total: number; onPage: (p: number) => void }) {
