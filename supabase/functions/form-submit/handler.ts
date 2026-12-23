@@ -74,7 +74,9 @@ async function askProvider(d: Deps, provider: string, token: string, secret: str
     const r = await res.json() as { success?: boolean; score?: number; 'error-codes'?: string[] };
     const codes = r['error-codes'] ?? [];
     if (r.success) return provider === 'recaptcha_v3' && (r.score ?? 0) < score ? { ok: false, why: 'visitor' } : { ok: true };
-    if (codes.some((x) => /secret|sitekey|bad-request/.test(x))) return { ok: false, why: 'setup' };
+    // Only a wrong key of ours. Anything a visitor could cause with an odd token (another website's key, a broken request) stays theirs.
+    if (codes.some((x) => x === 'missing-input-secret' || x === 'invalid-input-secret')) return { ok: false, why: 'setup' };
+    if (codes.some((x) => /sitekey|bad-request/.test(x))) console.error('hosted captcha refused', provider, codes.slice(0, 3));
     if (codes.includes('internal-error')) return { ok: false, why: 'down' };
     return { ok: false, why: codes.some((x) => /timeout|duplicate|expired|already-seen/.test(x)) ? 'expired' : 'visitor' };
   } catch { return { ok: false, why: 'down' }; }
@@ -97,6 +99,23 @@ function tooMany(key: string, max: number, now: number): boolean {
 
 const num = (v: unknown, low: number, high: number, d: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(Math.max(v, low), high) : d);
 const DAY = 86_400_000;
+
+/** The body, or null as soon as it is longer than allowed. */
+async function readUpTo(req: Request, max: number): Promise<Uint8Array | null> {
+  const parts: Uint8Array[] = [], reader = req.body?.getReader();
+  let n = 0;
+  while (reader) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.length;
+    if (n > max) { await reader.cancel().catch(() => {}); return null; }
+    parts.push(value);
+  }
+  const all = new Uint8Array(n);
+  let at = 0;
+  for (const x of parts) { all.set(x, at); at += x.length; }
+  return all;
+}
 
 export function createFormHandler(d: Deps) {
   const call = async <T>(name: string, args: Row): Promise<T> => { const { data, error } = await d.rpc(name, args); if (error) throw new Error(`${name}: ${error.message}`); return data as T; };
@@ -123,6 +142,7 @@ export function createFormHandler(d: Deps) {
     return f;
   }
 
+  const ipCodeOf = async (ip: string) => (ip === 'unknown' ? ip : toHex(await hmac(d.secret, `ip:${ip}`)).slice(0, 32));
   const openToken = (f: FormRow) => sign(d.secret, { t: 'open', f: f.id, n: toHex(crypto.getRandomValues(new Uint8Array(16))), i: d.now() });
 
   /** The check to show, or null. A hosted check without its two keys is replaced by the invisible one, so the form still works and is still guarded. */
@@ -163,7 +183,10 @@ export function createFormHandler(d: Deps) {
     const size = Number(req.headers.get('content-length') ?? 0), limit = MAX_FILE_MB * 1024 * 1024;
     if (size > limit + 20_000) return refuse('file', `A file can be at most ${MAX_FILE_MB} MB.`, 413);
     if (tooMany(`up:${ip}`, 20, d.now())) return refuse('limit', 'Too many files at once. Please wait a minute.', 429);
-    const body = await req.formData().catch(() => null), file = body?.get('file');
+    // Counted while it arrives: the size a sender claims proves nothing.
+    const all = await readUpTo(req, limit + 20_000);
+    if (!all) return refuse('file', `A file can be at most ${MAX_FILE_MB} MB.`, 413);
+    const body = await new Response(all, { headers: { 'content-type': req.headers.get('content-type') ?? '' } }).formData().catch(() => null), file = body?.get('file');
     if (!body || !file || typeof file === 'string') return refuse('file', 'No file arrived. Please try again.', 400);
     const f = await findForm({ form_id: body.get('form_id') });
     if (f instanceof Response) return f;
@@ -182,18 +205,23 @@ export function createFormHandler(d: Deps) {
     const bytes = new Uint8Array(await file.arrayBuffer()), name = plainText(file.name.replace(/[\\/:*?"<>|]/g, '_'), true).slice(-150) || 'file', type = fileType(name, bytes, field.accept);
     if (!type) return refuse('file', 'This type of file is not allowed here.', 415);
     const id = crypto.randomUUID(), path = `${f.tenant_id}/${f.id}/${id}.${type.ext}`;
+    // Written down first: a file that is stored but not in the list could never be found and removed.
+    const listed = await call<string | null>('form_file_add', { p: { id, form_id: f.id, field_name: field.name, file_name: name, mime: type.mime, size_bytes: bytes.length, path, token_key: t.n, ip: await ipCodeOf(ip) } });
+    if (!listed) return refuse('limit', 'Too many files. Please try again later.', 429);
     const failed = await d.store.put(path, bytes, type.mime);
     if (failed) { console.error('form upload failed', failed); return refuse('server', 'The file could not be saved. Please try again.', 503); }
-    try { await call('form_file_add', { p: { id, form_id: f.id, field_name: field.name, file_name: name, mime: type.mime, size_bytes: bytes.length, path } }); }
-    catch (e) { await d.store.remove([path]); throw e; }
     d.later(sweep());
     return reply({ file: { id, name, size: bytes.length } });
   }
 
   /** Removes stored files nobody needs any more. */
   async function sweep(): Promise<void> {
-    const paths = await call<string[] | null>('form_files_expired', { p_limit: 50 });
-    if (paths?.length && !await d.store.remove(paths)) await call('form_files_forget', { p_paths: paths });
+    for (let i = 0; i < 20; i += 1) {
+      const paths = await call<string[] | null>('form_files_expired', { p_limit: 50 });
+      if (!paths?.length || await d.store.remove(paths)) return;
+      await call('form_files_forget', { p_paths: paths });
+      if (paths.length < 50) return;
+    }
   }
 
   async function submit(req: Request, b: Row, ip: string): Promise<Response> {
@@ -203,7 +231,10 @@ export function createFormHandler(d: Deps) {
     const raw = b.data;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return refuse('data', 'The answers did not arrive. Please try again.', 400);
     const values = { ...(raw as Row) };
-    const done = (id: string) => { d.later(sweep()); return reply({ ok: true, submissionId: id, message: s.success_message ?? null, redirect: s.submit_action === 'thank_you' ? null : safeRedirect(s.redirect_url) }); };
+    const said = typeof s.success_message === 'string' && s.success_message ? s.success_message : null;
+    // Everybody reads the same on a form with one response per person, so nobody can find out who answered.
+    const thanks = s.allow_multiple_submissions === false ? `${said ?? 'Thank you! Your response has been received.'} Only the first response of each person counts.` : said;
+    const done = (id: string) => { d.later(sweep()); return reply({ ok: true, submissionId: id, message: thanks, redirect: s.submit_action === 'thank_you' ? null : safeRedirect(s.redirect_url) }); };
 
     // Sent before, but the answer got lost on the way: say yes again, even when the form has closed since.
     const seen = await unsign(d.secret, b.token);
@@ -211,7 +242,7 @@ export function createFormHandler(d: Deps) {
 
     const no = closed(f);
     if (no) return no;
-    const ipCode = ip === 'unknown' ? ip : toHex(await hmac(d.secret, `ip:${ip}`)).slice(0, 32);
+    const ipCode = await ipCodeOf(ip);
     const tries = await call<{ id?: string; limited: string | null; hour?: number }>('form_attempt', {
       p_form_id: f.id, p_ip: ipCode, p_minute: num(bot.rate_limit_per_minute, 0, 1000, 10), p_hour: num(bot.rate_limit_per_hour, 0, 100000, 100), p_day: num(bot.rate_limit_per_day, 0, 1000000, 0), p_form_minute: num(bot.form_limit_per_minute, 0, 100000, 600),
     });
@@ -298,9 +329,10 @@ export function createFormHandler(d: Deps) {
       ...(coded.length ? { coded_keys: Object.entries(to.from).filter(([, x]) => coded.includes(x)).map(([k]) => k) } : {}),
     } });
     if (!saved.ok) {
+      if (saved.reason === 'already_answered') { await note('already_answered'); return done(crypto.randomUUID()); }
       const text: Record<string, [string, number]> = {
         full: [String(s.closed_message || 'This form no longer accepts responses.'), 403], not_published: ['This form is not published any more.', 403],
-        already_answered: ['You have already answered this form. Thank you!', 409], duplicate: ['We already have this response. Thank you!', 409], files: ['Please choose your files again.', 422],
+        duplicate: ['We already have this response. Thank you!', 409], files: ['Please choose your files again.', 422],
       };
       const [error, status] = text[saved.reason ?? ''] ?? ['Your response could not be saved. Please try again.', 503];
       return stop(saved.reason ?? 'server', error, status);
@@ -317,8 +349,9 @@ export function createFormHandler(d: Deps) {
       const ip = visitorIp(req.headers);
       if ((req.headers.get('content-type') ?? '').startsWith('multipart/form-data')) return await upload(req, ip);
       if (Number(req.headers.get('content-length') ?? 0) > MAX_BODY) return refuse('too_big', 'Your answers are too long to send.', 413);
-      const text = await req.text();
-      if (text.length > MAX_BODY) return refuse('too_big', 'Your answers are too long to send.', 413);
+      const sent = await readUpTo(req, MAX_BODY);
+      if (!sent) return refuse('too_big', 'Your answers are too long to send.', 413);
+      const text = new TextDecoder().decode(sent);
       let b: Row;
       try { b = JSON.parse(text); if (!b || typeof b !== 'object' || Array.isArray(b)) throw new Error(); } catch { return refuse('data', 'The answers did not arrive. Please try again.', 400); }
       if (b.action === 'open') return await open(req, b, ip);
@@ -327,6 +360,8 @@ export function createFormHandler(d: Deps) {
         const f = await findForm(b);
         return f instanceof Response ? f : closed(f) ?? reply({ challenge: await challengeFor(f, captchaSetup(f.settings!)) });
       }
+      // Removes files that are already deleted; does nothing else, so anybody may ask (the app after a deletion, the database every hour).
+      if (b.action === 'sweep') { if (tooMany('sweep', 10, d.now())) return refuse('limit', 'Too many requests. Please wait a minute.', 429); await sweep(); return reply({ ok: true }); }
       if (b.action !== undefined && b.action !== 'submit') return refuse('data', 'Unknown action', 400);
       return await submit(req, b, ip);
     } catch (e) {

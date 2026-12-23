@@ -15,12 +15,12 @@
 -- Run 211 right after this one: the lead step needs it (until then it is noted and tried again).
 -- Additive and re-runnable. Old forms and responses stay as they are.
 -- Rollback (leads need 211's rollback first; keeps all responses, loses file records and the retry list):
---ROLLBACK SELECT cron.unschedule(jobname) FROM cron.job WHERE jobname IN ('form-retry-failed','form-retention');
+--ROLLBACK SELECT cron.unschedule(jobname) FROM cron.job WHERE jobname IN ('form-retry-failed','form-retention','form-files-sweep');
 --ROLLBACK DROP TRIGGER IF EXISTS trg_journey_form_lead_late ON public.form_submissions;
---ROLLBACK DROP TRIGGER IF EXISTS form_files_trash ON public.form_files;
+--ROLLBACK DROP TRIGGER IF EXISTS form_files_trash ON public.form_files; DROP TRIGGER IF EXISTS form_keep_home ON public.forms;
 --ROLLBACK DROP FUNCTION IF EXISTS public.form_find(JSONB), public.form_attempt(UUID, TEXT, INT, INT, INT, INT), public.form_attempt_result(UUID, TEXT, JSONB), public.form_nonce_use(TEXT, UUID, TIMESTAMPTZ, TEXT), public.form_token_used(UUID, TEXT), public.form_file_add(JSONB), public.form_save(JSONB), public.form_retry_failed(INT), public.form_retention_run(INT), public.form_files_expired(INT), public.form_files_forget(TEXT[]);
 --ROLLBACK DROP FUNCTION IF EXISTS public.forms_stats(UUID, TEXT), public.form_responses(UUID, TEXT, TIMESTAMPTZ, TIMESTAMPTZ, INT, INT), public.form_responses_delete(UUID, UUID[]), public.form_security_report(UUID), public.form_person_export(UUID, TEXT, JSONB), public.form_person_erase(UUID, TEXT, JSONB);
---ROLLBACK DROP FUNCTION IF EXISTS public.form__run_steps(UUID, JSONB, JSONB), public.form__customer(public.forms, JSONB), public.form__own_table(public.forms, JSONB), public.form__consent(public.forms, UUID, UUID, JSONB), public.form__opted_out(UUID, TEXT, UUID, TEXT), public.form__forget(UUID[]), public.form__person_rows(UUID, TEXT, JSONB), public.form__cast(TEXT, TEXT), public.form_files_to_trash();
+--ROLLBACK DROP FUNCTION IF EXISTS public.form__run_steps(UUID, JSONB, JSONB), public.form__customer(public.forms, JSONB), public.form__own_table(public.forms, JSONB), public.form__consent(public.forms, UUID, UUID, JSONB, JSONB), public.form__own_rows(UUID[], BOOLEAN), public.form__keep_home(), public.form_files_sweep_kick(), public.form_delete(UUID), public.form__opted_out(UUID, TEXT, UUID, TEXT), public.form__forget(UUID[]), public.form__person_rows(UUID, TEXT, JSONB), public.form__cast(TEXT, TEXT), public.form_files_to_trash();
 --ROLLBACK DROP POLICY IF EXISTS "form_files_member_read" ON storage.objects;
 --ROLLBACK DROP TABLE IF EXISTS public.form_files, public.form_files_trash, public.form_save_retries;
 --ROLLBACK ALTER TABLE public.form_submissions DROP COLUMN IF EXISTS token_key, DROP COLUMN IF EXISTS fingerprint, DROP COLUMN IF EXISTS person_key, DROP COLUMN IF EXISTS form_version, DROP COLUMN IF EXISTS consents, DROP COLUMN IF EXISTS meta, DROP COLUMN IF EXISTS steps;
@@ -50,6 +50,18 @@ ALTER TABLE public.form_challenge_nonces ADD COLUMN IF NOT EXISTS holder TEXT;
 ALTER TABLE public.form_submission_attempts ALTER COLUMN fingerprint SET DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_form_attempts_form ON public.form_submission_attempts (form_id, created_at DESC);
 
+-- A form never moves to another workspace or environment: its responses would go with it.
+CREATE OR REPLACE FUNCTION public.form__keep_home()
+RETURNS TRIGGER LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+BEGIN
+  IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id OR NEW.environment IS DISTINCT FROM OLD.environment THEN
+    RAISE EXCEPTION 'A form cannot be moved to another workspace or environment' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS form_keep_home ON public.forms;
+CREATE TRIGGER form_keep_home BEFORE UPDATE ON public.forms FOR EACH ROW EXECUTE FUNCTION public.form__keep_home();
+
 CREATE TABLE IF NOT EXISTS public.form_files (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id UUID NOT NULL REFERENCES public.tenants(id) ON DELETE CASCADE,
@@ -63,6 +75,10 @@ CREATE TABLE IF NOT EXISTS public.form_files (
   path TEXT NOT NULL UNIQUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- Until the form is sent: which opened form and which network (a code) it came from, to limit uploads.
+ALTER TABLE public.form_files ADD COLUMN IF NOT EXISTS token_key TEXT;
+ALTER TABLE public.form_files ADD COLUMN IF NOT EXISTS ip TEXT;
+CREATE INDEX IF NOT EXISTS idx_form_files_unsent ON public.form_files (form_id, created_at) WHERE submission_id IS NULL;
 CREATE INDEX IF NOT EXISTS idx_form_files_submission ON public.form_files (submission_id) WHERE submission_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_form_files_open ON public.form_files (created_at) WHERE submission_id IS NULL;
 ALTER TABLE public.form_files ENABLE ROW LEVEL SECURITY;
@@ -132,20 +148,24 @@ RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_tem
 DECLARE v_id UUID; m INT; h INT; d INT; v_all INT; v_limit TEXT;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('form-attempt:' || p_form_id || ':' || p_ip, 0));
-  INSERT INTO public.form_submission_attempts (form_id, tenant_id, environment, ip, fingerprint)
-  SELECT f.id, f.tenant_id, f.environment, left(p_ip, 80), '' FROM public.forms f WHERE f.id = p_form_id RETURNING id INTO v_id;
-  IF v_id IS NULL THEN RETURN jsonb_build_object('limited', 'missing'); END IF;
-  SELECT count(*) FILTER (WHERE a.created_at > now() - interval '1 minute'), count(*) FILTER (WHERE a.created_at > now() - interval '1 hour'), count(*)
-    INTO m, h, d FROM public.form_submission_attempts a WHERE a.form_id = p_form_id AND a.ip = left(p_ip, 80) AND a.created_at > now() - interval '1 day';
+  IF NOT EXISTS (SELECT 1 FROM public.forms WHERE id = p_form_id) THEN RETURN jsonb_build_object('limited', 'missing'); END IF;
+  SELECT 1 + count(*) FILTER (WHERE a.created_at > now() - interval '1 minute'), 1 + count(*) FILTER (WHERE a.created_at > now() - interval '1 hour'), 1 + count(*)
+    INTO m, h, d FROM public.form_submission_attempts a WHERE a.form_id = p_form_id AND a.ip = left(p_ip, 80) AND a.created_at > now() - interval '1 day' AND a.result IS DISTINCT FROM 'limit';
   -- No trusted address: everybody would share one counter, so only the form's own limit counts.
   IF p_ip <> 'unknown' THEN
     v_limit := CASE WHEN p_minute > 0 AND m > p_minute THEN 'minute' WHEN p_hour > 0 AND h > p_hour THEN 'hour' WHEN p_day > 0 AND d > p_day THEN 'day' END;
   END IF;
   IF v_limit IS NULL AND p_form_minute > 0 THEN
-    SELECT count(*) INTO v_all FROM (SELECT 1 FROM public.form_submission_attempts a WHERE a.form_id = p_form_id AND a.created_at > now() - interval '1 minute' LIMIT p_form_minute + 1) x;
-    IF v_all > p_form_minute THEN v_limit := 'form'; END IF;
+    -- Only tries that got somewhere: junk from one place must not close the form for everybody.
+    SELECT count(*) INTO v_all FROM (SELECT 1 FROM public.form_submission_attempts a WHERE a.form_id = p_form_id AND a.created_at > now() - interval '1 minute'
+      AND coalesce(a.result, '') NOT IN ('limit', 'session', 'answers', 'robot', 'too_fast', 'origin', 'blocked', 'sign_in') LIMIT p_form_minute) x;
+    IF v_all >= p_form_minute THEN v_limit := 'form'; END IF;
   END IF;
-  IF v_limit IS NOT NULL THEN UPDATE public.form_submission_attempts SET result = 'limit' WHERE id = v_id; END IF;
+  -- Refused tries: one line a minute per visitor is enough for the report, so a flood does not fill the table.
+  IF v_limit IS NULL OR NOT EXISTS (SELECT 1 FROM public.form_submission_attempts a WHERE a.form_id = p_form_id AND a.ip = left(p_ip, 80) AND a.result = 'limit' AND a.created_at > now() - interval '1 minute') THEN
+    INSERT INTO public.form_submission_attempts (form_id, tenant_id, environment, ip, fingerprint, result)
+    SELECT f.id, f.tenant_id, f.environment, left(p_ip, 80), '', CASE WHEN v_limit IS NOT NULL THEN 'limit' END FROM public.forms f WHERE f.id = p_form_id RETURNING id INTO v_id;
+  END IF;
   RETURN jsonb_build_object('id', v_id, 'limited', v_limit, 'hour', h);
 END $$;
 
@@ -168,11 +188,14 @@ RETURNS UUID LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_t
   SELECT s.id FROM public.form_submissions s WHERE s.form_id = p_form_id AND s.token_key = p_token;
 $$;
 
+-- Called before the file is stored. NULL: too many files that were never sent (per opened form, per network, per form).
 CREATE OR REPLACE FUNCTION public.form_file_add(p JSONB)
 RETURNS UUID LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-  INSERT INTO public.form_files (id, tenant_id, environment, form_id, field_name, file_name, mime, size_bytes, path)
-  SELECT (p ->> 'id')::uuid, f.tenant_id, f.environment, f.id, p ->> 'field_name', left(p ->> 'file_name', 200), p ->> 'mime', (p ->> 'size_bytes')::int, p ->> 'path'
-  FROM public.forms f WHERE f.id = (p ->> 'form_id')::uuid RETURNING id;
+  INSERT INTO public.form_files (id, tenant_id, environment, form_id, field_name, file_name, mime, size_bytes, path, token_key, ip)
+  SELECT (p ->> 'id')::uuid, f.tenant_id, f.environment, f.id, p ->> 'field_name', left(p ->> 'file_name', 200), p ->> 'mime', (p ->> 'size_bytes')::int, p ->> 'path', p ->> 'token_key', p ->> 'ip'
+  FROM public.forms f, LATERAL (SELECT count(*) AS n, count(*) FILTER (WHERE k.token_key = p ->> 'token_key') AS mine, count(*) FILTER (WHERE k.ip = p ->> 'ip' AND k.ip <> 'unknown') AS net
+    FROM (SELECT x.token_key, x.ip FROM public.form_files x WHERE x.form_id = f.id AND x.submission_id IS NULL AND x.created_at > now() - interval '1 hour' LIMIT 1000) k) c
+  WHERE f.id = (p ->> 'form_id')::uuid AND c.n < 1000 AND c.mine < 40 AND c.net < 100 RETURNING id;
 $$;
 
 -- Files to remove from storage: uploads never sent within a day, and files of deleted responses.
@@ -261,10 +284,10 @@ END $$;
 
 -- One row in the brand's own table (schema mapping). Only cs_ tables that belong to this workspace.
 CREATE OR REPLACE FUNCTION public.form__own_table(f public.forms, p JSONB)
-RETURNS TEXT LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-DECLARE v_table TEXT; k TEXT; t TEXT; val JSONB; vals JSONB := '{}';
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE v_table TEXT; k TEXT; t TEXT; val JSONB; vals JSONB := '{}'; v_row TEXT;
 BEGIN
-  IF coalesce(p #>> '{own_table,slug}', '') = '' OR coalesce(p #> '{own_table,record}', '{}') = '{}' THEN RETURN 'none'; END IF;
+  IF coalesce(p #>> '{own_table,slug}', '') = '' OR coalesce(p #> '{own_table,record}', '{}') = '{}' THEN RETURN NULL; END IF;
   SELECT s.table_name INTO v_table FROM public.schema_definitions s
   WHERE s.tenant_id = f.tenant_id AND s.environment = f.environment AND s.slug = p #>> '{own_table,slug}' AND s.status = 'published' AND s.table_name ~ '^cs_[a-z0-9_]+$';
   IF v_table IS NULL OR to_regclass('public.' || quote_ident(v_table)) IS NULL THEN RAISE EXCEPTION 'The table this form saves to is not published'; END IF;
@@ -276,27 +299,47 @@ BEGIN
     IF val IS NOT NULL AND val <> 'null' THEN vals := vals || jsonb_build_object(k, val); END IF;
   END LOOP;
   vals := vals || jsonb_build_object('tenant_id', f.tenant_id, 'environment', f.environment);
-  EXECUTE format('INSERT INTO public.%1$I (%2$s) SELECT %2$s FROM jsonb_populate_record(NULL::public.%1$I, $1)', v_table, (SELECT string_agg(quote_ident(x), ', ') FROM jsonb_object_keys(vals) x)) USING vals;
-  RETURN 'done';
+  EXECUTE format('INSERT INTO public.%1$I (%2$s) SELECT %2$s FROM jsonb_populate_record(NULL::public.%1$I, $1) RETURNING id::text', v_table, (SELECT string_agg(quote_ident(x), ', ') FROM jsonb_object_keys(vals) x)) INTO v_row USING vals;
+  RETURN jsonb_build_object('table', v_table, 'id', v_row);   -- so that this row can be found again when the person asks
+END $$;
+
+-- The rows that these responses made in the brand's own tables; p_erase deletes them.
+CREATE OR REPLACE FUNCTION public.form__own_rows(p_ids UUID[], p_erase BOOLEAN)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE r RECORD; x JSONB; out JSONB := '[]';
+BEGIN
+  FOR r IN SELECT s.tenant_id, d.table_name, s.steps #>> '{own_row,id}' AS id FROM public.form_submissions s JOIN public.schema_definitions d ON d.tenant_id = s.tenant_id AND d.environment = s.environment AND d.table_name = s.steps #>> '{own_row,table}'
+    WHERE s.id = ANY (p_ids) AND d.table_name ~ '^cs_[a-z0-9_]+$' AND to_regclass('public.' || quote_ident(d.table_name)) IS NOT NULL LOOP
+    x := NULL;
+    IF p_erase THEN EXECUTE format('DELETE FROM public.%1$I t WHERE t.id::text = $1 AND t.tenant_id = $2 RETURNING to_jsonb(t)', r.table_name) INTO x USING r.id, r.tenant_id;
+    ELSE EXECUTE format('SELECT to_jsonb(t) FROM public.%1$I t WHERE t.id::text = $1 AND t.tenant_id = $2', r.table_name) INTO x USING r.id, r.tenant_id; END IF;
+    IF x IS NOT NULL THEN out := out || jsonb_build_object('table', r.table_name, 'row', x - 'tenant_id'); END IF;
+  END LOOP;
+  RETURN out;
 END $$;
 
 -- Each agreed channel becomes one line in the consent ledger, with the text the visitor saw. The customer's channel is
--- switched on for marketing unless the person said no before: then the line says applied = false.
-CREATE OR REPLACE FUNCTION public.form__consent(f public.forms, p_submission UUID, p_customer UUID, p_consents JSONB)
+-- switched on for marketing unless the person said no before, or the address typed here is not the one we have for this
+-- customer (anybody can type somebody else's email): then the line says applied = false and the lead shows it.
+CREATE OR REPLACE FUNCTION public.form__consent(f public.forms, p_submission UUID, p_customer UUID, p_consents JSONB, p_who JSONB)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE c JSONB; ch TEXT; no BOOLEAN; held JSONB := '[]'; s public.information_services; cu public.customers; k TEXT; addr TEXT;
+  mail_ok BOOLEAN; phone_ok BOOLEAN; same BOOLEAN; t_mail TEXT := public.pref__norm('email', p_who ->> 'email'); t_phone TEXT := public.pref__norm('phone', p_who ->> 'mobile');
 BEGIN
   SELECT * INTO cu FROM public.customers WHERE id = p_customer;
+  mail_ok := coalesce(t_mail = public.pref__norm('email', cu.email), FALSE);
+  phone_ok := coalesce(t_phone = public.pref__norm('phone', cu.mobile), FALSE);
   FOR c IN SELECT * FROM jsonb_array_elements(coalesce(p_consents, '[]')) LOOP
     CONTINUE WHEN c ->> 'given' <> 'true';
     FOR ch IN SELECT x FROM jsonb_array_elements_text(CASE WHEN jsonb_array_length(coalesce(c -> 'channels', '[]')) > 0 THEN c -> 'channels' ELSE '[null]' END) x LOOP
-      no := ch IS NOT NULL AND c ->> 'purpose' = 'marketing' AND public.form__opted_out(f.tenant_id, f.environment, p_customer, ch);
-      k := CASE WHEN ch IN ('sms', 'whatsapp', 'rcs') OR (ch IS NULL AND cu.email IS NULL) THEN 'phone' ELSE 'email' END;
-      addr := public.pref__norm(k, CASE k WHEN 'phone' THEN cu.mobile ELSE cu.email END);
+      same := CASE WHEN ch = 'email' THEN mail_ok WHEN ch IN ('sms', 'whatsapp', 'rcs') THEN phone_ok ELSE mail_ok OR phone_ok END;
+      no := ch IS NOT NULL AND c ->> 'purpose' = 'marketing' AND (NOT same OR public.form__opted_out(f.tenant_id, f.environment, p_customer, ch));
+      k := CASE WHEN ch IN ('sms', 'whatsapp', 'rcs') OR (ch IS DISTINCT FROM 'email' AND t_mail IS NULL) THEN 'phone' ELSE 'email' END;
+      addr := CASE k WHEN 'phone' THEN t_phone ELSE t_mail END;   -- the address that was typed: that is what was agreed to
       INSERT INTO public.consent_ledger (tenant_id, environment, customer_id, contact_type, contact_masked, contact_hash, channel, action, purpose, source, source_id, consent_version, metadata)
       VALUES (f.tenant_id, f.environment, p_customer, CASE WHEN addr IS NOT NULL THEN k END, public.pref__mask(k, addr), md5(f.tenant_id::text || ':' || addr), ch, 'opt_in',
         CASE WHEN c ->> 'purpose' IN ('marketing', 'transactional') THEN c ->> 'purpose' END, 'form', p_submission::text, (c ->> 'version')::int,
-        jsonb_strip_nulls(jsonb_build_object('form_id', f.id, 'form_name', f.name, 'field', c ->> 'field', 'text', left(c ->> 'text', 2000), 'notice_url', c ->> 'notice_url', 'applied', NOT no)));
+        jsonb_strip_nulls(jsonb_build_object('form_id', f.id, 'form_name', f.name, 'field', c ->> 'field', 'text', left(c ->> 'text', 2000), 'notice_url', c ->> 'notice_url', 'applied', NOT no, 'why_not', CASE WHEN no THEN CASE WHEN same THEN 'opted_out' ELSE 'other_address' END END)));
       IF no THEN held := held || to_jsonb(ch);
       ELSIF c ->> 'purpose' = 'marketing' AND ch IN ('email', 'sms', 'whatsapp', 'web_push') THEN
         EXECUTE format('UPDATE public.customers SET %1$I = TRUE WHERE id = $1 AND NOT %1$I', 'consent_' || ch) USING p_customer;
@@ -305,7 +348,8 @@ BEGIN
     IF coalesce(c ->> 'service_id', '') <> '' THEN
       SELECT * INTO s FROM public.information_services x WHERE x.id = (c ->> 'service_id')::uuid AND x.tenant_id = f.tenant_id AND x.environment = f.environment AND x.status = 'active';
       IF FOUND THEN
-        IF public.form__opted_out(f.tenant_id, f.environment, p_customer, s.channel)
+        same := CASE WHEN s.channel = 'email' THEN mail_ok WHEN s.channel IN ('sms', 'whatsapp', 'rcs') THEN phone_ok ELSE mail_ok OR phone_ok END;
+        IF NOT same OR public.form__opted_out(f.tenant_id, f.environment, p_customer, s.channel)
            OR EXISTS (SELECT 1 FROM public.service_subscriptions x WHERE x.service_id = s.id AND x.customer_id = p_customer AND x.status = 'unsubscribed') THEN held := held || to_jsonb(s.name);
         ELSE PERFORM public.sub__subscribe(s, ARRAY[p_customer], 'form'); END IF;
       END IF;
@@ -320,7 +364,7 @@ CREATE OR REPLACE FUNCTION public.form__run_steps(p_submission UUID, p JSONB, p_
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE
   sub public.form_submissions; f public.forms; st TEXT; r JSONB; who UUID; v_lead UUID;
-  done JSONB := coalesce(p_state -> 'done', '[]'); failed JSONB := '{}'; person JSONB := coalesce(p_state -> 'customer', '{}'); held JSONB := coalesce(p_state -> 'held', '[]');
+  done JSONB := coalesce(p_state -> 'done', '[]'); failed JSONB := '{}'; person JSONB := coalesce(p_state -> 'customer', '{}'); own JSONB := p_state -> 'own_row'; held JSONB := coalesce(p_state -> 'held', '[]');
 BEGIN
   SELECT * INTO sub FROM public.form_submissions WHERE id = p_submission;
   SELECT * INTO f FROM public.forms WHERE id = sub.form_id;
@@ -336,10 +380,10 @@ BEGIN
           UPDATE public.form_submissions SET customer_id = who WHERE id = p_submission;
           UPDATE public.leads SET customer_id = who WHERE customer_id IS NULL AND id IN (SELECT a.lead_id FROM public.lead_activities a WHERE a.submission_id = p_submission);
         END IF;
-      ELSIF st = 'own_table' THEN PERFORM public.form__own_table(f, p);
+      ELSIF st = 'own_table' THEN own := public.form__own_table(f, p);
       ELSIF st = 'consent' THEN
         IF failed ? 'customer' THEN CONTINUE; END IF;   -- waits for the customer
-        IF who IS NOT NULL THEN held := public.form__consent(f, p_submission, who, p -> 'consents'); END IF;
+        IF who IS NOT NULL THEN held := public.form__consent(f, p_submission, who, p -> 'consents', p -> 'customer'); END IF;
       ELSIF st = 'lead' THEN
         IF coalesce(p #>> '{lead,enabled}', 'false') = 'true' THEN
           v_lead := public.lead__from_form(p_submission, who, p -> 'lead', person, held);
@@ -365,7 +409,7 @@ BEGIN
       IF st = 'customer' THEN who := sub.customer_id; person := '{}'; END IF;
     END;
   END LOOP;
-  RETURN jsonb_build_object('customer', person, 'done', done, 'failed', failed, 'held', held, 'at', now());
+  RETURN jsonb_build_object('customer', person, 'done', done, 'failed', failed, 'held', held, 'at', now()) || CASE WHEN own IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('own_row', own) END;
 END $$;
 
 -- ---------------------------------------------------------------------------
@@ -419,7 +463,7 @@ BEGIN
   INSERT INTO public.form_submissions (id, form_id, tenant_id, environment, customer_id, data, token_key, fingerprint, person_key, form_version, consents, meta)
   VALUES (v, f.id, f.tenant_id, f.environment, who, coalesce(p -> 'data', '{}'), v_token, p ->> 'fingerprint', p ->> 'person_key', (p ->> 'version')::int, coalesce(p -> 'consents', '[]'), coalesce(p -> 'meta', '{}'));
   IF cardinality(v_files) > 0 THEN
-    UPDATE public.form_files SET submission_id = v WHERE id = ANY (v_files);
+    UPDATE public.form_files SET submission_id = v, ip = NULL, token_key = NULL WHERE id = ANY (v_files);
     -- People read names, not ids.
     UPDATE public.form_submissions SET data = data || (SELECT jsonb_object_agg(x.field_name, x.names) FROM (SELECT k.field_name, jsonb_agg(k.file_name ORDER BY k.created_at) AS names FROM public.form_files k WHERE k.submission_id = v GROUP BY k.field_name) x) WHERE id = v;
   END IF;
@@ -480,6 +524,13 @@ BEGIN
   IF to_regclass('public.journey_event_inbox') IS NOT NULL THEN DELETE FROM public.journey_event_inbox WHERE event_id = ANY (p_ids); END IF;
   UPDATE public.data_job_runs r SET trigger_payload = r.trigger_payload - 'data' || '{"data":{}}'
   WHERE r.trigger_source = 'form' AND r.trigger_payload ->> 'submission_id' = ANY (p_ids::text[]) AND r.tenant_id IN (SELECT f.tenant_id FROM public.forms f WHERE f.id = ANY (v_forms));
+  IF to_regclass('public.lead_activities') IS NOT NULL THEN
+    -- Answers that were copied to a lead: the ones still offered there, and the ones in its history.
+    UPDATE public.leads l SET suggestions = l.suggestions - ARRAY(SELECT d.key FROM public.lead_activities a, jsonb_each(a.detail -> 'differs') d
+        WHERE a.lead_id = l.id AND a.submission_id = ANY (p_ids) AND l.suggestions -> d.key = d.value)
+      WHERE l.id IN (SELECT a.lead_id FROM public.lead_activities a WHERE a.submission_id = ANY (p_ids) AND a.detail ? 'differs');
+    UPDATE public.lead_activities SET detail = detail - 'differs' WHERE submission_id = ANY (p_ids) AND detail ? 'differs';
+  END IF;
   DELETE FROM public.form_submissions WHERE id = ANY (p_ids);   -- files go to the trash list, retries go too
   GET DIAGNOSTICS n = ROW_COUNT;
   RETURN n;
@@ -498,9 +549,25 @@ BEGIN
   RETURN n;
 END $$;
 
+-- Asks the form function to remove deleted files from storage. The app asks too, right after somebody deletes; the address
+-- of the project is taken from the push worker's (sql/95). Without it the files go with the next visitor or deletion.
+CREATE OR REPLACE FUNCTION public.form_files_sweep_kick()
+RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE v_url TEXT;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM public.form_files_trash) AND NOT EXISTS (SELECT 1 FROM public.form_files WHERE submission_id IS NULL AND created_at < now() - interval '1 day') THEN RETURN FALSE; END IF;
+  IF to_regclass('vault.decrypted_secrets') IS NULL OR to_regprocedure('net.http_post(text,jsonb,jsonb,jsonb,integer)') IS NULL THEN RETURN FALSE; END IF;
+  EXECUTE $q$SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'push_worker_url'$q$ INTO v_url;
+  IF v_url IS NULL OR v_url !~ '^https://[^/]+/functions/v1/' THEN RETURN FALSE; END IF;
+  EXECUTE 'SELECT net.http_post(url := $1, body := $2, headers := $3, timeout_milliseconds := 60000)'
+    USING regexp_replace(v_url, '/functions/v1/.*$', '/functions/v1/form-submit'), '{"action":"sweep"}'::jsonb, '{"Content-Type":"application/json"}'::jsonb;
+  RETURN TRUE;
+END $$;
+
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_cron') THEN
+    PERFORM cron.schedule('form-files-sweep', '25 * * * *', 'SELECT public.form_files_sweep_kick()');
     PERFORM cron.schedule('form-retry-failed', '*/5 * * * *', 'SELECT public.form_retry_failed()');
     PERFORM cron.schedule('form-retention', '40 20 * * *', 'SELECT public.form_retention_run()');
   END IF;
@@ -515,7 +582,7 @@ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
 BEGIN
   IF auth.uid() IS NULL OR p_tenant_id NOT IN (SELECT public.user_tenant_ids()) THEN RAISE EXCEPTION 'Permission denied' USING ERRCODE = '42501'; END IF;
   RETURN QUERY SELECT s.form_id, count(*), count(*) FILTER (WHERE s.created_at > now() - interval '7 days'), max(s.created_at)
-    FROM public.form_submissions s JOIN public.forms f ON f.id = s.form_id
+    FROM public.form_submissions s JOIN public.forms f ON f.id = s.form_id AND f.tenant_id = s.tenant_id
     WHERE f.tenant_id = p_tenant_id AND f.environment = p_environment GROUP BY s.form_id;
 END $$;
 
@@ -526,12 +593,12 @@ DECLARE v_tenant UUID; q TEXT := '%' || replace(replace(replace(btrim(coalesce(p
 BEGIN
   SELECT tenant_id INTO v_tenant FROM public.forms WHERE id = p_form_id;
   IF v_tenant IS NULL OR auth.uid() IS NULL OR NOT public.user_has_permission(v_tenant, 'customers.read') THEN RAISE EXCEPTION 'You need permission to view customer data' USING ERRCODE = '42501'; END IF;
-  SELECT count(*) INTO n FROM public.form_submissions s WHERE s.form_id = p_form_id AND (p_from IS NULL OR s.created_at >= p_from) AND (p_to IS NULL OR s.created_at < p_to)
+  SELECT count(*) INTO n FROM public.form_submissions s WHERE s.form_id = p_form_id AND s.tenant_id = v_tenant AND (p_from IS NULL OR s.created_at >= p_from) AND (p_to IS NULL OR s.created_at < p_to)
     AND (q = '%%' OR EXISTS (SELECT 1 FROM jsonb_each_text(s.data) d WHERE d.value NOT LIKE 'mbe1.%' AND d.value ILIKE q));
   SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.created_at DESC, x.id DESC), '[]') INTO r FROM (
     SELECT s.id, s.form_id, s.tenant_id, s.environment, s.customer_id, s.data, s.created_at, s.consents, s.meta, s.steps, s.form_version,
       (SELECT coalesce(jsonb_agg(jsonb_build_object('id', k.id, 'field', k.field_name, 'name', k.file_name, 'size', k.size_bytes, 'mime', k.mime, 'path', k.path)), '[]') FROM public.form_files k WHERE k.submission_id = s.id) AS files
-    FROM public.form_submissions s WHERE s.form_id = p_form_id AND (p_from IS NULL OR s.created_at >= p_from) AND (p_to IS NULL OR s.created_at < p_to)
+    FROM public.form_submissions s WHERE s.form_id = p_form_id AND s.tenant_id = v_tenant AND (p_from IS NULL OR s.created_at >= p_from) AND (p_to IS NULL OR s.created_at < p_to)
       AND (q = '%%' OR EXISTS (SELECT 1 FROM jsonb_each_text(s.data) d WHERE d.value NOT LIKE 'mbe1.%' AND d.value ILIKE q))
     ORDER BY s.created_at DESC, s.id DESC LIMIT least(greatest(p_limit, 1), 1000) OFFSET greatest(p_offset, 0)) x;
   RETURN jsonb_build_object('total', n, 'rows', r);
@@ -543,7 +610,24 @@ DECLARE v_tenant UUID;
 BEGIN
   SELECT tenant_id INTO v_tenant FROM public.forms WHERE id = p_form_id;
   IF v_tenant IS NULL OR auth.uid() IS NULL OR NOT public.user_has_permission(v_tenant, 'customers.write') THEN RAISE EXCEPTION 'You need permission to change customer data' USING ERRCODE = '42501'; END IF;
-  RETURN public.form__forget(ARRAY(SELECT s.id FROM public.form_submissions s WHERE s.form_id = p_form_id AND s.id = ANY (p_ids[1:1000])));
+  RETURN public.form__forget(ARRAY(SELECT s.id FROM public.form_submissions s WHERE s.form_id = p_form_id AND s.tenant_id = v_tenant AND s.id = ANY (p_ids[1:1000])));
+END $$;
+
+-- A form with its responses, files and copies. Responses are customer data, so they need that permission as well.
+CREATE OR REPLACE FUNCTION public.form_delete(p_form_id UUID)
+RETURNS INT LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE v_tenant UUID; n INT := 0; v INT;
+BEGIN
+  SELECT tenant_id INTO v_tenant FROM public.forms WHERE id = p_form_id FOR UPDATE;
+  IF v_tenant IS NULL OR auth.uid() IS NULL OR NOT public.user_has_permission(v_tenant, 'content.manage') THEN RAISE EXCEPTION 'You need permission to change content' USING ERRCODE = '42501'; END IF;
+  IF EXISTS (SELECT 1 FROM public.form_submissions WHERE form_id = p_form_id) AND NOT public.user_has_permission(v_tenant, 'customers.write') THEN
+    RAISE EXCEPTION 'This form has responses. Deleting them needs permission to change customer data' USING ERRCODE = '42501'; END IF;
+  LOOP
+    v := public.form__forget(ARRAY(SELECT s.id FROM public.form_submissions s WHERE s.form_id = p_form_id LIMIT 5000));
+    n := n + v; EXIT WHEN v = 0;
+  END LOOP;
+  DELETE FROM public.forms WHERE id = p_form_id;
+  RETURN n;
 END $$;
 
 -- What was refused in the last 7 days, by reason.
@@ -577,19 +661,21 @@ BEGIN
   RETURN jsonb_build_object('made_at', now(), 'responses', (SELECT coalesce(jsonb_agg(jsonb_build_object('form', f.name, 'sent_at', s.created_at, 'answers', s.data, 'consents', s.consents, 'source', s.meta,
       'files', (SELECT coalesce(jsonb_agg(k.file_name), '[]') FROM public.form_files k WHERE k.submission_id = s.id)) ORDER BY s.created_at), '[]')
       FROM public.form_submissions s JOIN public.forms f ON f.id = s.form_id WHERE s.id = ANY (ids)),
+    'own_tables', public.form__own_rows(coalesce(ids, '{}'), FALSE),
     'leads', CASE WHEN to_regprocedure('public.leads__person(uuid,text,jsonb,uuid[],boolean)') IS NOT NULL THEN public.leads__person(p_tenant_id, p_environment, p_ref, ids, FALSE) ELSE '[]' END);
 END $$;
 
 -- Deletes the person's responses, files and leads. The customer profile and the consent ledger (proof, contact masked) stay.
 CREATE OR REPLACE FUNCTION public.form_person_erase(p_tenant_id UUID, p_environment TEXT, p_ref JSONB)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-DECLARE ids UUID[]; l JSONB := '0'; n_files INT;
+DECLARE ids UUID[]; l JSONB := '0'; n_files INT; own JSONB;
 BEGIN
   IF auth.uid() IS NULL OR NOT public.user_has_permission(p_tenant_id, 'customers.write') THEN RAISE EXCEPTION 'You need permission to change customer data' USING ERRCODE = '42501'; END IF;
   ids := coalesce(public.form__person_rows(p_tenant_id, p_environment, p_ref), '{}');
   SELECT count(*) INTO n_files FROM public.form_files WHERE submission_id = ANY (ids);
   IF to_regprocedure('public.leads__person(uuid,text,jsonb,uuid[],boolean)') IS NOT NULL THEN l := public.leads__person(p_tenant_id, p_environment, p_ref, ids, TRUE); END IF;
-  RETURN jsonb_build_object('responses', public.form__forget(ids), 'files', n_files, 'leads', l);
+  own := public.form__own_rows(ids, TRUE);
+  RETURN jsonb_build_object('responses', public.form__forget(ids), 'files', n_files, 'leads', l, 'own_rows', jsonb_array_length(own));
 END $$;
 
 -- ---------------------------------------------------------------------------
@@ -598,9 +684,9 @@ END $$;
 DO $$ DECLARE r RECORD; BEGIN
   FOR r IN SELECT p.oid::regprocedure AS sig, p.proname FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN
     ('form_find','form_attempt','form_attempt_result','form_nonce_use','form_token_used','form_file_add','form_files_expired','form_files_forget','form_save','form_retry_failed','form_retention_run','form_files_to_trash',
-     'form__cast','form__opted_out','form__customer','form__own_table','form__consent','form__run_steps','form__forget','form__person_rows',
+     'form__cast','form__opted_out','form__customer','form__own_table','form__consent','form__run_steps','form__forget','form__person_rows','form__own_rows','form__keep_home','form_files_sweep_kick','form_delete',
      'forms_stats','form_responses','form_responses_delete','form_security_report','form_person_export','form_person_erase') LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', r.sig);
-    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %s', r.sig, CASE WHEN r.proname IN ('forms_stats','form_responses','form_responses_delete','form_security_report','form_person_export','form_person_erase') THEN 'authenticated' ELSE 'service_role' END);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %s', r.sig, CASE WHEN r.proname IN ('form_delete','forms_stats','form_responses','form_responses_delete','form_security_report','form_person_export','form_person_erase') THEN 'authenticated' ELSE 'service_role' END);
   END LOOP;
 END $$;

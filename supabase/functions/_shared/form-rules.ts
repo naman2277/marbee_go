@@ -82,9 +82,46 @@ export function findAttacks(data: Record<string, unknown>): AttackFinding[] {
 export const EMAIL_PATTERN = /^[^\s@<>()",;:\\]+@[^\s@<>()",;:\\]+\.[^\s@<>()",;:\\.]{2,}$/;
 const isEmpty = (v: unknown): boolean => v === undefined || v === null || v === '' || v === false || (Array.isArray(v) && v.length === 0);
 
-/** A pattern written by the form's author, tested on a visitor's text: short texts only, and none that can hang the server. */
+/**
+ * How many ways the pattern could try to read a text of this length, at worst. Patterns come from any workspace and run in a
+ * function that all share, so one that could take minutes must never start. Infinity: grows without end, or not understood.
+ */
+export function patternCost(p: string, len: number): number {
+  let i = 0, aside = 0;
+  const group = (): { f: number; look: boolean } => {
+    let total = 0, seq = 1, look = false;
+    while (i < p.length && p[i] !== ')') {
+      if (p[i] === '|') { total += seq; seq = 1; i += 1; continue; }
+      let f = 1, ahead = false, inner = false;
+      if (p[i] === '\\') { if (/[1-9k]/.test(p[i + 1] ?? '')) f = Infinity; i += 2; }
+      else if (p[i] === '[') { i += 1; while (i < p.length && p[i] !== ']') i += p[i] === '\\' ? 2 : 1; i += 1; }
+      else if (p[i] === '(') {
+        const m = /^\((\?(:|<?[=!]|<\w+>))?/.exec(p.slice(i))!; ahead = /[=!]$/.test(m[0]); i += m[0].length;
+        const g = group(); i += 1; f = g.f; look ||= g.look || ahead; inner = g.look;
+        if (ahead) { aside += seq * f; f = 1; }
+      } else i += 1;
+      const q = /^(?:[*+?]|\{(\d+)(,(\d*))?\})\??/.exec(p.slice(i));
+      if (q) {
+        i += q[0].length;
+        const low = q[1] ? Number(q[1]) : 0, high = q[0][0] === '?' ? 1 : !q[1] || (q[2] && !q[3]) ? Infinity : Number(q[3] || q[1]), ways = Math.min(high - low, len) + 1;
+        f = (ahead || inner) && high > 1 ? Infinity : f === 1 ? ways : high === Infinity ? Infinity : ways * f ** high;
+      }
+      seq *= f;
+    }
+    return { f: total + seq, look };
+  };
+  let ways = 0, top = 0;
+  while (i < p.length && top < 50) { ways += group().f; i += 1; top += 1; }
+  return (ways + aside) * (p.startsWith('^') && !/\|/.test(p) ? 1 : len + 1);
+}
+const HEAVY = 2e7;
+/** Can this pattern be used? The builder says so before publishing; a pattern that cannot is not applied. */
+export const patternUsable = (p: string): boolean => p.length <= 500 && patternCost(p, 50) <= HEAVY;
+
+/** A pattern written by the form's author, tested on a visitor's text. */
 function patternFails(pattern: string, value: string): boolean {
-  if (pattern.length > 500 || value.length > 1000 || /\([^()]*[+*}][^()]*\)\s*[+*{]/.test(pattern)) return false;
+  if (!patternUsable(pattern)) return false;
+  if (patternCost(pattern, value.length) > HEAVY) return true; // far longer than anything this pattern is made for
   try { return !new RegExp(pattern).test(value); } catch { return false; }
 }
 

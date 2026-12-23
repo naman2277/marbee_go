@@ -480,10 +480,14 @@ export async function updateForm(
   return { form: normalizeFormRow(changed[0]) };
 }
 
+/** Deleted files leave the storage now, not at the next hourly round. */
+const sweepFiles = () => void supabase.functions.invoke('form-submit', { body: { action: 'sweep' } }).catch(() => undefined);
+
 export async function deleteForm(id: string): Promise<{ error?: string }> {
   const prev = await fetchFormById(id);
-  const { error } = await supabase.from('forms').delete().eq('id', id);
+  const { error } = await supabase.rpc('form_delete', { p_form_id: id });
   if (error) return { error: error.message };
+  sweepFiles();
   if (prev) {
     void logAudit({
       tenantId: prev.tenant_id,
@@ -511,6 +515,7 @@ export async function fetchFormResponses(formId: string, q: ResponseQuery = {}):
 /** Deletes responses with their files. The files leave the storage first, so nothing is left behind unseen. */
 export async function deleteFormResponses(formId: string, ids: string[]): Promise<{ error?: string }> {
   const { error } = await supabase.rpc('form_responses_delete', { p_form_id: formId, p_ids: ids });
+  if (!error) sweepFiles();
   return error ? { error: error.message } : {};
 }
 
@@ -562,8 +567,9 @@ export async function exportPersonFormData(tenantId: string, environment: string
   if (error) throw error;
   return data as Record<string, unknown>;
 }
-export async function erasePersonFormData(tenantId: string, environment: string, ref: PersonRef): Promise<{ responses: number; files: number; leads: number }> {
+export async function erasePersonFormData(tenantId: string, environment: string, ref: PersonRef): Promise<{ responses: number; files: number; leads: number; own_rows?: number }> {
   const { data, error } = await supabase.rpc('form_person_erase', { p_tenant_id: tenantId, p_environment: environment, p_ref: ref });
   if (error) throw error;
-  return data as { responses: number; files: number; leads: number };
+  sweepFiles();
+  return data as { responses: number; files: number; leads: number; own_rows?: number };
 }

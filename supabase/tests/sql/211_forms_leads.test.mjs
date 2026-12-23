@@ -54,7 +54,10 @@ ok(r.reason === 'duplicate', 'same answers again');
 ok((await save(await form({}, { status: 'draft' }))).reason === 'not_published', 'a draft takes nothing');
 const lim = []; for (let i = 0; i < 4; i += 1) lim.push((await one("SELECT form_attempt($1, 'ip-a', 3, 100, 1000, 100)", [F3])).limited);
 ok(lim.join() === ',,,minute', 'limit per visitor per minute', lim);
-ok((await one("SELECT form_attempt($1, 'ip-b', 3, 100, 1000, 4)", [F3])).limited === 'form' && (await one("SELECT form_attempt($1, 'unknown', 1, 1, 1, 0)", [F3])).limited === null, 'limit per form; no shared counter for unknown addresses');
+ok((await one("SELECT form_attempt($1, 'ip-b', 3, 100, 1000, 3)", [F3])).limited === 'form' && (await one("SELECT form_attempt($1, 'unknown', 1, 1, 1, 0)", [F3])).limited === null, 'limit per form; no shared counter for unknown addresses');
+const F4 = await form(); let flood = []; for (let i = 0; i < 30; i += 1) flood.push(await one("SELECT form_attempt($1, 'junk', 5, 100, 1000, 6)", [F4]));
+ok(await one('SELECT count(*)::int FROM form_submission_attempts WHERE form_id = $1', [F4]) === 6 && (await one("SELECT form_attempt($1, 'real', 5, 100, 1000, 6)", [F4])).limited === null, 'a flood from one visitor adds few lines and does not close the form for others');
+await refused(q('UPDATE forms SET tenant_id = $2 WHERE id = $1', [F4, B]), 'a form cannot move to another workspace', /cannot be moved/);
 const nonce = (h) => one("SELECT form_nonce_use('n1', $1, now(), $2)", [F, h]);
 ok(await nonce('a') === true && await nonce('b') === false && await nonce('a') === true, 'a check belongs to one opened form');
 
@@ -65,8 +68,12 @@ ok(r.ok && await one('SELECT customer_id FROM form_submissions WHERE id = $1', [
 
 // ---- consent
 const yes = (channels, over = {}) => [{ field: 'news', purpose: 'marketing', channels, text: 'Send me offers', version: 3, given: true, ...over }];
-r = await save(F, { customer: { email: 'new@c.test' }, consents: yes(['email', 'whatsapp']) }); c = await cust('new@c.test');
+r = await save(F, { customer: { email: 'new@c.test', mobile: '+919811111111' }, consents: yes(['email', 'whatsapp']) }); c = await cust('new@c.test');
 let led = await q('SELECT * FROM consent_ledger WHERE customer_id = $1 ORDER BY channel', [c.id]);
+await save(F, { customer: { email: 'new@c.test', mobile: '+919822222222' }, consents: yes(['sms']) });
+{ const x = (await q("SELECT * FROM consent_ledger WHERE customer_id = $1 AND channel = 'sms'", [c.id]))[0], y = await leadOf('new@c.test');
+  ok(!(await cust('new@c.test')).consent_sms && x.metadata.applied === false && x.metadata.why_not === 'other_address' && x.contact_masked !== null, 'somebody else\'s email with another number: the known number is not switched on', x);
+  ok(JSON.stringify((await q("SELECT detail FROM lead_activities WHERE lead_id = $1 AND detail ? 'held'", [y.id]))[0]?.detail.held) === '["sms"]', 'the lead says so'); }
 ok(c.consent_email && c.consent_whatsapp && !c.consent_sms && led.length === 2 && led[0].consent_version === 3 && led[0].metadata.text === 'Send me offers' && led[0].source_id === r.submission_id && led[0].contact_masked === 'n***@c.test', 'consent per channel with text and version', led);
 await save(F, { customer: { email: 'no@c.test' }, consents: yes(['email'], { given: false }) });
 ok((await cust('no@c.test')).consent_email === false && await one("SELECT count(*)::int FROM consent_ledger WHERE metadata->>'field'='news' AND customer_id = $1", [(await cust('no@c.test')).id]) === 0, 'no tick, no consent');
@@ -117,6 +124,13 @@ await db.exec(`CREATE TABLE cs_test_visits (id uuid PRIMARY KEY DEFAULT gen_rand
 await q("INSERT INTO schema_definitions (tenant_id, environment, name, slug, table_name, status) VALUES ($1,'production','Visits','visits','cs_test_visits','published'), ($1,'production','Evil','evil','customers','published')", [A]);
 await save(F, { own_table: { slug: 'visits', record: { guests: '4', note: 'hi', tenant_id: B, nope: 1 } } });
 ok(JSON.stringify(await q('SELECT tenant_id, guests, note FROM cs_test_visits')) === JSON.stringify([{ tenant_id: A, guests: 4, note: 'hi' }]), 'own table row, in the right workspace');
+r = await save(F, { customer: { email: 'own@c.test' }, own_table: { slug: 'visits', record: { note: 'mine' } } });
+await q("INSERT INTO customers (tenant_id, environment, email, first_name) VALUES ($1,'production','dif@c.test','Old')", [A]);
+const dif = await save(F, { customer: { email: 'dif@c.test', first_name: 'New' } });
+{ const e = (await as(UA, "SELECT form_person_export($1,'production','{\"email\":\"own@c.test\"}') AS r", [A]))[0].r; ok(e.own_tables.length === 1 && e.own_tables[0].row.note === 'mine', 'export has the row in the own table', e);
+  const x = (await as(UA, "SELECT form_person_erase($1,'production','{\"email\":\"own@c.test\"}') AS r", [A]))[0].r; ok(x.own_rows === 1 && await one("SELECT count(*)::int FROM cs_test_visits WHERE note = 'mine'") === 0 && await one('SELECT count(*)::int FROM cs_test_visits') === 1, 'erase removes that row and only that row', x);
+  const before = await leadOf('dif@c.test'); await as(UA, 'SELECT form_responses_delete($1, ARRAY[$2]::uuid[])', [F, dif.submission_id]);
+  const after = await leadOf('dif@c.test'); ok(before.suggestions.first_name === 'New' && !after.suggestions.first_name && !JSON.stringify(await q('SELECT detail FROM lead_activities WHERE lead_id = $1', [after.id])).includes('"New"'), 'a deleted response leaves no answers on the lead', after.suggestions); }
 r = await save(F, { own_table: { slug: 'evil', record: { email: 'evil@x.test' } } });
 ok(r.ok && r.failed[0] === 'own_table' && !(await cust('evil@x.test')), 'a form cannot write to built-in tables');
 await db.exec('DELETE FROM form_save_retries WHERE TRUE');
@@ -128,6 +142,13 @@ ok(r.ok && await one('SELECT submission_id FROM form_files WHERE id = $1', [f1])
 ok((await save(F, { files: [f1] })).reason === 'files' && (await save(F3, { files: [await file()] })).reason === 'files', "somebody else's file, or a file of another form, is refused");
 await q("INSERT INTO storage.objects (bucket_id, name) VALUES ('form-files', $1)", [`${A}/${F}/${f1}.pdf`]);
 ok((await has('storage.objects')).length === 1 && (await has('storage.objects', UB)).length === 0 && (await has('storage.objects', UV)).length === 0, 'file: readable with permission, not by another workspace, not without permission');
+
+const many = []; for (let i = 0; i < 41; i += 1) many.push(await one('SELECT form_file_add($1)', [JSON.stringify({ id: await one('SELECT gen_random_uuid()'), form_id: F, field_name: 'cv', file_name: 'a.pdf', mime: 'application/pdf', size_bytes: 1, path: `x/${i}`, token_key: 'one', ip: 'n1' })]));
+ok(many.filter(Boolean).length === 40 && many[40] === null, 'unsent files per opened form are limited');
+{ const D = await form(); await save(D, { customer: { email: 'gone@c.test' } });
+  await refused(as(UB, 'SELECT form_delete($1)', [D]), 'another workspace cannot delete a form', /permission/); await refused(as(UV, 'SELECT form_delete($1)', [D]), 'without permission no deletion', /permission/);
+  await refused(as(UA, 'DELETE FROM forms WHERE id = $1', [D]), 'no direct deletion of forms', /denied/);
+  ok((await as(UA, 'SELECT form_delete($1) AS n', [D]))[0].n === 1 && await one('SELECT count(*)::int FROM forms WHERE id = $1', [D]) === 0, 'a form is deleted with its responses'); }
 
 // ---- app functions and isolation
 const page = async (u, f, ...a) => (await as(u, 'SELECT form_responses($1,$2,NULL,NULL,$3,$4) AS r', [f, ...a]))[0].r;

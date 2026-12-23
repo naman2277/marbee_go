@@ -18,7 +18,7 @@ const words = (f: string) => ({ first_name: 'First name', last_name: 'Last name'
 function story(a: LeadActivity): string {
   const d = a.detail as Record<string, string | boolean | undefined>;
   if (a.kind === 'created') return d.form ? `Lead created from “${d.form}”` : 'Lead added by hand';
-  if (a.kind === 'response') return `Sent the form${d.form ? ` “${d.form}”` : ''}`;
+  if (a.kind === 'response') return `Sent the form${d.form ? ` “${d.form}”` : ''}${Array.isArray(a.detail.held) ? `. Agreed to ${a.detail.held.join(', ')}, but this was not switched on: the person unsubscribed before, or typed another address than the customer has` : ''}`;
   if (a.kind === 'stage') return `Moved from ${stageOf(String(d.from)).label} to ${stageOf(String(d.to)).label}`;
   if (a.kind === 'owner') return d.to ? `Owner is now ${d.to}` : 'Has no owner now';
   if (a.kind === 'profile') return d.field ? (d.used ? `Took over “${words(String(d.field))}” into the customer profile` : `Kept the old “${words(String(d.field))}”`) : 'Profile';

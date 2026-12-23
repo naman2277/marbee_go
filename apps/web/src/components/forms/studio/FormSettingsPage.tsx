@@ -120,7 +120,7 @@ export function FormSettingsPage({ form, settings: s, onChange, canEdit, tenantI
               <p className="text-xs text-slate-600">Times are in your time zone ({Intl.DateTimeFormat().resolvedOptions().timeZone}).</p>
               <Field label="Most responses" hint="The form closes by itself after this many. Empty: no limit.">{count(s.max_submissions, (n) => set('max_submissions', n), 'No limit', 1)}</Field>
               <Field label="Message when closed">{text('closed_message', 'This form no longer accepts responses.')}</Field>
-              <Toggle checked={s.allow_multiple_submissions ?? true} onChange={(v) => set('allow_multiple_submissions', v)} label="A person may answer more than once" hint="Off: a second response with the same email (or phone) is refused. Needs one of these questions." />
+              <Toggle checked={s.allow_multiple_submissions ?? true} onChange={(v) => set('allow_multiple_submissions', v)} label="A person may answer more than once" hint="Off: a second response with the same email (or phone) is not kept. Visitors always see the same thank-you, so nobody can find out who answered. Needs one of these questions." />
             </div>
           )}
 
@@ -233,7 +233,7 @@ export function FormSettingsPage({ form, settings: s, onChange, canEdit, tenantI
           {section === 'encryption' && (
             <div className="space-y-5">
               <Head title="Encryption" text="Stores chosen answers in coded form. Only people with “View customer data” can open them." />
-              <Toggle checked={enc.enabled ?? false} onChange={(v) => setEnc({ enabled: v })} label="Encrypt answers" hint="AES-256, done on the server before saving." />
+              <Toggle checked={enc.enabled ?? false} onChange={(v) => setEnc({ enabled: v })} label="Encrypt answers" hint="AES-256, done on the server before saving. Email, phone, first name and every answer you match under “Where answers go” are also saved in the customer profile or your own table, where they are not coded." />
               {enc.enabled && (
                 <>
                   <Field label="Key" hint={<>Made under <Link className="underline" to="/settings/api">Settings, API, Encryption and variables</Link>.</>} error={enc.key_variable ? undefined : 'Choose a key, or the form cannot be published.'}>{(id) => <select id={id} value={enc.key_variable ?? ''} onChange={(e) => setEnc({ key_variable: e.target.value || undefined })} className={input}><option value="">{keys.length ? 'Please choose' : 'No key yet'}</option>{keys.map((k) => <option key={k.id} value={k.name}>{k.name}{k.description ? ` (${k.description})` : ''}</option>)}</select>}</Field>
@@ -250,7 +250,7 @@ export function FormSettingsPage({ form, settings: s, onChange, canEdit, tenantI
               <Head title="Data and privacy" text="What you tell visitors, and how long you keep their answers." />
               <Field label="Link to your privacy notice" hint="Shown above the button and next to consents. Law in India (DPDP) and the EU (GDPR) asks for it." error={s.privacy?.notice_url && !/^https?:\/\//i.test(s.privacy.notice_url) ? 'The address must start with https://' : undefined}>{(id) => <input id={id} type="url" value={s.privacy?.notice_url ?? ''} onChange={(e) => set('privacy', { ...s.privacy, notice_url: e.target.value.trim() })} className={input} placeholder="https://example.com/privacy" />}</Field>
               <Field label="Short text above the button">{(id) => <textarea id={id} rows={2} value={s.privacy?.notice_text ?? ''} onChange={(e) => set('privacy', { ...s.privacy, notice_text: e.target.value })} className={input} placeholder="We use your details only to answer your request." />}</Field>
-              <Field label="Delete responses after (days)" hint="Every night, with their files. Leads and customers stay. Empty: keep.">{count(s.retention_days, (n) => set('retention_days', n), 'Keep', 1)}</Field>
+              <Field label="Delete responses after (days)" hint="Every night, with their files. Leads, customers and rows in your own table stay. Empty: keep.">{count(s.retention_days, (n) => set('retention_days', n), 'Keep', 1)}</Field>
               <Note>The visitor's IP address and browser are never stored with a response. For the limits, a code of the address is kept for a short time; it cannot be turned back into the address.</Note>
               {real && <PersonDataTool tenantId={tenantId} environment={environment} />}
             </div>

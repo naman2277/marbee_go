@@ -62,6 +62,7 @@ ok((await L.send(T, { email: 't2@shop.test' }, { captcha_token: 'good' })).statu
 const pow = await L.open(P); r = await L.send(T, { email: 't3@shop.test' }, { captcha_token: pow.challenge.token, captcha_answer: await L.solve(pow.challenge) }); ok(r.code === 'captcha_wrong', 'a browser cannot choose the easier check');
 L.provider = async () => ({ success: false, 'error-codes': ['invalid-input-response'] }); ok((await L.send(T, { email: 'x@shop.test' }, { captcha_token: 'bad' })).code === 'captcha_wrong', 'fail');
 L.provider = async () => ({ success: false, 'error-codes': ['timeout-or-duplicate'] }); ok((await L.send(T, { email: 'x@shop.test' }, { captcha_token: 'old' })).code === 'captcha_expired', 'expired or replayed');
+L.provider = async () => ({ success: false, 'error-codes': ['sitekey-secret-mismatch'] }); r = await L.send(T, { email: 'x@shop.test' }, { captcha_token: 'other-site' }); ok(r.code === 'captcha_wrong' && !r.challenge.fallback, "another website's token does not open the easier check", r);
 for (const [n, p, code] of [['wrong secret', async () => ({ success: false, 'error-codes': ['invalid-input-secret'] }), 'captcha_setup'], ['service down', async () => { throw new Error('net'); }, 'captcha_down'], ['service error', async () => new Response('x', { status: 502 }), 'captcha_down']]) {
   L.provider = p; o = await L.open(T); r = await L.send(T, { email: `${code}@shop.test` }, { token: o.token, captcha_token: 'tok' }); ok(r.code === code && r.challenge.fallback, `${n}: the invisible check instead`, r);
   r = await L.send(T, { email: `${n.replace(/ /g, '')}@shop.test` }, { token: o.token, captcha_token: r.challenge.token, captcha_answer: await L.solve(r.challenge) }); ok(r.status === 200, `${n}: the response arrives`, r);
@@ -70,6 +71,12 @@ for (const [n, p, code] of [['wrong secret', async () => ({ success: false, 'err
 const S = await L.form([EMAIL], { security: { captcha: { provider: 'smart_math', trigger: 'suspicious' } } }); const same = { 'cf-connecting-ip': '192.0.2.77' }; const codes = [];
 for (let i = 0; i < 5; i += 1) codes.push((await L.send(S, { email: `s${i}@shop.test` }, {}, same)).code ?? 'ok');
 ok(codes.join() === 'ok,ok,ok,captcha_needed,captcha_needed', 'suspicious only: asked after several sends from one address', codes);
+
+// ---- one response per person: nobody learns who answered
+const O = await L.form([EMAIL], { allow_multiple_submissions: false }); const ans1 = await L.send(O, { email: 'one@shop.test' }), ans2 = await L.send(O, { email: 'one@shop.test' });
+ok(ans1.status === 200 && ans2.status === 200 && ans1.message === ans2.message && /first response/.test(ans1.message) && !(await L.row(ans2.submissionId)), 'the second answer hears the same, and is not kept', [ans1, ans2]);
+r = await L.post({ action: 'sweep' }); ok(r.status === 200, 'clean-up can be asked for');
+{ const { patternUsable } = await import('../../functions/_shared/form-rules.ts'); ok(['^((a+)b?)+$', '^(a|a)*$', '(x+x+)+y', 'a*a*a*a*b', '(\\w)\\1'].every((x) => !patternUsable(x)) && ['^[A-Z]{5}[0-9]{4}[A-Z]$', '^(\\d{1,3}\\.){3}\\d{1,3}$', '^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d).{8,}$', '^[\\w.]+@[\\w.]+\\.\\w+$'].every(patternUsable), 'patterns that could hang the server are not used, normal ones are'); }
 
 // ---- limits, trap, places
 const R = await L.form([EMAIL], { security: { bot: { rate_limit_per_minute: 2 } } }); const res = [];

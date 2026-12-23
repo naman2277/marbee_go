@@ -27,7 +27,7 @@ export function PersonDataTool({ tenantId, environment }: { tenantId: string; en
         {mayWrite && <Button variant="secondary" disabled={!ok || busy} className="text-red-700" onClick={() => setAsk(true)}><Trash2 className="mr-1.5 h-4 w-4" /> Delete</Button>}
       </div>
       {note && <p role={note.bad ? 'alert' : 'status'} className={`mt-3 text-sm ${note.bad ? 'text-red-700' : 'text-emerald-800'}`}>{note.text}</p>}
-      {ask && <Confirm title="Delete this person's data?" text={`All form responses, files and leads of ${text} in this workspace are deleted for good. The customer profile is not deleted here, and the record of given consents stays as proof.`} action="Delete for good" busy={busy} onClose={() => setAsk(false)} onConfirm={() => void run(async () => { const r = await erasePersonFormData(tenantId, environment, ref); return `Deleted: ${r.responses} responses, ${r.files} files, ${r.leads} leads.`; })} />}
+      {ask && <Confirm title="Delete this person's data?" text={`All form responses, files and leads of ${text} in this workspace are deleted for good, also the rows these responses made in your own tables. Rows made before 25 December 2026 are not linked, so please check your own tables for them. The customer profile is not deleted here, and the record of given consents stays as proof.`} action="Delete for good" busy={busy} onClose={() => setAsk(false)} onConfirm={() => void run(async () => { const r = await erasePersonFormData(tenantId, environment, ref); return `Deleted: ${r.responses} responses, ${r.files} files, ${r.leads} leads, ${r.own_rows ?? 0} rows in own tables.`; })} />}
     </section>
   );
 }

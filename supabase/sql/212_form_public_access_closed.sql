@@ -28,13 +28,13 @@ ALTER TABLE public.forms ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.form_submissions ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.forms, public.form_submissions FROM anon;
 REVOKE ALL ON public.form_submissions FROM authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON public.forms TO authenticated;
+REVOKE DELETE, TRUNCATE ON public.forms FROM authenticated;   -- the app deletes through form_delete, which checks the responses too
+GRANT SELECT, INSERT, UPDATE ON public.forms TO authenticated;
 GRANT SELECT ON public.form_submissions TO authenticated;
 
 CREATE POLICY forms_member_read ON public.forms FOR SELECT TO authenticated USING (tenant_id IN (SELECT public.user_tenant_ids()));
 CREATE POLICY forms_editor_insert ON public.forms FOR INSERT TO authenticated WITH CHECK (public.user_has_permission(tenant_id, 'content.manage'));
 CREATE POLICY forms_editor_update ON public.forms FOR UPDATE TO authenticated USING (public.user_has_permission(tenant_id, 'content.manage')) WITH CHECK (public.user_has_permission(tenant_id, 'content.manage'));
-CREATE POLICY forms_editor_delete ON public.forms FOR DELETE TO authenticated USING (public.user_has_permission(tenant_id, 'content.manage'));
 CREATE POLICY form_submissions_member_read ON public.form_submissions FOR SELECT TO authenticated USING (public.user_has_permission(tenant_id, 'customers.read'));
 
 -- Check: both must be false.

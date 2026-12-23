@@ -1,5 +1,5 @@
 // What to look at before a form goes live. `stop` = it would not work; the rest is advice.
-import { captchaSetup, HOSTED_CAPTCHAS, isLayoutType, safeRedirect } from '../../../../supabase/functions/_shared/form-rules';
+import { captchaSetup, HOSTED_CAPTCHAS, isLayoutType, patternUsable, safeRedirect } from '../../../../supabase/functions/_shared/form-rules';
 import type { FormField, FormSettings } from './forms';
 
 export type FormProblem = { text: string; stop?: boolean; fieldId?: string };
@@ -17,7 +17,7 @@ export function formProblems(fields: FormField[], settings: FormSettings): FormP
       if (!o.filter(Boolean).length) out.push({ ...at, stop: true, text: `“${label}” has no choices.` }); else if (o.some((x) => !x) || new Set(o).size < o.length || o.some((x, i) => x !== f.options![i])) out.push({ ...at, stop: true, text: `“${label}” has an empty choice, the same choice twice, or a space around a choice.` });
     }
     if (f.condition?.field && !fields.some((x) => x.name === f.condition!.field)) out.push({ ...at, stop: true, text: `“${label}” depends on a question that does not exist any more.` });
-    if (f.pattern) { try { new RegExp(f.pattern); } catch { out.push({ ...at, stop: true, text: `The format rule of “${label}” is not valid.` }); } }
+    if (f.pattern) { try { new RegExp(f.pattern); if (!patternUsable(f.pattern)) out.push({ ...at, stop: true, text: `The format rule of “${label}” is too complicated to check safely. Please use a simpler one.` }); } catch { out.push({ ...at, stop: true, text: `The format rule of “${label}” is not valid.` }); } }
     if ((f.min_length ?? 0) > (f.max_length ?? Infinity) || (f.min_value ?? -Infinity) > (f.max_value ?? Infinity)) out.push({ ...at, stop: true, text: `“${label}”: the smallest allowed value is above the largest.` });
     if (f.field_type === 'consent' && f.consent_purpose === 'marketing' && f.required) out.push({ ...at, text: `“${label}”: a permission for marketing should be optional. Forced consent is not valid under Indian (DPDP) and EU (GDPR) law.` });
     if (f.field_type === 'consent' && f.consent_purpose === 'marketing' && !f.consent_channels?.length) out.push({ ...at, text: `“${label}”: choose for which channels (email, SMS…) people give permission.` });
