@@ -1258,3 +1258,14 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
   Accepted risk: whoever has the link can use codes they also hold. The rule "no secrets in URLs" is met in its purpose, not to the letter.
 - **New packages:** `jsqr` (Apache-2.0, loaded only when an iPhone or other browser has no scanner of its own; QR codes only) and `qrcode-generator` (MIT). Codes and links are never sent to an outside picture service.
 - **Cost:** none. **Rollback:** revert the commit; SQL steps are in the header of 205; delete the function. **Tests:** `208_store_redemption.test.mjs`, `207_independent.test.mjs`, `voucher-qr.test.ts`.
+
+## D-080 · Store links can be shown again, stores can be edited, codes can be marked as given (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). Supersedes one point of D-079: "only its hash is stored, so it is shown once". Condition: SQL 206 is run after 205.
+- **Why:** a store needed a new link each time someone wanted to see it, and each new link stopped the old one for the staff.
+- **Edit store:** name, and on or off. The link stays the same. "Replace link" is only for a link that reached the wrong person.
+- **Show link:** the key is also kept encrypted in Supabase Vault. Only people with `loyalty.publish` can read it, one store at a time, and it is written to the audit log. The table still holds only the hash, and the store app checks only that.
+  Trade-off: somebody who takes over a publisher's account can now read a link instead of only replacing it. Accepted: that person could already make a new link.
+- **Stores from before 206** need one new link, because only their hash exists.
+- **Mark as given:** one code, or all codes in stock of a voucher. Before this, a code added without "I give these codes out myself" could never be used in a store.
+- **Cost:** none (Vault is part of Supabase). **Rollback:** header of 206. **Tests:** `209_store_links.test.mjs`, `207_independent.test.mjs`.

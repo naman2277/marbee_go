@@ -12,7 +12,8 @@ export type AuditAction =
   | 'sync'
   | 'release'
   | 'archive'
-  | 'restore';
+  | 'restore'
+  | 'view';
 
 export type AuditResourceType =
   | 'audience'
