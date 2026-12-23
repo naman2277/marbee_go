@@ -151,6 +151,13 @@ const au = await call(UA, 'SELECT public.sub_subscribe_audience($1, $2) AS r', [
 ok(au.added === 3 && au.audience === 'Pune', 'subscribe an audience (live Pune customers)');
 ok(await rejects(call(UA, 'SELECT public.sub_subscribe_audience($1, $2) AS r', [S3, AUDB])), "another workspace's audience is refused");
 ok((await q1("SELECT count(*)::int AS n FROM service_subscriptions WHERE service_id = $1 AND source = 'audience'", [S3])).n === 3, 'source = audience');
+// More than 250,000 members: refused, never partly subscribed. A stand-in returns as many ids as it is asked for.
+const memberIds = (await q1("SELECT pg_get_functiondef('public.audience_member_ids(uuid,text,jsonb,integer)'::regprocedure) AS d")).d;
+await db.exec(`CREATE OR REPLACE FUNCTION public.audience_member_ids(p_tenant_id UUID, p_environment TEXT, p_definition JSONB, p_limit INT DEFAULT 250000)
+  RETURNS SETOF UUID LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$ SELECT gen_random_uuid() FROM generate_series(1, p_limit) $$;`);
+let tooBig = ''; try { await call(UA, 'SELECT public.sub_subscribe_audience($1, $2) AS r', [S3, AUD]); } catch (e) { tooBig = e.message; }
+await db.exec(memberIds);
+ok(/more than 250,000 members/.test(tooBig), 'an audience over 250,000 is refused with a clear message, not cut short');
 
 // ---------------------------------------------------------------- history + expiry
 const ev = await call(UR, 'SELECT public.sub_events($1, 3, 0) AS r', [SA]);

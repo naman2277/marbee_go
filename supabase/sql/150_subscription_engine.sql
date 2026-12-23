@@ -313,7 +313,11 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'Audience not found in this workspace';
   END IF;
-  SELECT array_agg(id) INTO v_ids FROM public.audience_member_ids(s.tenant_id, s.environment, jsonb_build_object('audience_id', a.id), 250000) id;
+  SELECT array_agg(id) INTO v_ids FROM public.audience_member_ids(s.tenant_id, s.environment, jsonb_build_object('audience_id', a.id), 250001) id;
+  -- One more than the limit is asked for, so a larger audience is refused instead of partly subscribed.
+  IF cardinality(v_ids) > 250000 THEN
+    RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'This audience has more than 250,000 members. Nobody was subscribed; split it into smaller audiences.';
+  END IF;
   RETURN public.sub__subscribe(s, COALESCE(v_ids, '{}'), 'audience') || jsonb_build_object('audience', a.name);
 END $$;
 
