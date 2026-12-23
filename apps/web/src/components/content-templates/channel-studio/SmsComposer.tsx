@@ -37,8 +37,8 @@ export function SmsComposer({ content, onChange }: Props) {
             { label: 'Segments', value: String(seg.segments) },
           ].map((m) => (
             <div key={m.label} className="rounded-lg border border-slate-200 bg-slate-50/60 p-2 text-center">
-              <div className="text-sm font-bold text-slate-900 tabular-nums">{m.value}</div>
-              <div className="text-[11px] font-bold text-slate-500">{m.label}</div>
+              <div className="text-sm font-semibold text-slate-900 tabular-nums">{m.value}</div>
+              <div className="text-[11px] font-semibold text-slate-500">{m.label}</div>
             </div>
           ))}
         </div>

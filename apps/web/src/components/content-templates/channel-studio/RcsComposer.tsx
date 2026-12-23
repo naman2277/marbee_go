@@ -152,7 +152,7 @@ export function RcsComposer({ content, onChange }: Props) {
               <VariableTextArea value={c.description} onChange={(v) => patch({ description: v })} placeholder="Supporting text…" rows={4} maxLength={DESC_MAX} />
             </Field>
           </StudioSection>
-          <StudioSection title="Suggestions" description="Up to 4 tappable chips." right={<span className="text-[11px] font-bold text-slate-500">{(c.suggestions ?? []).length}/4</span>}>
+          <StudioSection title="Suggestions" description="Up to 4 tappable chips." right={<span className="text-[11px] font-semibold text-slate-500">{(c.suggestions ?? []).length}/4</span>}>
             <SuggestionRows items={c.suggestions ?? []} onChange={(next) => patch({ suggestions: next })} />
           </StudioSection>
         </>
@@ -162,12 +162,12 @@ export function RcsComposer({ content, onChange }: Props) {
         <StudioSection
           title="Carousel cards"
           description="2–10 cards, each with media, text and up to 4 chips."
-          right={<span className="text-[11px] font-bold text-slate-500">{(c.carousel_cards ?? []).length}/10</span>}
+          right={<span className="text-[11px] font-semibold text-slate-500">{(c.carousel_cards ?? []).length}/10</span>}
         >
           {(c.carousel_cards ?? []).map((card, i) => (
             <div key={card.id} className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-600">Card {i + 1}</span>
+                <span className="text-xs font-semibold text-slate-600">Card {i + 1}</span>
                 {(c.carousel_cards ?? []).length > 2 && (
                   <button
                     type="button"

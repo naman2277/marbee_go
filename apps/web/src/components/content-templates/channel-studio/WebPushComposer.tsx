@@ -61,12 +61,12 @@ export function WebPushComposer({ content, onChange }: Props) {
       <StudioSection
         title="Action buttons"
         description="Up to 2. Rendered on Chrome desktop and Android."
-        right={<span className="text-[11px] font-bold text-slate-500">{actions.length}/2</span>}
+        right={<span className="text-[11px] font-semibold text-slate-500">{actions.length}/2</span>}
       >
         {actions.map((a, i) => (
           <div key={i} className="rounded-lg border border-slate-200 bg-slate-50/60 p-2.5">
             <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-600">Button {i + 1}</span>
+              <span className="text-xs font-semibold text-slate-600">Button {i + 1}</span>
               <button
                 type="button"
                 onClick={() => patch({ actions: actions.filter((_, x) => x !== i) })}

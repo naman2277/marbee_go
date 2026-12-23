@@ -291,11 +291,11 @@ function InspectorSection({
         onClick={() => setOpen((v) => !v)}
         className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-left transition hover:bg-slate-50"
       >
-        <span className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+        <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
           {Icon ? <Icon className="h-3.5 w-3.5 text-slate-400" /> : null}
           {title}
           {badge ? (
-            <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[11px] font-bold tracking-normal text-slate-500 normal-case">
+            <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold tracking-normal text-slate-500 normal-case">
               {badge}
             </span>
           ) : null}
@@ -574,7 +574,7 @@ function SegControl<T extends string | number>({
           type="button"
           title={o.title}
           onClick={() => onChange(o.value)}
-          className={`flex h-8 cursor-pointer items-center justify-center gap-1 rounded-lg border px-1.5 text-xs font-bold transition ${
+          className={`flex h-8 cursor-pointer items-center justify-center gap-1 rounded-lg border px-1.5 text-xs font-semibold transition ${
             value === o.value
               ? 'border-brand-600 bg-brand-600 text-white'
               : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
@@ -613,7 +613,7 @@ function RangeControl({
         onChange={(e) => onChange(Number(e.target.value))}
         className="h-1.5 flex-1 cursor-pointer appearance-none rounded-lg bg-slate-200 accent-brand-600"
       />
-      <span className="w-12 shrink-0 text-right font-mono text-xs text-brand-700">
+      <span className="w-12 shrink-0 text-right text-xs text-brand-700">
         {value}
         {suffix ?? ''}
       </span>
@@ -639,7 +639,7 @@ function ColorControl({
         onChange={(e) => onChange(e.target.value)}
         className="h-5 w-5 cursor-pointer rounded border border-slate-200 p-0"
       />
-      <span className="font-mono text-[11px] text-slate-500">{v}</span>
+      <span className="text-[11px] text-slate-500">{v}</span>
     </div>
   );
 }
@@ -662,7 +662,7 @@ function PanelInput({
       onChange={(e) => onChange(e.target.value)}
       placeholder={placeholder}
       className={`h-8 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs focus:border-brand-500 focus:outline-hidden ${
-        mono ? 'font-mono text-xs' : ''
+        mono ? 'text-xs' : ''
       }`}
     />
   );
@@ -1615,7 +1615,7 @@ export function EmailTemplateStudio({
           <ArrowDownToLine className="h-4 w-4" />
         </div>
         <div className="space-y-0.5">
-          <div className={`text-xs font-bold ${active ? 'text-brand-700' : 'text-slate-600'}`}>
+          <div className={`text-xs font-semibold ${active ? 'text-brand-700' : 'text-slate-600'}`}>
             {active ? 'Add content to this column' : 'Empty column'}
           </div>
           <div className="text-[11px] font-medium text-slate-500">
@@ -1631,7 +1631,7 @@ export function EmailTemplateStudio({
                 e.stopPropagation();
                 run();
               }}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-600 shadow-sm transition hover:border-brand-500 hover:text-brand-700 hover:shadow-xs"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 shadow-sm transition hover:border-brand-500 hover:text-brand-700 hover:shadow-xs"
             >
               <Icon className="h-3 w-3" />
               {label}
@@ -1686,12 +1686,12 @@ export function EmailTemplateStudio({
     return (
       <div className="space-y-1.5">
         <div className="flex items-center justify-between">
-          <label className="font-bold text-slate-700">{label}</label>
+          <label className="font-semibold text-slate-700">{label}</label>
           <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={addFallbackToLastTag}
-              className="shrink-0 whitespace-nowrap rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-bold text-slate-500 transition hover:border-brand-500 hover:text-brand-700"
+              className="shrink-0 whitespace-nowrap rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-semibold text-slate-500 transition hover:border-brand-500 hover:text-brand-700"
               title='Add a { | default: "…" } fallback to the last merge tag'
             >
               + Fallback
@@ -1700,7 +1700,7 @@ export function EmailTemplateStudio({
               <button
                 type="button"
                 onClick={() => setPersonalizeMenuFor(open ? null : which)}
-                className={`flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-bold transition ${
+                className={`flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold transition ${
                   open
                     ? 'border-brand-500 bg-brand-600 text-white'
                     : 'border-brand-100 bg-brand-50 text-brand-700 hover:border-brand-500'
@@ -1715,7 +1715,7 @@ export function EmailTemplateStudio({
                   <div className="absolute right-0 top-7 z-50 max-h-72 w-64 overflow-y-auto rounded-lg border border-slate-200 bg-white p-2 shadow-2xl [scrollbar-width:thin]">
                     {CUSTOMER_MERGE_TAGS.map((g, gi) => (
                       <div key={gi} className="mb-1.5 last:mb-0">
-                        <div className="px-1 py-0.5 text-[11px] font-bold text-slate-500">{g.group}</div>
+                        <div className="px-1 py-0.5 text-[11px] font-semibold text-slate-500">{g.group}</div>
                         {g.tags.map((t, ti) => (
                           <button
                             key={ti}
@@ -1724,7 +1724,7 @@ export function EmailTemplateStudio({
                             className="flex w-full items-center justify-between gap-2 rounded-lg px-1.5 py-1 text-left transition hover:bg-brand-50"
                           >
                             <span className="truncate text-xs font-medium text-slate-700">{t.label}</span>
-                            <span className="shrink-0 font-mono text-[11px] text-slate-500">{t.tag}</span>
+                            <span className="shrink-0 text-[11px] text-slate-500">{t.tag}</span>
                           </button>
                         ))}
                       </div>
@@ -1745,7 +1745,7 @@ export function EmailTemplateStudio({
         <div className="flex items-start gap-1.5 rounded-lg bg-slate-50 px-2.5 py-1.5">
           <Eye className="mt-0.5 h-3 w-3 shrink-0 text-slate-400" />
           <div className="min-w-0">
-            <div className="text-[11px] font-bold text-slate-500">
+            <div className="text-[11px] font-semibold text-slate-500">
               Preview · {selectedTestProfile?.firstName || 'Sample'}
             </div>
             <div className="truncate text-xs font-medium text-slate-700">{preview}</div>
@@ -1802,7 +1802,7 @@ export function EmailTemplateStudio({
             <Pencil className="h-5 w-5" />
           </div>
           <div className="space-y-0.5">
-            <h4 className="text-xs font-bold text-slate-800">Nothing selected</h4>
+            <h4 className="text-xs font-semibold text-slate-800">Nothing selected</h4>
             <p className="text-xs text-slate-500">Click a block on the canvas to edit it.</p>
           </div>
         </div>
@@ -1869,7 +1869,7 @@ export function EmailTemplateStudio({
             <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-brand-600 text-white">
               <TypeIcon className="h-3.5 w-3.5" />
             </span>
-            <span className="truncate text-xs font-bold capitalize text-slate-800">{headerLabel}</span>
+            <span className="truncate text-xs font-semibold capitalize text-slate-800">{headerLabel}</span>
           </div>
           <div className="flex items-center gap-0.5">
             {[
@@ -1910,7 +1910,7 @@ export function EmailTemplateStudio({
             <button
               type="button"
               onClick={() => handleToggleLock(b.id)}
-              className="shrink-0 cursor-pointer rounded-lg bg-amber-600 px-2.5 py-1 text-xs font-bold text-white"
+              className="shrink-0 cursor-pointer rounded-lg bg-amber-600 px-2.5 py-1 text-xs font-semibold text-white"
             >
               Unlock
             </button>
@@ -1977,7 +1977,7 @@ export function EmailTemplateStudio({
                         key={i}
                         type="button"
                         onClick={() => setSelectedSlotIndex(i)}
-                        className={`flex-1 cursor-pointer rounded-lg border py-1 text-[11px] font-bold transition ${
+                        className={`flex-1 cursor-pointer rounded-lg border py-1 text-[11px] font-semibold transition ${
                           slot === i
                             ? 'border-brand-600 bg-brand-600 text-white'
                             : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
@@ -1996,21 +1996,21 @@ export function EmailTemplateStudio({
                           <button
                             type="button"
                             onClick={() => handleSlotInsertText(b.id, slot)}
-                            className="cursor-pointer rounded-lg border border-slate-200 bg-white py-1.5 text-[11px] font-bold text-slate-600 hover:border-brand-500 hover:text-brand-700"
+                            className="cursor-pointer rounded-lg border border-slate-200 bg-white py-1.5 text-[11px] font-semibold text-slate-600 hover:border-brand-500 hover:text-brand-700"
                           >
                             + Text
                           </button>
                           <button
                             type="button"
                             onClick={() => handleTriggerUpload(b.id, slot)}
-                            className="cursor-pointer rounded-lg border border-slate-200 bg-white py-1.5 text-[11px] font-bold text-slate-600 hover:border-brand-500 hover:text-brand-700"
+                            className="cursor-pointer rounded-lg border border-slate-200 bg-white py-1.5 text-[11px] font-semibold text-slate-600 hover:border-brand-500 hover:text-brand-700"
                           >
                             + Image
                           </button>
                           <button
                             type="button"
                             onClick={() => handleSlotInsertButton(b.id, slot)}
-                            className="cursor-pointer rounded-lg border border-slate-200 bg-white py-1.5 text-[11px] font-bold text-slate-600 hover:border-brand-500 hover:text-brand-700"
+                            className="cursor-pointer rounded-lg border border-slate-200 bg-white py-1.5 text-[11px] font-semibold text-slate-600 hover:border-brand-500 hover:text-brand-700"
                           >
                             + Button
                           </button>
@@ -2034,7 +2034,7 @@ export function EmailTemplateStudio({
                           <button
                             type="button"
                             onClick={() => handleTriggerUpload(b.id, slot)}
-                            className="w-full cursor-pointer rounded-lg border border-slate-200 bg-white py-1.5 text-[11px] font-bold text-brand-700 hover:bg-brand-50"
+                            className="w-full cursor-pointer rounded-lg border border-slate-200 bg-white py-1.5 text-[11px] font-semibold text-brand-700 hover:bg-brand-50"
                           >
                             Replace image…
                           </button>
@@ -2091,14 +2091,14 @@ export function EmailTemplateStudio({
                     <button
                       type="button"
                       onClick={openLinkForSelection}
-                      className="flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-lg border border-brand-100 bg-brand-50 py-1.5 text-xs font-bold text-brand-700 hover:bg-brand-100"
+                      className="flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-lg border border-brand-100 bg-brand-50 py-1.5 text-xs font-semibold text-brand-700 hover:bg-brand-100"
                     >
                       <Link className="h-3 w-3" /> Link selection
                     </button>
                     <button
                       type="button"
                       onClick={() => setMergeTagMenu(mergeTagMenu === 'body' ? null : 'body')}
-                      className="relative flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-lg border border-brand-100 bg-brand-50 py-1.5 text-xs font-bold text-brand-700 hover:bg-brand-100"
+                      className="relative flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-lg border border-brand-100 bg-brand-50 py-1.5 text-xs font-semibold text-brand-700 hover:bg-brand-100"
                     >
                       <User className="h-3 w-3" /> Personalize
                       {mergeTagMenu === 'body' && (
@@ -2106,7 +2106,7 @@ export function EmailTemplateStudio({
                           <div className="max-h-56 space-y-2 overflow-y-auto [scrollbar-width:thin]">
                             {CUSTOMER_MERGE_TAGS.map((group, gi) => (
                               <div key={gi} className="space-y-0.5">
-                                <span className="block text-[11px] font-bold text-slate-500">
+                                <span className="block text-[11px] font-semibold text-slate-500">
                                   {group.group}
                                 </span>
                                 {group.tags.map((t, ti) => (
@@ -2120,7 +2120,7 @@ export function EmailTemplateStudio({
                                     className="flex w-full items-center justify-between rounded px-1.5 py-1 text-xs font-medium text-slate-700 hover:bg-brand-50"
                                   >
                                     <span>{t.label}</span>
-                                    <span className="font-mono text-[11px] text-slate-500">{t.tag}</span>
+                                    <span className="text-[11px] text-slate-500">{t.tag}</span>
                                   </button>
                                 ))}
                               </div>
@@ -2271,7 +2271,7 @@ export function EmailTemplateStudio({
                 <button
                   type="button"
                   onClick={() => handleTriggerUpload(b.id, null)}
-                  className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-brand-600 py-2 text-xs font-bold text-white hover:bg-brand-700"
+                  className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-brand-600 py-2 text-xs font-semibold text-white hover:bg-brand-700"
                 >
                   <Upload className="h-3.5 w-3.5" /> Upload / replace
                 </button>
@@ -2308,7 +2308,7 @@ export function EmailTemplateStudio({
             {b.type === 'image' && (
               <InspectorSection title="CTA on image" icon={Zap} defaultOpen={Boolean(ct.cta_enabled)}>
                 <label className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-white px-2.5 py-2">
-                  <span className="text-xs font-bold text-slate-700">Show button over image</span>
+                  <span className="text-xs font-semibold text-slate-700">Show button over image</span>
                   <input
                     type="checkbox"
                     checked={Boolean(ct.cta_enabled)}
@@ -2334,7 +2334,7 @@ export function EmailTemplateStudio({
                               type="button"
                               onClick={() => setC({ cta_position: p })}
                               title={p.replace('-', ' ')}
-                              className={`flex h-7 items-center justify-center rounded-md border text-[11px] font-bold transition ${
+                              className={`flex h-7 items-center justify-center rounded-md border text-[11px] font-semibold transition ${
                                 active
                                   ? 'border-brand-600 bg-brand-600 text-white'
                                   : 'border-slate-200 bg-white text-slate-500 hover:border-brand-500'
@@ -2396,7 +2396,7 @@ export function EmailTemplateStudio({
                   <button
                     type="button"
                     onClick={() => setC({ items: [...(ct.items || []), 'New item'] })}
-                    className="w-full cursor-pointer rounded-lg border border-dashed border-brand-500 py-1 text-xs font-bold text-brand-700 hover:bg-brand-50"
+                    className="w-full cursor-pointer rounded-lg border border-dashed border-brand-500 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-50"
                   >
                     + Add item
                   </button>
@@ -2446,7 +2446,7 @@ export function EmailTemplateStudio({
                     onClick={() =>
                       setC({ rows: [...(ct.rows || []), (ct.headers || ['', '', '']).map(() => 'New')] })
                     }
-                    className="w-full cursor-pointer rounded-lg border border-dashed border-brand-500 py-1 text-xs font-bold text-brand-700 hover:bg-brand-50"
+                    className="w-full cursor-pointer rounded-lg border border-dashed border-brand-500 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-50"
                   >
                     + Add row
                   </button>
@@ -2560,7 +2560,7 @@ export function EmailTemplateStudio({
                 <button
                   type="button"
                   onClick={() => setC({ items: [...(ct.items || []), { icon: '⭐', label: 'New' }] })}
-                  className="w-full cursor-pointer rounded-lg border border-dashed border-brand-500 py-1 text-xs font-bold text-brand-700 hover:bg-brand-50"
+                  className="w-full cursor-pointer rounded-lg border border-dashed border-brand-500 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-50"
                 >
                   + Add icon
                 </button>
@@ -2860,7 +2860,7 @@ export function EmailTemplateStudio({
 
       {/* Toast */}
       {toastMsg && (
-        <div className="fixed bottom-8 right-8 z-[100] flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-bold text-white shadow-2xl animate-in slide-in-from-bottom-5">
+        <div className="fixed bottom-8 right-8 z-[100] flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-2xl animate-in slide-in-from-bottom-5">
           <Sparkles className="h-4 w-4 text-brand-500" />
           <span>{toastMsg}</span>
         </div>
@@ -2881,7 +2881,7 @@ export function EmailTemplateStudio({
                 <CheckCircle2 className="h-4 w-4" />
               </div>
               <div className="min-w-0 flex-1">
-                <h4 className="text-xs font-bold text-slate-900">Converted to visual blocks</h4>
+                <h4 className="text-xs font-semibold text-slate-900">Converted to visual blocks</h4>
                 <p className="mt-0.5 text-xs font-normal leading-relaxed text-slate-600">
                   Parsed <strong className="text-brand-700">{htmlToStudioMeta.blocks} block{htmlToStudioMeta.blocks === 1 ? '' : 's'}</strong> from your HTML.
                   Custom markup and complex tables may not map 1:1 — check Preview, or stay in HTML for full control.
@@ -2956,20 +2956,20 @@ export function EmailTemplateStudio({
               }}
               onKeyDown={(e) => e.key === 'Enter' && setIsEditingTitle(false)}
               autoFocus
-              className="rounded-lg border border-brand-500 px-2 py-0.5 text-xs font-bold text-slate-900 focus:outline-hidden"
+              className="rounded-lg border border-brand-500 px-2 py-0.5 text-xs font-semibold text-slate-900 focus:outline-hidden"
             />
           ) : (
             <div
               onClick={() => setIsEditingTitle(true)}
               className={`flex min-w-0 items-center gap-1.5 ${onRename && !readOnly ? 'cursor-pointer hover:text-brand-600' : ''}`}
             >
-              <span className="max-w-[180px] truncate text-xs font-bold text-slate-900" title={title}>{title}</span>
+              <span className="max-w-[180px] truncate text-sm font-semibold text-slate-900" title={title}>{title}</span>
               {onRename && !readOnly && <Pencil className="h-3 w-3 shrink-0 text-slate-400" />}
             </div>
           )}
 
           {/* Studio name pill */}
-          <span className="hidden min-[1400px]:flex items-center gap-1 rounded-md bg-brand-50 border border-brand-100/80 px-2 py-0.5 text-[11px] font-bold text-brand-700">
+          <span className="hidden min-[1400px]:flex items-center gap-1 rounded-md bg-brand-50 border border-brand-100/80 px-2 py-0.5 text-[11px] font-semibold text-brand-700">
             <Mail className="h-3 w-3" />
             <span>Email Studio</span>
           </span>
@@ -2982,7 +2982,7 @@ export function EmailTemplateStudio({
               type="button"
               onClick={handleUndo}
               disabled={!canUndo}
-              className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1 text-xs font-bold text-slate-700 shadow-sm hover:border-brand-500 hover:text-brand-700 transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-slate-200 disabled:hover:text-slate-700"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
               title="Undo last change (Ctrl+Z). Ctrl+Y brings it back."
             >
               <Undo2 className="h-3.5 w-3.5" />
@@ -2993,7 +2993,7 @@ export function EmailTemplateStudio({
               type="button"
               onClick={handleClearAll}
               disabled={readOnly || blocks.length === 0}
-              className="disabled:cursor-not-allowed disabled:opacity-50 flex items-center gap-1 rounded-lg border border-red-200 bg-white px-3 py-1 text-xs font-bold text-red-600 shadow-sm hover:bg-red-50 hover:border-red-300 transition cursor-pointer"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 hover:text-red-600"
               title="Erase all containers and start clean"
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -3004,10 +3004,10 @@ export function EmailTemplateStudio({
               type="button"
               onClick={() => setLeftModulesOpen(!leftModulesOpen)}
               disabled={readOnly}
-              className={`disabled:cursor-not-allowed disabled:opacity-50 flex items-center gap-1 rounded-lg border px-3 py-1 text-xs font-bold shadow-sm transition cursor-pointer ${
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                 leftModulesOpen
-                  ? 'border-brand-500 bg-brand-600 text-white shadow-xs'
-                  : 'border-slate-200 bg-white text-slate-700 hover:border-brand-500 hover:text-brand-700'
+                  ? 'border-brand-600 bg-brand-50 text-brand-700'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
               }`}
               title="Toggle Modules Library"
             >
@@ -3018,7 +3018,7 @@ export function EmailTemplateStudio({
         </div>
 
         {/* Center: VERSION TABS (Visual, HTML, AMP, Text, Preview) */}
-        <div className="flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-bold">
+        <div className="flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-medium">
           <button
             type="button"
             disabled={readOnly}
@@ -3125,7 +3125,7 @@ export function EmailTemplateStudio({
               <>
                 <div className="fixed inset-0 z-[60]" onClick={() => setIsHelpOpen(false)} />
                 <div className="absolute right-0 top-8 z-[70] w-72 rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-600 shadow-2xl">
-                  <h4 className="font-bold text-slate-900">Quick help</h4>
+                  <h4 className="font-semibold text-slate-900">Quick help</h4>
                   <ul className="mt-2 list-disc space-y-1.5 pl-4">
                     <li>Click text on the canvas to type. Select words to style or link them.</li>
                     <li>Add blocks from Modules on the left; change the selected block on the right.</li>
@@ -3145,14 +3145,14 @@ export function EmailTemplateStudio({
               type="button"
               onClick={() => setIsStatusDropdownOpen(!isStatusDropdownOpen)}
               disabled={readOnly || saveState === 'saving'}
-              className={`h-8.5 px-3 rounded-lg border font-bold text-xs flex items-center gap-2 shadow-xs transition cursor-pointer ${
+              className={`h-8 px-3 rounded-lg border font-medium text-xs flex items-center gap-2 transition-colors cursor-pointer ${
                 templateStatus === 'published'
                   ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100/80'
                   : templateStatus === 'approved'
                   ? 'bg-sky-50 text-sky-700 border-sky-300 hover:bg-sky-100/80'
                   : templateStatus === 'in_review'
                   ? 'bg-amber-50 text-amber-700 border-amber-300 hover:bg-amber-100/80'
-                  : 'bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200/80'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
               }`}
             >
               <div className={`w-2 h-2 rounded-full ${
@@ -3174,7 +3174,7 @@ export function EmailTemplateStudio({
               <>
                 <div className="fixed inset-0 z-[60]" onClick={() => setIsStatusDropdownOpen(false)} />
                 <div className="absolute right-0 top-11 w-72 rounded-xl bg-white border border-slate-200 shadow-2xl p-1.5 z-[70] animate-in fade-in zoom-in-95">
-                  <div className="px-2.5 py-1.5 text-[11px] font-bold text-slate-500">
+                  <div className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-500">
                     Template status
                   </div>
                   {[
@@ -3195,7 +3195,7 @@ export function EmailTemplateStudio({
                     >
                       <div className={`w-2.5 h-2.5 rounded-full mt-1 shrink-0 ${item.color}`} />
                       <div className="flex-1 min-w-0">
-                        <div className="text-xs font-bold text-slate-900 flex items-center justify-between">
+                        <div className="text-xs font-semibold text-slate-900 flex items-center justify-between">
                           <span>{item.label}</span>
                           {templateStatus === item.id && <Check className="h-3.5 w-3.5 text-brand-600" />}
                         </div>
@@ -3212,7 +3212,7 @@ export function EmailTemplateStudio({
             type="button"
             onClick={() => void handleExplicitSaveAndExit()}
             disabled={leaving}
-            className="flex items-center gap-1.5 rounded-lg bg-brand-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-brand-700 transition cursor-pointer active:scale-95"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-brand-600 px-4 text-xs font-medium text-white transition-colors hover:bg-brand-700 disabled:opacity-50"
             title="Save changes and return"
           >
             <Check className="h-3.5 w-3.5" />
@@ -3228,8 +3228,8 @@ export function EmailTemplateStudio({
           <div className="flex items-center justify-between px-5 py-3 border-b border-slate-800 shrink-0 gap-3 flex-wrap font-sans">
             <div className="flex items-center gap-2">
               <Code className="h-3.5 w-3.5 text-slate-400" />
-              <span className="font-bold text-slate-300 text-xs">HTML Source Code</span>
-              <span className="text-[11px] text-slate-500 font-mono bg-slate-900 px-2 py-0.5 rounded-md border border-slate-800">
+              <span className="font-semibold text-slate-300 text-xs">HTML Source Code</span>
+              <span className="text-[11px] text-slate-500 bg-slate-900 px-2 py-0.5 rounded-md border border-slate-800">
                 Bidirectional Sync
               </span>
               {rawHtml && (
@@ -3244,7 +3244,7 @@ export function EmailTemplateStudio({
               <button
                 type="button"
                 onClick={() => htmlFileInputRef.current?.click()}
-                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 hover:border-brand-500 rounded-lg text-xs font-bold text-slate-200 flex items-center gap-1.5 transition cursor-pointer"
+                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 hover:border-brand-500 rounded-lg text-xs font-semibold text-slate-200 flex items-center gap-1.5 transition cursor-pointer"
                 title="Import HTML file from your device"
               >
                 <Upload className="h-3.5 w-3.5 text-brand-500" />
@@ -3258,7 +3258,7 @@ export function EmailTemplateStudio({
                   const ta = document.getElementById('html-editor-textarea') as HTMLTextAreaElement;
                   if (ta) { ta.focus(); ta.select(); }
                 }}
-                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-bold text-slate-200 flex items-center gap-1.5 transition cursor-pointer"
+                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-semibold text-slate-200 flex items-center gap-1.5 transition cursor-pointer"
                 title="Select all code (Ctrl+A)"
               >
                 <CheckCircle2 className="h-3.5 w-3.5 text-slate-400" />
@@ -3273,7 +3273,7 @@ export function EmailTemplateStudio({
                   setSelectedBlockId(null);
                   showToast('HTML cleared. Undo brings it back.');
                 }}
-                className="px-3 py-1.5 bg-slate-800 hover:bg-red-900/60 border border-slate-700 hover:border-red-500 rounded-lg text-xs font-bold text-slate-200 hover:text-red-300 flex items-center gap-1.5 transition cursor-pointer"
+                className="px-3 py-1.5 bg-slate-800 hover:bg-red-900/60 border border-slate-700 hover:border-red-500 rounded-lg text-xs font-semibold text-slate-200 hover:text-red-300 flex items-center gap-1.5 transition cursor-pointer"
                 title="Clear all HTML code"
               >
                 <Trash2 className="h-3.5 w-3.5 text-red-400" />
@@ -3286,7 +3286,7 @@ export function EmailTemplateStudio({
                 onClick={() => {
                   copyText(rawHtml, 'HTML copied');
                 }}
-                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-bold text-slate-200 flex items-center gap-1.5 transition cursor-pointer"
+                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-semibold text-slate-200 flex items-center gap-1.5 transition cursor-pointer"
               >
                 <Copy className="h-3.5 w-3.5" />
                 <span>Copy</span>
@@ -3296,7 +3296,7 @@ export function EmailTemplateStudio({
               <button
                 type="button"
                 onClick={() => setIsBuddyOpen(true)}
-                className="px-3 py-1.5 bg-brand-600 hover:bg-brand-700 rounded-lg text-xs font-bold text-white flex items-center gap-1.5 transition cursor-pointer"
+                className="px-3 py-1.5 bg-brand-600 hover:bg-brand-700 rounded-lg text-xs font-semibold text-white flex items-center gap-1.5 transition cursor-pointer"
                 title="Ask Buddy AI to generate or refine HTML email code"
               >
                 <Bot className="h-3.5 w-3.5 text-brand-100" />
@@ -3315,9 +3315,9 @@ export function EmailTemplateStudio({
                     <Bot className="h-4 w-4" />
                   </div>
                   <div>
-                    <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
+                    <h4 className="text-xs font-semibold text-white flex items-center gap-1.5">
                       <span>Ask Buddy</span>
-                      <span className="text-[11px] font-bold text-brand-500 bg-brand-500/10 px-1.5 py-0.2 rounded-full border border-brand-500/20">
+                      <span className="text-[11px] font-semibold text-brand-500 bg-brand-500/10 px-1.5 py-0.2 rounded-full border border-brand-500/20">
                         AI Email Architect
                       </span>
                     </h4>
@@ -3337,7 +3337,7 @@ export function EmailTemplateStudio({
 
               {/* Quick Prompt Ideas */}
               <div className="space-y-1.5">
-                <span className="text-[11px] font-bold text-slate-500">Quick Starters:</span>
+                <span className="text-[11px] font-semibold text-slate-500">Quick Starters:</span>
                 <div className="flex flex-wrap gap-1.5">
                   {[
                     '🛍️ 50% Off Flash Sale with 2-Column Product Grid',
@@ -3380,7 +3380,7 @@ export function EmailTemplateStudio({
                     type="button"
                     onClick={() => handleAskBuddyGenerate()}
                     disabled={isBuddyLoading || !buddyPrompt.trim()}
-                    className="px-4 py-1.5 bg-brand-600 hover:bg-brand-700 disabled:opacity-40 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                    className="px-4 py-1.5 bg-brand-600 hover:bg-brand-700 disabled:opacity-40 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
                   >
                     {isBuddyLoading ? (
                       <>
@@ -3432,7 +3432,7 @@ export function EmailTemplateStudio({
           <div className="flex items-center justify-between pb-3 border-b border-slate-800 shrink-0 font-sans">
             <div className="flex items-center gap-2">
               <Zap className="h-4 w-4 text-amber-400" />
-              <span className="font-bold text-amber-400 text-xs">AMP for Email ⚡ (Playground & Validator)</span>
+              <span className="font-semibold text-amber-400 text-xs">AMP for Email ⚡ (Playground & Validator)</span>
             </div>
 
             <div className="flex items-center gap-2">
@@ -3443,7 +3443,7 @@ export function EmailTemplateStudio({
                   change({ amp: SAMPLE_AMP_BOILERPLATE, ampCustom: true });
                   showToast('AMP starter code added');
                 }}
-                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded-lg text-xs font-bold text-amber-300 flex items-center gap-1 transition cursor-pointer border border-amber-500/20"
+                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded-lg text-xs font-semibold text-amber-300 flex items-center gap-1 transition cursor-pointer border border-amber-500/20"
                 title="Insert standard AMP Boilerplate code"
               >
                 <Zap className="h-3.5 w-3.5 text-amber-400" />
@@ -3454,7 +3454,7 @@ export function EmailTemplateStudio({
               <button
                 type="button"
                 onClick={handleValidateAmp}
-                className="px-3 py-1.5 bg-amber-600 hover:bg-amber-500 rounded-lg text-xs font-bold text-white flex items-center gap-1.5 transition cursor-pointer shadow-md shadow-amber-600/20"
+                className="px-3 py-1.5 bg-amber-600 hover:bg-amber-500 rounded-lg text-xs font-semibold text-white flex items-center gap-1.5 transition cursor-pointer shadow-md shadow-amber-600/20"
                 title="Validate AMP for Email specification"
               >
                 <CheckCircle2 className="h-3.5 w-3.5" />
@@ -3466,7 +3466,7 @@ export function EmailTemplateStudio({
                 onClick={() => {
                   copyText(rawAmp, 'AMP copied');
                 }}
-                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded-lg text-xs font-bold text-white flex items-center gap-1 transition cursor-pointer"
+                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded-lg text-xs font-semibold text-white flex items-center gap-1 transition cursor-pointer"
               >
                 <Copy className="h-3.5 w-3.5" />
                 <span>Copy AMP</span>
@@ -3491,7 +3491,7 @@ export function EmailTemplateStudio({
                 )}
               </div>
               <div className="flex-1 space-y-1">
-                <div className="font-bold flex items-center justify-between">
+                <div className="font-semibold flex items-center justify-between">
                   <span>{ampValidation.summary}</span>
                   <button
                     type="button"
@@ -3502,7 +3502,7 @@ export function EmailTemplateStudio({
                   </button>
                 </div>
                 {ampValidation.errors.length > 0 && (
-                  <ul className="list-disc list-inside space-y-0.5 text-xs font-mono">
+                  <ul className="list-disc list-inside space-y-0.5 text-xs">
                     {ampValidation.errors.map((err, i) => (
                       <li key={i}>{err.message}</li>
                     ))}
@@ -3525,14 +3525,14 @@ export function EmailTemplateStudio({
       ) : viewMode === 'text' ? (
         <div className="flex flex-1 flex-col p-6 bg-slate-50 text-slate-800 text-xs overflow-hidden">
           <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-            <span className="font-bold text-slate-700 text-xs">Plain Text Fallback Version</span>
+            <span className="font-semibold text-slate-700 text-xs">Plain Text Fallback Version</span>
 
             <div className="flex items-center gap-2">
               {/* HTML to Text Button */}
               <button
                 type="button"
                 onClick={handleConvertHtmlToText}
-                className="px-3 py-1.5 bg-brand-600 hover:bg-brand-700 rounded-lg text-xs font-bold text-white flex items-center gap-1.5 transition shadow-xs cursor-pointer"
+                className="px-3 py-1.5 bg-brand-600 hover:bg-brand-700 rounded-lg text-xs font-semibold text-white flex items-center gap-1.5 transition shadow-xs cursor-pointer"
                 title="Fetch all text from HTML code view and format into Plain Text"
               >
                 <FileText className="h-3.5 w-3.5" />
@@ -3544,7 +3544,7 @@ export function EmailTemplateStudio({
                 onClick={() => {
                   copyText(rawText, 'Text copied');
                 }}
-                className="px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg text-xs font-bold text-slate-700 flex items-center gap-1 transition cursor-pointer"
+                className="px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg text-xs font-semibold text-slate-700 flex items-center gap-1 transition cursor-pointer"
               >
                 <Copy className="h-3.5 w-3.5" />
                 <span>Copy Text</span>
@@ -3566,14 +3566,14 @@ export function EmailTemplateStudio({
               <div className="flex items-center gap-3">
                 <div className="flex items-center gap-2">
                   <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-                  <span className="text-xs font-bold text-slate-800">Live</span>
+                  <span className="text-xs font-semibold text-slate-800">Live</span>
 
                   {/* ESP Selection Dropdown */}
                   <div className="relative">
                     <button
                       type="button"
                       onClick={() => setIsEspDropdownOpen(!isEspDropdownOpen)}
-                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200/80 border border-slate-200 text-xs font-bold text-slate-900 transition cursor-pointer shadow-sm"
+                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200/80 border border-slate-200 text-xs font-semibold text-slate-900 transition cursor-pointer shadow-sm"
                     >
                       <span>
                         {selectedEsp === 'gmail'
@@ -3606,7 +3606,7 @@ export function EmailTemplateStudio({
                               }}
                               className={`flex items-center justify-between px-2.5 py-2 rounded-lg cursor-pointer transition text-xs ${
                                 selectedEsp === esp.id
-                                  ? 'bg-brand-50 text-brand-700 font-bold'
+                                  ? 'bg-brand-50 text-brand-700 font-semibold'
                                   : 'text-slate-700 hover:bg-slate-50'
                               }`}
                             >
@@ -3622,7 +3622,7 @@ export function EmailTemplateStudio({
                     )}
                   </div>
 
-                  <span className="text-xs font-bold text-slate-800">Preview</span>
+                  <span className="text-xs font-semibold text-slate-800">Preview</span>
                 </div>
 
                 {/* Search-based Test Profile Dropdown for Personalization */}
@@ -3632,11 +3632,11 @@ export function EmailTemplateStudio({
                     onClick={() => setIsTestProfileDropdownOpen(!isTestProfileDropdownOpen)}
                     className="flex items-center gap-2 px-3 py-1.5 bg-slate-100 hover:bg-slate-200/80 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 transition cursor-pointer shadow-sm"
                   >
-                    <div className="w-5 h-5 rounded-full bg-brand-600 text-white flex items-center justify-center text-[11px] font-bold">
+                    <div className="w-5 h-5 rounded-full bg-brand-600 text-white flex items-center justify-center text-[11px] font-semibold">
                       {selectedTestProfile.firstName.charAt(0)}
                     </div>
                     <div className="flex items-center gap-1">
-                      <span className="font-bold text-slate-900">{selectedTestProfile.name}</span>
+                      <span className="font-semibold text-slate-900">{selectedTestProfile.name}</span>
                       <span className="text-[11px] text-slate-500 hidden md:inline">({selectedTestProfile.email})</span>
                     </div>
                     <ChevronDown className="h-3 w-3 text-slate-500" />
@@ -3662,7 +3662,7 @@ export function EmailTemplateStudio({
                           )}
                         </div>
 
-                        <div className="text-[11px] font-bold text-slate-500 px-2 py-1">
+                        <div className="text-[11px] font-semibold text-slate-500 px-2 py-1">
                           Test Profiles (Personalization)
                         </div>
 
@@ -3683,15 +3683,15 @@ export function EmailTemplateStudio({
                                   showToast(`Preview personalized for ${profile.name}`);
                                 }}
                                 className={`flex items-center justify-between p-2 rounded-lg cursor-pointer transition ${
-                                  selectedTestProfileId === profile.id ? 'bg-brand-50 text-brand-700 font-bold border border-brand-100' : 'hover:bg-slate-50 text-slate-700'
+                                  selectedTestProfileId === profile.id ? 'bg-brand-50 text-brand-700 font-semibold border border-brand-100' : 'hover:bg-slate-50 text-slate-700'
                                 }`}
                               >
                                 <div className="flex items-center gap-2.5 min-w-0">
-                                  <div className="w-7 h-7 rounded-full bg-brand-600 text-white flex items-center justify-center text-xs font-bold shrink-0">
+                                  <div className="w-7 h-7 rounded-full bg-brand-600 text-white flex items-center justify-center text-xs font-semibold shrink-0">
                                     {profile.firstName.charAt(0)}
                                   </div>
                                   <div className="min-w-0">
-                                    <div className="text-xs truncate font-bold">{profile.name}</div>
+                                    <div className="text-xs truncate font-semibold">{profile.name}</div>
                                     <div className="text-[11px] text-slate-500 truncate">{profile.email} · {profile.company}</div>
                                   </div>
                                 </div>
@@ -3720,7 +3720,7 @@ export function EmailTemplateStudio({
                   onClick={() => {
                     setShowSendTestModal(true);
                   }}
-                  className="px-3.5 py-1.5 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                  className="px-3.5 py-1.5 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
                 >
                   <Send className="h-3.5 w-3.5" />
                   <span>Send Test</span>
@@ -3731,7 +3731,7 @@ export function EmailTemplateStudio({
                   <button
                     type="button"
                     onClick={() => setViewport('desktop')}
-                    className={`px-3 py-1 rounded-lg flex items-center gap-1.5 text-xs font-bold transition cursor-pointer ${viewport === 'desktop' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'}`}
+                    className={`px-3 py-1 rounded-lg flex items-center gap-1.5 text-xs font-semibold transition cursor-pointer ${viewport === 'desktop' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'}`}
                   >
                     <Laptop className="h-3.5 w-3.5" />
                     <span>Desktop ({selectedEsp === 'outlook' ? 'Outlook Web' : selectedEsp === 'yahoo' ? 'Yahoo Mail' : selectedEsp === 'rediff' ? 'Rediffmail' : 'Gmail Web'})</span>
@@ -3739,7 +3739,7 @@ export function EmailTemplateStudio({
                   <button
                     type="button"
                     onClick={() => setViewport('mobile')}
-                    className={`px-3 py-1 rounded-lg flex items-center gap-1.5 text-xs font-bold transition cursor-pointer ${viewport === 'mobile' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'}`}
+                    className={`px-3 py-1 rounded-lg flex items-center gap-1.5 text-xs font-semibold transition cursor-pointer ${viewport === 'mobile' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'}`}
                   >
                     <Smartphone className="h-3.5 w-3.5" />
                     <span>Mobile (iPhone 15 Pro)</span>
@@ -3755,7 +3755,7 @@ export function EmailTemplateStudio({
                     window.open(url, '_blank', 'noopener');
                     setTimeout(() => URL.revokeObjectURL(url), 60_000);
                   }}
-                  className="px-3 py-1.5 bg-white border border-slate-200 hover:border-slate-300 rounded-lg text-xs font-bold text-slate-700 flex items-center gap-1.5 shadow-xs transition cursor-pointer"
+                  className="px-3 py-1.5 bg-white border border-slate-200 hover:border-slate-300 rounded-lg text-xs font-semibold text-slate-700 flex items-center gap-1.5 shadow-xs transition cursor-pointer"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
                   <span>Open in Tab</span>
@@ -5967,7 +5967,7 @@ export function EmailTemplateStudio({
               <button
                 type="button"
                 onClick={() => setLeftModulesOpen(true)}
-                className="absolute left-4 top-4 z-20 flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 shadow-md hover:border-brand-500 hover:text-brand-700 transition cursor-pointer"
+                className="absolute left-4 top-4 z-20 flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-md hover:border-brand-500 hover:text-brand-700 transition cursor-pointer"
                 title="Unfold Modules Library"
               >
                 <Layers className="h-3.5 w-3.5 text-brand-600" />
@@ -5979,7 +5979,7 @@ export function EmailTemplateStudio({
             <div className="absolute top-4 right-4 z-20 flex items-center gap-2">
               {/* Block Count Badge */}
               {blocks.length > 0 && (
-                <span className="flex items-center gap-1 rounded-lg bg-brand-600 px-2.5 py-1 text-[11px] font-bold text-white shadow-xs">
+                <span className="flex items-center gap-1 rounded-lg bg-brand-600 px-2.5 py-1 text-[11px] font-semibold text-white shadow-xs">
                   {blocks.length} block{blocks.length !== 1 ? 's' : ''}
                 </span>
               )}
@@ -5988,7 +5988,7 @@ export function EmailTemplateStudio({
                 <button
                   type="button"
                   onClick={() => setIsCanvasStyleOpen(!isCanvasStyleOpen)}
-                  className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 shadow-sm hover:border-brand-500 hover:text-brand-700 transition cursor-pointer"
+                  className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 shadow-sm hover:border-brand-500 hover:text-brand-700 transition cursor-pointer"
                   title="Canvas Width & Style Filter"
                 >
                   <MoveHorizontal className="h-3.5 w-3.5 text-slate-500" />
@@ -6000,9 +6000,9 @@ export function EmailTemplateStudio({
                   <div className="absolute right-0 top-full mt-1.5 w-64 z-50 rounded-xl bg-white p-3 shadow-2xl border border-slate-200 text-xs space-y-3 animate-in fade-in zoom-in-95">
                     {/* Width Presets */}
                     <div>
-                      <div className="text-[11px] font-bold text-slate-500 mb-1.5 flex items-center justify-between">
+                      <div className="text-[11px] font-semibold text-slate-500 mb-1.5 flex items-center justify-between">
                         <span>Canvas Width</span>
-                        <span className="font-mono text-brand-600 font-bold">{contentWidth}px</span>
+                        <span className="text-brand-600 font-semibold">{contentWidth}px</span>
                       </div>
                       <div className="grid grid-cols-3 gap-1">
                         {[
@@ -6021,7 +6021,7 @@ export function EmailTemplateStudio({
                               setViewport('desktop');
                               setIsCanvasStyleOpen(false);
                             }}
-                            className={`py-1 px-1.5 rounded-lg text-center font-bold text-xs transition cursor-pointer ${
+                            className={`py-1 px-1.5 rounded-lg text-center font-semibold text-xs transition cursor-pointer ${
                               contentWidth === preset.value && viewport === 'desktop'
                                 ? 'bg-brand-600 text-white shadow-xs'
                                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -6051,7 +6051,7 @@ export function EmailTemplateStudio({
 
                     {/* Canvas Background Style Filter */}
                     <div className="pt-2 border-t border-slate-100">
-                      <div className="text-[11px] font-bold text-slate-500 mb-1.5 flex items-center gap-1">
+                      <div className="text-[11px] font-semibold text-slate-500 mb-1.5 flex items-center gap-1">
                         <Palette className="h-3 w-3" />
                         <span>Canvas Background</span>
                       </div>
@@ -6088,7 +6088,7 @@ export function EmailTemplateStudio({
                   type="button"
                   onClick={() => setViewport('desktop')}
                   className={`p-1.5 rounded-lg transition cursor-pointer ${
-                    viewport === 'desktop' ? 'bg-brand-50 text-brand-600 font-bold' : 'text-slate-500 hover:text-slate-700'
+                    viewport === 'desktop' ? 'bg-brand-50 text-brand-600 font-semibold' : 'text-slate-500 hover:text-slate-700'
                   }`}
                   title="Desktop View"
                 >
@@ -6098,7 +6098,7 @@ export function EmailTemplateStudio({
                   type="button"
                   onClick={() => setViewport('mobile')}
                   className={`p-1.5 rounded-lg transition cursor-pointer ${
-                    viewport === 'mobile' ? 'bg-brand-50 text-brand-600 font-bold' : 'text-slate-500 hover:text-slate-700'
+                    viewport === 'mobile' ? 'bg-brand-50 text-brand-600 font-semibold' : 'text-slate-500 hover:text-slate-700'
                   }`}
                   title="Mobile View (375px)"
                 >
@@ -6122,7 +6122,7 @@ export function EmailTemplateStudio({
                     <Sparkles className="h-6 w-6" />
                   </div>
                   <div>
-                    <h4 className="text-sm font-bold text-slate-900">The canvas is empty</h4>
+                    <h4 className="text-sm font-semibold text-slate-900">The canvas is empty</h4>
                     <p className="text-xs text-slate-500 mt-1 max-w-xs mx-auto">
                       Select a layout row structure from the left panel or click below to start building.
                     </p>
@@ -6131,21 +6131,21 @@ export function EmailTemplateStudio({
                     <button
                       type="button"
                       onClick={() => handleInsertRowStructure([100])}
-                      className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-bold text-slate-700 hover:border-brand-500 hover:text-brand-700 shadow-sm transition"
+                      className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:border-brand-500 hover:text-brand-700 shadow-sm transition"
                     >
                       + 1 Column Row
                     </button>
                     <button
                       type="button"
                       onClick={() => handleInsertRowStructure([50, 50])}
-                      className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-bold text-slate-700 hover:border-brand-500 hover:text-brand-700 shadow-sm transition"
+                      className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:border-brand-500 hover:text-brand-700 shadow-sm transition"
                     >
                       + 2 Column Row
                     </button>
                     <button
                       type="button"
                       onClick={() => handleInsertRowStructure([33, 33, 33])}
-                      className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-bold text-slate-700 hover:border-brand-500 hover:text-brand-700 shadow-sm transition"
+                      className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:border-brand-500 hover:text-brand-700 shadow-sm transition"
                     >
                       + 3 Column Row
                     </button>
@@ -6272,7 +6272,7 @@ export function EmailTemplateStudio({
 
                       {/* Locked Container Badge */}
                       {Boolean((b as any).locked) && (
-                        <div className="absolute left-2 top-2 z-20 flex items-center gap-1 bg-amber-500/95 text-white text-[11px] font-bold px-2 py-0.5 rounded-md shadow-xs select-none pointer-events-none">
+                        <div className="absolute left-2 top-2 z-20 flex items-center gap-1 bg-amber-500/95 text-white text-[11px] font-semibold px-2 py-0.5 rounded-md shadow-xs select-none pointer-events-none">
                           <Lock className="h-3 w-3" />
                           <span>Locked</span>
                         </div>
@@ -6288,7 +6288,7 @@ export function EmailTemplateStudio({
                               type="button"
                               onMouseDown={(e) => e.preventDefault()}
                               onClick={() => handleToolbarFormat(b.id, b.type === 'title' ? 'text' : (b.content as any).body !== undefined ? 'body' : 'text', 'bold')}
-                              className="px-2 py-1 hover:bg-slate-700/80 rounded font-bold text-xs transition cursor-pointer text-slate-100"
+                              className="px-2 py-1 hover:bg-slate-700/80 rounded font-semibold text-xs transition cursor-pointer text-slate-100"
                               title="Bold"
                             >
                               B
@@ -6335,7 +6335,7 @@ export function EmailTemplateStudio({
                                 type="button"
                                 onMouseDown={(e) => e.preventDefault()}
                                 onClick={() => setActiveFloatingDropdown(activeFloatingDropdown === 'color' ? null : 'color')}
-                                className={`flex items-center gap-0.5 px-1.5 py-1 rounded text-xs font-bold transition cursor-pointer ${
+                                className={`flex items-center gap-0.5 px-1.5 py-1 rounded text-xs font-semibold transition cursor-pointer ${
                                   activeFloatingDropdown === 'color' ? 'bg-brand-600 text-white' : 'hover:bg-slate-700/80 text-slate-100'
                                 }`}
                                 title="Text Color"
@@ -6354,7 +6354,7 @@ export function EmailTemplateStudio({
                                     }}
                                   />
                                   <div className="absolute left-0 top-full mt-1.5 z-50 w-52 bg-[#0f172a] rounded-lg shadow-2xl border border-slate-700 p-2.5 space-y-2 animate-in fade-in zoom-in-95">
-                                    <span className="text-[11px] font-bold text-slate-500 block">Text Color</span>
+                                    <span className="text-[11px] font-semibold text-slate-500 block">Text Color</span>
                                     <div className="grid grid-cols-5 gap-1.5">
                                       {['#ffffff', '#6366f1', '#f43f5e', '#10b981', '#f59e0b', '#8b5cf6', '#0ea5e9', '#0f172a', '#b91c1c', '#d97706'].map((c) => (
                                         <button
@@ -6406,7 +6406,7 @@ export function EmailTemplateStudio({
                                   />
                                   <div className="absolute left-0 top-full mt-1.5 z-50 w-48 bg-[#0f172a] rounded-lg shadow-2xl border border-slate-700 p-2 space-y-2 animate-in fade-in zoom-in-95">
                                     <div>
-                                      <span className="text-[11px] font-bold text-slate-500 block px-1 mb-1">Font Family</span>
+                                      <span className="text-[11px] font-semibold text-slate-500 block px-1 mb-1">Font Family</span>
                                       <div className="space-y-0.5">
                                         {[
                                           { label: 'Playfair Display', val: "'Playfair Display', serif" },
@@ -6430,7 +6430,7 @@ export function EmailTemplateStudio({
                                       </div>
                                     </div>
                                     <div className="pt-1.5 border-t border-slate-700">
-                                      <span className="text-[11px] font-bold text-slate-500 block px-1 mb-1">Highlight Bg</span>
+                                      <span className="text-[11px] font-semibold text-slate-500 block px-1 mb-1">Highlight Bg</span>
                                       <div className="flex gap-1.5 px-1">
                                         {['#fef08a', '#bbf7d0', '#fed7aa', '#bae6fd', '#fbcfe8'].map((hl) => (
                                           <button
@@ -6456,7 +6456,7 @@ export function EmailTemplateStudio({
                               type="button"
                               onMouseDown={(e) => e.preventDefault()}
                               onClick={() => handleToolbarFormat(b.id, b.type === 'title' ? 'text' : (b.content as any).body !== undefined ? 'body' : 'text', 'superscript')}
-                              className="px-1.5 py-1 hover:bg-slate-700/80 rounded text-xs font-bold transition cursor-pointer text-slate-100 flex items-center"
+                              className="px-1.5 py-1 hover:bg-slate-700/80 rounded text-xs font-semibold transition cursor-pointer text-slate-100 flex items-center"
                               title="Superscript (X²)"
                             >
                               <span>X</span><span className="text-[11px] relative -top-1">2</span>
@@ -6467,7 +6467,7 @@ export function EmailTemplateStudio({
                               type="button"
                               onMouseDown={(e) => e.preventDefault()}
                               onClick={() => handleToolbarFormat(b.id, b.type === 'title' ? 'text' : (b.content as any).body !== undefined ? 'body' : 'text', 'subscript')}
-                              className="px-1.5 py-1 hover:bg-slate-700/80 rounded text-xs font-bold transition cursor-pointer text-slate-100 flex items-center"
+                              className="px-1.5 py-1 hover:bg-slate-700/80 rounded text-xs font-semibold transition cursor-pointer text-slate-100 flex items-center"
                               title="Subscript (X₂)"
                             >
                               <span>X</span><span className="text-[11px] relative top-1">2</span>
@@ -6479,7 +6479,7 @@ export function EmailTemplateStudio({
                                 type="button"
                                 onMouseDown={(e) => e.preventDefault()}
                                 onClick={() => setActiveFloatingDropdown(activeFloatingDropdown === 'symbols' ? null : 'symbols')}
-                                className={`px-1.5 py-1 rounded text-xs font-bold transition cursor-pointer ${
+                                className={`px-1.5 py-1 rounded text-xs font-semibold transition cursor-pointer ${
                                   activeFloatingDropdown === 'symbols' ? 'bg-brand-600 text-white' : 'hover:bg-slate-700/80 text-slate-100'
                                 }`}
                                 title="Special Symbols (Ω)"
@@ -6497,7 +6497,7 @@ export function EmailTemplateStudio({
                                     }}
                                   />
                                   <div className="absolute left-0 top-full mt-1.5 z-50 w-44 bg-[#0f172a] rounded-lg shadow-2xl border border-slate-700 p-2 space-y-1 animate-in fade-in zoom-in-95">
-                                    <span className="text-[11px] font-bold text-slate-500 block">Special Characters</span>
+                                    <span className="text-[11px] font-semibold text-slate-500 block">Special Characters</span>
                                     <div className="grid grid-cols-5 gap-1 text-center">
                                       {['©', '®', '™', '€', '£', '¥', '•', '—', '→', '★', '⚡', '✓', '♥', '✕', '§'].map((sym) => (
                                         <button
@@ -6505,7 +6505,7 @@ export function EmailTemplateStudio({
                                           type="button"
                                           onMouseDown={(e) => e.preventDefault()}
                                           onClick={() => handleToolbarFormat(b.id, b.type === 'title' ? 'text' : (b.content as any).body !== undefined ? 'body' : 'text', 'insert', sym)}
-                                          className="p-1 hover:bg-brand-600 rounded text-xs font-bold transition cursor-pointer text-slate-100"
+                                          className="p-1 hover:bg-brand-600 rounded text-xs font-semibold transition cursor-pointer text-slate-100"
                                         >
                                           {sym}
                                         </button>
@@ -6540,7 +6540,7 @@ export function EmailTemplateStudio({
                                     }}
                                   />
                                   <div className="absolute left-0 top-full mt-1.5 z-50 w-48 bg-[#0f172a] rounded-lg shadow-2xl border border-slate-700 p-2 space-y-1 animate-in fade-in zoom-in-95">
-                                    <span className="text-[11px] font-bold text-slate-500 block">Popular Emojis</span>
+                                    <span className="text-[11px] font-semibold text-slate-500 block">Popular Emojis</span>
                                     <div className="grid grid-cols-5 gap-1 text-center text-sm">
                                       {['🐝', '🚀', '🎉', '🔥', '✨', '👏', '💡', '❤️', '🎁', '👍', '🎯', '⭐', '⚡', '💬', '🏆'].map((em) => (
                                         <button
@@ -6567,7 +6567,7 @@ export function EmailTemplateStudio({
                               type="button"
                               onMouseDown={(e) => e.preventDefault()}
                               onClick={() => handleToolbarFormat(b.id, b.type === 'title' ? 'text' : (b.content as any).body !== undefined ? 'body' : 'text', 'clear')}
-                              className="px-2 py-0.5 hover:bg-slate-700/80 rounded font-bold text-xs text-slate-300 hover:text-white transition cursor-pointer flex items-center gap-0.5"
+                              className="px-2 py-0.5 hover:bg-slate-700/80 rounded font-semibold text-xs text-slate-300 hover:text-white transition cursor-pointer flex items-center gap-0.5"
                               title="Clear formatting"
                             >
                               <span>T</span><span className="text-[11px] text-red-400">x</span>
@@ -6648,7 +6648,7 @@ export function EmailTemplateStudio({
                                   />
                                   <div className="absolute left-0 top-full mt-2 z-50 w-72 bg-[#0f172a] rounded-lg shadow-2xl border border-slate-700 p-2.5 space-y-2 animate-in fade-in zoom-in-95 max-h-72 overflow-y-auto [scrollbar-width:thin]">
                                     <div>
-                                      <span className="text-[11px] font-bold text-slate-500 block px-1 mb-1">
+                                      <span className="text-[11px] font-semibold text-slate-500 block px-1 mb-1">
                                         ⚡ Instance Published Landing Pages
                                       </span>
                                       {publishedLandingPages.length > 0 ? (
@@ -6668,7 +6668,7 @@ export function EmailTemplateStudio({
                                               >
                                                 <div className="truncate pr-2">
                                                   <div className="font-semibold truncate group-hover/lp:text-white">{lp.name}</div>
-                                                  <div className="text-[11px] text-slate-500 truncate font-mono">/pages/{lp.slug}</div>
+                                                  <div className="text-[11px] text-slate-500 truncate">/pages/{lp.slug}</div>
                                                 </div>
                                                 <span className="text-xs text-blue-400 group-hover/lp:text-white shrink-0">🔗</span>
                                               </button>
@@ -6683,7 +6683,7 @@ export function EmailTemplateStudio({
                                     </div>
 
                                     <div className="pt-2 border-t border-slate-700">
-                                      <span className="text-[11px] font-bold text-slate-500 block px-1 mb-1">
+                                      <span className="text-[11px] font-semibold text-slate-500 block px-1 mb-1">
                                         ⚙️ System Compliance Links
                                       </span>
                                       <div className="space-y-0.5">
@@ -6703,7 +6703,7 @@ export function EmailTemplateStudio({
                                             className="w-full text-left px-2 py-1 rounded hover:bg-slate-700/80 text-xs text-slate-300 transition cursor-pointer flex items-center justify-between"
                                           >
                                             <span>{sl.label}</span>
-                                            <span className="font-mono text-[11px] text-slate-500">{sl.tag}</span>
+                                            <span className="text-[11px] text-slate-500">{sl.tag}</span>
                                           </button>
                                         ))}
                                       </div>
@@ -6737,14 +6737,14 @@ export function EmailTemplateStudio({
                                     }}
                                   />
                                   <div className="absolute right-0 top-full mt-2 z-50 w-64 bg-[#0f172a] rounded-lg shadow-2xl border border-slate-700 p-2.5 space-y-2 animate-in fade-in zoom-in-95">
-                                    <div className="flex items-center gap-1.5 px-1 pb-1 border-b border-slate-700 text-brand-500 text-xs font-bold">
+                                    <div className="flex items-center gap-1.5 px-1 pb-1 border-b border-slate-700 text-brand-500 text-xs font-semibold">
                                       <User className="h-3.5 w-3.5" />
                                       <span>Personalisation</span>
                                     </div>
                                     <div className="max-h-56 overflow-y-auto space-y-2 [scrollbar-width:thin]">
                                       {CUSTOMER_MERGE_TAGS.map((g, gIdx) => (
                                         <div key={gIdx} className="space-y-0.5">
-                                          <span className="text-[11px] font-bold text-slate-500 px-1">{g.group}</span>
+                                          <span className="text-[11px] font-semibold text-slate-500 px-1">{g.group}</span>
                                           {g.tags.map((t, tIdx) => (
                                             <button
                                               key={tIdx}
@@ -6754,7 +6754,7 @@ export function EmailTemplateStudio({
                                               className="w-full text-left px-2 py-1 rounded hover:bg-brand-600/60 text-xs text-slate-200 transition cursor-pointer flex items-center justify-between"
                                             >
                                               <span>{t.label}</span>
-                                              <span className="font-mono text-[11px] text-slate-500">{t.tag}</span>
+                                              <span className="text-[11px] text-slate-500">{t.tag}</span>
                                             </button>
                                           ))}
                                         </div>
@@ -6821,7 +6821,7 @@ export function EmailTemplateStudio({
                                 >
                                   {/* Column width badge — visible on hover / when active */}
                                   <span
-                                    className={`pointer-events-none absolute -top-2 left-2 z-10 rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums shadow-2xs transition-opacity ${
+                                    className={`pointer-events-none absolute -top-2 left-2 z-10 rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums shadow-2xs transition-opacity ${
                                       isSlotActive
                                         ? 'bg-brand-600 text-white opacity-100'
                                         : 'bg-white text-slate-500 border border-slate-200 opacity-0 group-hover/slot:opacity-100'
@@ -6856,7 +6856,7 @@ export function EmailTemplateStudio({
                                             borderRadius: `${b.styles?.border_radius ?? 8}px`,
                                             padding: '10px 22px',
                                           }}
-                                          className="text-sm font-bold"
+                                          className="text-sm font-semibold"
                                         >
                                           {col.content.label || col.content.text || 'Click Here'}
                                         </button>
@@ -6930,7 +6930,7 @@ export function EmailTemplateStudio({
                                   borderRadius: `${b.styles?.border_radius ?? 8}px`,
                                   padding: '12px 28px',
                                 }}
-                                className="text-sm font-bold"
+                                className="text-sm font-semibold"
                               >
                                 {(b.content as any).label || (b.content as any).text || 'Click Here'}
                               </button>
@@ -6997,7 +6997,7 @@ export function EmailTemplateStudio({
                             <div
                               onClick={() => handleSelectBlock(b.id)}
                               style={{ height: `${(b.content as any).height || 28}px` }}
-                              className="w-full bg-slate-50/70 border border-dashed border-slate-200 rounded-lg flex items-center justify-center text-[11px] text-slate-500 font-mono select-none"
+                              className="w-full bg-slate-50/70 border border-dashed border-slate-200 rounded-lg flex items-center justify-center text-[11px] text-slate-500 select-none"
                             >
                               ↕ Spacer ({(b.content as any).height || 28}px)
                             </div>
@@ -7073,13 +7073,13 @@ export function EmailTemplateStudio({
           {/* RIGHT INSPECTOR PANEL (CLEAN, UNCLUTTERED 2-TAB SUITE) */}
           <div className="w-[320px] border-l border-slate-200 bg-white flex flex-col shrink-0 z-20 overflow-hidden select-none">
             {/* 2 TABS: EDITING | SETTINGS */}
-            <div className="grid grid-cols-2 border-b border-slate-200 bg-slate-100/90 p-1 text-xs font-bold shrink-0">
+            <div className="grid grid-cols-2 border-b border-slate-200 bg-slate-100/90 p-1 text-xs font-semibold shrink-0">
               <button
                 type="button"
                 onClick={() => setActiveTab('editing')}
                 className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg transition cursor-pointer ${
                   activeTab === 'editing'
-                    ? 'bg-white text-brand-700 shadow-sm font-bold'
+                    ? 'bg-white text-brand-700 shadow-sm font-semibold'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -7091,7 +7091,7 @@ export function EmailTemplateStudio({
                 onClick={() => setActiveTab('settings')}
                 className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg transition cursor-pointer ${
                   activeTab === 'settings'
-                    ? 'bg-white text-brand-700 shadow-sm font-bold'
+                    ? 'bg-white text-brand-700 shadow-sm font-semibold'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -7111,7 +7111,7 @@ export function EmailTemplateStudio({
             {activeTab === 'settings' && (
               <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs [scrollbar-width:thin]">
                 <div className="space-y-1 border-b border-slate-200 pb-3">
-                  <h4 className="font-bold text-slate-900 text-xs">
+                  <h4 className="font-semibold text-slate-900 text-xs">
                     Sender & Subject Details
                   </h4>
                   <p className="text-xs text-slate-500">Configure email header metadata and deliverability.</p>
@@ -7142,7 +7142,7 @@ export function EmailTemplateStudio({
                 })}
 
                 <div className="space-y-1">
-                  <label className="font-bold text-slate-700">From Name</label>
+                  <label className="font-semibold text-slate-700">From Name</label>
                   <input
                     value={fromName}
                     onChange={(e) => {
@@ -7154,7 +7154,7 @@ export function EmailTemplateStudio({
                 </div>
 
                 <div className="space-y-1">
-                  <label className="font-bold text-slate-700">From Email Address</label>
+                  <label className="font-semibold text-slate-700">From Email Address</label>
                   <input
                     value={fromEmail}
                     onChange={(e) => {
@@ -7166,7 +7166,7 @@ export function EmailTemplateStudio({
                 </div>
 
                 <div className="space-y-1">
-                  <label className="font-bold text-slate-700">Reply-To Address</label>
+                  <label className="font-semibold text-slate-700">Reply-To Address</label>
                   <input
                     value={replyTo}
                     onChange={(e) => {
@@ -7178,7 +7178,7 @@ export function EmailTemplateStudio({
                 </div>
 
                 <div className="border-t border-slate-200 pt-3 space-y-3">
-                  <h5 className="font-bold text-slate-800 text-xs">Canvas Styles</h5>
+                  <h5 className="font-semibold text-slate-800 text-xs">Canvas Styles</h5>
                   <div className="flex items-center justify-between">
                     <label className="text-slate-600 font-medium">Content Width</label>
                     <select
@@ -7186,7 +7186,7 @@ export function EmailTemplateStudio({
                       onChange={(e) => {
                         change({ width: Number(e.target.value) });
                       }}
-                      className="h-8 rounded-lg border border-slate-200 px-2 font-mono text-xs"
+                      className="h-8 rounded-lg border border-slate-200 px-2 text-xs"
                     >
                       {![500, 600, 680, 700].includes(contentWidth) && <option value={contentWidth}>{contentWidth} px</option>}
                       <option value={500}>500 px</option>
@@ -7207,7 +7207,7 @@ export function EmailTemplateStudio({
                         }}
                         className="h-7 w-7 rounded-lg border border-slate-200 p-0.5 cursor-pointer"
                       />
-                      <span className="font-mono text-xs text-slate-600">{canvasBg}</span>
+                      <span className="text-xs text-slate-600">{canvasBg}</span>
                     </div>
                   </div>
 
@@ -7222,7 +7222,7 @@ export function EmailTemplateStudio({
                         }}
                         className="h-7 w-7 rounded-lg border border-slate-200 p-0.5 cursor-pointer"
                       />
-                      <span className="font-mono text-xs text-slate-600">{contentBg}</span>
+                      <span className="text-xs text-slate-600">{contentBg}</span>
                     </div>
                   </div>
                 </div>
@@ -7260,7 +7260,7 @@ export function EmailTemplateStudio({
                 {/* Searchable Test Profile Selector */}
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-bold text-slate-700">
+                    <label className="text-xs font-semibold text-slate-700">
                       Select Test Profile for Personalization
                     </label>
                     <span className="text-[11px] text-brand-600 font-semibold">
@@ -7275,15 +7275,15 @@ export function EmailTemplateStudio({
                       className="p-3 rounded-xl bg-white border border-brand-100 shadow-xs hover:border-brand-500 cursor-pointer transition flex items-center justify-between gap-3"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-9 h-9 rounded-full bg-brand-600 text-white flex items-center justify-center text-sm font-bold shrink-0 shadow-xs">
+                        <div className="w-9 h-9 rounded-full bg-brand-600 text-white flex items-center justify-center text-sm font-semibold shrink-0 shadow-xs">
                           {selectedTestProfile.firstName.charAt(0)}
                         </div>
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
-                            <span className="text-xs font-bold text-slate-900 truncate">
+                            <span className="text-xs font-semibold text-slate-900 truncate">
                               {selectedTestProfile.name}
                             </span>
-                            <span className="text-[11px] font-bold px-1.5 py-0.2 rounded-full bg-brand-100 text-brand-700">
+                            <span className="text-[11px] font-semibold px-1.5 py-0.2 rounded-full bg-brand-100 text-brand-700">
                               {selectedTestProfile.tier}
                             </span>
                           </div>
@@ -7336,16 +7336,16 @@ export function EmailTemplateStudio({
                                   }}
                                   className={`flex items-center justify-between p-2.5 rounded-lg cursor-pointer transition ${
                                     selectedTestProfileId === profile.id
-                                      ? 'bg-brand-50 text-brand-700 font-bold border border-brand-100'
+                                      ? 'bg-brand-50 text-brand-700 font-semibold border border-brand-100'
                                       : 'hover:bg-slate-50 text-slate-700'
                                   }`}
                                 >
                                   <div className="flex items-center gap-2.5 min-w-0">
-                                    <div className="w-8 h-8 rounded-full bg-brand-600 text-white flex items-center justify-center text-xs font-bold shrink-0">
+                                    <div className="w-8 h-8 rounded-full bg-brand-600 text-white flex items-center justify-center text-xs font-semibold shrink-0">
                                       {profile.firstName.charAt(0)}
                                     </div>
                                     <div className="min-w-0">
-                                      <div className="text-xs font-bold truncate flex items-center gap-1.5">
+                                      <div className="text-xs font-semibold truncate flex items-center gap-1.5">
                                         <span>{profile.name}</span>
                                         <span className="text-[11px] font-semibold text-slate-500">({profile.company})</span>
                                       </div>
@@ -7370,7 +7370,7 @@ export function EmailTemplateStudio({
                     <div className="flex items-center gap-2.5 min-w-0">
                       <Sparkles className="h-5 w-5 text-brand-600 shrink-0" />
                       <div className="min-w-0">
-                        <div className="text-xs font-bold text-slate-900">
+                        <div className="text-xs font-semibold text-slate-900">
                           Want to see personalized view for {selectedTestProfile.name}?
                         </div>
                         <div className="text-[11px] text-slate-500 truncate">
@@ -7385,7 +7385,7 @@ export function EmailTemplateStudio({
                         setGmailViewMode('email');
                         handleSwitchViewMode('preview');
                       }}
-                      className="px-3.5 py-1.5 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-bold shrink-0 transition cursor-pointer flex items-center gap-1.5"
+                      className="px-3.5 py-1.5 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-semibold shrink-0 transition cursor-pointer flex items-center gap-1.5"
                     >
                       <Eye className="h-3.5 w-3.5" />
                       <span>Load View</span>
@@ -7396,12 +7396,12 @@ export function EmailTemplateStudio({
                 {/* Recipient chips + quick add */}
                 <div>
                   <div className="mb-1.5 flex items-center justify-between">
-                    <label className="text-xs font-bold text-slate-700">Recipients</label>
+                    <label className="text-xs font-semibold text-slate-700">Recipients</label>
                     <button
                       type="button"
                       disabled={!ACCOUNT_EMAIL}
                       onClick={() => addTestRecipient(ACCOUNT_EMAIL)}
-                      className="flex items-center gap-1 rounded-lg border border-brand-100 bg-brand-50 px-2 py-0.5 text-[11px] font-bold text-brand-700 transition hover:border-brand-500"
+                      className="flex items-center gap-1 rounded-lg border border-brand-100 bg-brand-50 px-2 py-0.5 text-[11px] font-semibold text-brand-700 transition hover:border-brand-500"
                     >
                       <Plus className="h-3 w-3" /> Send to me
                     </button>
@@ -7441,19 +7441,19 @@ export function EmailTemplateStudio({
                 {/* Subject prefix + live personalized subject preview */}
                 <div className="rounded-xl border border-slate-200 bg-slate-100/80 p-3">
                   <div className="mb-1.5 flex items-center justify-between">
-                    <div className="text-[11px] font-bold text-slate-500">Outgoing test subject</div>
+                    <div className="text-[11px] font-semibold text-slate-500">Outgoing test subject</div>
                     <div className="flex items-center gap-1">
                       <span className="text-[11px] font-semibold text-slate-500">Prefix</span>
                       <input
                         value={testSubjectPrefix}
                         onChange={(e) => setTestSubjectPrefix(e.target.value)}
-                        className="w-20 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-bold text-brand-700 outline-hidden focus:border-brand-500"
+                        className="w-20 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-semibold text-brand-700 outline-hidden focus:border-brand-500"
                       />
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
                     {testSubjectPrefix.trim() && (
-                      <span className="shrink-0 rounded-md bg-brand-600 px-1.5 py-0.5 text-[11px] font-bold text-white shadow-sm">
+                      <span className="shrink-0 rounded-md bg-brand-600 px-1.5 py-0.5 text-[11px] font-semibold text-white shadow-sm">
                         {testSubjectPrefix.trim()}
                       </span>
                     )}
@@ -7473,7 +7473,7 @@ export function EmailTemplateStudio({
                         key={id}
                         type="button"
                         onClick={() => setTestPreviewDevice(id)}
-                        className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+                        className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition ${
                           testPreviewDevice === id
                             ? 'bg-brand-600 text-white'
                             : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
@@ -7493,11 +7493,11 @@ export function EmailTemplateStudio({
                     }`}
                   >
                     <div className="flex items-center gap-2">
-                      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-brand-600 text-xs font-bold text-white">
+                      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-brand-600 text-xs font-semibold text-white">
                         {(fromName || NO_SENDER).charAt(0)}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-xs font-bold">{fromName || NO_SENDER}</div>
+                        <div className="truncate text-xs font-semibold">{fromName || NO_SENDER}</div>
                         <div className={`truncate text-xs font-semibold ${testPreviewDevice === 'dark' ? 'text-slate-100' : 'text-slate-800'}`}>
                           {testSubjectPrefix.trim() ? `${testSubjectPrefix.trim()} ` : ''}
                           {applyPersonalization(subject || NO_SUBJECT, selectedTestProfile)}
@@ -7525,7 +7525,7 @@ export function EmailTemplateStudio({
                   const failing = checks.filter((c) => !c.ok).length;
                   return (
                     <div className="rounded-xl border border-slate-200 bg-white p-3">
-                      <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold text-slate-500">
+                      <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
                         <ShieldCheck className="h-3.5 w-3.5" />
                         Preflight {failing === 0 ? '· all clear' : `· ${failing} to review`}
                       </div>
@@ -7554,7 +7554,7 @@ export function EmailTemplateStudio({
                   <button
                     type="button"
                     onClick={() => setShowSendTestModal(false)}
-                    className="px-4 py-2 rounded-lg text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+                    className="px-4 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
                   >
                     Close
                   </button>
@@ -7562,7 +7562,7 @@ export function EmailTemplateStudio({
                     type="button"
                     disabled
                     title="Email sending is not connected yet"
-                    className="px-5 py-2.5 rounded-lg bg-brand-600 hover:bg-brand-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs flex items-center gap-2 transition"
+                    className="px-5 py-2.5 rounded-lg bg-brand-600 hover:bg-brand-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-xs flex items-center gap-2 transition"
                   >
                     <Send className="h-3.5 w-3.5" />
                     <span>{`Send test${testRecipientList.length ? ` (${testRecipientList.length})` : ''}`}</span>
@@ -7583,7 +7583,7 @@ export function EmailTemplateStudio({
                   <Link className="h-4 w-4" />
                 </div>
                 <div>
-                  <h4 className="text-xs font-bold text-slate-900">Make Hyperlink</h4>
+                  <h4 className="text-xs font-semibold text-slate-900">Make Hyperlink</h4>
                   <p className="text-[11px] text-slate-500">Attach URL to text selection</p>
                 </div>
               </div>
@@ -7598,7 +7598,7 @@ export function EmailTemplateStudio({
 
             <div className="space-y-3 text-xs">
               <div className="space-y-1">
-                <label className="font-bold text-slate-700 text-[11px]">Display Text</label>
+                <label className="font-semibold text-slate-700 text-[11px]">Display Text</label>
                 <input
                   type="text"
                   value={linkModal.text}
@@ -7609,13 +7609,13 @@ export function EmailTemplateStudio({
               </div>
 
               <div className="space-y-1">
-                <label className="font-bold text-slate-700 text-[11px]">Destination URL</label>
+                <label className="font-semibold text-slate-700 text-[11px]">Destination URL</label>
                 <input
                   type="url"
                   value={linkModal.url}
                   onChange={(e) => setLinkModal({ ...linkModal, url: e.target.value })}
                   placeholder="https://example.com/offer"
-                  className="h-8 w-full rounded-lg border border-slate-200 px-2.5 font-mono text-xs bg-white focus:border-brand-500 focus:outline-hidden"
+                  className="h-8 w-full rounded-lg border border-slate-200 px-2.5 text-xs bg-white focus:border-brand-500 focus:outline-hidden"
                 />
               </div>
             </div>
@@ -7624,7 +7624,7 @@ export function EmailTemplateStudio({
               <button
                 type="button"
                 onClick={() => setLinkModal(null)}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 text-xs font-bold transition cursor-pointer"
+                className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 text-xs font-semibold transition cursor-pointer"
               >
                 Cancel
               </button>
@@ -7685,7 +7685,7 @@ export function EmailTemplateStudio({
                   setLinkModal(null);
                   showToast('Link added');
                 }}
-                className="px-4 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shadow-md transition cursor-pointer"
+                className="px-4 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold shadow-md transition cursor-pointer"
               >
                 Apply Link
               </button>

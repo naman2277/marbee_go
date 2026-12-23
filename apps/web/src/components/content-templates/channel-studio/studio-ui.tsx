@@ -126,7 +126,7 @@ export function SegRow<T extends string>({
             type="button"
             aria-pressed={active}
             onClick={() => onChange(o.value)}
-            className={`flex flex-1 items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-bold transition ${
+            className={`flex flex-1 items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition ${
               active ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'
             }`}
           >
@@ -159,7 +159,7 @@ export function Toggle({
       className="flex w-full items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-left transition hover:border-slate-300"
     >
       <span>
-        <span className="block text-xs font-bold text-slate-700">{label}</span>
+        <span className="block text-xs font-semibold text-slate-700">{label}</span>
         {description && <span className="block text-[11px] text-slate-500">{description}</span>}
       </span>
       <span
@@ -239,7 +239,7 @@ export function VariableTextArea({
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center gap-1">
         <FormatBtn disabled={plain} onClick={() => wrap('*')} title="Bold">
-          <span className="font-bold">B</span>
+          <span className="font-semibold">B</span>
         </FormatBtn>
         <FormatBtn disabled={plain} onClick={() => wrap('_')} title="Italic">
           <span className="italic">I</span>
@@ -254,7 +254,7 @@ export function VariableTextArea({
           <button
             type="button"
             onClick={() => setMenuOpen((o) => !o)}
-            className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold transition ${
+            className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
               menuOpen ? 'border-brand-500 bg-brand-600 text-white' : 'border-brand-100 bg-brand-50 text-brand-700 hover:border-brand-500'
             }`}
           >
@@ -266,7 +266,7 @@ export function VariableTextArea({
               <div className="absolute left-0 top-8 z-50 max-h-64 w-60 overflow-y-auto rounded-lg border border-slate-200 bg-white p-2 shadow-2xl [scrollbar-width:thin]">
                 {groups.map((g) => (
                   <div key={g.group} className="mb-1.5 last:mb-0">
-                    <div className="px-1 py-0.5 text-[11px] font-bold text-slate-500">{g.group}</div>
+                    <div className="px-1 py-0.5 text-[11px] font-semibold text-slate-500">{g.group}</div>
                     {g.tags.map((t) => (
                       <button
                         key={t.token}
@@ -275,7 +275,7 @@ export function VariableTextArea({
                         className="flex w-full items-center justify-between gap-2 rounded-lg px-1.5 py-1 text-left transition hover:bg-brand-50"
                       >
                         <span className="text-xs font-medium text-slate-700">{t.label}</span>
-                        <span className="shrink-0 font-mono text-[11px] text-slate-500">{t.token}</span>
+                        <span className="shrink-0 text-[11px] text-slate-500">{t.token}</span>
                       </button>
                     ))}
                   </div>
@@ -327,7 +327,7 @@ export function CharMeter({ value, max, warnAt }: { value: number; max: number; 
           style={{ width: `${pct}%` }}
         />
       </div>
-      <span className={`shrink-0 font-mono text-[11px] tabular-nums ${warn ? 'text-amber-600' : 'text-slate-500'}`}>
+      <span className={`shrink-0 text-[11px] tabular-nums ${warn ? 'text-amber-600' : 'text-slate-500'}`}>
         {value}/{max}
       </span>
     </div>
@@ -340,7 +340,7 @@ export function AddButton({ onClick, label, disabled }: { onClick: () => void; l
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-brand-500 py-2 text-xs font-bold text-brand-700 transition hover:bg-brand-50 disabled:cursor-not-allowed disabled:opacity-40"
+      className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-brand-500 py-2 text-xs font-semibold text-brand-700 transition hover:bg-brand-50 disabled:cursor-not-allowed disabled:opacity-40"
     >
       <Plus className="h-3.5 w-3.5" /> {label}
     </button>

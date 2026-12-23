@@ -393,7 +393,7 @@ export function LeftModulesDrawer({
         <div className="pointer-events-none flex min-h-[52px] items-center justify-center">
           {mod.preview}
         </div>
-        <span className="absolute right-2 top-2 rounded-md bg-brand-600 px-1.5 py-0.5 text-[11px] font-bold text-white opacity-0 shadow-xs transition group-hover:opacity-100">
+        <span className="absolute right-2 top-2 rounded-md bg-brand-600 px-1.5 py-0.5 text-[11px] font-semibold text-white opacity-0 shadow-xs transition group-hover:opacity-100">
           + Add
         </span>
       </button>
@@ -422,14 +422,14 @@ export function LeftModulesDrawer({
                 <ArrowLeft className="h-4 w-4" />
               </button>
               <div className="min-w-0">
-                <div className="truncate text-xs font-bold text-slate-900">{activeCategory.name}</div>
+                <div className="truncate text-xs font-semibold text-slate-900">{activeCategory.name}</div>
                 <div className="truncate text-[11px] text-slate-500">{activeCategory.blurb}</div>
               </div>
             </div>
             <button
               type="button"
               onClick={onClose}
-              className="flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-bold text-slate-600 transition hover:bg-slate-100"
+              className="flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-600 transition hover:bg-slate-100"
               title="Fold Modules Drawer"
             >
               <span>Fold</span>
@@ -456,7 +456,7 @@ export function LeftModulesDrawer({
                 onClick={() => setActiveSegment('structure')}
                 className={`cursor-pointer rounded-lg p-1.5 px-3 transition ${
                   activeSegment === 'structure'
-                    ? 'bg-white font-bold text-slate-900 shadow-sm'
+                    ? 'bg-white font-semibold text-slate-900 shadow-sm'
                     : 'text-slate-500 hover:text-slate-900'
                 }`}
                 title="Structure / Column Layouts"
@@ -468,7 +468,7 @@ export function LeftModulesDrawer({
                 onClick={() => setActiveSegment('modules')}
                 className={`cursor-pointer rounded-lg p-1.5 px-3 transition ${
                   activeSegment === 'modules'
-                    ? 'bg-white font-bold text-slate-900 shadow-sm'
+                    ? 'bg-white font-semibold text-slate-900 shadow-sm'
                     : 'text-slate-500 hover:text-slate-900'
                 }`}
                 title="Prebuilt Modules"
@@ -480,7 +480,7 @@ export function LeftModulesDrawer({
                 onClick={() => setActiveSegment('content')}
                 className={`cursor-pointer rounded-lg p-1.5 px-3 transition ${
                   activeSegment === 'content'
-                    ? 'bg-white font-bold text-slate-900 shadow-sm'
+                    ? 'bg-white font-semibold text-slate-900 shadow-sm'
                     : 'text-slate-500 hover:text-slate-900'
                 }`}
                 title="Content Elements"
@@ -504,7 +504,7 @@ export function LeftModulesDrawer({
             <div className="flex-1 space-y-4 overflow-y-auto p-3 text-xs [scrollbar-width:thin]">
               {/* Quick equal columns */}
               <div className="space-y-1.5">
-                <div className="px-0.5 text-[11px] font-bold text-slate-500">
+                <div className="px-0.5 text-[11px] font-semibold text-slate-500">
                   Equal columns
                 </div>
                 <div className="grid grid-cols-6 gap-1">
@@ -521,7 +521,7 @@ export function LeftModulesDrawer({
                           <span key={i} className="h-full flex-1 rounded-[2px] bg-slate-300 group-hover:bg-brand-500" />
                         ))}
                       </span>
-                      <span className="text-[11px] font-bold text-slate-500 group-hover:text-brand-700">{n}</span>
+                      <span className="text-[11px] font-semibold text-slate-500 group-hover:text-brand-700">{n}</span>
                     </button>
                   ))}
                 </div>
@@ -529,7 +529,7 @@ export function LeftModulesDrawer({
 
               {/* Ratio layouts */}
               <div className="space-y-1.5">
-                <div className="px-0.5 text-[11px] font-bold text-slate-500">
+                <div className="px-0.5 text-[11px] font-semibold text-slate-500">
                   Ratio layouts
                 </div>
                 <div className="grid grid-cols-2 gap-2">
@@ -624,7 +624,7 @@ export function LeftModulesDrawer({
                   </p>
                   {searchResults.map(({ category, module }) => (
                     <div key={`${category.id}-${module.id}`}>
-                      <div className="mb-1 px-0.5 text-[11px] font-bold text-slate-500">
+                      <div className="mb-1 px-0.5 text-[11px] font-semibold text-slate-500">
                         {category.name}
                       </div>
                       <ModuleCard mod={module} />
@@ -657,7 +657,7 @@ export function LeftModulesDrawer({
                             </span>
                           </span>
                           <span className="flex items-center gap-2">
-                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-500 group-hover:bg-slate-200">
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-500 group-hover:bg-slate-200">
                               {cat.modules.length}
                             </span>
                             <ChevronRight className="h-3.5 w-3.5 text-slate-400 transition group-hover:text-brand-600" />
@@ -676,7 +676,7 @@ export function LeftModulesDrawer({
             <div className="flex-1 space-y-4 overflow-y-auto p-3 text-xs [scrollbar-width:thin]">
               {CONTENT_GROUPS.map((group) => (
                 <div key={group} className="space-y-1.5">
-                  <div className="px-0.5 text-[11px] font-bold text-slate-500">{group}</div>
+                  <div className="px-0.5 text-[11px] font-semibold text-slate-500">{group}</div>
                   <div className="grid grid-cols-2 gap-2">
                     {CONTENT_TILES.filter((t) => t.group === group).map((tile) => {
                       const Icon = tile.icon;
@@ -691,7 +691,7 @@ export function LeftModulesDrawer({
                             <Icon className="h-4 w-4" />
                           </span>
                           <span className="min-w-0">
-                            <span className="block text-xs font-bold text-slate-800 group-hover:text-brand-700">
+                            <span className="block text-xs font-semibold text-slate-800 group-hover:text-brand-700">
                               {tile.label}
                             </span>
                             <span className="block truncate text-[11px] text-slate-500">{tile.desc}</span>

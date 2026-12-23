@@ -210,7 +210,7 @@ export function CreateTemplateModal({ open, onClose }: Props) {
           {/* STEP 1: CHANNEL SELECTOR */}
           {step === 1 && (
             <div className="space-y-4">
-              <span className="text-xs font-bold text-slate-700">Choose message channel:</span>
+              <span className="text-xs font-semibold text-slate-700">Choose message channel:</span>
               <div className="grid gap-3 sm:grid-cols-2">
                 {CHANNELS.map((c) => {
                   const Icon = c.icon;
@@ -266,7 +266,7 @@ export function CreateTemplateModal({ open, onClose }: Props) {
               {channel === 'email' ? (
                 <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
                   <div>
-                    <span className="text-xs font-bold text-slate-800">Select Versions to Enable</span>
+                    <span className="text-xs font-semibold text-slate-800">Select Versions to Enable</span>
                     <p className="text-xs text-slate-500 mt-0.5">
                       Check which email formats and editor views you want to activate for this template:
                     </p>
@@ -284,7 +284,7 @@ export function CreateTemplateModal({ open, onClose }: Props) {
                           <span className="block text-[11px] text-slate-500">Standard responsive HTML email with visual designer</span>
                         </div>
                       </div>
-                      <span className="text-[11px] font-bold text-brand-600 bg-brand-50 px-2 py-0.5 rounded">Required</span>
+                      <span className="text-[11px] font-semibold text-brand-600 bg-brand-50 px-2 py-0.5 rounded">Required</span>
                     </div>
 
                     {/* AMP Checkbox */}
@@ -432,7 +432,7 @@ export function CreateTemplateModal({ open, onClose }: Props) {
                             onChange={(e) => setImportedHtml(e.target.value)}
                             rows={3}
                             placeholder="<html><body><h1>Your custom HTML</h1></body></html>"
-                            className="w-full rounded-lg border border-slate-200 p-2 font-mono text-xs text-slate-800 focus:border-brand-500 focus:outline-hidden"
+                            className="w-full rounded-lg border border-slate-200 p-2 text-xs text-slate-800 focus:border-brand-500 focus:outline-hidden"
                           />
                           <p className="text-[11px] text-slate-500">Scripts and other unsafe code are removed.</p>
                         </div>

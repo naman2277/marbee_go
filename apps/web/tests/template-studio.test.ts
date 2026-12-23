@@ -2,6 +2,7 @@
 // Template Studio (D-100): channel rules, SMS length, sample values and links.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { smsSegmentInfo } from '../src/lib/sms-segments.ts';
 import { fillSampleTokens, hasBrokenToken, tokenNames } from '../src/lib/template-tokens.ts';
 import { escapeAttr, isPhone, isUnsafeUrl, isWebUrl, safeImageUrl, safeLinkUrl } from '../src/lib/safe-url.ts';
@@ -85,4 +86,13 @@ test('SMS, RCS and email blockers', () => {
   assert.deepEqual(publishBlockers('email', { subject: 'Hi', html_body: '<p>Hello</p>' }), []);
   assert.equal(publishBlockers('email', { subject: '', html_body: '<html><head><title>x</title></head><body> &nbsp;</body></html>' }).length, 2);
   assert.equal(publishBlockers('email', { subject: 'a', html_body: '<p>a<img src="blob:http://x/1" alt="a"></p>' }).length, 1);
+});
+
+test('look: Inter comes from the app itself, and the studios use its real weights', () => {
+  const read = (f: string) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+  assert.doesNotMatch(read('index.html'), /fonts\.(googleapis|gstatic)/);
+  assert.match(read('src/index.css'), /url\("\/fonts\/inter-latin\.woff2"\)/);
+  for (const f of ['pages/content/TemplatesPage.tsx', 'components/content-templates/channel-studio/ChannelStudio.tsx', 'components/content-templates/LeftModulesDrawer.tsx']) {
+    assert.doesNotMatch(read(`src/${f}`), /font-black|font-mono/, f);
+  }
 });

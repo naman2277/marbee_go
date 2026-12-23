@@ -216,12 +216,12 @@ export function TemplatesPage() {
   const filtering = Boolean(search.trim()) || selectedChannel !== 'all';
 
   return (
-    <div className="mx-auto max-w-7xl animate-in fade-in space-y-6">
+    <div className="space-y-5">
       {/* header */}
-      <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Message Templates</h1>
-          <p className="mt-1 text-slate-500">
+          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">Message Templates</h1>
+          <p className="mt-1 max-w-2xl text-xs text-slate-500 sm:text-sm">
             {isLoading || isError ? 'Email, SMS, WhatsApp, RCS and web push' : `${totalCount} template${totalCount === 1 ? '' : 's'} · ${publishedCount} published across 5 channels`}
           </p>
         </div>
@@ -478,7 +478,7 @@ export function TemplatesPage() {
                   >
                     {tpl.name}
                   </Link>
-                  <div className="font-mono text-[11px] text-slate-500">/{tpl.slug}</div>
+                  <div className="text-[11px] text-slate-500">/{tpl.slug}</div>
                 </div>
                 <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 text-[11px] text-slate-500">
                   <span>{card.label}</span>
@@ -493,7 +493,7 @@ export function TemplatesPage() {
           <table className="w-full min-w-[860px] text-left text-sm">
             <thead>
               <tr className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                <th className="w-10 py-3.5 pl-5 pr-1">
+                <th className="w-10 py-2.5 pl-5 pr-1">
                   <input
                     type="checkbox"
                     checked={allInViewSelected}
@@ -507,12 +507,12 @@ export function TemplatesPage() {
                     title={allInViewSelected ? 'Clear selection' : 'Select all'}
                   />
                 </th>
-                <th className="px-3 py-3.5">Template</th>
-                <th className="px-4 py-3.5">Channel</th>
-                <th className="px-4 py-3.5">Versions</th>
-                <th className="px-4 py-3.5">Status</th>
-                <th className="px-4 py-3.5">Updated</th>
-                <th className="px-5 py-3.5 text-right">Actions</th>
+                <th className="px-3 py-2.5">Template</th>
+                <th className="px-4 py-2.5">Channel</th>
+                <th className="px-4 py-2.5">Versions</th>
+                <th className="px-4 py-2.5">Status</th>
+                <th className="px-4 py-2.5">Updated</th>
+                <th className="px-5 py-2.5 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -529,7 +529,7 @@ export function TemplatesPage() {
                     onClick={() => navigate(`/content/templates/${tpl.id}`)}
                     className={`group cursor-pointer transition ${checked ? 'bg-brand-50/60' : 'hover:bg-slate-50/80'}`}
                   >
-                    <td className="py-3.5 pl-5 pr-1" onClick={(e) => e.stopPropagation()}>
+                    <td className="py-2.5 pl-5 pr-1" onClick={(e) => e.stopPropagation()}>
                       <input
                         type="checkbox"
                         checked={checked}
@@ -539,23 +539,23 @@ export function TemplatesPage() {
                         className="h-3.5 w-3.5 cursor-pointer accent-brand-600"
                       />
                     </td>
-                    <td className="px-3 py-3.5">
+                    <td className="px-3 py-2.5">
                       <div className="flex items-center gap-3">
                         <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-50 ${card.fg}`}>
                           <Icon className="h-4 w-4" />
                         </div>
                         <div>
                           <span className="break-words font-semibold text-slate-900 transition group-hover:text-brand-700">{tpl.name}</span>
-                          <span className="block font-mono text-[11px] text-slate-500">/{tpl.slug}</span>
+                          <span className="block text-[11px] text-slate-500">/{tpl.slug}</span>
                         </div>
                       </div>
                     </td>
-                    <td className="px-4 py-3.5">
+                    <td className="px-4 py-2.5">
                       <span className={`inline-flex items-center gap-1.5 rounded-lg bg-slate-50 px-2.5 py-1 text-xs font-semibold ${card.fg}`}>
                         {card.label}
                       </span>
                     </td>
-                    <td className="px-4 py-3.5">
+                    <td className="px-4 py-2.5">
                       {tpl.channel === 'email' ? (
                         <div className="flex items-center gap-1.5">
                           {enabledVersions.includes('html') && (
@@ -572,14 +572,14 @@ export function TemplatesPage() {
                         <span className="text-xs text-slate-500">Standard</span>
                       )}
                     </td>
-                    <td className="px-4 py-3.5">
+                    <td className="px-4 py-2.5">
                       <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${st.chip}`}>
                         <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
                         {st.label}
                       </span>
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3.5 text-slate-500">{formatSchemaDate(tpl.updated_at)}</td>
-                    <td className="px-5 py-3.5 text-right" onClick={(e) => e.stopPropagation()}>
+                    <td className="whitespace-nowrap px-4 py-2.5 text-xs text-slate-600">{formatSchemaDate(tpl.updated_at)}</td>
+                    <td className="px-5 py-2.5 text-right" onClick={(e) => e.stopPropagation()}>
                       <div className="flex items-center justify-end gap-1.5">
                         <button
                           type="button"
@@ -603,7 +603,7 @@ export function TemplatesPage() {
                         </button>
                         <Link
                           to={`/content/templates/${tpl.id}`}
-                          className="ml-1 inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-brand-700"
+                          className="ml-1 inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
                         >
                           Open Studio
                           <ArrowUpRight className="h-3 w-3" />

@@ -288,7 +288,7 @@ export function ChannelStudio({
           </span>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="truncate text-sm font-bold text-slate-900">{meta.studio}</span>
+              <span className="truncate text-sm font-semibold text-slate-900">{meta.studio}</span>
               <span className="truncate text-xs font-medium text-slate-500">· {template.name}</span>
             </div>
             <div className="truncate text-[11px] font-medium text-slate-500">/{template.slug}</div>
@@ -306,7 +306,7 @@ export function ChannelStudio({
                   disabled={readOnly || busy}
                   onClick={() => void commitStatus(s.id)}
                   title={s.hint}
-                  className={`disabled:cursor-not-allowed flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-bold transition ${
+                  className={`disabled:cursor-not-allowed flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-semibold transition ${
                     reached ? 'bg-brand-600 text-white' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
                   }`}
                 >
@@ -333,7 +333,7 @@ export function ChannelStudio({
           <button
             type="button"
             onClick={() => setTab('test')}
-            className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 transition hover:border-brand-500 hover:text-brand-700"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Send className="h-3.5 w-3.5" /> Test
           </button>
@@ -341,7 +341,7 @@ export function ChannelStudio({
             type="button"
             disabled={readOnly || busy}
             onClick={() => void commitStatus('published')}
-            className="flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-brand-600 px-4 py-1.5 text-xs font-bold text-white transition hover:bg-brand-700 disabled:opacity-50"
+            className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg bg-brand-600 px-4 text-xs font-medium text-white transition-colors hover:bg-brand-700 disabled:opacity-50"
           >
             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Rocket className="h-3.5 w-3.5" />}
             {busy ? 'Saving…' : 'Save & publish'}
@@ -360,7 +360,7 @@ export function ChannelStudio({
             key={id}
             type="button"
             onClick={() => setTab(id)}
-            className={`-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-bold transition ${
+            className={`-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition ${
               tab === id ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-700'
             }`}
           >
@@ -412,7 +412,7 @@ export function ChannelStudio({
                   right={
                     <Link
                       to="/settings/channels"
-                      className="flex items-center gap-1 text-[11px] font-bold text-brand-600 hover:underline"
+                      className="flex items-center gap-1 text-[11px] font-semibold text-brand-600 hover:underline"
                     >
                       Manage <ExternalLink className="h-3 w-3" />
                     </Link>
@@ -423,7 +423,7 @@ export function ChannelStudio({
                       <PlugZap className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
                       <span>
                         No active {meta.label} account connected.{' '}
-                        <Link to="/settings/channels" className="font-bold text-brand-600 hover:underline">
+                        <Link to="/settings/channels" className="font-semibold text-brand-600 hover:underline">
                           Connect one
                         </Link>{' '}
                         in Settings → Channels{canTest ? ' to send and test.' : `. ${meta.label} sending is not available in Marbee yet.`}
@@ -443,10 +443,10 @@ export function ChannelStudio({
                             }`}
                           >
                             <span className="min-w-0">
-                              <span className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                              <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
                                 {p.name || p.providerType}
                                 {p.isDefault && (
-                                  <span className="rounded bg-slate-100 px-1 py-0.5 text-[11px] font-bold text-slate-500">Default</span>
+                                  <span className="rounded bg-slate-100 px-1 py-0.5 text-[11px] font-semibold text-slate-500">Default</span>
                                 )}
                               </span>
                               <span className="block truncate text-[11px] text-slate-500">{p.providerType}</span>
@@ -465,7 +465,7 @@ export function ChannelStudio({
                   ) : (
                     <div className="flex flex-wrap gap-1.5">
                       {variables.map((v) => (
-                        <span key={v} className="rounded-lg bg-brand-50 px-2 py-1 font-mono text-[11px] font-bold text-brand-700">
+                        <span key={v} className="rounded-lg bg-brand-50 px-2 py-1 text-[11px] font-semibold text-brand-700">
                           {`{{${v}}}`}
                         </span>
                       ))}
@@ -494,7 +494,7 @@ export function ChannelStudio({
                               type="button"
                               onClick={() => patchApproval({ status: o.id })}
                               title={o.description}
-                              className={`rounded-lg border px-2 py-1.5 text-left text-xs font-bold transition ${
+                              className={`rounded-lg border px-2 py-1.5 text-left text-xs font-semibold transition ${
                                 active ? 'border-brand-500 bg-brand-50 text-brand-700 ring-2 ring-brand-100' : 'border-slate-200 bg-white text-slate-500 hover:border-slate-300'
                               }`}
                             >
@@ -510,8 +510,7 @@ export function ChannelStudio({
                           value={String((approval as any)?.[f.key] ?? '')}
                           onChange={(e) => patchApproval({ [f.key]: e.target.value })}
                           placeholder={f.placeholder}
-                          className={f.mono ? 'font-mono' : undefined}
-                        />
+                          />
                       </Field>
                     ))}
                     {channel === 'sms' && (
@@ -524,7 +523,7 @@ export function ChannelStudio({
                                 key={m}
                                 type="button"
                                 onClick={() => patchApproval({ message_type: m })}
-                                className={`rounded-lg border px-2 py-1.5 text-xs font-bold capitalize transition ${
+                                className={`rounded-lg border px-2 py-1.5 text-xs font-semibold capitalize transition ${
                                   active ? 'border-brand-500 bg-brand-50 text-brand-700' : 'border-slate-200 bg-white text-slate-500 hover:border-slate-300'
                                 }`}
                               >
@@ -598,12 +597,12 @@ export function ChannelStudio({
                 <StudioSection title="Send from" description="Proofs are dispatched through this connected account.">
                   {selectedProvider ? (
                     <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2">
-                      <span className="flex items-center gap-2 text-xs font-bold text-slate-800">
+                      <span className="flex items-center gap-2 text-xs font-semibold text-slate-800">
                         <PlugZap className="h-4 w-4 text-emerald-500" />
                         {selectedProvider.name || selectedProvider.providerType}
-                        <span className="font-mono text-[11px] font-normal text-slate-500">{selectedProvider.providerType}</span>
+                        <span className="text-[11px] font-normal text-slate-500">{selectedProvider.providerType}</span>
                       </span>
-                      <button type="button" onClick={() => setTab('settings')} className="text-[11px] font-bold text-brand-600 hover:underline">
+                      <button type="button" onClick={() => setTab('settings')} className="text-[11px] font-semibold text-brand-600 hover:underline">
                         Change
                       </button>
                     </div>
@@ -612,7 +611,7 @@ export function ChannelStudio({
                       <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
                       <span>
                         No sending account selected.{' '}
-                        <button type="button" onClick={() => setTab('settings')} className="font-bold underline">
+                        <button type="button" onClick={() => setTab('settings')} className="font-semibold underline">
                           Choose one in Settings
                         </button>
                         .
@@ -652,7 +651,7 @@ export function ChannelStudio({
                           : undefined
                   }
                   onClick={() => void runSend()}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-brand-600 py-2.5 text-xs font-bold text-white transition hover:bg-brand-700 disabled:opacity-50"
+                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-brand-600 py-2.5 text-xs font-semibold text-white transition hover:bg-brand-700 disabled:opacity-50"
                 >
                   {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                   {sending ? 'Sending…' : `Send test${recipientList.length ? ` (${recipientList.length})` : ''}`}
@@ -682,7 +681,7 @@ export function ChannelStudio({
         {/* preview column */}
         <aside className="flex max-h-[46vh] w-full shrink-0 flex-col border-b border-slate-200 bg-[radial-gradient(circle_at_1px_1px,rgba(15,23,42,0.06)_1px,transparent_0)] [background-size:16px_16px] lg:max-h-none lg:w-[420px] lg:border-b-0 lg:border-l">
           <div className="flex items-center justify-between border-b border-slate-200 bg-white/70 px-4 py-2 backdrop-blur">
-            <span className="flex items-center gap-1.5 text-xs font-bold text-slate-500">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
               <Smartphone className="h-3.5 w-3.5" /> Live preview
             </span>
             {channel === 'web_push' && (
@@ -692,7 +691,7 @@ export function ChannelStudio({
                     key={s}
                     type="button"
                     onClick={() => setPushSurface(s)}
-                    className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold capitalize transition ${
+                    className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold capitalize transition ${
                       pushSurface === s ? 'bg-brand-600 text-white' : 'text-slate-500'
                     }`}
                   >
@@ -713,7 +712,7 @@ export function ChannelStudio({
       </div>
 
       {toast && (
-        <div className="fixed bottom-6 right-6 z-[100] flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-bold text-white shadow-2xl animate-in slide-in-from-bottom-5">
+        <div className="fixed bottom-6 right-6 z-[100] flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-2xl animate-in slide-in-from-bottom-5">
           <Sparkles className="h-4 w-4 text-brand-500" />
           {toast}
         </div>

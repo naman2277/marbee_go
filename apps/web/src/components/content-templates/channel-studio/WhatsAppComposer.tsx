@@ -183,7 +183,7 @@ export function WhatsAppComposer({ content, onChange }: Props) {
         <StudioSection
           title="Buttons"
           description="Up to 2 URL, 1 phone, 1 copy-code and 3 quick-reply buttons."
-          right={<span className="text-[11px] font-bold text-slate-500">{buttons.length}/10</span>}
+          right={<span className="text-[11px] font-semibold text-slate-500">{buttons.length}/10</span>}
         >
           {buttons.map((b, i) => {
             const t = String(b.type).toUpperCase();
@@ -237,12 +237,12 @@ export function WhatsAppComposer({ content, onChange }: Props) {
         <StudioSection
           title="Carousel cards"
           description="2–10 cards. Every card must share the same button layout."
-          right={<span className="text-[11px] font-bold text-slate-500">{c.carousel_cards?.length ?? 0}/10</span>}
+          right={<span className="text-[11px] font-semibold text-slate-500">{c.carousel_cards?.length ?? 0}/10</span>}
         >
           {(c.carousel_cards ?? []).map((card, i) => (
             <div key={card.id} className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
               <div className="mb-2 flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-600">Card {i + 1}</span>
+                <span className="text-xs font-semibold text-slate-600">Card {i + 1}</span>
                 {(c.carousel_cards?.length ?? 0) > 2 && (
                   <button
                     type="button"
