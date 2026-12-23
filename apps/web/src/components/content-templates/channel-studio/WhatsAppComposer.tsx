@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { GripVertical, Trash2 } from 'lucide-react';
 import type { WhatsAppContent } from '@/lib/content-templates';
 import {
@@ -26,7 +27,7 @@ const FOOTER_MAX = 60;
 
 const newButton = (type: string): NonNullable<WhatsAppContent['buttons']>[number] => {
   if (type === 'URL') return { type, text: 'Visit website', url: 'https://' };
-  if (type === 'PHONE_NUMBER') return { type, text: 'Call us', phone_number: '+15551234567' };
+  if (type === 'PHONE_NUMBER') return { type, text: 'Call us', phone_number: '' };
   if (type === 'COPY_CODE') return { type, text: 'Copy code' };
   return { type: 'QUICK_REPLY', text: 'Quick reply' };
 };
@@ -37,6 +38,46 @@ export function WhatsAppComposer({ content, onChange }: Props) {
   const header = c.header ?? { format: 'NONE' as const };
   const buttons = c.buttons ?? [];
   const isCarousel = c.template_format === 'carousel';
+
+  // Cards come back when someone tries another format and returns.
+  const keptCards = useRef<WhatsAppContent['carousel_cards']>(undefined);
+  const setFormat = (v: 'standard' | 'carousel' | 'authentication', category = c.category) => {
+    // normalizeWhatsAppContent() forces `carousel` while cards exist and `authentication` for that category, so
+    // switching has to clear those too.
+    if (v !== 'carousel' && c.carousel_cards?.length) keptCards.current = c.carousel_cards;
+    if (v === 'carousel') {
+      patch({
+        template_format: 'carousel',
+        category: category === 'AUTHENTICATION' ? 'MARKETING' : category,
+        carousel_cards: c.carousel_cards?.length
+          ? c.carousel_cards
+          : keptCards.current ?? [
+              { id: crypto.randomUUID(), header_format: 'IMAGE', body: '', buttons: [] },
+              { id: crypto.randomUUID(), header_format: 'IMAGE', body: '', buttons: [] },
+            ],
+      });
+    } else if (v === 'authentication') {
+      patch({
+        template_format: 'authentication',
+        category: 'AUTHENTICATION',
+        carousel_cards: [],
+        buttons: buttons.some((b) => b.type === 'COPY_CODE') ? buttons : [{ type: 'COPY_CODE', text: 'Copy code' }],
+      });
+    } else {
+      patch({
+        template_format: 'standard',
+        carousel_cards: [],
+        category: category === 'AUTHENTICATION' ? 'MARKETING' : category,
+        buttons: c.template_format === 'authentication' ? buttons.filter((b) => b.type !== 'COPY_CODE') : buttons,
+      });
+    }
+  };
+
+  const typeFull = (type: string, except = -1) => {
+    const max = WHATSAPP_BUTTON_TYPE_OPTIONS.find((o) => o.id === type)?.max ?? 10;
+    return buttons.filter((b, x) => x !== except && b.type === type).length >= max;
+  };
+  const nextType = ['QUICK_REPLY', 'URL', 'PHONE_NUMBER', 'COPY_CODE'].find((t) => !typeFull(t));
 
   const setButton = (i: number, p: Partial<(typeof buttons)[number]>) => {
     const next = buttons.map((b, x) => (x === i ? { ...b, ...p } : b));
@@ -49,38 +90,7 @@ export function WhatsAppComposer({ content, onChange }: Props) {
         <Field label="Format">
           <SegRow
             value={c.template_format ?? 'standard'}
-            onChange={(v) => {
-              // normalizeWhatsAppContent() forces the format back to `carousel`
-              // when cards exist, or `authentication` when the category/buttons
-              // imply it — so switching format has to clear those triggers too.
-              if (v === 'carousel') {
-                patch({
-                  template_format: 'carousel',
-                  carousel_cards: c.carousel_cards?.length
-                    ? c.carousel_cards
-                    : [
-                        { id: crypto.randomUUID(), header_format: 'IMAGE', body: '', buttons: [] },
-                        { id: crypto.randomUUID(), header_format: 'IMAGE', body: '', buttons: [] },
-                      ],
-                });
-              } else if (v === 'authentication') {
-                patch({
-                  template_format: 'authentication',
-                  category: 'AUTHENTICATION',
-                  carousel_cards: [],
-                  buttons: (c.buttons ?? []).some((b) => String(b.type).toUpperCase() === 'COPY_CODE')
-                    ? c.buttons
-                    : [{ type: 'COPY_CODE', text: 'Copy code' }],
-                });
-              } else {
-                patch({
-                  template_format: 'standard',
-                  carousel_cards: [],
-                  category: c.category === 'AUTHENTICATION' ? 'MARKETING' : c.category,
-                  buttons: (c.buttons ?? []).filter((b) => String(b.type).toUpperCase() !== 'COPY_CODE'),
-                });
-              }
-            }}
+            onChange={(v) => setFormat(v)}
             options={[
               { value: 'standard', label: 'Standard' },
               { value: 'carousel', label: 'Carousel' },
@@ -91,7 +101,12 @@ export function WhatsAppComposer({ content, onChange }: Props) {
         <Field label="Category">
           <Select
             value={c.category ?? 'MARKETING'}
-            onChange={(v) => patch({ category: v as WhatsAppContent['category'] })}
+            onChange={(v) => {
+              const category = v as WhatsAppContent['category'];
+              if (category === 'AUTHENTICATION') setFormat('authentication');
+              else if (c.template_format === 'authentication') setFormat('standard', category);
+              else patch({ category });
+            }}
             options={WHATSAPP_CATEGORY_OPTIONS.map((o) => ({ value: o.id, label: o.label }))}
           />
         </Field>
@@ -142,6 +157,7 @@ export function WhatsAppComposer({ content, onChange }: Props) {
         description="Use *bold*, _italic_, ~strike~ and {{variables}}. WhatsApp shows this as the message text."
       >
         <VariableTextArea
+          formatting="whatsapp"
           value={c.body}
           onChange={(v) => patch({ body: v })}
           placeholder="Hi {{first_name}}, thanks for your order {{order_id}}…"
@@ -167,24 +183,25 @@ export function WhatsAppComposer({ content, onChange }: Props) {
         <StudioSection
           title="Buttons"
           description="Up to 2 URL, 1 phone, 1 copy-code and 3 quick-reply buttons."
-          right={<span className="text-[10px] font-bold text-slate-400">{buttons.length}/10</span>}
+          right={<span className="text-[11px] font-bold text-slate-500">{buttons.length}/10</span>}
         >
           {buttons.map((b, i) => {
             const t = String(b.type).toUpperCase();
             return (
-              <div key={i} className="rounded-xl border border-slate-200 bg-slate-50/60 p-2.5">
+              <div key={i} className="rounded-lg border border-slate-200 bg-slate-50/60 p-2.5">
                 <div className="mb-2 flex items-center gap-2">
                   <GripVertical className="h-3.5 w-3.5 text-slate-300" />
                   <Select
                     className="flex-1"
                     value={t}
                     onChange={(v) => setButton(i, newButton(v))}
-                    options={WHATSAPP_BUTTON_TYPE_OPTIONS.map((o) => ({ value: o.id, label: o.label }))}
+                    options={WHATSAPP_BUTTON_TYPE_OPTIONS.map((o) => ({ value: o.id, label: o.label, disabled: typeFull(o.id, i) }))}
                   />
                   <button
                     type="button"
                     onClick={() => patch({ buttons: buttons.filter((_, x) => x !== i) })}
-                    className="rounded-lg p-1.5 text-rose-500 transition hover:bg-rose-50"
+                    aria-label={`Remove button ${i + 1}`}
+                    className="rounded-lg p-1.5 text-red-500 transition hover:bg-red-50"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -203,14 +220,16 @@ export function WhatsAppComposer({ content, onChange }: Props) {
                     <TextInput
                       value={b.phone_number ?? ''}
                       onChange={(e) => setButton(i, { phone_number: e.target.value })}
-                      placeholder="+1 555 123 4567"
+                      placeholder="+91 98765 43210"
                     />
                   )}
                 </div>
               </div>
             );
           })}
-          {buttons.length < 10 && <AddButton onClick={() => patch({ buttons: [...buttons, newButton('QUICK_REPLY')] })} label="Add button" />}
+          {nextType && buttons.length < 10 && (
+            <AddButton onClick={() => patch({ buttons: [...buttons, newButton(nextType)] })} label="Add button" />
+          )}
         </StudioSection>
       )}
 
@@ -218,17 +237,18 @@ export function WhatsAppComposer({ content, onChange }: Props) {
         <StudioSection
           title="Carousel cards"
           description="2–10 cards. Every card must share the same button layout."
-          right={<span className="text-[10px] font-bold text-slate-400">{c.carousel_cards?.length ?? 0}/10</span>}
+          right={<span className="text-[11px] font-bold text-slate-500">{c.carousel_cards?.length ?? 0}/10</span>}
         >
           {(c.carousel_cards ?? []).map((card, i) => (
-            <div key={card.id} className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+            <div key={card.id} className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
               <div className="mb-2 flex items-center justify-between">
-                <span className="text-[11px] font-bold text-slate-600">Card {i + 1}</span>
+                <span className="text-xs font-bold text-slate-600">Card {i + 1}</span>
                 {(c.carousel_cards?.length ?? 0) > 2 && (
                   <button
                     type="button"
                     onClick={() => patch({ carousel_cards: (c.carousel_cards ?? []).filter((_, x) => x !== i) })}
-                    className="rounded-lg p-1 text-rose-500 transition hover:bg-rose-50"
+                    aria-label={`Remove card ${i + 1}`}
+                    className="rounded-lg p-1 text-red-500 transition hover:bg-red-50"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>

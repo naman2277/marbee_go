@@ -280,7 +280,8 @@ export function resetCustomerTesterProfiles(tenantId?: string): CustomerTesterPr
 export function createTesterProfileContext(tester: CustomerTesterProfile): Record<string, unknown> {
   const firstName = tester.first_name || 'Customer';
   const lastName = tester.last_name || '';
-  const fullName = tester.name || `${firstName} ${lastName}`.trim();
+  // tester.name is a label for lists, like "Sarah Connor (Platinum VIP)".
+  const fullName = `${firstName} ${lastName}`.trim();
 
   return {
     // Exact Customer Table Columns
@@ -290,6 +291,8 @@ export function createTesterProfileContext(tester: CustomerTesterProfile): Recor
     middle_name: tester.middle_name ?? '',
     last_name: lastName,
     name: fullName,
+    full_name: fullName,
+    company: tester.company ?? '',
     email: tester.email || '',
     primary_email: tester.email || '',
     mobile: tester.mobile || '',

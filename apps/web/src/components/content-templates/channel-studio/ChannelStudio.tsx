@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 import {
   ArrowLeft,
   Bell,
@@ -44,10 +45,12 @@ import {
   type SmsDltApproval,
   type WhatsAppMetaApproval,
 } from '@/lib/template-provider-approval';
-import { useTenantScope } from '@/contexts/AuthContext';
-import { normalizeWhatsAppContent } from '@/lib/whatsapp-template-types';
-import { normalizeRcsContent } from '@/lib/rcs-template-types';
-import { extractVariables, nowLabel, smsSegmentInfo, statusIndex } from './channel-studio-utils';
+import { useAuth } from '@/contexts/AuthContext';
+import { PERMISSIONS } from '@/lib/permissions';
+import { templateChecks } from '@/lib/template-checks';
+import { sendTemplateTestPush } from '@/lib/template-test-send';
+import type { TemplateSaveState } from '../useTemplateDraft';
+import { extractVariables, nowLabel, statusIndex } from './channel-studio-utils';
 import { Field, StudioSection, TextInput, useToast } from './studio-ui';
 import { WhatsAppComposer } from './WhatsAppComposer';
 import { WhatsAppPreview } from './WhatsAppPreview';
@@ -64,9 +67,11 @@ type Props = {
   settings: ContentTemplateSettings;
   onChangeContent: (content: TemplateContent) => void;
   onChangeSettings: (settings: ContentTemplateSettings) => void;
-  onSave: (status?: string) => void;
+  /** Resolves to true once the server confirmed it. */
+  onSave: (status?: TemplateStatus) => Promise<boolean>;
   onBack: () => void;
-  isSaving?: boolean;
+  saveState?: TemplateSaveState;
+  readOnly?: boolean;
   personalizationSample?: Record<string, unknown>;
 };
 
@@ -77,10 +82,11 @@ const CHANNEL_META: Record<
   whatsapp: { label: 'WhatsApp', studio: 'WhatsApp Studio', accent: '#25d366', icon: MessageSquare, recipientLabel: 'Test phone numbers', recipientPlaceholder: '+15551234567' },
   rcs: { label: 'RCS', studio: 'RCS Studio', accent: '#1a73e8', icon: Smartphone, recipientLabel: 'Test phone numbers', recipientPlaceholder: '+15551234567' },
   sms: { label: 'SMS', studio: 'SMS Studio', accent: '#2563eb', icon: Smartphone, recipientLabel: 'Test phone numbers', recipientPlaceholder: '+15551234567' },
-  web_push: { label: 'Web Push', studio: 'Web Push Studio', accent: '#f59e0b', icon: Bell, recipientLabel: 'Test subscriber IDs', recipientPlaceholder: 'sub_xxx or you@company.com' },
+  web_push: { label: 'Web Push', studio: 'Web Push Studio', accent: '#f59e0b', icon: Bell, recipientLabel: 'Test subscriber IDs', recipientPlaceholder: 'you@company.com or subscriber ID' },
 };
 
 type Tab = 'content' | 'settings' | 'test';
+type TestResult = { id: string; at: string; to: string; error: string | null };
 
 export function ChannelStudio({
   template,
@@ -90,16 +96,19 @@ export function ChannelStudio({
   onChangeSettings,
   onSave,
   onBack,
-  isSaving,
+  saveState = 'saved',
+  readOnly = false,
   personalizationSample,
 }: Props) {
   const channel = template.channel as Exclude<ContentChannel, 'email'>;
   const meta = CHANNEL_META[channel] ?? CHANNEL_META.sms;
   const ChannelIcon = meta.icon;
-  const { tenantId, environment } = useTenantScope();
+  const { tenantId, environment, hasPermission } = useAuth();
 
   const [tab, setTab] = useState<Tab>('content');
-  const [status, setStatus] = useState<TemplateStatus>(normalizeTemplateStatus(template.status));
+  // The saved status: it only changes once the server confirmed it.
+  const status = normalizeTemplateStatus(template.status);
+  const [busy, setBusy] = useState(false);
   const [pushSurface, setPushSurface] = useState<'desktop' | 'android'>('desktop');
   const { msg: toast, show: showToast } = useToast();
 
@@ -115,9 +124,14 @@ export function ChannelStudio({
     activeProviders.find((p) => p.isDefault) ??
     activeProviders[0];
 
-  const commitStatus = (next: TemplateStatus) => {
-    setStatus(next);
-    onSave(next);
+  const commitStatus = async (next: TemplateStatus) => {
+    setBusy(true);
+    const ok = await onSave(next);
+    setBusy(false);
+    if (!ok) {
+      if (next === 'published' && blockers.length) setTab('test');
+      return;
+    }
     showToast(`Status set to “${TEMPLATE_STATUS_FLOW.find((s) => s.id === next)?.label ?? next}”`);
   };
 
@@ -125,7 +139,7 @@ export function ChannelStudio({
   const [recipients, setRecipients] = useState('');
   const [recipientDraft, setRecipientDraft] = useState('');
   const [sending, setSending] = useState(false);
-  const [history, setHistory] = useState<Array<{ id: string; at: string; to: string[] }>>([]);
+  const [history, setHistory] = useState<TestResult[]>([]);
 
   const recipientList = recipients.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
   const addRecipient = (raw: string) => {
@@ -170,36 +184,7 @@ export function ChannelStudio({
   };
 
   /* ---- preflight checks (per channel, computed from real content) ---- */
-  const checks = useMemo(() => {
-    const out: Array<{ ok: boolean; label: string }> = [];
-    if (channel === 'whatsapp') {
-      const c = normalizeWhatsAppContent(content as WhatsAppContent);
-      out.push({ ok: c.body.trim().length > 0, label: 'Body text present' });
-      out.push({ ok: c.body.length <= 1024, label: 'Body within 1024 characters' });
-      out.push({ ok: (c.footer ?? '').length <= 60, label: 'Footer within 60 characters' });
-      out.push({ ok: !!c.category, label: 'Category selected for Meta review' });
-      if (c.template_format === 'carousel')
-        out.push({ ok: (c.carousel_cards?.length ?? 0) >= 2, label: 'At least 2 carousel cards' });
-    } else if (channel === 'rcs') {
-      const c = normalizeRcsContent(content as RcsContent);
-      out.push({ ok: (c.title || c.description).trim().length > 0, label: 'Card has title or text' });
-      out.push({ ok: (c.suggestions?.length ?? 0) <= 4, label: 'Max 4 suggestions per card' });
-      out.push({ ok: !!c.fallback?.text?.trim(), label: 'SMS fallback text set' });
-    } else if (channel === 'sms') {
-      const c = content as SmsContent;
-      const seg = smsSegmentInfo(c.message || '');
-      out.push({ ok: (c.message || '').trim().length > 0, label: 'Message not empty' });
-      out.push({ ok: seg.segments <= 1, label: `Single segment (${seg.segments} now)` });
-      out.push({ ok: /\bstop\b/i.test(c.message || ''), label: 'Opt-out language present' });
-    } else {
-      const c = content as WebPushContent;
-      out.push({ ok: (c.title || '').trim().length > 0, label: 'Title present' });
-      out.push({ ok: (c.body || '').trim().length > 0, label: 'Body present' });
-      out.push({ ok: !!c.action_url?.trim(), label: 'Landing URL set' });
-      out.push({ ok: !!c.icon_url?.trim(), label: 'Icon image set' });
-    }
-    return out;
-  }, [channel, content]);
+  const checks = useMemo(() => templateChecks(channel, content), [channel, content]);
 
   const failing = checks.filter((c) => !c.ok).length;
 
@@ -210,22 +195,46 @@ export function ChannelStudio({
     }
     if (channel === 'rcs') {
       const c = content as RcsContent;
-      return extractVariables(c.title, c.description, ...(c.carousel_cards ?? []).flatMap((x) => [x.title, x.description]));
+      return extractVariables(c.title, c.description, c.fallback?.text, ...(c.carousel_cards ?? []).flatMap((x) => [x.title, x.description]));
     }
     if (channel === 'sms') return extractVariables((content as SmsContent).message);
     const c = content as WebPushContent;
-    return extractVariables(c.title, c.body);
+    return extractVariables(c.title, c.body, c.action_url);
   }, [channel, content]);
 
-  const runSend = () => {
-    if (!recipientList.length || !selectedProvider) return;
+  // Only Web Push has a connected sender in Marbee today.
+  const canTest = channel === 'web_push';
+  const blockers = checks.filter((c) => c.blocking && !c.ok);
+  const maySend = hasPermission(PERMISSIONS.JOURNEYS_PUBLISH) || hasPermission(PERMISSIONS.SETTINGS_MANAGE);
+
+  const runSend = async () => {
+    if (!canTest || !recipientList.length || !selectedProvider || blockers.length) return;
     setSending(true);
-    setTimeout(() => {
+    try {
+      const results: TestResult[] = [];
+      for (const to of recipientList) {
+        results.push({
+          id: crypto.randomUUID(),
+          at: nowLabel(),
+          to,
+          error: await sendTemplateTestPush({
+            tenantId,
+            environment,
+            to,
+            providerId: selectedProvider.id,
+            content: content as WebPushContent,
+            tag: settings.tag,
+            sample: personalizationSample,
+          }),
+        });
+      }
+      setHistory((h) => [...results.reverse(), ...h].slice(0, 20));
+      const sent = results.filter((r) => !r.error).length;
+      if (sent && status === 'draft' && !readOnly) await onSave('in_review');
+      showToast(sent === results.length ? `Test sent to ${sent} recipient${sent === 1 ? '' : 's'}` : `${sent} sent, ${results.length - sent} failed. See the list below.`);
+    } finally {
       setSending(false);
-      setHistory((h) => [{ id: `${Date.now()}`, at: nowLabel(), to: [...recipientList] }, ...h].slice(0, 8));
-      if (status === 'draft') commitStatus('in_review');
-      showToast(`Test sent via ${selectedProvider.name || selectedProvider.providerType} to ${recipientList.length} recipient${recipientList.length === 1 ? '' : 's'}`);
-    }, 900);
+    }
   };
 
   const composer =
@@ -264,24 +273,25 @@ export function ChannelStudio({
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-slate-50">
       {/* ---------- top bar ---------- */}
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 shadow-2xs">
+      <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 shadow-sm">
         <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
             onClick={onBack}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100"
+            aria-label="Back to templates"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100"
           >
             <ArrowLeft className="h-4 w-4" />
           </button>
-          <span className="flex h-7 w-7 items-center justify-center rounded-lg text-white" style={{ background: meta.accent }}>
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-white" style={{ background: meta.accent }}>
             <ChannelIcon className="h-4 w-4" />
           </span>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="text-sm font-bold text-slate-900">{meta.studio}</span>
-              <span className="truncate text-xs font-medium text-slate-400">· {template.name}</span>
+              <span className="whitespace-nowrap text-sm font-bold text-slate-900">{meta.studio}</span>
+              <span className="truncate text-xs font-medium text-slate-500">· {template.name}</span>
             </div>
-            <div className="text-[10px] font-medium text-slate-400">/{template.slug}</div>
+            <div className="text-[11px] font-medium text-slate-500">/{template.slug}</div>
           </div>
         </div>
 
@@ -293,10 +303,11 @@ export function ChannelStudio({
               <div key={s.id} className="flex items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => commitStatus(s.id)}
+                  disabled={readOnly || busy}
+                  onClick={() => void commitStatus(s.id)}
                   title={s.hint}
-                  className={`flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-bold transition ${
-                    reached ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-400 hover:bg-slate-200'
+                  className={`disabled:cursor-not-allowed flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-bold transition ${
+                    reached ? 'bg-brand-600 text-white' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
                   }`}
                 >
                   {reached ? <Check className="h-3 w-3" /> : <span className="h-1.5 w-1.5 rounded-full bg-current" />}
@@ -308,22 +319,32 @@ export function ChannelStudio({
           })}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
+          {!readOnly && (
+            <span
+              role="status"
+              className={`hidden whitespace-nowrap text-xs font-medium sm:inline ${
+                saveState === 'error' || saveState === 'conflict' ? 'text-red-600' : saveState === 'dirty' && status === 'published' ? 'text-amber-700' : 'text-slate-500'
+              }`}
+            >
+              {saveState === 'saved' ? 'Saved' : saveState === 'error' || saveState === 'conflict' ? 'Not saved' : saveState === 'dirty' && status === 'published' ? 'Unsaved changes' : 'Saving…'}
+            </span>
+          )}
           <button
             type="button"
             onClick={() => setTab('test')}
-            className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 transition hover:border-violet-300 hover:text-violet-700"
+            className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 transition hover:border-brand-500 hover:text-brand-700"
           >
             <Send className="h-3.5 w-3.5" /> Test
           </button>
           <button
             type="button"
-            disabled={isSaving}
-            onClick={() => commitStatus('published')}
-            className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 px-4 py-1.5 text-xs font-bold text-white shadow-md shadow-violet-500/25 transition hover:from-violet-700 hover:to-indigo-700 disabled:opacity-50"
+            disabled={readOnly || busy}
+            onClick={() => void commitStatus('published')}
+            className="flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-brand-600 px-4 py-1.5 text-xs font-bold text-white transition hover:bg-brand-700 disabled:opacity-50"
           >
-            {isSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Rocket className="h-3.5 w-3.5" />}
-            {isSaving ? 'Saving…' : 'Save & publish'}
+            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Rocket className="h-3.5 w-3.5" />}
+            {busy ? 'Saving…' : 'Save & publish'}
           </button>
         </div>
       </header>
@@ -340,7 +361,7 @@ export function ChannelStudio({
             type="button"
             onClick={() => setTab(id)}
             className={`-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-bold transition ${
-              tab === id ? 'border-violet-600 text-violet-700' : 'border-transparent text-slate-400 hover:text-slate-700'
+              tab === id ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-700'
             }`}
           >
             <Icon className="h-3.5 w-3.5" />
@@ -353,10 +374,14 @@ export function ChannelStudio({
       <div className="flex min-h-0 flex-1 flex-col-reverse lg:flex-row">
         <div className="min-w-0 flex-1 overflow-y-auto p-5 [scrollbar-width:thin]">
           <div className="mx-auto max-w-2xl">
-            {tab === 'content' && composer}
+            {tab === 'content' && (
+              <fieldset disabled={readOnly} className="min-w-0">
+                {composer}
+              </fieldset>
+            )}
 
             {tab === 'settings' && (
-              <div className="space-y-4">
+              <fieldset disabled={readOnly} className="min-w-0 space-y-4">
                 <StudioSection title="Sender identity" description="How this message appears in the recipient's app.">
                   <Field label={channel === 'sms' ? 'Sender ID' : 'From / business name'}>
                     <TextInput
@@ -385,23 +410,23 @@ export function ChannelStudio({
                   title="Sending account (BYOP)"
                   description="The connected provider this template sends from — proofs use it too."
                   right={
-                    <a
-                      href="/settings/channels"
-                      className="flex items-center gap-1 text-[10px] font-bold text-violet-600 hover:underline"
+                    <Link
+                      to="/settings/channels"
+                      className="flex items-center gap-1 text-[11px] font-bold text-brand-600 hover:underline"
                     >
                       Manage <ExternalLink className="h-3 w-3" />
-                    </a>
+                    </Link>
                   }
                 >
                   {activeProviders.length === 0 ? (
-                    <div className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px] text-slate-500">
+                    <div className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-500">
                       <PlugZap className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
                       <span>
                         No active {meta.label} account connected.{' '}
-                        <a href="/settings/channels" className="font-bold text-violet-600 hover:underline">
+                        <Link to="/settings/channels" className="font-bold text-brand-600 hover:underline">
                           Connect one
-                        </a>{' '}
-                        in Settings → Channels to send and test.
+                        </Link>{' '}
+                        in Settings → Channels{canTest ? ' to send and test.' : `. ${meta.label} sending is not available in Marbee yet.`}
                       </span>
                     </div>
                   ) : (
@@ -413,20 +438,20 @@ export function ChannelStudio({
                             key={p.id}
                             type="button"
                             onClick={() => patchSettings({ provider_account_id: p.id })}
-                            className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition ${
-                              active ? 'border-violet-400 bg-violet-50/60 ring-2 ring-violet-100' : 'border-slate-200 bg-white hover:border-slate-300'
+                            className={`flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition ${
+                              active ? 'border-brand-500 bg-brand-50/60 ring-2 ring-brand-100' : 'border-slate-200 bg-white hover:border-slate-300'
                             }`}
                           >
                             <span className="min-w-0">
-                              <span className="flex items-center gap-1.5 text-[11px] font-bold text-slate-800">
+                              <span className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
                                 {p.name || p.providerType}
                                 {p.isDefault && (
-                                  <span className="rounded bg-slate-100 px-1 py-0.5 text-[8px] font-bold uppercase text-slate-500">Default</span>
+                                  <span className="rounded bg-slate-100 px-1 py-0.5 text-[11px] font-bold text-slate-500">Default</span>
                                 )}
                               </span>
-                              <span className="block truncate text-[10px] text-slate-400">{p.providerType}</span>
+                              <span className="block truncate text-[11px] text-slate-500">{p.providerType}</span>
                             </span>
-                            {active && <Check className="h-3.5 w-3.5 shrink-0 text-violet-600" />}
+                            {active && <Check className="h-3.5 w-3.5 shrink-0 text-brand-600" />}
                           </button>
                         );
                       })}
@@ -436,11 +461,11 @@ export function ChannelStudio({
 
                 <StudioSection title="Detected variables" description="Merge tags this template will require at send time.">
                   {variables.length === 0 ? (
-                    <p className="text-[11px] text-slate-400">No <code className="rounded bg-slate-100 px-1">{'{{variables}}'}</code> used yet.</p>
+                    <p className="text-xs text-slate-500">No <code className="rounded bg-slate-100 px-1">{'{{variables}}'}</code> used yet.</p>
                   ) : (
                     <div className="flex flex-wrap gap-1.5">
                       {variables.map((v) => (
-                        <span key={v} className="rounded-lg bg-violet-50 px-2 py-1 font-mono text-[10px] font-bold text-violet-700">
+                        <span key={v} className="rounded-lg bg-brand-50 px-2 py-1 font-mono text-[11px] font-bold text-brand-700">
                           {`{{${v}}}`}
                         </span>
                       ))}
@@ -469,8 +494,8 @@ export function ChannelStudio({
                               type="button"
                               onClick={() => patchApproval({ status: o.id })}
                               title={o.description}
-                              className={`rounded-lg border px-2 py-1.5 text-left text-[11px] font-bold transition ${
-                                active ? 'border-violet-400 bg-violet-50 text-violet-800 ring-2 ring-violet-100' : 'border-slate-200 bg-white text-slate-500 hover:border-slate-300'
+                              className={`rounded-lg border px-2 py-1.5 text-left text-xs font-bold transition ${
+                                active ? 'border-brand-500 bg-brand-50 text-brand-700 ring-2 ring-brand-100' : 'border-slate-200 bg-white text-slate-500 hover:border-slate-300'
                               }`}
                             >
                               {o.label}
@@ -499,8 +524,8 @@ export function ChannelStudio({
                                 key={m}
                                 type="button"
                                 onClick={() => patchApproval({ message_type: m })}
-                                className={`rounded-lg border px-2 py-1.5 text-[11px] font-bold capitalize transition ${
-                                  active ? 'border-violet-400 bg-violet-50 text-violet-800' : 'border-slate-200 bg-white text-slate-500 hover:border-slate-300'
+                                className={`rounded-lg border px-2 py-1.5 text-xs font-bold capitalize transition ${
+                                  active ? 'border-brand-500 bg-brand-50 text-brand-700' : 'border-slate-200 bg-white text-slate-500 hover:border-slate-300'
                                 }`}
                               >
                                 {m.replace('_', ' ')}
@@ -510,30 +535,42 @@ export function ChannelStudio({
                         </div>
                       </Field>
                     )}
-                    <p className="text-[10px] text-slate-400">
+                    <p className="text-[11px] text-slate-500">
                       Marbee doesn't submit templates — enter IDs from your{' '}
                       {channel === 'sms' ? 'operator / DLT portal' : channel === 'whatsapp' ? 'WhatsApp Manager' : 'RCS provider console'} after approval.
                     </p>
                   </StudioSection>
                 ) : (
-                  <StudioSection title="Provider approval" description="External registration required before live sends.">
-                    <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/60 p-3 text-[11px] text-amber-800">
-                      <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
-                      <span>No provider approval — publishing enables this for opted-in subscribers.</span>
+                  <StudioSection title="Provider approval" description="Web Push needs no outside registration.">
+                    <div className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
+                      <span>Nothing to do here. Publishing makes the template available for campaigns; only opted-in subscribers receive it.</span>
                     </div>
                   </StudioSection>
                 )}
-              </div>
+              </fieldset>
             )}
 
             {tab === 'test' && (
               <div className="space-y-4">
-                <StudioSection title={meta.recipientLabel} description="Comma, space or Enter to add. Personalized with a sample profile.">
-                  <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-2 focus-within:ring-2 focus-within:ring-violet-100">
+                {!canTest && (
+                  <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+                    <PlugZap className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>
+                      {meta.label} sending is not connected in Marbee yet, so test messages cannot be sent. You can design, check,
+                      preview and publish the template now.
+                    </span>
+                  </div>
+                )}
+                <StudioSection
+                  title={meta.recipientLabel}
+                  description={canTest ? 'A customer email or a subscriber ID. Comma, space or Enter to add. Filled with sample values.' : 'Comma, space or Enter to add. Personalized with a sample profile.'}
+                >
+                  <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-white p-2 focus-within:ring-2 focus-within:ring-brand-100">
                     {recipientList.map((r) => (
-                      <span key={r} className="inline-flex items-center gap-1 rounded-lg bg-violet-100 px-2 py-1 text-[11px] font-semibold text-violet-800">
+                      <span key={r} className="inline-flex items-center gap-1 rounded-lg bg-brand-100 px-2 py-1 text-xs font-semibold text-brand-700">
                         {r}
-                        <button type="button" onClick={() => setRecipients(recipientList.filter((x) => x !== r).join(', '))}>
+                        <button type="button" aria-label={`Remove ${r}`} onClick={() => setRecipients(recipientList.filter((x) => x !== r).join(', '))}>
                           <X className="h-2.5 w-2.5" />
                         </button>
                       </span>
@@ -550,26 +587,28 @@ export function ChannelStudio({
                         }
                       }}
                       onBlur={() => recipientDraft && addRecipient(recipientDraft)}
+                      disabled={!canTest}
+                      aria-label={meta.recipientLabel}
                       placeholder={recipientList.length ? 'Add another…' : meta.recipientPlaceholder}
-                      className="min-w-[140px] flex-1 bg-transparent px-1 py-1 text-[11px] outline-hidden"
+                      className="min-w-[140px] flex-1 bg-transparent px-1 py-1 text-xs outline-hidden"
                     />
                   </div>
                 </StudioSection>
 
                 <StudioSection title="Send from" description="Proofs are dispatched through this connected account.">
                   {selectedProvider ? (
-                    <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2">
-                      <span className="flex items-center gap-2 text-[11px] font-bold text-slate-800">
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2">
+                      <span className="flex items-center gap-2 text-xs font-bold text-slate-800">
                         <PlugZap className="h-4 w-4 text-emerald-500" />
                         {selectedProvider.name || selectedProvider.providerType}
-                        <span className="font-mono text-[10px] font-normal text-slate-400">{selectedProvider.providerType}</span>
+                        <span className="font-mono text-[11px] font-normal text-slate-500">{selectedProvider.providerType}</span>
                       </span>
-                      <button type="button" onClick={() => setTab('settings')} className="text-[10px] font-bold text-violet-600 hover:underline">
+                      <button type="button" onClick={() => setTab('settings')} className="text-[11px] font-bold text-brand-600 hover:underline">
                         Change
                       </button>
                     </div>
                   ) : (
-                    <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/60 p-3 text-[11px] text-amber-800">
+                    <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/60 p-3 text-xs text-amber-800">
                       <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
                       <span>
                         No sending account selected.{' '}
@@ -585,13 +624,16 @@ export function ChannelStudio({
                 <StudioSection title={`Preflight ${failing === 0 ? '· all clear' : `· ${failing} to review`}`}>
                   <div className="space-y-1.5">
                     {checks.map((c, i) => (
-                      <div key={i} className="flex items-center gap-1.5 text-[11px]">
+                      <div key={i} className="flex items-center gap-1.5 text-xs">
                         {c.ok ? (
                           <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
                         ) : (
                           <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-amber-500" />
                         )}
-                        <span className={c.ok ? 'text-slate-600' : 'font-semibold text-amber-700'}>{c.label}</span>
+                        <span className={c.ok ? 'text-slate-600' : 'font-semibold text-amber-700'}>
+                          {c.label}
+                          {!c.ok && c.blocking && ' (needed to publish)'}
+                        </span>
                       </div>
                     ))}
                   </div>
@@ -599,9 +641,18 @@ export function ChannelStudio({
 
                 <button
                   type="button"
-                  disabled={sending || recipientList.length === 0 || !selectedProvider}
-                  onClick={runSend}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 py-2.5 text-xs font-bold text-white shadow-md shadow-violet-500/25 transition hover:from-violet-700 hover:to-indigo-700 disabled:opacity-50"
+                  disabled={!canTest || sending || recipientList.length === 0 || !selectedProvider || blockers.length > 0 || !maySend}
+                  title={
+                    !canTest
+                      ? `${meta.label} sending is not connected yet`
+                      : !maySend
+                        ? 'Your role cannot send messages'
+                        : blockers.length
+                          ? 'Fix the points under Preflight first'
+                          : undefined
+                  }
+                  onClick={() => void runSend()}
+                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-brand-600 py-2.5 text-xs font-bold text-white transition hover:bg-brand-700 disabled:opacity-50"
                 >
                   {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                   {sending ? 'Sending…' : `Send test${recipientList.length ? ` (${recipientList.length})` : ''}`}
@@ -611,11 +662,13 @@ export function ChannelStudio({
                   <StudioSection title="Sent this session">
                     <div className="space-y-1">
                       {history.map((h) => (
-                        <div key={h.id} className="flex items-center justify-between text-[10.5px] text-slate-500">
-                          <span className="flex items-center gap-1.5">
-                            <History className="h-3 w-3" /> {h.to.join(', ')}
+                        <div key={h.id} className="flex items-center justify-between text-[11px] text-slate-500">
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <History className="h-3 w-3 shrink-0" /> <span className="truncate">{h.to}</span>
                           </span>
-                          <span>{h.at}</span>
+                          <span className={`shrink-0 pl-3 ${h.error ? 'max-w-[60%] text-right text-red-600' : ''}`}>
+                            {h.error ? `Failed: ${h.error}` : 'Accepted by the push service'} · {h.at}
+                          </span>
                         </div>
                       ))}
                     </div>
@@ -629,7 +682,7 @@ export function ChannelStudio({
         {/* preview column */}
         <aside className="flex max-h-[46vh] w-full shrink-0 flex-col border-b border-slate-200 bg-[radial-gradient(circle_at_1px_1px,rgba(15,23,42,0.06)_1px,transparent_0)] [background-size:16px_16px] lg:max-h-none lg:w-[420px] lg:border-b-0 lg:border-l">
           <div className="flex items-center justify-between border-b border-slate-200 bg-white/70 px-4 py-2 backdrop-blur">
-            <span className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500">
+            <span className="flex items-center gap-1.5 text-xs font-bold text-slate-500">
               <Smartphone className="h-3.5 w-3.5" /> Live preview
             </span>
             {channel === 'web_push' && (
@@ -639,8 +692,8 @@ export function ChannelStudio({
                     key={s}
                     type="button"
                     onClick={() => setPushSurface(s)}
-                    className={`flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-bold capitalize transition ${
-                      pushSurface === s ? 'bg-violet-600 text-white' : 'text-slate-400'
+                    className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold capitalize transition ${
+                      pushSurface === s ? 'bg-brand-600 text-white' : 'text-slate-500'
                     }`}
                   >
                     {s === 'desktop' ? <Monitor className="h-3 w-3" /> : <Smartphone className="h-3 w-3" />}
@@ -653,15 +706,15 @@ export function ChannelStudio({
           <div className="flex flex-1 items-start justify-center overflow-y-auto p-6 [scrollbar-width:thin]">
             <div className="origin-top scale-95">{preview}</div>
           </div>
-          <div className="border-t border-slate-200 bg-white/70 px-4 py-2 text-center text-[10px] text-slate-400 backdrop-blur">
+          <div className="border-t border-slate-200 bg-white/70 px-4 py-2 text-center text-[11px] text-slate-500 backdrop-blur">
             Rendered with sample data · {variables.length} variable{variables.length === 1 ? '' : 's'}
           </div>
         </aside>
       </div>
 
       {toast && (
-        <div className="fixed bottom-6 right-6 z-[100] flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white shadow-2xl animate-in slide-in-from-bottom-5">
-          <Sparkles className="h-4 w-4 text-violet-400" />
+        <div className="fixed bottom-6 right-6 z-[100] flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-bold text-white shadow-2xl animate-in slide-in-from-bottom-5">
+          <Sparkles className="h-4 w-4 text-brand-500" />
           {toast}
         </div>
       )}

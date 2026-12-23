@@ -2303,7 +2303,7 @@ export const EMAIL_MODULE_LIBRARY: EmailModuleCategory[] = [
   { id: 'discounts_sales', name: 'Discounts and Sales', icon: BadgePercent, blurb: 'Coupons, % off & flash sales', modules: discountModules },
   { id: 'surveys_nps', name: 'Surveys, NPS, Votes, Forms', icon: Star, blurb: 'NPS, ratings & polls', modules: surveyModules },
   { id: 'gamifications', name: 'Gamifications', icon: Gamepad2, blurb: 'Scratch, spin & streaks', modules: gamificationModules },
-  { id: 'countdown_timers', name: 'Countdown Timers', icon: Timer, blurb: 'Digit blocks & urgency strips', modules: countdownModules },
+  { id: 'countdown_timers', name: 'Countdown Timers', icon: Timer, blurb: 'Fixed numbers you type; emails cannot count down', modules: countdownModules },
 ];
 
 export const EMAIL_MODULE_CATEGORY_MAP: Record<string, EmailModuleCategory> = Object.fromEntries(

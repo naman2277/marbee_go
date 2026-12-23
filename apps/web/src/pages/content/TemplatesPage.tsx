@@ -14,9 +14,10 @@ import {
   Smartphone,
   Sparkles,
   Trash2,
+  TriangleAlert,
   X,
 } from 'lucide-react';
-import { Button } from '@/components/ui';
+import { Button, EmptyState } from '@/components/ui';
 import { CreateTemplateModal } from '@/components/content-templates/CreateTemplateModal';
 import { ConfirmDialog } from '@/components/audiences/ConfirmDialog';
 import { useAuth } from '@/contexts/AuthContext';
@@ -27,6 +28,7 @@ import {
   templateStatusMeta,
   type ContentChannel,
 } from '@/lib/content-templates';
+import { PERMISSIONS } from '@/lib/permissions';
 import { formatSchemaDate } from '@/lib/schema-stats';
 
 const CHANNEL_CARDS: Array<{
@@ -34,14 +36,13 @@ const CHANNEL_CARDS: Array<{
   label: string;
   icon: typeof Mail;
   fg: string;
-  ring: string;
-  grad: string;
 }> = [
-  { id: 'email', label: 'Email', icon: Mail, fg: 'text-violet-600', ring: 'ring-violet-500/60', grad: 'from-violet-500/15 to-violet-500/0' },
-  { id: 'rcs', label: 'RCS', icon: Smartphone, fg: 'text-indigo-600', ring: 'ring-indigo-500/60', grad: 'from-indigo-500/15 to-indigo-500/0' },
-  { id: 'sms', label: 'SMS', icon: MessageSquare, fg: 'text-sky-600', ring: 'ring-sky-500/60', grad: 'from-sky-500/15 to-sky-500/0' },
-  { id: 'whatsapp', label: 'WhatsApp', icon: MessageSquare, fg: 'text-emerald-600', ring: 'ring-emerald-500/60', grad: 'from-emerald-500/15 to-emerald-500/0' },
-  { id: 'web_push', label: 'Web Push', icon: Bell, fg: 'text-amber-600', ring: 'ring-amber-500/60', grad: 'from-amber-500/15 to-amber-500/0' },
+  // The same colour per channel as in Campaigns (ChannelBadge).
+  { id: 'email', label: 'Email', icon: Mail, fg: 'text-sky-600' },
+  { id: 'rcs', label: 'RCS', icon: Smartphone, fg: 'text-violet-600' },
+  { id: 'sms', label: 'SMS', icon: MessageSquare, fg: 'text-amber-600' },
+  { id: 'whatsapp', label: 'WhatsApp', icon: MessageSquare, fg: 'text-green-600' },
+  { id: 'web_push', label: 'Web Push', icon: Bell, fg: 'text-indigo-600' },
 ];
 
 type SortKey = 'recent' | 'name' | 'channel';
@@ -69,7 +70,9 @@ function Ring({ value, total, className }: { value: number; total: number; class
 }
 
 export function TemplatesPage() {
-  const { tenantId, environment } = useAuth();
+  const { tenantId, environment, hasPermission, accessLoading } = useAuth();
+  const canEdit = hasPermission(PERMISSIONS.CONTENT_MANAGE);
+  const viewOnly = !canEdit && !accessLoading;
   const navigate = useNavigate();
 
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -80,6 +83,7 @@ export function TemplatesPage() {
   const [sort, setSort] = useState<SortKey>('recent');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const toggleId = (id: string) =>
     setSelectedIds((prev) => {
@@ -89,9 +93,15 @@ export function TemplatesPage() {
     });
   const clearSelection = () => setSelectedIds(new Set());
 
-  const { data: templates = [], refetch } = useQuery({
+  const {
+    data: templates = [],
+    refetch,
+    isLoading,
+    isError,
+  } = useQuery({
     queryKey: ['content-templates', tenantId, environment],
     queryFn: () => fetchContentTemplates(tenantId, environment),
+    enabled: Boolean(tenantId),
     staleTime: 0,
     refetchOnMount: true,
   });
@@ -102,17 +112,29 @@ export function TemplatesPage() {
       if (result.error) throw new Error(result.error);
       return result.template;
     },
+    onMutate: () => setActionError(null),
     onSuccess: (newTpl) => {
       refetch();
       if (newTpl) navigate(`/content/templates/${newTpl.id}`);
     },
+    onError: (e) => setActionError(`The template was not duplicated. ${e.message}`),
   });
 
   const deleteMutation = useMutation({
     mutationFn: async (id: string) => {
-      await deleteContentTemplate(id);
+      const { error } = await deleteContentTemplate(id);
+      if (error) throw new Error(error);
+      return id;
     },
-    onSuccess: () => {
+    onMutate: () => setActionError(null),
+    onSuccess: (id) =>
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      }),
+    onError: (e) => setActionError(`The template was not deleted. ${e.message}`),
+    onSettled: () => {
       setSingleDelete(null);
       refetch();
     },
@@ -120,11 +142,20 @@ export function TemplatesPage() {
 
   const bulkDeleteMutation = useMutation({
     mutationFn: async (ids: string[]) => {
-      await Promise.all(ids.map((id) => deleteContentTemplate(id)));
+      const failed: Array<{ id: string; error: string }> = [];
+      for (const id of ids) {
+        const { error } = await deleteContentTemplate(id).catch((e: Error) => ({ error: e.message }));
+        if (error) failed.push({ id, error });
+      }
+      return { total: ids.length, failed };
     },
-    onSuccess: () => {
+    onMutate: () => setActionError(null),
+    onSuccess: ({ total, failed }) => {
+      setSelectedIds(new Set(failed.map((f) => f.id)));
+      if (failed.length) setActionError(`${total - failed.length} of ${total} deleted. ${failed[0].error}`);
+    },
+    onSettled: () => {
       setBulkDeleteOpen(false);
-      clearSelection();
       refetch();
     },
   });
@@ -178,16 +209,20 @@ export function TemplatesPage() {
       else filteredIds.forEach((id) => next.add(id));
       return next;
     });
-  const selectedNames = filtered.filter((t) => selectedIds.has(t.id)).map((t) => t.name);
+  // Also templates hidden by the current filter: what the dialog names is exactly what is deleted.
+  const selected = templates.filter((t) => selectedIds.has(t.id));
+  const hiddenSelected = selected.length - selectedInView.length;
+  const selectedNames = selected.map((t) => t.name);
+  const filtering = Boolean(search.trim()) || selectedChannel !== 'all';
 
   return (
-    <div className="mx-auto max-w-7xl animate-in fade-in space-y-6 select-none">
+    <div className="mx-auto max-w-7xl animate-in fade-in space-y-6">
       {/* header */}
       <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-lg font-black text-slate-900">Message Templates</h1>
-          <p className="text-xs text-slate-500">
-            {totalCount} template{totalCount === 1 ? '' : 's'} · {publishedCount} live across 5 channels
+          <h1 className="text-2xl font-bold text-slate-900">Message Templates</h1>
+          <p className="mt-1 text-slate-500">
+            {isLoading || isError ? 'Email, SMS, WhatsApp, RCS and web push' : `${totalCount} template${totalCount === 1 ? '' : 's'} · ${publishedCount} published across 5 channels`}
           </p>
         </div>
       </div>
@@ -203,22 +238,22 @@ export function TemplatesPage() {
             <button
               type="button"
               key={card.id}
+              aria-pressed={isSelected}
               onClick={() => setSelectedChannel(isSelected ? 'all' : card.id)}
-              className={`group relative overflow-hidden rounded-2xl border bg-white p-4 text-left shadow-2xs transition-all ${
+              className={`group relative overflow-hidden rounded-xl border bg-white p-4 text-left shadow-sm transition-all ${
                 isSelected
-                  ? `border-transparent ring-2 ${card.ring}`
-                  : 'border-slate-200/90 hover:border-slate-300 hover:shadow-md'
+                  ? 'border-brand-600 ring-1 ring-brand-600'
+                  : 'border-slate-200 hover:border-slate-300 hover:shadow-md'
               }`}
             >
-              <div className={`pointer-events-none absolute inset-0 bg-gradient-to-br ${card.grad}`} />
               <div className="relative flex items-start justify-between">
                 <div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">{card.label}</span>
-                  <div className="mt-2 text-2xl font-black leading-none text-slate-900">
+                  <span className="text-xs font-semibold text-slate-600">{card.label}</span>
+                  <div className="mt-2 text-2xl font-bold leading-none text-slate-900">
                     {stat.published}
-                    <span className="text-base font-bold text-slate-300"> / {stat.total}</span>
+                    <span className="text-base font-semibold text-slate-400"> / {stat.total}</span>
                   </div>
-                  <span className="mt-1 block text-[10px] font-semibold text-slate-400">
+                  <span className="mt-1 block text-[11px] text-slate-500">
                     {drafts > 0 ? `${drafts} draft${drafts === 1 ? '' : 's'}` : 'Published / Total'}
                   </span>
                 </div>
@@ -233,7 +268,7 @@ export function TemplatesPage() {
       </div>
 
       {/* toolbar */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200/90 bg-white p-3 shadow-2xs sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-sm sm:flex-row sm:items-center sm:justify-between">
         <div className="relative flex-1 sm:max-w-sm">
           <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
           <input
@@ -241,16 +276,17 @@ export function TemplatesPage() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search templates…"
-            className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50/60 pl-9 pr-4 text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:border-violet-500 focus:bg-white focus:outline-hidden"
+            aria-label="Search templates"
+            className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-hidden"
           />
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {selectedChannel !== 'all' && (
             <button
               type="button"
               onClick={() => setSelectedChannel('all')}
-              className="rounded-lg px-2 text-xs font-bold text-violet-600 hover:underline"
+              className="rounded-lg px-2 text-xs font-semibold text-brand-600 hover:underline"
             >
               Clear filter
             </button>
@@ -259,27 +295,30 @@ export function TemplatesPage() {
           <select
             value={sort}
             onChange={(e) => setSort(e.target.value as SortKey)}
-            className="h-9 cursor-pointer rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-600 focus:border-violet-500 focus:outline-hidden"
+            aria-label="Sort templates"
+            className="h-9 cursor-pointer rounded-lg border border-slate-200 bg-white px-2.5 text-sm text-slate-700 focus:border-brand-500 focus:outline-hidden"
           >
             <option value="recent">Most recent</option>
             <option value="name">Name A–Z</option>
             <option value="channel">Channel</option>
           </select>
 
-          <div className="flex rounded-xl border border-slate-200 bg-white p-0.5">
+          <div className="flex rounded-lg border border-slate-200 bg-white p-0.5">
             <button
               type="button"
               onClick={() => setView('table')}
-              className={`rounded-lg p-1.5 transition ${view === 'table' ? 'bg-slate-900 text-white' : 'text-slate-400 hover:text-slate-700'}`}
+              className={`rounded-lg p-1.5 transition ${view === 'table' ? 'bg-brand-50 text-brand-700' : 'text-slate-500 hover:text-slate-700'}`}
               title="Table view"
+              aria-pressed={view === 'table'}
             >
               <Rows3 className="h-4 w-4" />
             </button>
             <button
               type="button"
               onClick={() => setView('grid')}
-              className={`rounded-lg p-1.5 transition ${view === 'grid' ? 'bg-slate-900 text-white' : 'text-slate-400 hover:text-slate-700'}`}
+              className={`rounded-lg p-1.5 transition ${view === 'grid' ? 'bg-brand-50 text-brand-700' : 'text-slate-500 hover:text-slate-700'}`}
               title="Grid view"
+              aria-pressed={view === 'grid'}
             >
               <LayoutGrid className="h-4 w-4" />
             </button>
@@ -287,7 +326,9 @@ export function TemplatesPage() {
 
           <Button
             onClick={() => setCreateModalOpen(true)}
-            className="flex h-9 items-center gap-1.5 rounded-xl bg-violet-600 px-4 text-xs font-bold text-white shadow-lg shadow-violet-500/25 transition-all hover:bg-violet-700"
+            disabled={!canEdit}
+            title={viewOnly ? 'Your role can view templates, not change them' : undefined}
+            className="h-9 gap-1.5 whitespace-nowrap"
           >
             <Plus className="h-4 w-4" />
             Create Template
@@ -295,21 +336,37 @@ export function TemplatesPage() {
         </div>
       </div>
 
+      {viewOnly && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          View only. Your role cannot create, change or delete templates; a workspace admin can give you “Manage content”.
+        </div>
+      )}
+      {actionError && (
+        <div role="alert" className="flex items-start justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+          <span>{actionError}</span>
+          <button type="button" onClick={() => setActionError(null)} aria-label="Close message">
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* bulk selection bar */}
       {selectedIds.size > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-violet-200 bg-violet-50 px-4 py-2.5 shadow-2xs animate-in fade-in slide-in-from-top-1">
-          <div className="flex items-center gap-3 text-xs font-bold text-violet-800">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-brand-100 bg-brand-50 px-4 py-2.5 shadow-sm animate-in fade-in slide-in-from-top-1">
+          <div className="flex items-center gap-3 text-xs font-semibold text-brand-700">
             <button
               type="button"
               onClick={clearSelection}
-              className="flex h-6 w-6 items-center justify-center rounded-lg text-violet-500 transition hover:bg-violet-100"
+              className="flex h-6 w-6 items-center justify-center rounded-lg text-brand-500 transition hover:bg-brand-100"
               title="Clear selection"
             >
               <X className="h-4 w-4" />
             </button>
-            <span>{selectedIds.size} selected</span>
+            <span>
+              {selectedIds.size} selected{hiddenSelected > 0 ? ` (${hiddenSelected} not shown by the filter)` : ''}
+            </span>
             {!allInViewSelected && filteredIds.length > selectedInView.length && (
-              <button type="button" onClick={toggleAllInView} className="font-bold text-violet-600 hover:underline">
+              <button type="button" onClick={toggleAllInView} className="font-semibold text-brand-600 hover:underline">
                 Select all {filteredIds.length}
               </button>
             )}
@@ -318,7 +375,7 @@ export function TemplatesPage() {
             type="button"
             onClick={() => setBulkDeleteOpen(true)}
             disabled={bulkDeleteMutation.isPending}
-            className="flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-rose-700 disabled:opacity-50"
+            className="flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white shadow-sm transition hover:bg-red-700 disabled:opacity-50"
           >
             <Trash2 className="h-3.5 w-3.5" />
             {bulkDeleteMutation.isPending ? 'Deleting…' : `Delete ${selectedIds.size}`}
@@ -327,22 +384,56 @@ export function TemplatesPage() {
       )}
 
       {/* results */}
-      {filtered.length === 0 ? (
-        <div className="rounded-2xl border border-slate-200/90 bg-white p-12 text-center shadow-2xs">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-violet-50 text-violet-600 shadow-inner">
-            <Sparkles className="h-7 w-7" />
-          </div>
-          <h3 className="mt-4 text-base font-bold text-slate-900">No templates yet</h3>
-          <p className="mx-auto mt-1 max-w-sm text-xs text-slate-500">
-            Create a template to design and preview email, SMS, WhatsApp, RCS or web push messages.
-          </p>
-          <Button
-            onClick={() => setCreateModalOpen(true)}
-            className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-xl bg-violet-600 px-5 text-xs font-bold text-white shadow-md shadow-violet-500/20 hover:bg-violet-700"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Create Template
-          </Button>
+      {isLoading ? (
+        <div className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm" aria-busy="true" aria-label="Loading templates">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="flex items-center gap-3 px-5 py-4">
+              <div className="h-8 w-8 animate-pulse rounded-lg bg-slate-100" />
+              <div className="h-3 w-48 animate-pulse rounded bg-slate-100" />
+            </div>
+          ))}
+        </div>
+      ) : isError ? (
+        <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
+          <EmptyState
+            icon={TriangleAlert}
+            title="Templates could not be loaded"
+            description="The server did not answer. Your templates are safe; check your connection and try again."
+            action={<Button onClick={() => void refetch()}>Try again</Button>}
+          />
+        </div>
+      ) : filtered.length === 0 && filtering ? (
+        <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
+          <EmptyState
+            icon={Search}
+            title="No templates match"
+            description="Try another word or channel."
+            action={
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setSearch('');
+                  setSelectedChannel('all');
+                }}
+              >
+                Clear search and filter
+              </Button>
+            }
+          />
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
+          <EmptyState
+            icon={Sparkles}
+            title="No templates yet"
+            description="Create a template to design and preview email, SMS, WhatsApp, RCS or web push messages."
+            action={
+              <Button onClick={() => setCreateModalOpen(true)} disabled={!canEdit} className="gap-1.5">
+                <Plus className="h-4 w-4" />
+                Create Template
+              </Button>
+            }
+          />
         </div>
       ) : view === 'grid' ? (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -355,8 +446,8 @@ export function TemplatesPage() {
               <div
                 key={tpl.id}
                 onClick={() => navigate(`/content/templates/${tpl.id}`)}
-                className={`group relative flex cursor-pointer flex-col rounded-2xl border bg-white p-4 shadow-2xs transition-all hover:border-violet-300 hover:shadow-md ${
-                  checked ? 'border-violet-400 ring-2 ring-violet-100' : 'border-slate-200/90'
+                className={`group relative flex cursor-pointer flex-col rounded-xl border bg-white p-4 shadow-sm transition-all hover:border-brand-500 hover:shadow-md ${
+                  checked ? 'border-brand-500 ring-2 ring-brand-100' : 'border-slate-200'
                 }`}
               >
                 <div className="flex items-center justify-between">
@@ -366,22 +457,30 @@ export function TemplatesPage() {
                       checked={checked}
                       onClick={(e) => e.stopPropagation()}
                       onChange={() => toggleId(tpl.id)}
-                      className={`h-3.5 w-3.5 cursor-pointer accent-violet-600 transition-opacity ${checked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
+                      disabled={!canEdit}
+                      aria-label={`Select ${tpl.name}`}
+                      className="h-3.5 w-3.5 cursor-pointer accent-brand-600"
                     />
-                    <span className={`flex h-9 w-9 items-center justify-center rounded-xl bg-slate-50 ${card.fg}`}>
+                    <span className={`flex h-9 w-9 items-center justify-center rounded-lg bg-slate-50 ${card.fg}`}>
                       <Icon className="h-4 w-4" />
                     </span>
                   </div>
-                  <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${st.chip}`}>
+                  <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium ${st.chip}`}>
                     <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
                     {st.label}
                   </span>
                 </div>
                 <div className="mt-3 flex-1">
-                  <div className="font-bold text-slate-900 group-hover:text-violet-700">{tpl.name}</div>
-                  <div className="font-mono text-[10px] text-slate-400">/{tpl.slug}</div>
+                  <Link
+                    to={`/content/templates/${tpl.id}`}
+                    onClick={(e) => e.stopPropagation()}
+                    className="break-words text-sm font-semibold text-slate-900 group-hover:text-brand-700"
+                  >
+                    {tpl.name}
+                  </Link>
+                  <div className="font-mono text-[11px] text-slate-500">/{tpl.slug}</div>
                 </div>
-                <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 text-[10px] font-semibold text-slate-400">
+                <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 text-[11px] text-slate-500">
                   <span>{card.label}</span>
                   <span>{formatSchemaDate(tpl.updated_at)}</span>
                 </div>
@@ -390,10 +489,10 @@ export function TemplatesPage() {
           })}
         </div>
       ) : (
-        <div className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-2xs">
-          <table className="w-full text-left text-xs">
+        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+          <table className="w-full min-w-[860px] text-left text-sm">
             <thead>
-              <tr className="border-b border-slate-100 bg-slate-50/70 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              <tr className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                 <th className="w-10 py-3.5 pl-5 pr-1">
                   <input
                     type="checkbox"
@@ -402,7 +501,9 @@ export function TemplatesPage() {
                       if (el) el.indeterminate = selectedInView.length > 0 && !allInViewSelected;
                     }}
                     onChange={toggleAllInView}
-                    className="h-3.5 w-3.5 cursor-pointer accent-violet-600"
+                    disabled={!canEdit}
+                    aria-label="Select all templates"
+                    className="h-3.5 w-3.5 cursor-pointer accent-brand-600"
                     title={allInViewSelected ? 'Clear selection' : 'Select all'}
                   />
                 </th>
@@ -426,29 +527,31 @@ export function TemplatesPage() {
                   <tr
                     key={tpl.id}
                     onClick={() => navigate(`/content/templates/${tpl.id}`)}
-                    className={`group cursor-pointer transition ${checked ? 'bg-violet-50/60' : 'hover:bg-slate-50/80'}`}
+                    className={`group cursor-pointer transition ${checked ? 'bg-brand-50/60' : 'hover:bg-slate-50/80'}`}
                   >
                     <td className="py-3.5 pl-5 pr-1" onClick={(e) => e.stopPropagation()}>
                       <input
                         type="checkbox"
                         checked={checked}
                         onChange={() => toggleId(tpl.id)}
-                        className={`h-3.5 w-3.5 cursor-pointer accent-violet-600 transition-opacity ${checked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
+                        disabled={!canEdit}
+                        aria-label={`Select ${tpl.name}`}
+                        className="h-3.5 w-3.5 cursor-pointer accent-brand-600"
                       />
                     </td>
                     <td className="px-3 py-3.5">
                       <div className="flex items-center gap-3">
-                        <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-50 ${card.fg}`}>
+                        <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-50 ${card.fg}`}>
                           <Icon className="h-4 w-4" />
                         </div>
                         <div>
-                          <span className="font-bold text-slate-900 transition group-hover:text-violet-700">{tpl.name}</span>
-                          <span className="block font-mono text-[10px] text-slate-400">/{tpl.slug}</span>
+                          <span className="break-words font-semibold text-slate-900 transition group-hover:text-brand-700">{tpl.name}</span>
+                          <span className="block font-mono text-[11px] text-slate-500">/{tpl.slug}</span>
                         </div>
                       </div>
                     </td>
                     <td className="px-4 py-3.5">
-                      <span className={`inline-flex items-center gap-1.5 rounded-lg bg-slate-50 px-2.5 py-1 text-[11px] font-bold ${card.fg}`}>
+                      <span className={`inline-flex items-center gap-1.5 rounded-lg bg-slate-50 px-2.5 py-1 text-xs font-semibold ${card.fg}`}>
                         {card.label}
                       </span>
                     </td>
@@ -456,32 +559,34 @@ export function TemplatesPage() {
                       {tpl.channel === 'email' ? (
                         <div className="flex items-center gap-1.5">
                           {enabledVersions.includes('html') && (
-                            <span className="rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[10px] font-bold text-violet-700">HTML</span>
+                            <span className="rounded border border-brand-100 bg-brand-50 px-1.5 py-0.5 text-[11px] font-semibold text-brand-700">HTML</span>
                           )}
                           {enabledVersions.includes('amp') && (
-                            <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">AMP ⚡</span>
+                            <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-700">AMP ⚡</span>
                           )}
                           {enabledVersions.includes('text') && (
-                            <span className="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">TXT</span>
+                            <span className="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-600">TXT</span>
                           )}
                         </div>
                       ) : (
-                        <span className="font-mono text-[11px] text-slate-400">Standard</span>
+                        <span className="text-xs text-slate-500">Standard</span>
                       )}
                     </td>
                     <td className="px-4 py-3.5">
-                      <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-bold ${st.chip}`}>
+                      <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${st.chip}`}>
                         <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
                         {st.label}
                       </span>
                     </td>
-                    <td className="px-4 py-3.5 font-medium text-slate-500">{formatSchemaDate(tpl.updated_at)}</td>
+                    <td className="whitespace-nowrap px-4 py-3.5 text-slate-500">{formatSchemaDate(tpl.updated_at)}</td>
                     <td className="px-5 py-3.5 text-right" onClick={(e) => e.stopPropagation()}>
-                      <div className="flex items-center justify-end gap-1.5 opacity-60 transition group-hover:opacity-100">
+                      <div className="flex items-center justify-end gap-1.5">
                         <button
                           type="button"
                           onClick={() => duplicateMutation.mutate(tpl.id)}
-                          className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                          disabled={!canEdit || duplicateMutation.isPending}
+                          aria-label={`Duplicate ${tpl.name}`}
+                          className="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
                           title="Duplicate"
                         >
                           <Copy className="h-3.5 w-3.5" />
@@ -489,14 +594,16 @@ export function TemplatesPage() {
                         <button
                           type="button"
                           onClick={() => setSingleDelete({ id: tpl.id, name: tpl.name })}
-                          className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-rose-600"
+                          disabled={!canEdit}
+                          aria-label={`Delete ${tpl.name}`}
+                          className="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40"
                           title="Delete"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
                         <Link
                           to={`/content/templates/${tpl.id}`}
-                          className="ml-1 inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white transition hover:bg-violet-600"
+                          className="ml-1 inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-brand-700"
                         >
                           Open Studio
                           <ArrowUpRight className="h-3 w-3" />
@@ -523,8 +630,9 @@ export function TemplatesPage() {
         <ConfirmDialog
           open={Boolean(singleDelete)}
           title="Delete Template"
-          message={`Are you sure you want to delete "${singleDelete.name}"? This action cannot be undone.`}
+          message={`Are you sure you want to delete "${singleDelete.name}"? This action cannot be undone. Campaigns that already copied its content keep their copy.`}
           confirmLabel="Delete"
+          loading={deleteMutation.isPending}
           onConfirm={() => deleteMutation.mutate(singleDelete.id)}
           onCancel={() => setSingleDelete(null)}
         />
@@ -533,14 +641,15 @@ export function TemplatesPage() {
       {bulkDeleteOpen && (
         <ConfirmDialog
           open={bulkDeleteOpen}
-          title={`Delete ${selectedIds.size} template${selectedIds.size === 1 ? '' : 's'}`}
+          title={`Delete ${selected.length} template${selected.length === 1 ? '' : 's'}`}
           message={`This permanently deletes ${
             selectedNames.length <= 3
               ? selectedNames.map((n) => `"${n}"`).join(', ')
               : `${selectedNames.slice(0, 3).map((n) => `"${n}"`).join(', ')} and ${selectedNames.length - 3} more`
           }. This action cannot be undone.`}
-          confirmLabel={`Delete ${selectedIds.size}`}
-          onConfirm={() => bulkDeleteMutation.mutate([...selectedIds])}
+          confirmLabel={`Delete ${selected.length}`}
+          loading={bulkDeleteMutation.isPending}
+          onConfirm={() => bulkDeleteMutation.mutate(selected.map((t) => t.id))}
           onCancel={() => setBulkDeleteOpen(false)}
         />
       )}
