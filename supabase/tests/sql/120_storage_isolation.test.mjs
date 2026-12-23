@@ -25,7 +25,8 @@ for (const f of files.filter((f) => num(f) < 120)) {
 await db.exec(`GRANT USAGE ON SCHEMA storage TO anon, authenticated;
   GRANT SELECT, INSERT, UPDATE, DELETE ON storage.objects TO anon, authenticated;`);
 
-const s120 = strip(readFileSync('supabase/sql/120_storage_buckets_tenant_isolation.sql', 'utf8'));
+// Line endings differ between checkouts (CRLF on Windows); the check below is found by its text.
+const s120 = strip(readFileSync('supabase/sql/120_storage_buckets_tenant_isolation.sql', 'utf8')).replace(/\r\n/g, '\n');
 await db.exec(s120);
 await db.exec(s120);
 ok(true, '120 runs (twice)');
