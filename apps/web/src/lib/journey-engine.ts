@@ -333,6 +333,64 @@ export type StateAction = 'pause' | 'resume' | 'close' | 'reopen' | 'stop';
 export const setJourneyState = (id: string, action: StateAction) => call<{ state: JourneyState }>('journey_set_state', { p_journey_id: id, p_action: action });
 export const testJourney = (id: string, customers: string[], choices: Record<string, unknown> = {}) => call<TestResult>('journey_test', { p_journey_id: id, p_customer_ids: customers, p_choices: choices });
 export const fetchJourneyStats = (id: string) => call<JourneyStats>('journey_stats', { p_journey_id: id });
+/** What people travel on: the newest published drawing. */
+export async function fetchPublishedCanvas(id: string): Promise<unknown> {
+  const { data, error } = await supabase.from('journey_published_versions').select('canvas').eq('journey_id', id).order('version_no', { ascending: false }).limit(1);
+  if (error) throw new Error(error.message);
+  if (!data?.length) throw new Error('No published version');
+  return data[0].canvas;
+}
+
+export type JourneyReport = {
+  state: JourneyState; days: number; since: string; timezone: string; /** People the times, ways and reasons are based on. */ sample: number;
+  people?: { entered: number; completed: number; inside: number; goal: number; exited: number; failed: number; anonymous: number };
+  daily: { day: string; entered: number; completed: number; left: number; goal: number }[];
+  versions: { version_no: number; entered: number; completed: number; left: number; inside: number; goal: number }[];
+  steps: Record<string, { label: string | null; type: string; version_no: number }>;
+  now: Record<string, { n: number; oldest: string; retrying: number; due: number; hour: number; day: number; later: number }>;
+  duration: { median: number | null; p90: number | null; goal_median: number | null };
+  times: Record<string, { median: number; p90: number }>;
+  paths: { node: string; out: string; n: number; goal: number; completed: number }[];
+  problems: { node: string; event: string; why: string; n: number }[];
+  message_days: Record<string, { delivered: number; clicked: number; failed: number }>;
+  click_hours: number[]; browsers: { name: string; delivered: number; clicked: number }[];
+  calls: Record<string, { calls: number; done: number; failed: number; open: number; retried: number; seconds: number | null; last_error: string | null }>;
+};
+export async function fetchJourneyReport(id: string, days: number): Promise<JourneyReport> {
+  try { return await call<JourneyReport>('journey_report', { p_journey_id: id, p_days: days }); }
+  catch (e) { if (e instanceof EngineMissingError) throw new Error('The report is not installed in this database yet. Run supabase/sql/184_journey_report.sql once in the SQL editor.'); throw e; }
+}
+export type ReportStep = { id: string; label: string; type: string; /** Not in the published drawing any more. */ old: boolean; title: string; outs: Record<string, string>; c?: StepCounts };
+/** The steps in the order they are drawn, then steps of older versions that people used. */
+export function reportSteps(nodes: JourneyNode[], s?: JourneyStats, r?: JourneyReport): ReportStep[] {
+  const drawn = [...nodes].sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y)
+    .map((n) => ({ id: n.id, label: n.data.label, type: n.data.stepType, old: false, title: n.data.stepType === 'send_web_push' ? txt(n.data.config.title) : '', outs: Object.fromEntries(stepOuts(n.data.stepType, n.data.config).map((o) => [o.id, o.label || o.id])), c: s?.nodes?.[n.id] }));
+  const known = new Set(drawn.map((n) => n.id));
+  return [...drawn, ...Object.keys(s?.nodes ?? {}).filter((k) => !known.has(k)).map((k) => ({ id: k, label: r?.steps?.[k]?.label || 'Removed step', type: r?.steps?.[k]?.type ?? '', old: true, title: '', outs: {}, c: s?.nodes?.[k] }))];
+}
+/** 90 → "2 min". Empty: a dash. */
+export function spanText(seconds?: number | null): string {
+  if (seconds === null || seconds === undefined) return '—';
+  if (seconds < 1) return 'under 1 s';
+  if (seconds < 60) return `${Math.round(seconds)} s`;
+  if (seconds < 3570) return `${Math.round(seconds / 60)} min`;
+  if (seconds < 84600) return `${Math.round(seconds / 360) / 10} h`;
+  return `${Math.round(seconds / 8640) / 10} days`;
+}
+/** One table for a spreadsheet: a section, then its rows. */
+export function reportCsv(name: string, steps: ReportStep[], r: JourneyReport): string {
+  // A cell that starts like a formula is written as text, so a spreadsheet does not run it.
+  const cell = (v: unknown) => { const t = String(v ?? ''); return `"${(typeof v === 'string' && /^[=+\-@\t\r]/.test(t) ? `'${t}` : t).replace(/"/g, '""')}"`; };
+  const of = (id: string) => steps.find((s) => s.id === id)?.label ?? id;
+  const rows: unknown[][] = [['Journey', name], ['Period from', r.daily[0]?.day ?? '', 'days', r.days, 'time zone', r.timezone], [],
+    ['Day', 'Entered', 'Completed', 'Left early or failed', 'Reached the goal', 'Messages delivered', 'Messages clicked'], ...r.daily.map((d) => [d.day, d.entered, d.completed, d.left, d.goal, r.message_days[d.day]?.delivered ?? 0, r.message_days[d.day]?.clicked ?? 0]), [],
+    ['Step (since the first publish)', 'Entered', 'Passed', 'Here now', 'Left early', 'Failed', 'Sent to', 'Delivered', 'Not sent', 'Clicked', 'Usual seconds here'],
+    ...steps.map((s) => [s.label, s.c?.entered ?? 0, s.c?.passed ?? 0, s.c?.waiting ?? 0, s.c?.exited ?? 0, s.c?.failed ?? 0, s.c?.queued ?? 0, s.c?.delivered ?? 0, s.c?.skipped ?? 0, s.c?.clicked ?? 0, r.times[s.id] ? Math.round(r.times[s.id].median) : '']), [],
+    ['Way taken at', 'Exit', 'People', 'Reached the goal'], ...r.paths.map((p) => [of(p.node), steps.find((s) => s.id === p.node)?.outs[p.out] ?? p.out, p.n, p.goal]), [],
+    ['Browser', 'Delivered', 'Clicked'], ...r.browsers.map((b) => [b.name, b.delivered, b.clicked]), [],
+    ['Reason', 'What', 'Step', 'People'], ...r.problems.map((p) => [p.why, p.event, of(p.node), p.n])];
+  return rows.map((x) => x.map(cell).join(',')).join('\r\n');
+}
 export const fetchJourneyListStats = (tenantId: string, environment: string) => call<JourneyListStat[]>('journey_list_stats', { p_tenant_id: tenantId, p_environment: environment });
 export const fetchJourneyCustomers = (id: string, o: { status: string; node?: string | null; search?: string; limit?: number; offset?: number }) =>
   call<{ rows: JourneyVisitRow[]; more: boolean }>('journey_customers', { p_journey_id: id, p_status: o.status, p_node_id: o.node || null, p_search: o.search || null, p_limit: o.limit ?? 50, p_offset: o.offset ?? 0 });
