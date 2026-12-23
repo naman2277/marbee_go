@@ -284,13 +284,14 @@ export function makesLoop(edges: JourneyEdge[], source: string, target: string):
 // ---------------------------------------------------------------------------
 // Engine
 // ---------------------------------------------------------------------------
-export type JourneyState = 'draft' | 'live' | 'paused' | 'closed' | 'stopped' | 'finished';
+export type JourneyState = 'draft' | 'live' | 'paused' | 'closed' | /** Stopped, people inside finish. */ 'stopping' | 'stopped' | 'finished';
 export const STATE_META: Record<JourneyState, { label: string; hint: string; bg: string; text: string; dot: string }> = {
   draft: { label: 'Draft', hint: 'Not published yet', bg: 'bg-slate-100', text: 'text-slate-700', dot: 'bg-slate-400' },
   live: { label: 'Live', hint: 'People enter and move on their own', bg: 'bg-emerald-50', text: 'text-emerald-700', dot: 'bg-emerald-500' },
   paused: { label: 'Paused', hint: 'Nobody enters or moves', bg: 'bg-amber-50', text: 'text-amber-700', dot: 'bg-amber-500' },
   closed: { label: 'Closed to new people', hint: 'People inside carry on; nobody new enters', bg: 'bg-sky-50', text: 'text-sky-700', dot: 'bg-sky-500' },
-  stopped: { label: 'Stopped', hint: 'Everybody was taken out', bg: 'bg-red-50', text: 'text-red-700', dot: 'bg-red-500' },
+  stopping: { label: 'Stopped, people finishing', hint: 'Nobody new enters; people inside go through the remaining steps', bg: 'bg-red-50', text: 'text-red-700', dot: 'bg-amber-500' },
+  stopped: { label: 'Stopped', hint: 'Nobody enters and nobody is inside', bg: 'bg-red-50', text: 'text-red-700', dot: 'bg-red-500' },
   finished: { label: 'Finished', hint: 'Everybody is through', bg: 'bg-indigo-50', text: 'text-indigo-700', dot: 'bg-indigo-500' },
 };
 export type Problem = { node_id: string | null; message: string };
@@ -329,8 +330,14 @@ async function call<T>(fn: string, args: Record<string, unknown>): Promise<T> {
 }
 export const checkJourney = (id: string) => call<CheckResult>('journey_check', { p_journey_id: id });
 export const publishJourney = (id: string) => call<CheckResult & { version?: number }>('journey_publish', { p_journey_id: id });
-export type StateAction = 'pause' | 'resume' | 'close' | 'reopen' | 'stop';
-export const setJourneyState = (id: string, action: StateAction) => call<{ state: JourneyState }>('journey_set_state', { p_journey_id: id, p_action: action });
+export type StateAction = 'pause' | 'resume' | 'close' | 'reopen' | /** Nobody new, people inside finish. */ 'finish' | /** Everybody out now. */ 'stop';
+/** People can still be inside and move, or the journey can go on. */
+export const isRunning = (s: JourneyState) => s === 'live' || s === 'paused' || s === 'closed' || s === 'stopping';
+export const setJourneyState = (id: string, action: StateAction) => call<{ state: JourneyState }>('journey_set_state', { p_journey_id: id, p_action: action }).catch((e: Error) => {
+  // An engine from before D-089 knows no "finish".
+  if (action === 'finish' && /journey is (live|paused|closed)/.test(e.message)) throw new Error('This database cannot let people finish yet. Run supabase/sql/181_journey_engine.sql and then 183_journey_starts.sql once in the SQL editor.');
+  throw e;
+});
 export const testJourney = (id: string, customers: string[], choices: Record<string, unknown> = {}) => call<TestResult>('journey_test', { p_journey_id: id, p_customer_ids: customers, p_choices: choices });
 export const fetchJourneyStats = (id: string) => call<JourneyStats>('journey_stats', { p_journey_id: id });
 /** What people travel on: the newest published drawing. */
@@ -403,7 +410,7 @@ export const retryJourney = (id: string, instances?: string[]) => call<number>('
 
 /** Something the user should know about the engine itself, in plain words. */
 export function engineProblem(s?: JourneyStats | null, now = Date.now()): string {
-  if (!s || !['live', 'closed', 'paused', 'stopped'].includes(s.state)) return '';
+  if (!s || (!isRunning(s.state) && s.state !== 'stopped')) return '';
   if (s.engine_on === false) return 'All journeys are switched off by Marbee at the moment. Nobody enters or moves until they are switched on again.';
   const seen = s.engine_seen_at ? new Date(s.engine_seen_at).getTime() : 0;
   if (now - seen > 5 * 60_000 && now - new Date(s.published_at ?? 0).getTime() > 5 * 60_000) return `The journey engine has not run ${seen ? `since ${when(s.engine_seen_at)}` : 'yet'}. People wait where they are and nothing is lost. Tell Marbee support if this does not clear by itself.`;

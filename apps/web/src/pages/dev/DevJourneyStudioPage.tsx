@@ -10,7 +10,7 @@ const canvas = (() => {
     edges: [c.edges[0], { id: 'e1', source: 'message', target: 'wait', sourceHandle: 'next' }, { id: 'e2', source: 'wait', target: 'exit', sourceHandle: 'happened' }],
   };
 })();
-const NEXT: Record<StateAction, JourneyState> = { pause: 'paused', resume: 'live', close: 'closed', reopen: 'live', stop: 'stopped' };
+const NEXT: Record<StateAction, JourneyState> = { pause: 'paused', resume: 'live', close: 'closed', reopen: 'live', finish: 'stopping', stop: 'stopped' };
 
 /** The canvas on its own, with nothing behind it: for looking at the design. Nothing is saved. */
 export function DevJourneyStudioPage() {

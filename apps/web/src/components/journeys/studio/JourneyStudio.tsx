@@ -4,8 +4,9 @@ import { useQuery } from '@tanstack/react-query';
 import ReactFlow, { applyNodeChanges, Background, BackgroundVariant, Controls, MiniMap, ReactFlowProvider, useReactFlow, type Connection, type Edge, type NodeChange } from 'reactflow';
 import 'reactflow/dist/style.css';
 import { ArrowLeft, BarChart3, FlaskConical, Loader2, MoreHorizontal, Pause, Play, Plus, Redo2, Rocket, Search, Settings, ShieldCheck, Square, Undo2, X } from 'lucide-react';
-import { engineProblem, entryRepeat, fetchAudiencesForJourney, makesLoop, newNode, ownName, PALETTE, startConfig, startKey, STARTS, stepDef, stepOuts, STATE_META, STEP_CATEGORIES, txt, when, writeCanvas, type CheckResult, type JourneyCanvasJson, type JourneyNode, type JourneyStats, type StateAction, type StartKey, type TestResult } from '@/lib/journey-engine';
+import { engineProblem, entryRepeat, fetchAudiencesForJourney, isRunning, makesLoop, newNode, ownName, PALETTE, startConfig, startKey, STARTS, stepDef, stepOuts, STATE_META, STEP_CATEGORIES, txt, when, writeCanvas, type CheckResult, type JourneyCanvasJson, type JourneyNode, type JourneyStats, type StateAction, type StartKey, type TestResult } from '@/lib/journey-engine';
 import { cn } from '@/lib/utils';
+import { AskDialog, StopDialog } from './Dialogs';
 import { StepInspector } from './StepInspector';
 import { ProblemsPanel, SettingsPanel, TestPanel } from './SidePanels';
 import { isCircle, NODE_W, nodeHeight, StepEdge, StepNode, StudioContext } from './StepNode';
@@ -32,12 +33,14 @@ export function StateBadge({ state, size = 'md' }: { state: JourneyStats['state'
   const m = STATE_META[state];
   return <span title={m.hint} className={cn('inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-current/15 font-semibold', m.bg, m.text, size === 'sm' ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-0.5 text-xs')}><span className={cn('h-1.5 w-1.5 rounded-full', m.dot, state === 'live' && 'animate-pulse')} />{m.label}</span>;
 }
-export const STATE_ACTIONS: Record<StateAction, { label: string; icon: typeof Pause; from: JourneyStats['state'][]; confirm?: string }> = {
-  pause: { label: 'Pause', icon: Pause, from: ['live', 'closed'] },
+export const STATE_ACTIONS: Record<StateAction, { label: string; icon: typeof Pause; from: JourneyStats['state'][] }> = {
+  pause: { label: 'Pause', icon: Pause, from: ['live', 'closed', 'stopping'] },
   resume: { label: 'Resume', icon: Play, from: ['paused'] },
-  close: { label: 'Close to new people', icon: Square, from: ['live'], confirm: 'Close this journey to new people? People inside carry on to the end.' },
+  // Not lines of the menu: the Stop dialog offers "finish", which replaced "close".
+  close: { label: 'Close to new people', icon: Square, from: [] },
+  finish: { label: 'Stop, let people finish', icon: Square, from: [] },
   reopen: { label: 'Open to new people', icon: Play, from: ['closed'] },
-  stop: { label: 'Stop', icon: X, from: ['live', 'paused', 'closed'], confirm: 'Stop this journey? Everybody inside leaves within a minute, and messages that are still waiting are cancelled. This cannot be undone.' },
+  stop: { label: 'Stop…', icon: X, from: ['live', 'paused', 'closed', 'stopping'] },
 };
 
 export function JourneyStudio(p: StudioProps) { return <ReactFlowProvider><Studio {...p} /></ReactFlowProvider>; }
@@ -56,6 +59,7 @@ function Studio(p: StudioProps) {
   const [palette, setPalette] = useState(p.canEdit);
   const [search, setSearch] = useState('');
   const [menu, setMenu] = useState(false);
+  const [ask, setAsk] = useState<'publish' | 'stop' | null>(null);
   const [check, setCheck] = useState<CheckResult | null>(null);
   const [busy, setBusy] = useState<'check' | 'publish' | 'state' | null>(null);
   const [error, setError] = useState('');
@@ -127,7 +131,7 @@ function Studio(p: StudioProps) {
     const who = from !== 'audience' ? `From ${start ? when(start) : 'now'} on, everybody who ${does} enters`
       : repeat === 'joins' ? `${a ? `"${a.name}" (about ${a.members.toLocaleString()} people)` : 'The audience'} enters ${start ? `on ${when(start)}` : 'now'}, people who join it later enter within 15 minutes,`
       : `${a ? `"${a.name}" (about ${a.members.toLocaleString()} people)` : 'The audience'} enters ${repeat === 'once' ? (start ? `on ${when(start)}` : 'now') : `${repeat}${start ? `, from ${when(start)}` : ''}`}`;
-    return `Publish "${p.name}"?\n\n${who} and gets the messages of this journey.${state === 'paused' ? ' The journey is paused now: publishing starts it again.' : ''}${state === 'draft' ? '' : ' People already inside finish on the version they entered on. People who were in it before only enter again if the entry step allows it.'}`;
+    return `${who} and gets the messages of this journey.${state === 'paused' ? ' The journey is paused now: publishing starts it again.' : ''}${state === 'draft' ? '' : ' People already inside finish on the version they entered on. People who were in it before only enter again if the entry step allows it.'}`;
   };
   const publish = async () => {
     setBusy('publish'); setError(''); setNotice('');
@@ -136,7 +140,12 @@ function Studio(p: StudioProps) {
       const ready = await p.onCheck();
       setCheck(ready);
       if (!ready.ok) { setSelected(null); setPanel('problems'); return; }
-      if (!window.confirm(goLiveText())) return;
+      setAsk('publish');
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(null); }
+  };
+  const goLive = async () => {
+    setAsk(null); setBusy('publish'); setError('');
+    try {
       const r = await p.onPublish();
       setCheck(r);
       if (r.ok) { setPanel(null); setSelected(null); setNotice(`Version ${r.version} is live.${(r.version ?? 1) > 1 ? ' People already inside finish on the version they entered on.' : ''}`); } else { setSelected(null); setPanel('problems'); }
@@ -144,8 +153,7 @@ function Studio(p: StudioProps) {
   };
   const doState = async (a: StateAction) => {
     setMenu(false);
-    const c = STATE_ACTIONS[a].confirm;
-    if (c && !window.confirm(c)) return;
+    if (a === 'stop') { setAsk('stop'); return; }
     setBusy('state'); setError('');
     try { await p.onState(a); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(null); }
   };
@@ -295,7 +303,7 @@ function Studio(p: StudioProps) {
   const q = search.trim().toLowerCase();
   const first = doc.nodes.find((n) => n.data.stepType === 'entry');
   const startItem = first && `entry:${startKey(first.data.config)}`;
-  const running = ['live', 'paused', 'closed'].includes(state);
+  const running = isRunning(state);
   const unpublished = running && (p.stats?.draft_changed || dirty);
   const icon = 'rounded p-1.5 text-gray-500 hover:bg-gray-100 disabled:opacity-30';
   const btn = 'inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50';
@@ -318,7 +326,7 @@ function Studio(p: StudioProps) {
           {!ro && <button type="button" aria-pressed={panel === 'test'} onClick={() => openPanel('test')} aria-label="Test" title="Test" className={btn}><FlaskConical className="h-3.5 w-3.5" /> <span className="hidden xl:inline">Test</span></button>}
           {p.canPublish && running && (
             <div className="relative">
-              <button type="button" aria-haspopup="menu" aria-expanded={menu} aria-label="Pause, close or stop" disabled={busy !== null} onClick={() => setMenu((v) => !v)} className={btn}>{busy === 'state' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MoreHorizontal className="h-3.5 w-3.5" />}</button>
+              <button type="button" aria-haspopup="menu" aria-expanded={menu} aria-label="Pause or stop" disabled={busy !== null} onClick={() => setMenu((v) => !v)} className={btn}>{busy === 'state' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MoreHorizontal className="h-3.5 w-3.5" />}</button>
               {menu && <><div className="fixed inset-0 z-30" onClick={() => setMenu(false)} /><div role="menu" className="absolute right-0 top-9 z-40 w-52 rounded-xl border border-gray-200 bg-white p-1.5 shadow-xl">{(Object.keys(STATE_ACTIONS) as StateAction[]).filter((a) => STATE_ACTIONS[a].from.includes(state)).map((a) => { const A = STATE_ACTIONS[a]; return <button key={a} role="menuitem" type="button" onClick={() => void doState(a)} className={cn('flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-gray-50', a === 'stop' ? 'text-red-600' : 'text-gray-700')}><A.icon className="h-3.5 w-3.5" />{A.label}</button>; })}</div></>}
             </div>
           )}
@@ -381,6 +389,8 @@ function Studio(p: StudioProps) {
             : null}
         </div>
       </div>
+      {ask === 'publish' && <AskDialog title={`Publish "${p.name}"?`} confirm="Publish" onConfirm={() => void goLive()} onClose={() => setAsk(null)}><p>{goLiveText()}</p></AskDialog>}
+      {ask === 'stop' && <StopDialog name={p.name} stats={p.stats} onStop={p.onState} onClose={() => setAsk(null)} />}
     </StudioContext.Provider>
   );
 }
