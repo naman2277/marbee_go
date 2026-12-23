@@ -1403,3 +1403,15 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **"Close to new people" left the menu:** "Let them finish" does the same and ends as Stopped. Journeys closed before keep working.
 - **How:** `journey_set_state` knows `finish`; `journey_runtime.stopping` marks a journey that is ending (SQL 181). Same permission as before (`journeys.publish`).
 - **Cost:** none. **Rollback:** revert the commit, run 181, 183 and 184 of the version before; the extra column can stay. **Tests:** `181_journey_stop.test.mjs`.
+
+## D-100 · Template Studio: same layout, honest behaviour, safe content (2026-12-24)
+
+- **Asked by the founder:** keep the studio's layout, flow and features exactly as they are; make text, fonts and colours match Marbee; test every feature and fix what is broken. Inventory with before and now: `specs/2026-12-template-studio.md`.
+- **Saving is real.** One save path for all studios: automatic for drafts, by hand for published templates. A failed save is shown and tried again; leaving with unsaved edits asks first. If a colleague saved in between, the second person chooses which version to keep (compared on the last-changed time, no new column).
+- **Nothing is faked.** Web Push tests go through the workspace's own channel. Email, SMS, WhatsApp and RCS say that sending is not connected. Provider approval is a record the marketer keeps, not an application. Made-up sender names, numbers and test sends are gone.
+- **The email is what the canvas shows.** Settings that only changed the canvas now reach the email. Saved templates keep their content; opening one does not change it.
+- **Safe content.** Scripts, event code and unsafe links are removed when an email is saved and again when it is shown. Whole emails are previewed in a frame that cannot reach Marbee.
+- **Who may edit.** Script 230 limits creating, changing and deleting templates to roles with "Manage content"; the screens follow the same rule. Everybody can still read and use templates.
+- **Rejected:** folders for templates (never existed; outside the fixed limit); locking a template while somebody has it open (locks get stuck).
+- **Cost:** none. **Rollback:** revert the merge; script 230 has its own rollback lines. No data changes. **Priority:** P0.
+- **Tests:** `template-studio.test.ts`, `email-renderer.test.ts`, `230_template_edit_permission.test.mjs`, `specs/2026-12-template-test-report.md`.
