@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import ReactFlow, { applyEdgeChanges, applyNodeChanges, Background, BackgroundVariant, Controls, MiniMap, ReactFlowProvider, useReactFlow, type Connection, type EdgeChange, type NodeChange } from 'reactflow';
 import 'reactflow/dist/style.css';
 import { ArrowLeft, BarChart3, FlaskConical, Loader2, MoreHorizontal, Pause, Play, Plus, Redo2, Rocket, Search, Settings, ShieldCheck, Square, Undo2, X } from 'lucide-react';
-import { engineProblem, entryRepeat, fetchAudiencesForJourney, journeyValues, makesLoop, newNode, PALETTE, startConfig, startKey, STARTS, stepDef, stepOuts, STATE_META, STEP_CATEGORIES, txt, when, writeCanvas, type CheckResult, type JourneyCanvasJson, type JourneyEdge, type JourneyNode, type JourneyStats, type StateAction, type StartKey, type TestResult } from '@/lib/journey-engine';
+import { engineProblem, entryRepeat, fetchAudiencesForJourney, makesLoop, newNode, ownName, PALETTE, startConfig, startKey, STARTS, stepDef, stepOuts, STATE_META, STEP_CATEGORIES, txt, when, writeCanvas, type CheckResult, type JourneyCanvasJson, type JourneyEdge, type JourneyNode, type JourneyStats, type StateAction, type StartKey, type TestResult } from '@/lib/journey-engine';
 import { cn } from '@/lib/utils';
 import { StepInspector } from './StepInspector';
 import { ProblemsPanel, SettingsPanel, TestPanel } from './SidePanels';
@@ -169,7 +169,7 @@ function Studio(p: StudioProps) {
     const lastX = Math.max(0, ...nodes.map((n) => n.position.x));
     const pos = at ?? (from ? { x: from.position.x + 320, y: from.position.y } : { x: lastX + 320, y: 200 });
     while (nodes.some((n) => Math.abs(n.position.x - pos.x) < 200 && Math.abs(n.position.y - pos.y) < 100)) pos.y += 130;
-    const node = newNode(type, pos);
+    const node = ownName(newNode(type, pos), nodes);
     edit((d) => ({ ...d, nodes: [...d.nodes, node], edges: from && free ? [...d.edges, { id: `e-${from.id}-${free.id}-${node.id}`, source: from.id, target: node.id, sourceHandle: free.id }] : d.edges }));
     setPanel(null); setSelected(node.id);
   };
@@ -306,7 +306,7 @@ function Studio(p: StudioProps) {
             </ReactFlow>
             {state !== 'draft' && p.stats?.totals && <p className="pointer-events-none absolute right-3 top-3 rounded-lg border border-gray-200 bg-white/95 px-3 py-1.5 text-[11px] text-gray-600 shadow-sm"><b className="text-gray-900">{p.stats.totals.inside.toLocaleString()}</b> inside, <b className="text-gray-900">{p.stats.totals.entered.toLocaleString()}</b> entered in total{p.stats.next_entry_at && state === 'live' ? `. Next entry ${when(p.stats.next_entry_at)}` : ''}</p>}
           </div>
-          {node ? <StepInspector timezone={txt(doc.settings.timezone)} node={node} nodes={doc.nodes} edges={doc.edges} values={journeyValues(doc.nodes)} tenantId={p.tenantId} environment={p.environment} readOnly={ro}
+          {node ? <StepInspector timezone={txt(doc.settings.timezone)} node={node} nodes={doc.nodes} edges={doc.edges} tenantId={p.tenantId} environment={p.environment} readOnly={ro}
               problems={[...(check?.errors ?? []).map((x) => ({ ...x, level: 'error' as const })), ...(check?.warnings ?? []).map((x) => ({ ...x, level: 'warning' as const }))].filter((x) => x.node_id === node.id)}
               onChange={(config, stepType) => setNode(node.id, { config, ...(stepType ? { stepType } : {}) })} onLabel={(label) => setNode(node.id, { label })} onDelete={() => remove(node.id)} onClose={() => setSelected(null)} onLink={(out, t) => link(node.id, out, t)} />
             : panel === 'settings' ? <SettingsPanel s={doc.settings} onChange={(settings) => edit((d) => ({ ...d, settings }))} onClose={() => setPanel(null)} tenantId={p.tenantId} environment={p.environment} readOnly={ro} />

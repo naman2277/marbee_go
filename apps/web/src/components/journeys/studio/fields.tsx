@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 import { Plus, X } from 'lucide-react';
 import { txt, type StepConfig } from '@/lib/journey-engine';
 
@@ -21,6 +21,29 @@ export function Pick({ value, onChange, options, label, empty }: { value: string
       {value && !options.some(([k]) => k === value) && <option value={value}>Not available any more</option>}
       {options.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
     </select>
+  );
+}
+/** A text with an "Insert a value" list that puts {{name}} where the cursor is. */
+export function TokenField({ label, value, onChange, names, area, hint, placeholder, mono }: { label: string; value: string; onChange: (v: string) => void; names: string[]; area?: boolean; hint?: string; placeholder?: string; mono?: boolean }) {
+  const ref = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
+  const at = useRef<number | null>(null);
+  const keep = () => { at.current = ref.current?.selectionStart ?? null; };
+  const insert = (n: string) => {
+    const k = Math.min(at.current ?? value.length, value.length), token = `{{${n}}}`;
+    onChange(value.slice(0, k) + token + value.slice(k));
+    at.current = k + token.length;
+  };
+  const common = { ref, value, placeholder, 'aria-label': label, onChange: (e: { target: { value: string } }) => { onChange(e.target.value); keep(); }, onSelect: keep, className: `${area ? AREA : INPUT}${mono ? ' font-mono' : ''}` };
+  return (
+    <div className="space-y-1">
+      <span className="flex items-center justify-between gap-2 text-[11px] font-medium text-gray-600">{label}
+        <select aria-label={`Insert a value into ${label}`} value="" onChange={(e) => e.target.value && insert(e.target.value)} className="max-w-[130px] cursor-pointer rounded bg-transparent text-[10.5px] font-semibold text-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/20">
+          <option value="">Insert a value</option>{names.map((n) => <option key={n} value={n}>{n}</option>)}
+        </select>
+      </span>
+      {area ? <textarea {...common} /> : <input {...common} />}
+      {hint && <span className="block text-[10.5px] leading-snug text-gray-500">{hint}</span>}
+    </div>
   );
 }
 export function Check({ checked, onChange, label, hint }: { checked: boolean; onChange: (v: boolean) => void; label: string; hint?: string }) {

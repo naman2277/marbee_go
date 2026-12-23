@@ -129,7 +129,7 @@ function Row({ label, value, warn }: { label: string; value: string; warn?: bool
 const INPUT = 'h-9 w-full rounded-lg border border-gray-200 bg-white px-3 text-xs text-gray-800 placeholder:text-gray-400 focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20';
 const AREA = 'w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs leading-relaxed text-gray-800 placeholder:text-gray-400 focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20';
 
-function Editor({ stepType, config, onPatch, inboundColumns, inboundRows, providers }: Props & { providers: AiModelConfig[] }) {
+function Editor({ stepType, config, onPatch, inboundColumns, inboundRows, providers, journey }: Props & { providers: AiModelConfig[] }) {
   const [advanced, setAdvanced] = useState(false);
   const sample = inboundRows[0] ?? null;
   const promptKey = stepType === 'ai_personalize' ? 'template' : 'prompt';
@@ -292,7 +292,7 @@ function Editor({ stepType, config, onPatch, inboundColumns, inboundRows, provid
         <button type="button" onClick={() => setAdvanced(!advanced)} aria-expanded={advanced}
           className="flex w-full items-center gap-2 px-4 py-3 text-left text-sm font-semibold text-gray-900">
           <ChevronDown className={`h-4 w-4 text-gray-400 transition ${advanced ? '' : '-rotate-90'}`} /> Advanced
-          {!advanced && <span className="ml-auto text-[11px] font-normal text-gray-400">{s(config.model) || "Provider's default model"} · max {Number(config.max_rows ?? 1000).toLocaleString('en-IN')} rows</span>}
+          {!advanced && <span className="ml-auto text-[11px] font-normal text-gray-400">{s(config.model) || "Provider's default model"}{journey ? '' : ` · max ${Number(config.max_rows ?? 1000).toLocaleString('en-IN')} rows`}</span>}
         </button>
         {advanced && (
           <div className={`grid gap-x-5 gap-y-4 border-t border-gray-100 px-4 py-4 ${stepType === 'ai_classify' ? 'md:grid-cols-2' : 'md:grid-cols-3'}`}>
@@ -310,10 +310,10 @@ function Editor({ stepType, config, onPatch, inboundColumns, inboundRows, provid
                 <div className="flex justify-between text-[10px] text-gray-400"><span>Precise</span><span>Creative</span></div>
               </div>
             )}
-            <Lbl text="Max rows per run" hint="up to 10,000; extra rows go to Failed">
+            {!journey && <Lbl text="Max rows per run" hint="up to 10,000; extra rows go to Failed">
               <input type="number" min={1} max={10000} value={Number(config.max_rows ?? 1000)} onChange={(e) => onPatch({ max_rows: Math.min(10000, Math.max(1, Number(e.target.value) || 1000)) })}
                 className={INPUT} />
-            </Lbl>
+            </Lbl>}
           </div>
         )}
       </section>

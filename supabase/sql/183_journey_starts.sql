@@ -275,7 +275,10 @@ BEGIN
       IF cardinality(public.journey__outs('ai_classify', c)) NOT BETWEEN 4 AND 12 THEN e := e || 'List 2 to 10 labels, one per line'::text; END IF;
       IF btrim(coalesce(c ->> 'input_field', '')) = '' THEN e := e || 'Choose the field to read'::text; END IF;
     WHEN 'best_offer' THEN
-      IF NOT EXISTS (SELECT 1 FROM public.offer_decision_policies p WHERE p.tenant_id = p_tenant AND p.environment = p_env AND p.slug = c ->> 'policy_slug' AND p.status = 'active') THEN
+      IF c ->> 'mode' = 'fixed' THEN
+        IF NOT EXISTS (SELECT 1 FROM public.loyalty_offers o WHERE o.tenant_id = p_tenant AND o.environment = p_env AND o.id::text = lower(c ->> 'offer_id') AND o.status = 'active') THEN
+          e := e || 'Choose a live offer'::text; END IF;
+      ELSIF NOT EXISTS (SELECT 1 FROM public.offer_decision_policies p WHERE p.tenant_id = p_tenant AND p.environment = p_env AND p.slug = c ->> 'policy_slug' AND p.status = 'active') THEN
         e := e || 'Choose an active decision policy'::text; END IF;
     WHEN 'update_profile' THEN
       IF jsonb_typeof(c -> 'fields') IS DISTINCT FROM 'array' OR jsonb_array_length(c -> 'fields') = 0 THEN e := e || 'Choose at least one profile field'::text;

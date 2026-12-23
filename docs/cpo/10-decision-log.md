@@ -1325,3 +1325,15 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Security:** script 14 lets the public key add rows to `form_submissions` with any customer id. Those rows never start a journey; only submissions accepted by `form-submit` do.
 - **Limits:** only people known as customers can enter. Opening a form without submitting it starts nothing, because the person is not known yet.
 - **Rollback:** top of `supabase/sql/183_journey_starts.sql`.
+
+## D-084 · Every journey activity hands its details to the next ones, and has the same settings as in campaigns (2026-12-23)
+
+- **Status:** Approved (founder request) · **Validation:** tested on this computer, not yet on dev
+- **Problem:** the answer of a webhook was thrown away, the details of "Wait for event" were offered but never saved, nested event details were dropped, voucher codes were not offered, and an offer sent by a journey was never counted as shown or clicked. Webhook and Best offer had fewer settings than in campaigns; Email, SMS and WhatsApp had none.
+- **Decision:** a step keeps its values under a name the user can change: single values (`{{webhook.coupon.code}}`) and the whole JSON object (`{{webhook}}`). The canvas offers only values of earlier steps and shows what each step passes on.
+- **Limits:** 100 values, 5 levels, 10 items of a list and 4 KB per object for each step; 300 KB per visit; a webhook answer up to 64 KB, JSON only. What does not fit is left out.
+- **Best offer:** the message after it carries the decision, so shown and clicked reach the decision engine. Offers nobody was told about are given back when the visit ends, unless a webhook was called in it.
+- **Email, SMS, WhatsApp:** the campaign settings, as a draft. Marbee cannot send them yet, so publishing stays blocked.
+- **Also for campaigns:** in a webhook body, an object outside quotes is sent as JSON. Before, it gave a broken body.
+- **Cost:** none. **Rollback:** revert the commit, run 181 and 183 of the version before, paste its `journey-worker`.
+- **Tests:** `181_journey_values.test.mjs`, `181_journey_offers.test.mjs`, `journey-worker.test.mjs`.

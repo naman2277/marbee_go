@@ -1,7 +1,10 @@
 // Shared set-up for the journey tests: a PGlite database with every script through 181 and 183, two workspaces and helpers.
 // Time never has to pass: tests move a person's times back with later() and run the engine again.
 import { PGlite } from '@electric-sql/pglite';
-import { readFileSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 export async function setup() {
   let failures = 0;
@@ -10,15 +13,22 @@ export async function setup() {
 
   const src = readFileSync('supabase/tests/sql/dryrun_chain.mjs', 'utf8');
   const stub = src.slice(src.indexOf('await db.exec(`') + 15, src.indexOf('`);', src.indexOf('await db.exec(`')));
-  const db = new PGlite();
-  await db.exec(stub);
   const strip = (s) => s.replace(/CREATE\s+EXTENSION[^;]*;/gi, ';').replace(/^\s*ALTER\s+DEFAULT\s+PRIVILEGES[^;]*;/gim, ';');
   const num = (f) => Number(f.split('_')[0]);
   const files = readdirSync('supabase/sql').filter((f) => /^\d+_.*\.sql$/.test(f) && !/^0[03]_/.test(f) && !/rollback/.test(f))
     .sort((a, b) => num(a) - num(b) || a.localeCompare(b));
-  for (const f of files.filter((f) => num(f) < 181)) {
-    try { await db.exec(strip(readFileSync(`supabase/sql/${f}`, 'utf8'))); }
-    catch (e) { console.log(`(skipped ${f} on PGlite: ${e.message.split('\n')[0]})`); await db.exec('ROLLBACK').catch(() => {}); }
+  // The database after the older scripts is cached in the temp folder by their content, as in _loyalty_harness. MARBEE_PG_NO_CACHE=1 builds it from zero.
+  const older = files.filter((f) => num(f) < 181).map((f) => [f, strip(readFileSync(`supabase/sql/${f}`, 'utf8'))]);
+  const cache = join(tmpdir(), `marbee-journey-${createHash('sha256').update(stub + older.map((o) => o.join('\n')).join('\n')).digest('hex').slice(0, 20)}.tar.gz`);
+  const cached = !process.env.MARBEE_PG_NO_CACHE && existsSync(cache);
+  const db = cached ? new PGlite({ loadDataDir: new Blob([readFileSync(cache)]) }) : new PGlite();
+  if (!cached) {
+    await db.exec(stub);
+    for (const [f, text] of older) {
+      try { await db.exec(text); }
+      catch (e) { console.log(`(skipped ${f} on PGlite: ${e.message.split('\n')[0]})`); await db.exec('ROLLBACK').catch(() => {}); }
+    }
+    writeFileSync(cache, Buffer.from(await (await db.dumpDataDir('gzip')).arrayBuffer()));
   }
   const sql = readFileSync('supabase/sql/181_journey_engine.sql', 'utf8');
   await db.exec(sql);

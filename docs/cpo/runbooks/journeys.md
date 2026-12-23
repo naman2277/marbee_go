@@ -77,3 +77,10 @@ Run `183_journey_starts.sql` after 181, and again whenever 181 is run again (it 
 
 Known: script 80 cannot add a new customer from a chat (it inserts a row without an id). The chatbot function does it a moment
 later, and 183 does it for chats whose visitor closed the page.
+
+## Values from earlier steps (D-084)
+
+- Each step lists what it passes on at the bottom of its settings. A value is `{{name.detail}}`, the whole object is `{{name}}`.
+- **Webhook:** turn on "Use the answer in later steps". The service must answer with JSON. Paste an example answer to pick from its names; the example is not saved.
+- **A value is empty in a message:** the step was skipped, the answer was not JSON or too big, or the name is different. Add a replacement: `{{webhook.name|there}}`.
+- **Update an installed database:** run 181 and then 183 directly after it (183 replaces two functions of 181), then paste `web-deploy/journey-worker.ts`. In this order: the new function uses an exit the old script does not know.

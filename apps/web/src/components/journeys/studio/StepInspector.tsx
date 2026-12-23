@@ -1,15 +1,19 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Plus, Trash2, X } from 'lucide-react';
 import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
 import { AiStepConfig } from '@/components/data-jobs/AiStepConfig';
 import { Conditions } from '@/components/campaigns/broadcast/TargetingCard';
 import { fetchCustomerFields, newCondition, type ConditionGroup } from '@/lib/broadcast-targeting';
-import { entryRepeat, fetchAudiencesForJourney, fetchEventTypes, fetchLeadSources, fetchOfferPolicies, list, startKey, stepDef, stepOuts, txt, type JourneyEdge, type JourneyNode, type Problem, type SplitPath, type StepConfig } from '@/lib/journey-engine';
-import { AREA, Check, COMPARE, DayPicker, EventRules, Field, INPUT, noValue, Pick, Span } from './fields';
+import { entryRepeat, fetchAudiencesForJourney, fetchEventTypes, fetchLeadSources, flatKeys, keepsValues, list, saveAs, startKey, stepDef, stepOuts, txt, type JourneyEdge, type JourneyNode, type Problem, type SplitPath, type StepConfig } from '@/lib/journey-engine';
+import { DecisionPickerField } from '@/components/data-jobs/DecisionPickerField';
+import { ChannelDraft } from './ChannelDraft';
+import { AREA, Check, COMPARE, DayPicker, EventRules, Field, INPUT, noValue, Pick, Span, TokenField } from './fields';
+import { PassesOn, useValuesBefore } from './StepValues';
 
 type Props = {
   timezone?: string;
-  node: JourneyNode; nodes: JourneyNode[]; edges: JourneyEdge[]; values: string[]; problems: (Problem & { level: 'error' | 'warning' })[];
+  node: JourneyNode; nodes: JourneyNode[]; edges: JourneyEdge[]; problems: (Problem & { level: 'error' | 'warning' })[];
   tenantId: string; environment: string; readOnly: boolean;
   onChange: (config: StepConfig, type?: string) => void; onLabel: (label: string) => void; onDelete: () => void; onClose: () => void; onLink: (out: string, target: string) => void;
 };
@@ -32,8 +36,9 @@ export function StepInspector(p: Props) {
         {p.problems.map((x, i) => (
           <p key={i} role={x.level === 'error' ? 'alert' : undefined} className={`rounded-lg px-3 py-2 text-[11px] ${x.level === 'error' ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-800'}`}>{x.message}</p>
         ))}
-        {type !== 'send_web_push' && <Field label="Step name"><input value={label} maxLength={120} onChange={(e) => p.onLabel(e.target.value)} className={INPUT} /></Field>}
+        {type !== 'send_web_push' && type !== 'send_email' && <Field label="Step name"><input value={label} maxLength={120} onChange={(e) => p.onLabel(e.target.value)} className={INPUT} /></Field>}
         <Settings key={node.id} {...p} />
+        {!def.off && <PassesOn key={`v-${node.id}`} type={type} config={c} tenantId={p.tenantId} environment={p.environment} />}
         {outs.length > 0 && (
           <section className="space-y-2 border-t border-gray-100 pt-3">
             <h3 className="text-[11px] font-semibold text-gray-700">What comes next</h3>
@@ -95,11 +100,16 @@ function LeadPick({ kind, tenantId, environment, c, set }: { kind: 'form' | 'cha
 }
 
 function Settings(p: Props) {
-  const { node, nodes, tenantId, environment, values } = p;
+  const { node, nodes, tenantId, environment } = p;
+  const { names: values, objects } = useValuesBefore(nodes, p.edges, node.id, tenantId, environment);
   const { stepType: type, config: c } = node.data;
   const set = (patch: StepConfig) => p.onChange({ ...c, ...patch });
   const fieldsQ = useQuery({ queryKey: ['journey-customer-fields', tenantId, environment], queryFn: () => fetchCustomerFields(tenantId, environment), ...STALE });
-  const columns = [...new Set(['first_name', 'last_name', 'email', 'city', 'customer_id', ...(fieldsQ.data ?? []).filter((f) => !f.calculated).map((f) => f.key), ...values])];
+  const columns = [...new Set(['first_name', 'last_name', 'email', 'city', 'customer_id', ...(fieldsQ.data ?? []).filter((f) => !f.calculated && !['status', 'global_consent'].includes(f.key)).map((f) => f.key), ...values])];
+  const tokens = [...new Set([...values, ...objects, ...columns])];
+  const nameField = keepsValues(type, c) && (
+    <Field label="Name for its values" hint={`Later steps use them as {{${saveAs(type, c)}.…}}.`}><input value={txt(c.save_as)} maxLength={30} placeholder={saveAs(type, {})} onChange={(e) => set({ save_as: e.target.value.trim() })} className={`${INPUT} font-mono`} /></Field>
+  );
   const pushes = nodes.filter((n) => n.data.stepType === 'send_web_push').map((n) => [n.id, n.data.label] as [string, string]);
   const rules = list<StepConfig>(c.rules);
   const aud = { tenantId, environment };
@@ -110,7 +120,7 @@ function Settings(p: Props) {
     </>
   );
   if (stepDef(type).off) {
-    return <p className="rounded-lg bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-800"><b>{stepDef(type).label} is not connected yet.</b> Marbee has no way to send these messages today, so a journey with this step cannot be published. Use Web push, or remove the step.</p>;
+    return <ChannelDraft type={type} label={node.data.label} config={c} onLabel={p.onLabel} onChange={(x) => p.onChange(x)} tenantId={tenantId} environment={environment} names={tokens} columns={columns} />;
   }
   switch (type) {
     case 'entry': {
@@ -164,6 +174,7 @@ function Settings(p: Props) {
         <>
           <Field label="Wait for"><Pick label="Wait for" value={txt(c.source) || 'event'} onChange={(source) => set({ source })} options={[['event', 'an event'], ['message', 'a reaction to a message']]} /></Field>
           {c.source === 'message' ? messagePick : <><EventPick {...aud} label="Event" value={txt(c.event_type)} onChange={(event_type) => set({ event_type })} /><EventRules rules={rules} onChange={(r) => set({ rules: r })} /></>}
+          {nameField}
           <Span label="At most" value={c.timeout_value} unit={c.timeout_unit} onChange={(timeout_value, timeout_unit) => set({ timeout_value, timeout_unit })} />
         </>
       );
@@ -183,6 +194,7 @@ function Settings(p: Props) {
               <Field label="Since"><Pick label="Since" value={txt(c.since) || 'entry'} onChange={(since) => set({ since, ...(since === 'days' && !c.days ? { days: 7 } : {}) })} options={[['entry', 'they entered the journey'], ['days', 'a number of days ago']]} /></Field>
               {c.since === 'days' && <Field label="Days"><input type="number" min={1} max={365} value={txt(c.days)} onChange={(e) => set({ days: e.target.value })} className={INPUT} /></Field>}
               <EventRules rules={rules} onChange={(r) => set({ rules: r })} />
+              {nameField}
             </>
           )}
           {check === 'message' && messagePick}
@@ -215,6 +227,7 @@ function Settings(p: Props) {
             <button type="button" disabled={paths.length >= 5} onClick={() => set({ paths: [...paths, { id: `p${crypto.randomUUID().slice(0, 6)}`, label: type === 'split_ab' ? 'ABCDE'[paths.length] : `Path ${paths.length + 1}`, weight: Math.max(1, 100 - total) }] })} className="inline-flex items-center gap-1 font-semibold text-indigo-600 disabled:opacity-40"><Plus className="h-3 w-3" /> Add path</button>
             <span className={total === 100 ? 'text-gray-500' : 'font-semibold text-red-600'}>Total {total}%</span>
           </div>
+          {nameField}
         </div>
       );
     }
@@ -225,7 +238,7 @@ function Settings(p: Props) {
           <p className="text-[10.5px] leading-snug text-gray-500">{type === 'ai_generate' ? 'The text can be used in later messages as a personalised value.' : 'Each label becomes an exit of this step.'} Uses AI credits, or your own AI key if one is connected.</p>
         </>
       );
-    case 'best_offer': return <OfferSettings {...aud} c={c} set={set} />;
+    case 'best_offer': return <OfferSettings {...aud} c={c} set={set} names={values} />;
     case 'update_profile': {
       const fields = list<StepConfig>(c.fields);
       const edit = (i: number, patch: StepConfig) => set({ fields: fields.map((x, k) => (k === i ? { ...x, ...patch } : x)) });
@@ -237,7 +250,7 @@ function Settings(p: Props) {
                 <Pick label="Profile field" empty="Choose a field" value={txt(x.field)} onChange={(field) => edit(i, { field })} options={[['title', 'Title'], ['first_name', 'First name'], ['middle_name', 'Middle name'], ['last_name', 'Last name'], ['gender', 'Gender'], ['city', 'City'], ['state', 'State'], ['country', 'Country'], ['pincode', 'Pincode']]} />
                 <button type="button" aria-label="Remove field" disabled={fields.length < 2} onClick={() => set({ fields: fields.filter((_, k) => k !== i) })} className="rounded p-1.5 text-gray-400 hover:bg-gray-200 disabled:opacity-30"><X className="h-3.5 w-3.5" /></button>
               </div>
-              <input aria-label="New value" value={txt(x.value)} onChange={(e) => edit(i, { value: e.target.value })} placeholder="New value, or {{event.city}}. Empty clears it" className={INPUT} />
+              <TokenField label="New value" value={txt(x.value)} onChange={(value) => edit(i, { value })} names={[...new Set([...values, ...columns])]} placeholder="Empty clears it" />
             </div>
           ))}
           <button type="button" onClick={() => set({ fields: [...fields, { field: '', value: '' }] })} className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600"><Plus className="h-3 w-3" /> Add field</button>
@@ -249,27 +262,53 @@ function Settings(p: Props) {
     case 'webhook':
       return (
         <>
-          <Field label="Address"><input value={txt(c.url)} onChange={(e) => set({ url: e.target.value })} placeholder="https://api.example.com/hook" className={INPUT} /></Field>
+          <TokenField label="Address" value={txt(c.url)} onChange={(url) => set({ url })} names={tokens} placeholder="https://api.example.com/hook" />
           <Field label="Method"><Pick label="Method" value={txt(c.method) || 'POST'} onChange={(method) => set({ method })} options={['POST', 'PUT', 'PATCH', 'GET', 'DELETE'].map((m) => [m, m] as [string, string])} /></Field>
-          <Field label="Headers (JSON)" hint="Keep keys and passwords in Settings, Global variables, and use {{vars.NAME}} here."><textarea value={txt(c.headers)} onChange={(e) => set({ headers: e.target.value })} placeholder={'{"Authorization": "Bearer {{vars.API_KEY}}"}'} className={`${AREA} font-mono`} /></Field>
-          {c.method !== 'GET' && <Field label="Body" hint="Empty: the whole profile and journey values as JSON."><textarea value={txt(c.payload_template)} onChange={(e) => set({ payload_template: e.target.value })} placeholder={'{"id": "{{customer_id}}"}'} className={`${AREA} font-mono`} /></Field>}
+          {c.method !== 'GET' && <TokenField label="Body" hint="Empty: the whole profile and all journey values as JSON. Put a value inside quotes; a whole JSON object goes without quotes." value={txt(c.payload_template)} onChange={(payload_template) => set({ payload_template })} names={tokens} placeholder={'{"id": "{{customer_id}}"}'} area mono />}
+          <TokenField label="Query params (JSON)" value={txt(c.query_params)} onChange={(query_params) => set({ query_params })} names={tokens} placeholder={'{"source": "marbee"}'} area mono />
+          <TokenField label="Headers (JSON)" hint="Keep keys in a Secret variable (Settings, API, Encryption & variables, scope Workflows) and write {{vars.NAME}} here. Secrets work in headers only." value={txt(c.headers)} onChange={(headers) => set({ headers })} names={tokens} placeholder={'{"Authorization": "Bearer {{vars.API_KEY}}"}'} area mono />
+          <Field label="Signing key (optional)" hint="Name of a Secret variable. The receiver can then check that the call came from you."><input value={txt(c.signing_secret)} onChange={(e) => set({ signing_secret: e.target.value })} placeholder="WEBHOOK_SIGNING_KEY" className={INPUT} /></Field>
           <div className="grid grid-cols-2 gap-2">
             <Field label="Tries again"><input type="number" min={0} max={5} value={txt(c.retry)} onChange={(e) => set({ retry: e.target.value })} className={INPUT} /></Field>
             <Field label="Longest answer (s)"><input type="number" min={1} max={30} value={txt(c.timeout)} onChange={(e) => set({ timeout: e.target.value })} className={INPUT} /></Field>
           </div>
+          <Check checked={c.save_response === true} onChange={(save_response) => set({ save_response })} label="Use the answer in later steps" hint="For example a coupon or a score the other system sends back as JSON." />
+          {c.save_response === true && <>{nameField}<AnswerSample details={list<string>(c.details)} onChange={(details) => set({ details })} /></>}
         </>
       );
     default: return null;
   }
 }
 
-function OfferSettings({ tenantId, environment, c, set }: { tenantId: string; environment: string; c: StepConfig; set: (p: StepConfig) => void }) {
-  const q = useQuery({ queryKey: ['journey-offer-policies', tenantId, environment], queryFn: () => fetchOfferPolicies(tenantId, environment), ...STALE });
+/** Paste an example answer; only the names in it are kept, never the example itself. */
+function AnswerSample({ details, onChange }: { details: string[]; onChange: (d: string[]) => void }) {
+  const [text, setText] = useState('');
+  const [bad, setBad] = useState(false);
+  const read = (t: string) => {
+    setText(t); setBad(false);
+    if (!t.trim()) return;
+    try { const v = JSON.parse(t); const d = flatKeys(Array.isArray(v) ? { items: v } : v, 33); setBad(!d.length); if (d.length) onChange(d); } catch { setBad(true); }
+  };
+  return (
+    <Field label="Example answer (JSON)" hint={bad ? undefined : details.length ? `${details.length} value${details.length === 1 ? '' : 's'} found. They are listed below for later steps; the example itself is not saved.` : 'Paste one so its values can be picked in later steps. The example itself is not saved.'}>
+      <textarea value={text} onChange={(e) => read(e.target.value)} placeholder={'{"coupon": {"code": "SAVE10"}}'} className={`${AREA} font-mono`} />
+      {bad && <span role="alert" className="block text-[10.5px] text-red-600">This is not a JSON object with values.</span>}
+    </Field>
+  );
+}
+
+const OFFER_CHANNELS: [string, string][] = [['', 'Any'], ['web_push', 'Web Push'], ['email', 'Email'], ['sms', 'SMS'], ['whatsapp', 'WhatsApp']];
+/** The same settings as Decisioning in campaigns. */
+function OfferSettings({ tenantId, environment, c, set, names }: { tenantId: string; environment: string; c: StepConfig; set: (p: StepConfig) => void; names: string[] }) {
+  const fixed = c.mode === 'fixed';
   return (
     <>
-      <Field label="Decision policy" hint={q.error ? `Could not load policies: ${q.error.message}` : !q.isLoading && !q.data?.length ? 'There is no active policy yet. Create one under Offers.' : 'The offer can be used in later messages, for example {{offer_name}}.'}>
-        <Pick label="Decision policy" empty={q.isLoading ? 'Loading…' : 'Choose a policy'} value={txt(c.policy_slug)} onChange={(policy_slug) => set({ policy_slug })} options={(q.data ?? []).map((x) => [x.slug, x.name] as [string, string])} />
-      </Field>
+      <Field label="Who chooses the offer"><Pick label="Who chooses the offer" value={fixed ? 'fixed' : 'engine'} onChange={(mode) => set({ mode })} options={[['engine', 'Marbee: the best offer for each person'], ['fixed', 'Me: one offer for everyone who may have it']]} /></Field>
+      {fixed ? <Field label="Offer" hint="The offer's own rules, limits and dates still apply."><DecisionPickerField source="offer" value={txt(c.offer_id)} tenantId={tenantId} environment={environment} onChange={(offer_id) => set({ offer_id })} /></Field>
+        : <Field label="Decision policy" hint="Made in Loyalty, Decision engine."><DecisionPickerField source="policy" value={txt(c.policy_slug)} tenantId={tenantId} environment={environment} onChange={(policy_slug) => set({ policy_slug })} /></Field>}
+      <Field label="Channel" hint="The channel of the message that follows. People who did not agree to it get no offer."><Pick label="Channel" value={txt(c.channel)} onChange={(channel) => set({ channel })} options={OFFER_CHANNELS} /></Field>
+      <Field label="Cart value (optional)" hint="For offers with a minimum purchase."><Pick label="Cart value" empty="Not used" value={txt(c.cart_value_field)} onChange={(cart_value_field) => set({ cart_value_field })} options={names.map((n) => [n, n] as [string, string])} /></Field>
+      <Field label="Prefix for its values"><input value={txt(c.output_prefix)} placeholder="offer_" onChange={(e) => set({ output_prefix: e.target.value.trim() })} className={`${INPUT} font-mono`} /></Field>
       <Field label="Placement" hint="Only if the policy uses placements."><input value={txt(c.placement)} onChange={(e) => set({ placement: e.target.value })} className={INPUT} /></Field>
     </>
   );

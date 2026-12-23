@@ -25,7 +25,7 @@ export type JourneyCanvasJson = { v: 2; nodes: JourneyNode[]; edges: JourneyEdge
 // ---------------------------------------------------------------------------
 // Steps
 // ---------------------------------------------------------------------------
-export type StepDef = { type: string; label: string; description: string; category: string; icon: LucideIcon; tint: string; defaults: StepConfig; /** No provider: drawn and explained, blocks publishing. */ off?: boolean };
+export type StepDef = { type: string; label: string; description: string; category: string; icon: LucideIcon; tint: string; defaults: StepConfig; /** No provider: drawn and explained, blocks publishing. */ off?: boolean; /** The campaign step whose settings it shares. */ twin?: string };
 const pushDefaults = { title: '', body: '', url: '', ttl_hours: 24 };
 /** The four ways to start a journey. In the drawing each is the one step of type 'entry'; its settings say which one it is.
  *  A form or chatbot is an event with a name of its own (SQL 183), so the engine treats both like any event. */
@@ -47,9 +47,9 @@ export const startConfig = (key: StartKey, old: StepConfig = {}): StepConfig => 
 export const STEPS: StepDef[] = [
   { type: 'entry', label: 'Entry', description: 'Who enters, and when', category: 'Start', icon: Play, tint: '#16a34a', defaults: { kind: 'audience', schedule: { repeat: 'once' }, reentry: 'never' } },
   { type: 'send_web_push', label: 'Web push', description: 'Send a browser notification', category: 'Messages', icon: Bell, tint: '#4f46e5', defaults: pushDefaults },
-  { type: 'send_email', label: 'Email', description: 'Not connected yet', category: 'Messages', icon: Mail, tint: '#94a3b8', defaults: {}, off: true },
-  { type: 'send_whatsapp', label: 'WhatsApp', description: 'Not connected yet', category: 'Messages', icon: MessageCircle, tint: '#94a3b8', defaults: {}, off: true },
-  { type: 'send_sms', label: 'SMS', description: 'Not connected yet', category: 'Messages', icon: MessageSquare, tint: '#94a3b8', defaults: {}, off: true },
+  { type: 'send_email', label: 'Email', description: 'Draft only, cannot send yet', category: 'Messages', icon: Mail, tint: '#94a3b8', defaults: {}, off: true, twin: 'action_email' },
+  { type: 'send_whatsapp', label: 'WhatsApp', description: 'Draft only, cannot send yet', category: 'Messages', icon: MessageCircle, tint: '#94a3b8', defaults: {}, off: true, twin: 'action_whatsapp' },
+  { type: 'send_sms', label: 'SMS', description: 'Draft only, cannot send yet', category: 'Messages', icon: MessageSquare, tint: '#94a3b8', defaults: {}, off: true, twin: 'action_sms' },
   { type: 'send_rcs', label: 'RCS', description: 'Not connected yet', category: 'Messages', icon: MessageSquare, tint: '#94a3b8', defaults: {}, off: true },
   { type: 'send_in_app', label: 'In-app message', description: 'Not connected yet', category: 'Messages', icon: Smartphone, tint: '#94a3b8', defaults: {}, off: true },
   { type: 'send_app_push', label: 'App push', description: 'Not connected yet', category: 'Messages', icon: Smartphone, tint: '#94a3b8', defaults: {}, off: true },
@@ -63,11 +63,11 @@ export const STEPS: StepDef[] = [
   { type: 'merge', label: 'Merge', description: 'Bring paths back together', category: 'Paths', icon: Merge, tint: '#0891b2', defaults: {} },
   { type: 'ai_generate', label: 'AI Generate', description: 'Write text for each person', category: 'AI and offers', icon: Sparkles, tint: '#c026d3', defaults: { prompt: '', output_field: 'ai_text' } },
   { type: 'ai_classify', label: 'AI Classify', description: 'Choose a label, one path per label', category: 'AI and offers', icon: Tags, tint: '#c026d3', defaults: { input_field: '', categories: '', output_field: 'category' } },
-  { type: 'best_offer', label: 'Best offer', description: 'Pick the best offer for each person', category: 'AI and offers', icon: Gift, tint: '#c026d3', defaults: { policy_slug: '', channel: 'web_push', output_prefix: 'offer_' } },
+  { type: 'best_offer', label: 'Best offer', description: 'Pick the best offer for each person', category: 'AI and offers', icon: Gift, tint: '#c026d3', defaults: { mode: 'engine', policy_slug: '', offer_id: '', channel: 'web_push', cart_value_field: '', output_prefix: 'offer_' } },
   { type: 'update_profile', label: 'Update profile', description: 'Change fields on the profile', category: 'Actions', icon: UserCog, tint: '#059669', defaults: { fields: [{ field: '', value: '' }] } },
   { type: 'audience_add', label: 'Add to audience', description: 'Put the person on a fixed list', category: 'Actions', icon: UserPlus, tint: '#059669', defaults: { audience_id: '' } },
   { type: 'audience_remove', label: 'Remove from audience', description: 'Take the person off a fixed list', category: 'Actions', icon: UserMinus, tint: '#059669', defaults: { audience_id: '' } },
-  { type: 'webhook', label: 'Webhook', description: 'Call another system', category: 'Actions', icon: Webhook, tint: '#059669', defaults: { url: '', method: 'POST', headers: '', payload_template: '', retry: 3, timeout: 10 } },
+  { type: 'webhook', label: 'Webhook', description: 'Call another system', category: 'Actions', icon: Webhook, tint: '#059669', defaults: { url: '', method: 'POST', headers: '', query_params: '', payload_template: '', signing_secret: '', retry: 3, timeout: 10, save_response: true, save_as: 'webhook', details: [] } },
   { type: 'exit', label: 'Exit', description: 'The person leaves the journey', category: 'End', icon: DoorOpen, tint: '#dc2626', defaults: {} },
 ];
 /** What the canvas offers. A drawing has one start, so choosing a start changes the one that is there. */
@@ -89,7 +89,7 @@ export function stepOuts(type: string, c: StepConfig): { id: string; label: stri
     case 'condition': return [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }];
     case 'wait_event': return [{ id: 'happened', label: 'Happened' }, { id: 'timeout', label: 'Timed out' }];
     case 'webhook': case 'ai_generate': return [{ id: 'done', label: 'Done' }, { id: 'failed', label: 'Failed' }];
-    case 'best_offer': return [{ id: 'offer', label: 'Offer' }, { id: 'no_offer', label: 'No offer' }];
+    case 'best_offer': return [{ id: 'offer', label: 'Offer' }, { id: 'no_offer', label: 'No offer' }, { id: 'holdout', label: 'Control group' }];
     case 'ai_classify':
       return [...[...new Set(txt(c.categories).split(/\r?\n/).map((l) => l.trim()).filter(Boolean))].map((l) => ({ id: `cat:${l}`, label: l })), { id: 'unsure', label: 'Unsure' }, { id: 'failed', label: 'Failed' }];
     case 'split_ab': case 'split_random': return list<SplitPath>(c.paths).map((p) => ({ id: p.id, label: `${p.label || p.id} ${p.weight || 0}%` }));
@@ -129,7 +129,7 @@ export function stepSummary(type: string, c: StepConfig, names: Record<string, s
     case 'merge': return 'Paths come together';
     case 'ai_generate': return txt(c.prompt) ? 'Instructions written' : 'Write the instructions';
     case 'ai_classify': return c.input_field ? `Reads ${txt(c.input_field)}` : 'Choose the field to read';
-    case 'best_offer': return txt(c.policy_slug) || 'Choose a policy';
+    case 'best_offer': return c.mode === 'fixed' ? (c.offer_id ? 'One fixed offer' : 'Choose the offer') : txt(c.policy_slug) || 'Choose a policy';
     case 'update_profile': return list<StepConfig>(c.fields).map((f) => txt(f.field)).filter(Boolean).join(', ') || 'Choose fields';
     case 'audience_add': case 'audience_remove': return aud || 'Choose an audience';
     case 'webhook': return txt(c.url) || 'Set the address';
@@ -138,17 +138,64 @@ export function stepSummary(type: string, c: StepConfig, names: Record<string, s
   }
 }
 
-/** Values later steps can use in messages: {{event.x}}, AI texts, offer fields. */
-export function journeyValues(nodes: JourneyNode[]): string[] {
-  const out = new Set<string>();
-  for (const { data: { stepType: t, config: c } } of nodes) {
-    if (t === 'entry' && c.kind === 'event') { if (startKey(c) === 'event') out.add('event.name'); list<string>(c.details).forEach((d) => out.add(`event.${d}`)); list<StepConfig>(c.rules).forEach((r) => r.property && out.add(`event.${txt(r.property)}`)); }
-    if (t === 'wait_event' && c.source !== 'message') list<StepConfig>(c.rules).forEach((r) => r.property && out.add(`event.${txt(r.property)}`));
-    if (t === 'ai_generate') { const o = list<StepConfig>(c.outputs); if (o.length) o.forEach((x) => out.add(txt(x.name))); else out.add(txt(c.output_field) || 'ai_text'); }
-    if (t === 'ai_classify') out.add(txt(c.output_field) || 'category');
-    if (t === 'best_offer') ['name', 'slug', 'type', 'value', 'image_url'].forEach((k) => out.add(`${txt(c.output_prefix) || 'offer_'}${k}`));
+/** What a step adds for the steps after it: names for {{name}}, events whose details are looked up, and names that hold a whole JSON object. */
+export type StepValues = { names: string[]; events: { as: string; type: string }[]; objects: string[] };
+const SAVE_AS: Record<string, string> = { wait_event: 'waited', condition: 'found', webhook: 'webhook', split_ab: 'split', split_random: 'split' };
+/** The name a step keeps its values under. Same rule as journey__save_as in SQL 181. */
+export const saveAs = (type: string, c: StepConfig) => txt(c.save_as).trim() || SAVE_AS[type] || '';
+export const keepsValues = (type: string, c: StepConfig) => (type === 'wait_event' ? c.source !== 'message' : type === 'condition' ? c.check === 'event' : type === 'webhook' ? c.save_response === true : type in SAVE_AS);
+export function stepValues(t: string, c: StepConfig): StepValues {
+  const v: StepValues = { names: [], events: [], objects: [] };
+  const fromEvent = (as: string) => {
+    v.names.push(...[...list<string>(c.details), ...list<StepConfig>(c.rules).map((r) => txt(r.property))].filter(Boolean).map((d) => `${as}.${d}`));
+    if (c.event_type && !txt(c.event_type).startsWith('marbee.')) v.events.push({ as, type: txt(c.event_type) });
+    v.objects.push(as);
+  };
+  const as = saveAs(t, c);
+  if (t === 'entry' && c.kind === 'event') { if (startKey(c) === 'event') v.names.push('event.name'); fromEvent('event'); }
+  else if ((t === 'wait_event' || t === 'condition') && keepsValues(t, c)) fromEvent(as);
+  else if (t === 'webhook' && keepsValues(t, c)) { v.names.push(...list<string>(c.details).map((d) => `${as}.${d}`), `${as}.http_status`); v.objects.push(as); }
+  else if (t === 'split_ab' || t === 'split_random') v.names.push(`${as}.path`);
+  else if (t === 'ai_generate') { const o = list<StepConfig>(c.outputs); v.names.push(...(o.length ? o.map((x) => txt(x.name)) : [txt(c.output_field) || 'ai_text'])); }
+  else if (t === 'ai_classify') { const o = txt(c.output_field) || 'category'; v.names.push(o, txt(c.confidence_field) || `${o}_confidence`); }
+  else if (t === 'best_offer') v.names.push(...['name', 'text', 'value', 'type', 'reason'].map((k) => `${txt(c.output_prefix) || 'offer_'}${k}`), 'voucher_code', 'voucher_expires');
+  else if (t === 'update_profile') v.names.push(...list<StepConfig>(c.fields).map((f) => txt(f.field)));
+  v.names = [...new Set(v.names.filter(Boolean))];
+  return v;
+}
+/** What the steps on the way to this one add. */
+export function valuesBefore(nodes: JourneyNode[], edges: JourneyEdge[], id: string): StepValues {
+  const before = new Set<string>(), todo = [id];
+  while (todo.length) { const cur = todo.pop()!; for (const e of edges) if (e.target === cur && !before.has(e.source)) { before.add(e.source); todo.push(e.source); } }
+  const all = nodes.filter((n) => before.has(n.id) && n.id !== id).map((n) => stepValues(n.data.stepType, n.data.config));
+  return { names: [...new Set(all.flatMap((v) => v.names))], events: [...new Map(all.flatMap((v) => v.events).map((e) => [`${e.as}:${e.type}`, e])).values()], objects: [...new Set(all.flatMap((v) => v.objects))] };
+}
+/** The names inside a JSON object: {"order":{"id":1}} → order.id. Same rules as journey__flat in SQL 181 (5 levels, 10 of a list, 100 names). */
+export function flatKeys(value: unknown, room = 64): string[] {
+  const out: string[] = [];
+  let level: [string, unknown][] = [['', value]];
+  for (let depth = 0; depth <= 5 && level.length; depth++) {
+    const next: [string, unknown][] = [];
+    for (const [path, v] of level) {
+      if (v === null || v === undefined) continue;
+      if (typeof v !== 'object') { if (path) out.push(path); continue; }
+      for (const [k, x] of Array.isArray(v) ? v.slice(0, 10).map((y, i) => [String(i), y] as [string, unknown]) : Object.entries(v)) {
+        const p = path ? `${path}.${k}` : k;
+        if (/^[A-Za-z0-9_]{1,50}$/.test(k) && p.length <= room) next.push([p, x]);
+      }
+    }
+    level = next;
   }
-  return [...out].filter(Boolean);
+  return out.slice(0, 100);
+}
+/** A new step keeps its values under a name no other step uses: webhook, webhook2 ... */
+export function ownName(node: JourneyNode, nodes: JourneyNode[]): JourneyNode {
+  const base = SAVE_AS[node.data.stepType];
+  if (!base) return node;
+  const used = new Set(nodes.map((n) => saveAs(n.data.stepType, n.data.config)));
+  let name = base;
+  for (let i = 2; used.has(name); i++) name = `${base}${i}`;
+  return { ...node, data: { ...node.data, config: { ...node.data.config, save_as: name } } };
 }
 
 // ---------------------------------------------------------------------------
@@ -307,15 +354,16 @@ export async function saveJourneyCanvas(versionId: string, canvas: JourneyCanvas
   if (!data?.length) throw new Error('Not saved: you do not have permission to edit journeys.');
 }
 
-export async function fetchOfferPolicies(tenantId: string, environment: string): Promise<{ slug: string; name: string }[]> {
-  const { data, error } = await supabase.from('offer_decision_policies').select('slug, name').eq('tenant_id', tenantId).eq('environment', environment).eq('status', 'active').order('name');
-  if (error) throw new Error(error.message);
-  return (data ?? []) as { slug: string; name: string }[];
-}
 /** Names of events this workspace received recently, for suggestions only. */
 export async function fetchEventTypes(tenantId: string, environment: string): Promise<string[]> {
   const { data } = await supabase.from('events').select('event_type').eq('tenant_id', tenantId).eq('environment', environment).order('timestamp', { ascending: false }).limit(500);
   return [...new Set((data ?? []).map((r) => txt(r.event_type)))].filter(Boolean).sort();
+}
+/** The details recent events of this name carried. */
+export async function fetchEventDetails(tenantId: string, environment: string, type: string): Promise<string[]> {
+  const { data, error } = await supabase.from('events').select('properties').eq('tenant_id', tenantId).eq('environment', environment).eq('event_type', type).order('timestamp', { ascending: false }).limit(20);
+  if (error) throw new Error(error.message);
+  return [...new Set((data ?? []).flatMap((r) => flatKeys(r.properties, 50)))].slice(0, 100);
 }
 /** Live forms and chatbots a journey can start from, with the names of the details people give. */
 export type LeadSource = { id: string; name: string; details: string[]; /** Something to know before choosing it. */ note: string };
@@ -352,7 +400,7 @@ export async function searchProfiles(tenantId: string, environment: string, q: s
 // Words
 // ---------------------------------------------------------------------------
 export const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—');
-const OUT_WORDS: Record<string, string> = { yes: 'Yes', no: 'No', happened: 'Happened', timeout: 'Timed out', done: 'Done', failed: 'Failed', offer: 'Offer', no_offer: 'No offer', unsure: 'Unsure' };
+const OUT_WORDS: Record<string, string> = { yes: 'Yes', no: 'No', happened: 'Happened', timeout: 'Timed out', done: 'Done', failed: 'Failed', offer: 'Offer', no_offer: 'No offer', holdout: 'Control group', unsure: 'Unsure' };
 /** One line of a person's path in plain words. Events and details as journey__walk (SQL 181) writes them. */
 export function describeEvent(e: { event: string; details?: Record<string, unknown> | null }): { text: string; tone: 'ok' | 'wait' | 'bad' | 'skip' | 'plain' } {
   const d = e.details ?? {};

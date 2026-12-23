@@ -25,10 +25,33 @@ r = await runTask(task('ai_classify', {}), 'DB', exec((x) => ({ out: { rows: [] 
 ok(r.out === 'unsure', 'not sure: Unsure exit', r);
 r = await runTask(task('best_offer', { policy_slug: 'p' }), 'DB', exec((x) => ({ out: { rows: [] }, branches: { offer: { rows: [{ ...x, offer_name: '10% off' }] }, no_offer: { rows: [] }, holdout: { rows: [] } } })));
 ok(r.out === 'offer' && r.vars.offer_name === '10% off' && seen.type === 'decision_engine' && seen.node.config.customer_field === 'customer_id', 'offer found', r);
-for (const b of ['no_offer', 'holdout']) {
+for (const b of ['no_offer', 'holdout']) {  // the engine sends "holdout" to No offer where a drawing has no Control group path
   r = await runTask(task('best_offer'), 'DB', exec((x) => ({ out: { rows: [] }, branches: { [b]: { rows: [x] } } })));
-  ok(r.out === 'no_offer', `${b}: No offer exit`, r);
+  ok(r.out === b, `${b}: its own exit`, r);
 }
+// ---- the real webhook step against a stand-in server: what campaigns do stays the same, a journey can keep the answer (D-084)
+const { getExecutor } = await import('../../functions/pipeline-run-worker/executors.ts');
+const { flattenAnswer } = await import('../../functions/journey-worker/run-task.ts');
+globalThis.Deno = { ...globalThis.Deno, resolveDns: async (_h, t) => (t === 'A' ? ['93.184.216.34'] : []) };
+const realFetch = globalThis.fetch;
+let calls = [], reply;
+globalThis.fetch = async (url, init) => { calls.push({ url: String(url), ...init }); return reply(); };
+const json = (v, status = 200) => () => new Response(typeof v === 'string' ? v : JSON.stringify(v), { status });
+const hook = async (config, row) => { calls = []; return runTask(task('webhook', { url: 'https://api.example.com/{{event.id}}', method: 'POST', retry: 0, ...config }, row), {}, getExecutor); };
+const keep = { save_response: true, save_as: 'crm' };
+reply = json({ coupon: { code: 'SAVE10' }, list: [{ sku: 'S' }], ok: true });
+r = await hook({ ...keep, query_params: '{"city":"{{event.city}}"}', payload_template: '{"order":{{event.order}},"name":"{{first_name}}"}' }, { 'event.id': 'E1', 'event.city': 'Pune', 'event.order': { id: 'A1' } });
+ok(r.out === 'done' && r.vars['crm.coupon.code'] === 'SAVE10' && r.vars['crm.list.0.sku'] === 'S' && r.vars.crm.coupon.code === 'SAVE10' && r.vars['crm.http_status'] === 200, 'the answer becomes values and a JSON object', r);
+ok(calls[0].url === 'https://api.example.com/E1?city=Pune' && JSON.parse(calls[0].body).order.id === 'A1' && JSON.parse(calls[0].body).name === 'Asha', 'journey values and objects fill address, query and body', calls);
+await hook({ payload_template: '{"o":"{{event.order}}","n":"{{note}}"}' }, { 'event.order': { id: 'A1' }, note: 'say "hi"' });
+ok(JSON.parse(JSON.parse(calls[0].body).o).id === 'A1' && JSON.parse(calls[0].body).n === 'say "hi"', 'inside quotes an object is text, and quotes in a text stay safe', calls[0].body);
+r = await hook({}); ok(r.out === 'done' && !Object.keys(r.vars).length, 'without the setting nothing is kept, as in campaigns', r);
+reply = json({ error: 'no such person' }, 404); r = await hook(keep); ok(r.out === 'failed' && r.error === 'HTTP 404' && r.vars['crm.error'] === 'no such person' && r.vars['crm.http_status'] === 404, 'a refusal goes to Failed and its answer can be used too', r);
+for (const [n, v] of [['text', 'hello'], ['nothing', ''], ['too much', { x: 'y'.repeat(70_000) }]]) { reply = json(v); r = await hook(keep); ok(r.out === 'done' && JSON.stringify(r.vars) === '{"crm.http_status":200}', `an answer with ${n}: still Done, only the status`, Object.keys(r.vars)); }
+reply = json([{ id: 1 }]); r = await hook(keep); ok(r.vars['crm.items.0.id'] === '1', 'a list answer is found under items', r);
+reply = json({ tenant_id: 'X', customer_id: 'Y' }); r = await hook(keep); ok(!('customer_id' in r.vars) && !('tenant_id' in r.vars) && r.vars['crm.customer_id'] === 'Y', 'an answer never replaces who the person is', r);
+const big = flattenAnswer('w', Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`k${i}`, i]))); ok(Object.keys(big).length <= 100, 'at most 100 values');
+globalThis.fetch = realFetch;
 r = await runTask(task('nonsense'), 'DB', () => null);
 ok(r.out === 'failed' && !r.retry, 'an unknown kind fails cleanly', r);
 console.log(failures ? `\n${failures} FAILED` : '\nall passed'); process.exit(failures ? 1 : 0);

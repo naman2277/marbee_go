@@ -182,6 +182,7 @@ CREATE TABLE IF NOT EXISTS public.journey_tasks (
 );
 CREATE INDEX IF NOT EXISTS idx_journey_tasks_due ON public.journey_tasks (run_after) WHERE status IN ('queued', 'running');
 CREATE INDEX IF NOT EXISTS idx_journey_tasks_journey ON public.journey_tasks (journey_id);
+CREATE INDEX IF NOT EXISTS idx_journey_tasks_offers ON public.journey_tasks (finished_at) WHERE kind = 'best_offer';
 
 -- Fixed-list audiences whose saved member list must be rebuilt at the end of the minute.
 CREATE TABLE IF NOT EXISTS public.journey_audience_dirty (
@@ -373,13 +374,36 @@ RETURNS BOOLEAN LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $$
   FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p_rules) = 'array' THEN p_rules ELSE '[]' END) x;
 $$;
 
--- An event's details as journey values: {"event.order_id": "A1"} (simple values only, at most 50).
+-- JSON as journey values (D-084): {"order": {"id": "A1"}, "items": [{"sku": "S"}]} under "event" becomes event.order.id, event.items.0.sku ...
+-- and the objects themselves (event, event.order) as JSON, for a webhook's body. At most 100 values, 5 levels, 10 of a list; names as push tokens
+-- allow them (64 characters). flattenAnswer in journey-worker/run-task.ts and flatKeys in the web app follow the same rules.
+CREATE OR REPLACE FUNCTION public.journey__flat(p_name TEXT, p JSONB)
+RETURNS JSONB LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $$
+  WITH RECURSIVE w(path, v, d) AS (
+    SELECT p_name, p, 0 WHERE jsonb_typeof(p) = 'object'
+    UNION ALL
+    SELECT w.path || '.' || x.k, x.v, w.d + 1 FROM w CROSS JOIN LATERAL (
+      SELECT key AS k, value AS v FROM jsonb_each(CASE WHEN jsonb_typeof(w.v) = 'object' THEN w.v ELSE '{}' END)
+      UNION ALL SELECT (o - 1)::text, e FROM jsonb_array_elements(CASE WHEN jsonb_typeof(w.v) = 'array' THEN w.v ELSE '[]' END) WITH ORDINALITY z(e, o) WHERE o <= 10) x
+    WHERE w.d < 5 AND x.k ~ '^[A-Za-z0-9_]{1,50}$' AND length(w.path) + 1 + length(x.k) <= 64)
+  SELECT coalesce(jsonb_object_agg(path, CASE WHEN jsonb_typeof(v) IN ('object', 'array') THEN v ELSE to_jsonb(left(v #>> '{}', 1000)) END), '{}')
+  FROM (SELECT path, v FROM w WHERE jsonb_typeof(v) <> 'null' AND (jsonb_typeof(v) NOT IN ('object', 'array') OR (v NOT IN ('{}', '[]') AND length(v::text) <= 4000)) ORDER BY d, path LIMIT 100) s;
+$$;
+-- An event's details as journey values: {"event.order_id": "A1"}.
 CREATE OR REPLACE FUNCTION public.journey__event_vars(p_type TEXT, p_props JSONB)
 RETURNS JSONB LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $$
-  SELECT jsonb_build_object('event.name', p_type) || coalesce((
-    SELECT jsonb_object_agg('event.' || k, left(v #>> '{}', 1000)) FROM (
-      SELECT key AS k, value AS v FROM jsonb_each(CASE WHEN jsonb_typeof(p_props) = 'object' THEN p_props ELSE '{}' END)
-      WHERE jsonb_typeof(value) IN ('string', 'number', 'boolean') AND key ~ '^[A-Za-z0-9_]{1,50}$' ORDER BY key LIMIT 50) s), '{}');
+  SELECT jsonb_build_object('event.name', p_type) || public.journey__flat('event', p_props);
+$$;
+-- The name a step's values are kept under: {{webhook.coupon}}. The user can change it in the step.
+CREATE OR REPLACE FUNCTION public.journey__save_as(p_type TEXT, p_cfg JSONB)
+RETURNS TEXT LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $$
+  SELECT coalesce(nullif(btrim(p_cfg ->> 'save_as'), ''), CASE p_type WHEN 'wait_event' THEN 'waited' WHEN 'condition' THEN 'found' WHEN 'webhook' THEN 'webhook' ELSE 'split' END);
+$$;
+-- Add values to a visit. Together at most 300 KB: what does not fit is left out.
+CREATE OR REPLACE FUNCTION public.journey__keep(p_context JSONB, p_vars JSONB)
+RETURNS JSONB LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $$
+  SELECT CASE WHEN coalesce(p_vars, '{}') = '{}' OR length(coalesce(p_context ->> 'vars', '')) + length(p_vars::text) > 300000 THEN p_context
+    ELSE p_context || jsonb_build_object('vars', coalesce(p_context -> 'vars', '{}') || p_vars) END;
 $$;
 
 -- Is one person in an audience now? Fixed lists read the list; rule audiences check the rules on this person.
@@ -425,7 +449,7 @@ RETURNS TEXT[] LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $$
     WHEN p_type = 'condition' THEN ARRAY['yes', 'no']
     WHEN p_type = 'wait_event' THEN ARRAY['happened', 'timeout']
     WHEN p_type IN ('webhook', 'ai_generate') THEN ARRAY['done', 'failed']
-    WHEN p_type = 'best_offer' THEN ARRAY['offer', 'no_offer']
+    WHEN p_type = 'best_offer' THEN ARRAY['offer', 'no_offer', 'holdout']
     WHEN p_type = 'ai_classify' THEN ARRAY(SELECT DISTINCT 'cat:' || btrim(l) FROM regexp_split_to_table(coalesce(p_cfg ->> 'categories', ''), '\r?\n') l WHERE btrim(l) <> '') || ARRAY['unsure', 'failed']
     WHEN p_type IN ('split_ab', 'split_random') THEN ARRAY(SELECT x ->> 'id' FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p_cfg -> 'paths') = 'array' THEN p_cfg -> 'paths' ELSE '[]' END) x WHERE x ->> 'id' <> '')
     ELSE ARRAY['next'] END;
@@ -530,7 +554,10 @@ BEGIN
       IF cardinality(public.journey__outs('ai_classify', c)) NOT BETWEEN 4 AND 12 THEN e := e || 'List 2 to 10 labels, one per line'::text; END IF;
       IF btrim(coalesce(c ->> 'input_field', '')) = '' THEN e := e || 'Choose the field to read'::text; END IF;
     WHEN 'best_offer' THEN
-      IF NOT EXISTS (SELECT 1 FROM public.offer_decision_policies p WHERE p.tenant_id = p_tenant AND p.environment = p_env AND p.slug = c ->> 'policy_slug' AND p.status = 'active') THEN
+      IF c ->> 'mode' = 'fixed' THEN
+        IF NOT EXISTS (SELECT 1 FROM public.loyalty_offers o WHERE o.tenant_id = p_tenant AND o.environment = p_env AND o.id::text = lower(c ->> 'offer_id') AND o.status = 'active') THEN
+          e := e || 'Choose a live offer'::text; END IF;
+      ELSIF NOT EXISTS (SELECT 1 FROM public.offer_decision_policies p WHERE p.tenant_id = p_tenant AND p.environment = p_env AND p.slug = c ->> 'policy_slug' AND p.status = 'active') THEN
         e := e || 'Choose an active decision policy'::text; END IF;
     WHEN 'update_profile' THEN
       IF jsonb_typeof(c -> 'fields') IS DISTINCT FROM 'array' OR jsonb_array_length(c -> 'fields') = 0 THEN e := e || 'Choose at least one profile field'::text;
@@ -548,6 +575,28 @@ BEGIN
       ELSIF EXISTS (SELECT 1 FROM public.audience_lists l WHERE l.audience_id = (c ->> 'audience_id')::uuid AND NOT l.match) THEN e := e || 'This imported list is not matched to customers. Choose another fixed list'::text; END IF;
     ELSE NULL;
   END CASE;
+  RETURN e;
+END $$;
+
+-- Names a step saves its values under: usable as {{name}}, and never one that says who the person is.
+CREATE OR REPLACE FUNCTION public.journey__check_names(p_type TEXT, c JSONB)
+RETURNS TEXT[] LANGUAGE plpgsql IMMUTABLE SET search_path = public, pg_temp AS $$
+DECLARE e TEXT[] := '{}'; k TEXT; names TEXT[] := '{}';
+BEGIN
+  IF p_type IN ('wait_event', 'condition', 'webhook', 'split_ab', 'split_random') THEN
+    k := public.journey__save_as(p_type, c);
+    IF k !~ '^[A-Za-z][A-Za-z0-9_]{0,29}$' OR lower(k) IN ('event', 'system', 'vars', 'row', 'run', 'now', 'today') THEN
+      e := e || format('"%s" cannot be used as the name for its values. Use letters, digits and _, starting with a letter', left(k, 40)); END IF;
+  ELSIF p_type = 'best_offer' THEN
+    IF coalesce(nullif(btrim(c ->> 'output_prefix'), ''), 'offer_') !~ '^[A-Za-z][A-Za-z0-9_]{0,29}$' THEN e := e || 'The prefix needs letters, digits and _, starting with a letter'::text; END IF;
+  ELSIF p_type IN ('ai_generate', 'ai_classify') THEN
+    IF p_type = 'ai_generate' AND jsonb_typeof(c -> 'outputs') = 'array' AND c -> 'outputs' <> '[]' THEN SELECT array_agg(coalesce(x ->> 'name', '')) INTO names FROM jsonb_array_elements(c -> 'outputs') x;
+    ELSE names := array_remove(ARRAY[nullif(btrim(c ->> 'output_field'), ''), CASE WHEN p_type = 'ai_classify' THEN nullif(btrim(c ->> 'confidence_field'), '') END], NULL); END IF;
+    FOREACH k IN ARRAY names LOOP
+      IF k !~ '^[A-Za-z][A-Za-z0-9_]{0,62}$' THEN e := e || format('"%s" is not a name the answer can be saved under. Use letters, digits and _, starting with a letter', left(k, 70));
+      ELSIF lower(k) IN ('id', 'customer_id', 'tenant_id', 'environment') THEN e := e || format('The answer cannot be saved as "%s". Choose another name', k); END IF;
+    END LOOP;
+  END IF;
   RETURN e;
 END $$;
 
@@ -705,7 +754,7 @@ BEGIN
     ELSIF t IS NULL OR NOT t = ANY (c_known) THEN
       err := err || jsonb_build_object('node_id', nid, 'message', format('"%s" is not a journey step any more. Remove it', lbl)); CONTINUE;
     END IF;
-    FOREACH m IN ARRAY public.journey__check_step(p_tenant, p_env, t, cfg, nodes) LOOP
+    FOREACH m IN ARRAY public.journey__check_step(p_tenant, p_env, t, cfg, nodes) || public.journey__check_names(t, cfg) LOOP
       err := err || jsonb_build_object('node_id', nid, 'message', format('%s: %s', lbl, m));
     END LOOP;
     -- A reaction to a message that is not sent on the way here can never come.
@@ -719,6 +768,7 @@ BEGIN
     IF t = 'entry' AND nodes -> nid -> 'out' = '{}' THEN err := err || jsonb_build_object('node_id', nid, 'message', 'Connect the entry to the first step');
     ELSIF t <> 'entry' THEN
       FOREACH o IN ARRAY outs LOOP
+        CONTINUE WHEN o = 'holdout';  -- without a path of their own they take "No offer"
         IF NOT nodes -> nid -> 'out' ? o THEN
           warn := warn || jsonb_build_object('node_id', nid, 'message', CASE WHEN o = 'next' THEN format('Nothing comes after "%s": people finish the journey there', lbl)
             WHEN o = 'failed' THEN format('"%s": people for whom it fails leave the journey, because "Failed" leads nowhere', lbl)
@@ -802,6 +852,38 @@ BEGIN
   RETURN jsonb_build_object('r', 'queued', 'devices', cardinality(msgs), 'title', content ->> 'title', 'body', content ->> 'body', 'msgs', to_jsonb(msgs));
 END $$;
 
+-- The messages after an offer carry it, as in campaigns (decision_message_sync, script 204): this is how the decision engine learns that the
+-- offer was shown and clicked. Nothing to do where scripts 200 to 204 are not installed. Never stops a journey.
+CREATE OR REPLACE FUNCTION public.journey__offer_sent(p_i public.journey_instances, p_msgs JSONB)
+RETURNS VOID LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+DECLARE d UUID;
+BEGIN
+  IF to_regclass('public.decision_messages') IS NULL OR NOT EXISTS (SELECT 1 FROM public.journey_tasks k WHERE k.instance_id = p_i.id AND k.kind = 'best_offer') THEN RETURN; END IF;
+  SELECT x.id INTO d FROM public.journey_tasks k JOIN public.customer_decisions x ON x.tenant_id = p_i.tenant_id AND x.environment = p_i.environment
+    AND x.request_key = 'run:' || p_i.id || ':' || k.node_id AND x.customer_id = p_i.customer_id AND x.arm <> 'none'
+  WHERE k.instance_id = p_i.id AND k.kind = 'best_offer' ORDER BY x.decided_at DESC LIMIT 1;
+  IF d IS NOT NULL THEN INSERT INTO public.decision_messages (message_id, tenant_id, decision_id) SELECT m, p_i.tenant_id, d FROM jsonb_array_elements_text(p_msgs) m ON CONFLICT DO NOTHING; END IF;
+EXCEPTION WHEN others THEN RAISE WARNING 'journey__offer_sent: %', SQLERRM;
+END $$;
+-- Visits that ended without telling the person or another system about their offer: its budget and code are free again. (A visit that
+-- failed can be tried again, so its offer stays until it runs out by itself.)
+CREATE OR REPLACE FUNCTION public.journey__offers_back()
+RETURNS INT LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE r RECORD; n INT := 0;
+BEGIN
+  IF to_regclass('public.decision_messages') IS NULL THEN RETURN 0; END IF;
+  FOR r IN SELECT x.tenant_id, x.environment, array_agg(x.id) AS ids FROM (
+      SELECT d.tenant_id, d.environment, d.id FROM public.journey_tasks k JOIN public.journey_instances i ON i.id = k.instance_id
+      JOIN public.customer_decisions d ON d.tenant_id = i.tenant_id AND d.environment = i.environment AND d.request_key = 'run:' || i.id || ':' || k.node_id AND d.customer_id = i.customer_id
+      WHERE k.kind = 'best_offer' AND k.finished_at > now() - interval '45 days' AND i.status IN ('completed', 'exited') AND i.completed_at > now() - interval '1 day' AND d.status = 'reserved' AND d.arm <> 'none'
+        AND NOT EXISTS (SELECT 1 FROM public.decision_messages m WHERE m.decision_id = d.id)
+        AND NOT EXISTS (SELECT 1 FROM public.journey_tasks w WHERE w.instance_id = i.id AND w.kind = 'webhook' AND w.attempts > 0) LIMIT 500) x GROUP BY 1, 2 LOOP
+    n := n + public.decision__release(r.tenant_id, r.environment, r.ids, NULL);
+  END LOOP;
+  RETURN n;
+EXCEPTION WHEN others THEN RAISE WARNING 'journey__offers_back: %', SQLERRM; RETURN 0;
+END $$;
+
 -- Which path of a split. A/B: the same person always gets the same one. Random: drawn fresh.
 CREATE OR REPLACE FUNCTION public.journey__pick_path(p_cfg JSONB, p_type TEXT, p_node_id TEXT, p_customer UUID)
 RETURNS TEXT LANGUAGE plpgsql VOLATILE SET search_path = public, pg_temp AS $$
@@ -872,9 +954,11 @@ BEGIN
               -- Events since the person arrived. "Arrived" goes back to when they were due (at most 15 minutes),
               -- so an event in the gap before the engine woke up is not missed.
               since := coalesce((i.context #>> ARRAY['_since', i.current_node_id])::timestamptz, i.step_entered_at);
-              b := EXISTS (SELECT 1 FROM public.events e WHERE e.tenant_id = i.tenant_id AND e.environment = i.environment AND e.customer_id = i.customer_id
+              SELECT e.properties INTO x FROM public.events e WHERE e.tenant_id = i.tenant_id AND e.environment = i.environment AND e.customer_id = i.customer_id
                 AND e.event_type = cfg ->> 'event_type' AND e."timestamp" >= since AND e."timestamp" <= due AND e.id IS DISTINCT FROM i.entry_event_id
-                AND public.journey__event_matches(e.properties, cfg -> 'rules'));
+                AND public.journey__event_matches(e.properties, cfg -> 'rules') ORDER BY e."timestamp" LIMIT 1;
+              b := FOUND;
+              IF b THEN i.context := public.journey__keep(i.context, public.journey__flat(public.journey__save_as(t, cfg), x)); END IF;
             END IF;
             IF b THEN o := 'happened'; ELSIF due <= now() THEN o := 'timeout'; ELSE park := 'event'; END IF;
           END IF;
@@ -891,11 +975,13 @@ BEGIN
                 AND e.channel IS NULL AND e.start_date <= current_date AND (e.end_date IS NULL OR e.end_date >= current_date));
             WHEN 'event' THEN
               since := CASE WHEN cfg ->> 'since' = 'days' THEN now() - make_interval(days => (cfg ->> 'days')::int) ELSE i.entered_at END;
-              b := EXISTS (SELECT 1 FROM public.events e WHERE e.tenant_id = i.tenant_id AND e.environment = i.environment AND e.customer_id = i.customer_id
-                AND e.event_type = cfg ->> 'event_type' AND e."timestamp" >= since AND public.journey__event_matches(e.properties, cfg -> 'rules'));
+              SELECT e.properties INTO x FROM public.events e WHERE e.tenant_id = i.tenant_id AND e.environment = i.environment AND e.customer_id = i.customer_id
+                AND e.event_type = cfg ->> 'event_type' AND e."timestamp" >= since AND public.journey__event_matches(e.properties, cfg -> 'rules') ORDER BY e."timestamp" DESC LIMIT 1;
+              b := FOUND;
+              IF b THEN i.context := public.journey__keep(i.context, public.journey__flat(public.journey__save_as(t, cfg), x)); END IF;
             WHEN 'message' THEN b := public.journey__reacted(i.customer_id, i.context, cfg ->> 'message_node_id', cfg ->> 'reaction');
             WHEN 'value' THEN
-              b := public.journey__compare(coalesce(i.context -> 'vars' ->> (cfg ->> 'field'), to_jsonb(c) ->> (cfg ->> 'field')), cfg ->> 'operator', cfg ->> 'value');
+              b := public.journey__compare(coalesce(i.context -> 'vars' ->> (cfg ->> 'field'), to_jsonb(c) ->> (cfg ->> 'field'), CASE WHEN cfg ->> 'field' = 'customer_id' THEN c.id::text END), cfg ->> 'operator', cfg ->> 'value');
             ELSE RAISE EXCEPTION 'This condition has no rule';
           END CASE;
           o := CASE WHEN b THEN 'yes' ELSE 'no' END;
@@ -904,14 +990,15 @@ BEGIN
         WHEN 'split_ab', 'split_random' THEN
           o := public.journey__pick_path(cfg, t, i.current_node_id, i.customer_id);
           det := jsonb_build_object('path', (SELECT x2 ->> 'label' FROM jsonb_array_elements(cfg -> 'paths') x2 WHERE x2 ->> 'id' = o));
+          i.context := public.journey__keep(i.context, jsonb_build_object(public.journey__save_as(t, cfg) || '.path', coalesce(nullif(det ->> 'path', ''), o)));
 
         WHEN 'send_web_push' THEN
-          r := public.journey__push(i, i.current_node_id, node, s, to_jsonb(c) || coalesce(i.context -> 'vars', '{}'), p_test);
+          r := public.journey__push(i, i.current_node_id, node, s, to_jsonb(c) || jsonb_build_object('customer_id', c.id) || coalesce(i.context -> 'vars', '{}'), p_test);
           IF r ->> 'r' = 'hold' THEN
             due := (r ->> 'until')::timestamptz; park := 'hold'; why := r ->> 'why';
           ELSE
             o := 'next';
-            IF r ? 'msgs' THEN i.context := jsonb_set(i.context, '{_msgs}', coalesce(i.context -> '_msgs', '{}') || jsonb_build_object(i.current_node_id, r -> 'msgs')); END IF;
+            IF r ? 'msgs' THEN i.context := jsonb_set(i.context, '{_msgs}', coalesce(i.context -> '_msgs', '{}') || jsonb_build_object(i.current_node_id, r -> 'msgs')); PERFORM public.journey__offer_sent(i, r -> 'msgs'); END IF;
             hist := hist || jsonb_build_object('n', i.current_node_id, 'e', r ->> 'r', 'd', r - 'r' - 'msgs' || CASE WHEN p_test THEN '{"test":true}'::jsonb ELSE '{}' END);
           END IF;
 
@@ -921,7 +1008,10 @@ BEGIN
             det := '{"not_run":true}';
           ELSIF i.step_state = 'done' THEN
             r := coalesce(i.context -> '_result', '{}'); o := r ->> 'out';
-            i.context := (i.context - '_result') || jsonb_build_object('vars', coalesce(i.context -> 'vars', '{}') || coalesce(r -> 'vars', '{}'));
+            x := coalesce(r -> 'vars', '{}');
+            -- The day a voucher ends, as people write it: {{voucher_expires}}, the same as in broadcasts.
+            IF t = 'best_offer' THEN x := x || jsonb_build_object('voucher_expires', coalesce(to_char(timezone(tz, (x ->> 'voucher_expires_at')::timestamptz), 'FMDD Mon YYYY'), '')); END IF;
+            i.context := public.journey__keep(i.context - '_result', x);
             IF r ->> 'error' IS NOT NULL THEN det := jsonb_build_object('error', r ->> 'error'); END IF;
           ELSE
             INSERT INTO public.journey_tasks (tenant_id, environment, journey_id, instance_id, node_id, kind, label, config)
@@ -930,7 +1020,7 @@ BEGIN
           END IF;
 
         WHEN 'update_profile' THEN
-          vars := to_jsonb(c) || coalesce(i.context -> 'vars', '{}'); r := '{}';
+          vars := to_jsonb(c) || jsonb_build_object('customer_id', c.id) || coalesce(i.context -> 'vars', '{}'); r := '{}';
           FOR x IN SELECT * FROM jsonb_array_elements(cfg -> 'fields') LOOP
             k := x ->> 'field';
             IF NOT k = ANY (public.journey__profile_fields()) THEN RAISE EXCEPTION 'The field "%" cannot be changed by a journey', k; END IF;
@@ -984,7 +1074,7 @@ BEGIN
 
     -- On to the next step
     hist := hist || jsonb_build_object('n', i.current_node_id, 'e', 'passed', 'd', det || jsonb_build_object('out', o));
-    nxt := node -> 'out' ->> o;
+    nxt := coalesce(node -> 'out' ->> o, CASE WHEN o = 'holdout' THEN node -> 'out' ->> 'no_offer' END);
     IF nxt IS NULL THEN
       IF o = 'failed' AND t IN ('webhook', 'ai_generate', 'ai_classify', 'best_offer') THEN
         ended := 'failed'; reason := coalesce(det ->> 'error', 'The step failed');
@@ -1145,7 +1235,7 @@ BEGIN
     ON CONFLICT (journey_id, customer_id) WHERE published_version_id IS NOT NULL AND exclusive AND status IN ('entered', 'active', 'waiting') DO NOTHING
     RETURNING id),
   h AS (INSERT INTO public.journey_step_history (tenant_id, journey_id, instance_id, node_id, event, details)
-        SELECT p_r.tenant_id, p_r.journey_id, id, st, 'entered', jsonb_strip_nulls(jsonb_build_object('event', p_vars ->> 'event.name', 'version', p_r.version_no)) FROM ins)
+        SELECT p_r.tenant_id, p_r.journey_id, id, st, 'entered', jsonb_strip_nulls(jsonb_build_object('event', CASE WHEN p_event IS NOT NULL THEN p_r.entry ->> 'event_type' END, 'version', p_r.version_no)) FROM ins)
   SELECT count(*) INTO n FROM ins;
   IF n > 0 THEN
     INSERT INTO public.journey_step_stats AS s (journey_id, node_id, tenant_id, entered) VALUES (p_r.journey_id, st, p_r.tenant_id, n)
@@ -1422,6 +1512,7 @@ CREATE OR REPLACE FUNCTION public.journey__after(p_work INT)
 RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 BEGIN
   PERFORM public.journey__audience_sync_out();
+  IF p_work > 0 THEN PERFORM public.journey__offers_back(); END IF;
   UPDATE public.journey_engine_status SET last_finished = now(), last_work = p_work WHERE TRUE;
   PERFORM public.journey__kick_worker();
   IF p_work > 0 THEN

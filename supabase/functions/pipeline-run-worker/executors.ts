@@ -289,12 +289,12 @@ const WEBHOOK_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE', 'GET'];
 
 /**
  * Fill {{field}} / {{row.field}} (plus now, today, run.id) for a webhook, escaped for where it lands:
- * 'json' → JSON string content (write "{{name}}" inside quotes), 'path' → URL-encoded, 'text' → no line breaks
+ * 'json' → JSON string content (write "{{name}}" inside quotes; an object or list outside quotes goes in as JSON, D-084), 'path' → URL-encoded, 'text' → no line breaks
  * (headers, query values; URLSearchParams encodes those).
  */
 export function fillWebhookTemplate(tpl: string, row: Row, run: { runId: string; startedAt: string }, mode: 'json' | 'path' | 'text', vars?: StepVars): string {
   if (!tpl.includes('{{')) return tpl;
-  return tpl.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_m, raw) => {
+  return tpl.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_m, raw, at) => {
     const key = String(raw).trim();
     let v: unknown;
     if (key === 'now') v = new Date().toISOString();
@@ -304,7 +304,10 @@ export function fillWebhookTemplate(tpl: string, row: Row, run: { runId: string;
     else if (key.startsWith('vars.')) v = vars?.get(key.slice(5))?.value ?? '';
     else v = row[key.startsWith('row.') ? key.slice(4) : key];
     const text = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
-    if (mode === 'json') return JSON.stringify(text).slice(1, -1);
+    if (mode === 'json') {
+      const inQuotes = (tpl.slice(0, Number(at)).replace(/\\./g, '').split('"').length - 1) % 2 === 1;
+      return v !== null && typeof v === 'object' && !inQuotes ? text : JSON.stringify(text).slice(1, -1);
+    }
     if (mode === 'path') return encodeURIComponent(text);
     return text.replace(/[\r\n]+/g, ' ');
   });
@@ -320,10 +323,35 @@ function jsonObjectSetting(raw: unknown, label: string): Record<string, string> 
   return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, str(x)]));
 }
 
+/** The JSON a service answered with (at most 64 KB), or null. Never throws: the call itself already succeeded or failed. */
+const MAX_ANSWER_BYTES = 65_536;
+async function readJsonAnswer(res: Response): Promise<unknown> {
+  try {
+    const reader = res.body?.getReader();
+    if (!reader) return null;
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_ANSWER_BYTES) { await reader.cancel(); return null; }
+      parts.push(value);
+    }
+    const all = new Uint8Array(size);
+    let at = 0;
+    for (const p of parts) { all.set(p, at); at += p.byteLength; }
+    return JSON.parse(new TextDecoder().decode(all));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * One call per row to a public URL. URL, query params, header values and the body may use {{field}}.
  * Retries network errors, 429 and 5xx with backoff; a 2xx is success, anything else fails the row.
  * Rows that succeed leave on the default output, failed rows on "failed" with the reason in `_webhook_error`.
+ * save_response (journeys, D-084): the status and JSON answer go on the row as `_webhook_response`.
  * Used by Webhook (action_webhook), the older HTTP Request action (action_http) and target_webhook.
  */
 async function callWebhook(ctx: ExecContext, node: GNode, input: Dataset): Promise<ExecResult> {
@@ -348,6 +376,8 @@ async function callWebhook(ctx: ExecContext, node: GNode, input: Dataset): Promi
     signingKey: signingKey || undefined,
   });
 
+  const keepAnswer = c.save_response === true;
+  const answers = new Map<number, { status: number; body: unknown }>();
   const sendOne = async (row: Row, index: number): Promise<string | null> => {
     let target: URL;
     try {
@@ -370,7 +400,8 @@ async function callWebhook(ctx: ExecContext, node: GNode, input: Dataset): Promi
       if (attempt) await new Promise((r) => setTimeout(r, 250 * 2 ** (attempt - 1)));
       try {
         const res = await fetch(target, { method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
-        await res.body?.cancel();
+        if (keepAnswer) answers.set(index, { status: res.status, body: await readJsonAnswer(res) });
+        else await res.body?.cancel();
         if (res.status >= 200 && res.status < 300) return null;
         last = res.status >= 300 && res.status < 400 ? `HTTP ${res.status} redirect (redirects are not followed)` : `HTTP ${res.status}`;
         if (res.status !== 429 && res.status < 500) return last; // a 4xx won't change on retry
@@ -389,8 +420,9 @@ async function callWebhook(ctx: ExecContext, node: GNode, input: Dataset): Promi
     const batch = input.rows.slice(i, i + concurrency);
     const results = await Promise.all(batch.map((row, k) => sendOne(row, i + k)));
     results.forEach((err, k) => {
-      if (err === null) { sent.push(batch[k]); return; }
-      failed.push({ ...batch[k], _webhook_error: err });
+      const row = answers.has(i + k) ? { ...batch[k], _webhook_response: answers.get(i + k) } : batch[k];
+      if (err === null) { sent.push(row); return; }
+      failed.push({ ...row, _webhook_error: err });
       reasons.set(err, (reasons.get(err) ?? 0) + 1);
     });
   }

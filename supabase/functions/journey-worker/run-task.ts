@@ -14,6 +14,25 @@ const STEP: Record<Task['kind'], string> = { webhook: 'action_webhook', ai_gener
 const PRIVATE = ['tenant_id', 'environment', 'deleted_at', 'status', 'global_consent'];
 const plain = (v: unknown) => (v === null || v === undefined ? '' : String(v)).trim();
 
+/** A webhook's JSON answer as journey values: {"coupon":{"code":"A"}} → webhook.coupon.code, and webhook / webhook.coupon as JSON.
+ *  The same rules as journey__flat (SQL 181): 100 values, 5 levels, 10 of a list, names of at most 64 characters. */
+export function flattenAnswer(name: string, value: unknown): Row {
+  const out: Row = {};
+  let level: [string, unknown][] = value && typeof value === 'object' ? [[name, value]] : [];
+  for (let depth = 0; depth <= 5 && level.length; depth++) {
+    const next: [string, unknown][] = [];
+    for (const [path, v] of level) {
+      if (v === null || v === undefined) continue;
+      if (typeof v !== 'object') { if (Object.keys(out).length < 100) out[path] = String(v).slice(0, 1000); continue; }
+      const inside: [string, unknown][] = Array.isArray(v) ? v.slice(0, 10).map((x, i) => [String(i), x]) : Object.entries(v);
+      if (inside.length && Object.keys(out).length < 100 && JSON.stringify(v).length <= 4000) out[path] = v;
+      for (const [k, x] of inside) if (/^[A-Za-z0-9_]{1,50}$/.test(k) && path.length + 1 + k.length <= 64) next.push([`${path}.${k}`, x]);
+    }
+    level = next;
+  }
+  return out;
+}
+
 export async function runTask(task: Task, supabase: unknown, getExecutor: (type: string) => Exec | null): Promise<TaskResult> {
   const type = STEP[task.kind];
   const exec = type ? getExecutor(type) : null;
@@ -48,8 +67,13 @@ export async function runTask(task: Task, supabase: unknown, getExecutor: (type:
     if (k.startsWith('_') || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(k) || v === row[k]) continue;
     vars[k] = typeof v === 'string' ? v.slice(0, 4000) : v;
   }
+  if (task.kind === 'webhook' && got._webhook_response) {
+    const { status, body } = got._webhook_response as { status: number; body: unknown };
+    const as = plain(task.config.save_as) || 'webhook';
+    Object.assign(vars, flattenAnswer(as, Array.isArray(body) ? { items: body } : body), { [`${as}.http_status`]: status });
+  }
   if (name === 'failed') return { out: 'failed', vars, error: plain(got._webhook_error) || notes[0]?.slice(0, 400) || plain(got._ai_error) || 'The step failed', retry: false };
-  if (task.kind === 'best_offer') return { out: name === 'offer' ? 'offer' : 'no_offer', vars, error: null, retry: false };
+  if (task.kind === 'best_offer') return { out: name === 'offer' || name === 'holdout' ? name : 'no_offer', vars, error: null, retry: false };
   if (task.kind === 'ai_classify') {
     if (name === 'unsure') return { out: 'unsure', vars, error: null, retry: false };
     return { out: `cat:${plain(got[plain(task.config.output_field) || 'category'])}`, vars, error: null, retry: false };
