@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2, X } from 'lucide-react';
 import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
 import { AiStepConfig } from '@/components/data-jobs/AiStepConfig';
 import { Conditions } from '@/components/campaigns/broadcast/TargetingCard';
 import { fetchCustomerFields, newCondition, type ConditionGroup } from '@/lib/broadcast-targeting';
 import { entryRepeat, fetchAudiencesForJourney, fetchEventTypes, fetchLeadSources, flatKeys, keepsValues, list, saveAs, startKey, stepDef, stepOuts, txt, type JourneyEdge, type JourneyNode, type Problem, type SplitPath, type StepConfig } from '@/lib/journey-engine';
+import { createEmptyList } from '@/lib/audience-list';
 import { PUSH_FIELDS } from '@/lib/push-audiences';
 import { DecisionPickerField } from '@/components/data-jobs/DecisionPickerField';
 import { ChannelDraft } from './ChannelDraft';
@@ -65,17 +66,55 @@ function PushNote({ tenantId, environment, id }: { tenantId: string; environment
   if (!q.data?.find((a) => a.id === id)?.push) return null;
   return <p className="rounded-lg bg-indigo-50 px-3 py-2 text-[11px] leading-relaxed text-indigo-900">Web push messages of this journey go only to the devices that match this audience, not to every device of the person.</p>;
 }
-function AudiencePick({ tenantId, environment, value, onChange, fixedOnly, label = 'Audience' }: { tenantId: string; environment: string; value: string; onChange: (v: string) => void; fixedOnly?: boolean; label?: string }) {
+/** Make the fixed list right here. It starts empty and fills as people reach the step. */
+function NewList({ tenantId, environment, names, onCreated }: { tenantId: string; environment: string; names: string[]; onCreated: (id: string) => void }) {
+  const qc = useQueryClient();
+  const [name, setName] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  if (name === null) return <button type="button" onClick={() => setName('')} className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800"><Plus className="h-3.5 w-3.5" /> Create a new audience</button>;
+  const close = () => { setName(null); setError(''); };
+  const create = async () => {
+    const n = name.trim();
+    if (!n || busy) return;
+    if (names.some((x) => x.toLowerCase() === n.toLowerCase())) { setError('There is already an audience with this name. Choose it above or use another name.'); return; }
+    setBusy(true); setError('');
+    try {
+      const id = await createEmptyList(tenantId, environment, n);
+      void qc.invalidateQueries({ queryKey: ['audiences'] });
+      await qc.invalidateQueries({ queryKey: ['journey-audiences', tenantId, environment] });
+      onCreated(id);
+      close();
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not create the audience'); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="space-y-2 rounded-lg border border-gray-200 bg-gray-50 p-3">
+      <Field label="Name of the new audience" hint="It starts empty. People are added when they reach this step.">
+        <input autoFocus value={name} maxLength={120} placeholder="e.g. Finished the welcome journey" className={INPUT} onChange={(e) => { setName(e.target.value); setError(''); }}
+          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void create(); } else if (e.key === 'Escape') { e.stopPropagation(); close(); } }} />
+      </Field>
+      {error && <p role="alert" className="text-[11px] leading-relaxed text-red-600">{error}</p>}
+      <div className="flex gap-2">
+        <button type="button" onClick={() => void create()} disabled={busy || !name.trim()} className="h-8 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50">{busy ? 'Creating…' : 'Create'}</button>
+        <button type="button" onClick={close} disabled={busy} className="h-8 rounded-md border border-gray-200 bg-white px-3 text-xs font-medium text-gray-700 hover:bg-gray-50">Cancel</button>
+      </div>
+    </div>
+  );
+}
+function AudiencePick({ tenantId, environment, value, onChange, fixedOnly, canCreate, label = 'Audience' }: { tenantId: string; environment: string; value: string; onChange: (v: string) => void; fixedOnly?: boolean; canCreate?: boolean; label?: string }) {
   const q = useQuery({ queryKey: ['journey-audiences', tenantId, environment], queryFn: () => fetchAudiencesForJourney(tenantId, environment), ...STALE });
   const rows = (q.data ?? []).filter((a) => !fixedOnly || a.fixed);
   const push = rows.find((a) => a.id === value)?.push;
-  return (
-    <Field label={label} hint={q.error ? `Could not load audiences: ${q.error.message}` : q.isLoading ? 'Loading audiences…' : !rows.length ? (fixedOnly ? 'There is no fixed-list audience yet. Create one under Audiences.' : 'There is no audience yet. Create one under Audiences.') : fixedOnly ? 'Only fixed lists can be changed by a journey.'
+  const field = (
+    <Field label={label} hint={q.error ? `Could not load audiences: ${q.error.message}` : q.isLoading ? 'Loading audiences…' : !rows.length ? (fixedOnly ? 'There is no fixed-list audience yet.' : 'There is no audience yet. Create one under Audiences.') : fixedOnly ? 'Only fixed lists can be changed by a journey.'
       : push?.error ? push.error : push ? `Web push subscribers: ${(push.devices ?? 0).toLocaleString()} devices, ${(push.customers ?? 0).toLocaleString()} known customers. Only known customers can be in a journey.` : undefined}>
       {q.isLoading ? <span className={`${INPUT} flex items-center text-gray-400`}>Loading…</span>
         : <Pick label={label} empty="Choose an audience" value={value} onChange={onChange} options={rows.map((a) => [a.id, `${a.name} (${a.members.toLocaleString()}${a.push ? ' known push subscribers' : ''})`] as [string, string])} />}
     </Field>
   );
+  if (!canCreate) return field;
+  return <div className="space-y-2">{field}{q.data && <NewList tenantId={tenantId} environment={environment} names={q.data.map((a) => a.name)} onCreated={onChange} />}</div>;
 }
 export function EventPick({ tenantId, environment, value, onChange, label }: { tenantId: string; environment: string; value: string; onChange: (v: string) => void; label: string }) {
   const q = useQuery({ queryKey: ['journey-event-types', tenantId, environment], queryFn: () => fetchEventTypes(tenantId, environment), ...STALE });
@@ -268,7 +307,7 @@ function Settings(p: Props) {
         </div>
       );
     }
-    case 'audience_add': case 'audience_remove': return <AudiencePick {...aud} fixedOnly value={txt(c.audience_id)} onChange={(audience_id) => set({ audience_id })} />;
+    case 'audience_add': case 'audience_remove': return <AudiencePick key={p.node.id} {...aud} fixedOnly canCreate={type === 'audience_add'} value={txt(c.audience_id)} onChange={(audience_id) => set({ audience_id })} />;
     case 'webhook':
       return (
         <>

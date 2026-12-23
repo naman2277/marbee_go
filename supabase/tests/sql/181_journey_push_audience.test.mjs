@@ -1,7 +1,7 @@
 // Audiences on the Web Push Subscriber schema (176) in a journey: who enters, which devices get the message, filters on devices (D-085).
 // Run: node supabase/tests/sql/181_journey_push_audience.test.mjs
 import { setup, push } from './_journey_harness.mjs';
-const T = await setup(); const { ok, one, q, cust, A, B } = T;
+const T = await setup(); const { ok, one, q, cust, A, B, UA, UV, UB } = T;
 const device = (n, browser, o = {}) => one("INSERT INTO web_push_subscribers (tenant_id, environment, customer_id, fcm_token, subscription_status, browser, os) VALUES ($1,'production',$2,$3,$4,$5,'Windows') RETURNING id", [o.tenant ?? A, n ? cust(n) : null, `${browser}-${n}-${Math.random()}`, o.status ?? 'active', browser]);
 for (let n = 1; n <= 9; n += 1) await T.person(n, { device: false, city: n === 3 ? 'Delhi' : 'Pune' });
 const chrome1 = await device(1, 'Chrome'); await device(1, 'Firefox'); await device(2, 'Firefox'); await device(3, 'Chrome'); await device(null, 'Chrome');
@@ -33,6 +33,13 @@ const chrome = await pushAudience(group('and', rule('push.browser', 'Chrome')));
 { await T.ruleAudience(group('and', rule('city', 'Pune')));
   const j = await T.live({ in: enter(await T.audience([cust(1)])), p: push(), x: ['exit'] }, ['in>p', 'p>x']); await T.run(); await T.run();
   ok(await tokens(j) === '1:Chrome,1:Firefox', 'a customer audience still reaches all devices', await tokens(j)); }
+{ // A fixed list created inside the "Add to audience" step: empty, then filled by the journey.
+  const make = (uid) => T.asOne(uid, "SELECT audience_list_create($1,'production','From a journey','Created in a journey','customer_id',TRUE)", [A]);
+  const l = await make(UA), size = async () => Number(await one("SELECT count(*) FROM audience_members_for($1,'production',$2)", [A, l]));
+  ok(await size() === 0, 'a new list is empty, not everyone', await size());
+  const j = await T.live({ in: enter(await T.audience([cust(1), cust(2)])), a: ['audience_add', { audience_id: l }], c: ['condition', { check: 'audience', audience_id: l }], y: ['exit'], n: ['exit'] }, ['in>a', 'a>c', 'c.yes>y', 'c.no>n']); await T.run(); await T.run();
+  ok(await size() === 2 && await one('SELECT member_count FROM audiences WHERE id=$1', [l]) === 2, 'people who reach the step are on it', [await size(), await T.where(j)]);
+  ok(await T.fails(make(UV), 'permission') && await T.fails(make(UB), 'permission'), 'a viewer and another workspace cannot create it'); }
 { const x = { x: ['exit'] };
   ok((await problems({ in: enter(chrome), a: ['audience_add', { audience_id: chrome }], ...x }, ['in>a', 'a>x'])).includes('fixed list'), 'people cannot be added to an audience of devices');
   ok((await problems({ in: enter(await pushAudience(group('and', rule('push.nope', '1')))), ...x }, ['in>x'])).includes('Unknown subscriber field'), 'an unknown device field is explained');
