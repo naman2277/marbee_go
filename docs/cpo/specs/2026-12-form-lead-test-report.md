@@ -9,6 +9,18 @@ Run again with `node supabase/tests/functions/form-cases.test.mjs` (about 15 sec
 
 **Not tested here.** The real Supabase project (gateway, storage rules, scheduled jobs, IP address header), real Turnstile, hCaptcha and reCAPTCHA, a real screen reader, real phones and other browsers, sending email (not connected), many visitors at the same time on a real server, deleting from the app (the running local copy has the older SQL).
 
+## After the fixes (written by the builder, not by the tester)
+
+All seven defects are fixed. The same 91 cases were run again, unchanged by the builder: **91 passed, 0 failed.** The table below keeps what the tester saw first.
+
+1. A phone number is now saved in one way (digits, with + when given), so spaces and dashes make no second person. A customer whose number was saved with spaces **before** this change is still not found by phone.
+2. The step stays "failed" on the response with the reason. Marbee does not keep encrypted answers in plain text for a later try, so somebody has to add that customer by hand.
+3. A file counts only for the question it was chosen for.
+4. Reopening is refused with "This person already has an open lead".
+5. Addresses with hidden control characters are not followed.
+6. Such a key is now only a key.
+7. The visitor reads "At most 2 files. Please choose again." (no automatic case).
+
 ## Defects
 
 | No. | Severity | What | Case |
@@ -53,7 +65,7 @@ Run again with `node supabase/tests/functions/form-cases.test.mjs` (about 15 sec
 | F-18 | a clumsy pattern cannot hang the server | an answer within 1 second | as expected | PASS |
 | F-19 | conditional question: asked when it shows, not asked when hidden | 422 then 200 | as expected | PASS |
 | F-20 | answers of hidden questions are not stored, also one level deeper | only email and city | as expected | PASS |
-| F-21 | a "__proto__" key in the answers cannot make a hidden question count as shown | which not stored | stored: the smuggled answer | FAIL |
+| F-21 | a "__proto__" key in the answers cannot make a hidden question count as shown | which not stored | stored: the smuggled answer | FAIL, fixed, now PASS |
 | F-22 | form with three pages: sent whole, every page is checked | missing answer on page 1 refused; complete one saved | as expected | PASS |
 | F-23 | math question: right answer passes, answer is not readable in the token | 200 | as expected | PASS |
 | F-24 | math question: wrong or missing answer refused, a new check comes with it | 428 with a new challenge | as expected | PASS |
@@ -80,7 +92,7 @@ Run again with `node supabase/tests/functions/form-cases.test.mjs` (about 15 sec
 | F-45 | more files than allowed refused when sending | 422 | as expected | PASS |
 | F-46 | a file already sent by somebody else, of another form, or made up cannot be attached | files refused, nothing saved | as expected | PASS |
 | F-47 | required file: missing is refused, present passes | 422 then 200 | as expected | PASS |
-| F-48 | a file uploaded for one question cannot be used for another with stricter types | refused | the CSV was taken as the required photo | FAIL |
+| F-48 | a file uploaded for one question cannot be used for another with stricter types | refused | the CSV was taken as the required photo | FAIL, fixed, now PASS |
 | F-49 | storage down: clear message; what is left of the try is cleaned up after a day | 503, no file record after the clean-up | as expected | PASS |
 | F-50 | upload without an opened form or for a question that is not there: refused | 419 and 400 | as expected | PASS |
 | F-51 | three clicks at the same moment and a retry later: one response, one lead, one event | same id everywhere | as expected | PASS |
@@ -88,8 +100,8 @@ Run again with `node supabase/tests/functions/form-cases.test.mjs` (about 15 sec
 | F-53 | one answer per person: same email in capitals is not kept (the page says thanks all the same), somebody else passes | both 200, one row each person | as expected | PASS |
 | F-54 | a new person: customer made with mapped details, linked to response, lead and event | all linked | as expected | PASS |
 | F-55 | a known person: details not overwritten, empty ones filled, differences offered on the lead | Asha stays, city filled, name and phone offered | as expected | PASS |
-| F-56 | the same phone written in two ways is the same person | 1 customer, 1 open lead | 2 customers, 2 leads | FAIL |
-| F-57 | redirect: https and own pages are followed; javascript:, //evil, data: are not | good address or none | all right except `/&lt;tab>/evil.test`, which is let through | FAIL |
+| F-56 | the same phone written in two ways is the same person | 1 customer, 1 open lead | 2 customers, 2 leads | FAIL, fixed, now PASS |
+| F-57 | redirect: https and own pages are followed; javascript:, //evil, data: are not | good address or none | all right except `/&lt;tab>/evil.test`, which is let through | FAIL, fixed, now PASS |
 | F-58 | draft, closed, not yet open, over, missing: clear answer on opening AND on sending; nothing saved | draft, closed, not_open, expired, not_found | as expected | PASS |
 | F-59 | at most 3 responses: 6 people at the same moment, exactly 3 saved, then "full" | 3 saved, full | as expected | PASS |
 | F-60 | limits per visitor: 4th in a minute and 6th that counts in an hour refused; another visitor not | limit, limit, 200 | as expected | PASS |
@@ -109,7 +121,7 @@ Run again with `node supabase/tests/functions/form-cases.test.mjs` (about 15 sec
 | F-74 | encryption key missing: the form refuses instead of saving plain text | 503, 0 rows | as expected | PASS |
 | F-75 | lead by hand: made, moved, lost with a reason, given to an owner, note, all on the timeline | every step noted | as expected | PASS |
 | F-76 | a second form of the same person joins the open lead; after Won a new lead starts | 1 lead with 2 responses, then 2 leads | as expected | PASS |
-| F-77 | one open lead per person also when a lost lead is opened again | refused, or joined into one open lead | 2 open leads | FAIL |
+| F-77 | one open lead per person also when a lost lead is opened again | refused, or joined into one open lead | 2 open leads | FAIL, fixed, now PASS |
 | F-78 | take over a suggested detail, and turn one down | name changed, phone kept empty, both suggestions gone | as expected | PASS |
 | F-79 | search, filters and board counts agree with the list | same numbers; % is not a wildcard | as expected | PASS |
 | F-80 | delete a lead: the customer and the response stay | lead gone, others there | as expected | PASS |
@@ -119,7 +131,7 @@ Run again with `node supabase/tests/functions/form-cases.test.mjs` (about 15 sec
 | F-84 | database fails while saving: honest message without inside details; the same send works afterwards | 503, 0 rows, then 200 | as expected | PASS |
 | F-85 | lead step fails: response, customer and event are kept; the lead comes with the retry, once | steps failed: lead; after the retry one lead | as expected | PASS |
 | F-86 | customer step fails: the retry makes the customer, links response and lead, adds event and consent | all there after the retry | as expected | PASS |
-| F-87 | customer step fails on a form that encrypts the email: the loss is visible, not reported as done | customer made by the retry, or the step still marked failed | no customer, and all steps say "done" | FAIL |
+| F-87 | customer step fails on a form that encrypts the email: the loss is visible, not reported as done | customer made by the retry, or the step still marked failed | no customer, and all steps say "done" | FAIL, fixed, now PASS |
 | F-88 | nightly clean-up: only old responses of forms with a limit go, with their files | old gone, new and other forms stay, file listed for removal | as expected | PASS |
 | F-89 | export and erase one person: everything of theirs, nothing of others | export has answers and lead; after erase nothing left; others untouched | as expected | PASS |
 | F-90 | 20,000 responses: first page, last page and search | right rows, each under 2 seconds | first page: 36 ms, last page: 77 ms, search: 191 ms | PASS |

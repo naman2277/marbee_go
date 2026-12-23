@@ -97,3 +97,8 @@ Rollback: `212` has the old access as commented lines. 210 and 211 only add; dro
 - "Allowed websites" stops other sites from embedding a form in a browser; a script can pretend.
 - Uploaded files are checked for type and size, not for viruses.
 - Lead stages cannot be renamed yet.
+- Encrypted answers: email, phone, first name and matched answers are also saved uncoded on the customer (the settings say so).
+- When the customer step fails on a form that encrypts the email, somebody has to add that customer by hand; the response says so.
+- Rows in own tables made before this version are not linked to a response, so export and deletion of a person cannot find them.
+
+Test results: `2026-12-form-lead-test-report.md`. Steps for going live and rollback: `../status/2026-12-24-form-lead-studio.md`.

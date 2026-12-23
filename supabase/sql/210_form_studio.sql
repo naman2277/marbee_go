@@ -10,8 +10,8 @@
 --   form_save              one response, in one go. The response is always kept; customer, own table, lead, event,
 --                          consent and notice are separate steps. A failed step is noted and tried again (form_retry_failed).
 -- What the app calls (signed in, permission checked inside):
---   forms_stats, form_responses, form_responses_delete, form_security_report, form_person_export, form_person_erase
--- Nightly: form_retention_run. Every 5 minutes: form_retry_failed.
+--   forms_stats, form_responses, form_responses_delete, form_delete, form_security_report, form_person_export, form_person_erase
+-- Nightly: form_retention_run. Every 5 minutes: form_retry_failed. Hourly: form_files_sweep_kick (removes deleted files).
 -- Run 211 right after this one: the lead step needs it (until then it is noted and tried again).
 -- Additive and re-runnable. Old forms and responses stay as they are.
 -- Rollback (leads need 211's rollback first; keeps all responses, loses file records and the retry list):
