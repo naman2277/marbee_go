@@ -1,14 +1,14 @@
 import { useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import qrcode from 'qrcode-generator';
-import { Copy, Download, ExternalLink, KeyRound, Keyboard, Link2, Plus, QrCode, ScanLine, Store, Upload } from 'lucide-react';
+import { Copy, Download, ExternalLink, HandCoins, KeyRound, Keyboard, Link2, Pencil, Plus, QrCode, ScanLine, Store, Upload } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { Choice } from '@/components/loyalty/visuals';
 import { Check, Confirm, Dialog, ErrorState, Field, Loading, NumberField, Status, day, inputClass, money, num } from '@/components/loyalty/kit';
 import { useAuth } from '@/contexts/AuthContext';
 import { PERMISSIONS } from '@/lib/permissions';
 import { storeLink } from '@/lib/store-redeem';
-import { addCodes, fetchStores, markUsed, saveStore, type AddedCodes, type Voucher, type VoucherStore } from '@/lib/vouchers';
+import { addCodes, fetchStoreKey, fetchStores, markGiven, markUsed, saveStore, type AddedCodes, type Voucher, type VoucherStore } from '@/lib/vouchers';
 
 /** Drawn in the browser: a code or a store link is never sent to a picture service. */
 function Qr({ text, label, file }: { text: string; label: string; file: string }) {
@@ -76,30 +76,61 @@ export function RedeemDialog({ code, onClose }: { code?: string; onClose: () => 
   );
 }
 
+/** One code, or every code in stock when code is empty. */
+export function GivenDialog({ voucher: v, code, onClose }: { voucher: Voucher; code: string; onClose: () => void }) {
+  const { tenantId, environment } = useAuth(); const refresh = useRefresh();
+  const go = useMutation({ mutationFn: () => markGiven(tenantId, environment, v.id, code ? [code] : null), onSuccess: () => { refresh(); onClose(); } }); const many = !code && v.available !== 1;
+  return (
+    <Dialog icon={HandCoins} title={code ? `Mark ${code} as given?` : `Mark ${num(v.available)} ${many ? 'codes' : 'code'} as given?`} onClose={onClose}
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={go.isPending} onClick={() => go.mutate()}>{go.isPending ? 'Saving…' : 'Mark as given'}</Button></>}>
+      <p className="text-sm text-slate-700">Do this when you hand out {many ? 'the codes' : 'the code'} yourself, for example on a printed card. {many ? 'They work' : 'It works'} at once for whoever brings {many ? 'them' : 'it'}, and Marbee will not give {many ? 'them' : 'it'} to anyone else. This cannot be undone.</p>
+      {go.isError && <div className="mt-4"><ErrorState error={go.error} /></div>}
+    </Dialog>
+  );
+}
+
+/** Name, on or off. The link stays the same unless the person asks for a new one. */
+function EditStore({ store: s, busy, error, onSave, onRenew, onClose }: { store: VoucherStore; busy: boolean; error: unknown; onSave: (name: string, active: boolean) => void; onRenew: () => void; onClose: () => void }) {
+  const [name, setName] = useState(s.name); const [active, setActive] = useState(s.active);
+  return (
+    <Dialog icon={Store} title={`Edit ${s.name}`} description="The link stays the same. Staff do not need a new one." onClose={onClose}
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!name.trim() || busy} onClick={() => onSave(name.trim(), active)}>{busy ? 'Saving…' : 'Save'}</Button></>}>
+      <div className="space-y-4">
+        <Field label="Store name">{(id) => <input id={id} className={inputClass} maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />}</Field>
+        <Check label="Store can use vouchers" hint="Switch it off to stop the link for now. The same link works again when you switch it on." checked={active} onChange={setActive} />
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 p-4"><p className="min-w-48 flex-1 text-sm text-slate-600"><strong className="block text-slate-900">Link shared with the wrong person?</strong>Replace it. The old link stops at once.</p><Button size="sm" variant="secondary" disabled={busy} onClick={onRenew}><Link2 className="mr-1.5 h-4 w-4" />Replace link</Button></div>
+        {Boolean(error) && <ErrorState error={error} />}
+      </div>
+    </Dialog>
+  );
+}
+
 export function StoresDialog({ vouchers, onClose }: { vouchers: Voucher[]; onClose: () => void }) {
   const { tenantId, environment, hasPermission } = useAuth(); const refresh = useRefresh(); const can = hasPermission(PERMISSIONS.LOYALTY_PUBLISH);
-  const [name, setName] = useState(''); const [made, setMade] = useState<{ name: string; link: string } | null>(null); const [renew, setRenew] = useState<VoucherStore | null>(null);
+  const [name, setName] = useState(''); const [made, setMade] = useState<{ name: string; link: string } | null>(null); const [renew, setRenew] = useState<VoucherStore | null>(null); const [edit, setEdit] = useState<VoucherStore | null>(null);
   const q = useQuery({ queryKey: ['voucher-stores', tenantId, environment], queryFn: () => fetchStores(tenantId, environment) });
-  const save = useMutation({ mutationFn: (s: { id: string | null; name: string; active: boolean; fresh: boolean }) => saveStore(tenantId, environment, s.id, s.name, s.active, s.fresh), onSuccess: (r, s) => { if (r.key) setMade({ name: s.name, link: storeLink(r.key) }); setName(''); setRenew(null); refresh(); } });
+  const save = useMutation({ mutationFn: (s: { id: string | null; name: string; active: boolean; fresh: boolean }) => saveStore(tenantId, environment, s.id, s.name, s.active, s.fresh), onSuccess: (r, s) => { if (r.key) setMade({ name: s.name, link: storeLink(r.key) }); else setMade(null); if (!s.id) setName(''); setRenew(null); setEdit(null); refresh(); } });
+  const show = useMutation({ mutationFn: (s: VoucherStore) => fetchStoreKey(tenantId, environment, s), onSuccess: (key, s) => { if (key) setMade({ name: s.name, link: storeLink(key) }); else setRenew(s); } });
   const allowed = vouchers.filter((v) => v.onsite_allowed && v.status === 'active'); const local = /^(localhost|127\.|\[::1\])/.test(window.location.hostname);
   return (
     <Dialog full icon={Store} title="Store app" description="A link for your store staff. They enter the order number, scan the voucher, and Marbee marks it as used." onClose={onClose}>
       <div className="space-y-5">
         {allowed.length === 0 && <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"><strong>No voucher can be used in a store yet.</strong> Open a voucher, choose Edit voucher, and switch on “Allow use in store”.</p>}
-        {made && <section aria-label="New link" className="rounded-2xl border-2 border-brand-600 bg-white p-5">
-          <h3 className="text-lg font-semibold text-slate-900">Link for {made.name}</h3><p className="mt-1 text-sm text-slate-700"><strong>Save it now. It is shown only once.</strong> Anyone with this link can use vouchers, so give it only to staff.</p>
+        {made && <section aria-label="Store link" className="rounded-2xl border-2 border-brand-600 bg-white p-5">
+          <h3 className="text-lg font-semibold text-slate-900">Link for {made.name}</h3><p className="mt-1 text-sm text-slate-700">Anyone with this link can use vouchers, so give it only to staff.</p>
           <div className="mt-4 grid items-center gap-5 sm:grid-cols-[auto_1fr]"><Qr text={made.link} label={`QR code that opens the store app for ${made.name}`} file={`store-${made.name.replace(/[^\w-]+/g, '-')}`} />
             <div className="min-w-0"><p className="break-all rounded-lg bg-slate-100 p-3 font-mono text-xs text-slate-800">{made.link}</p><div className="mt-3 flex flex-wrap gap-2"><CopyLink text={made.link} /><a href={made.link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 px-2 text-sm font-medium text-brand-700 hover:underline"><ExternalLink aria-hidden className="h-4 w-4" />Open it</a></div>
-              {local && <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">You are using Marbee on your own computer, so this link opens only here. Make the store links again from Marbee's web address.</p>}</div></div>
+              {local && <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">You are using Marbee on your own computer, so this link opens only here. Open this page from Marbee's web address to copy a link that works in the store.</p>}</div></div>
         </section>}
         {can && <form className="flex flex-wrap items-end gap-3 rounded-2xl border border-slate-200 bg-white p-5" onSubmit={(e) => { e.preventDefault(); if (name.trim()) save.mutate({ id: null, name: name.trim(), active: true, fresh: true }); }}>
-          <Field label="Store name" className="min-w-52 flex-1">{(id) => <input id={id} className={inputClass} maxLength={80} value={name} placeholder="For example Main Street" onChange={(e) => setName(e.target.value)} />}</Field><Button type="submit" disabled={!name.trim() || save.isPending}><Plus className="mr-1.5 h-4 w-4" />Make link</Button></form>}
-        {save.isError && <ErrorState error={save.error} />}
+          <Field label="Store name" className="min-w-52 flex-1">{(id) => <input id={id} className={inputClass} maxLength={80} value={name} placeholder="For example Main Street" onChange={(e) => setName(e.target.value)} />}</Field><Button type="submit" disabled={!name.trim() || save.isPending}><Plus className="mr-1.5 h-4 w-4" />Add store</Button></form>}
+        {save.isError && !edit && !renew && <ErrorState error={save.error} />}{show.isError && <ErrorState error={show.error} />}
         {q.isPending ? <Loading rows={2} /> : q.isError ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : q.data.length > 0 && <ul aria-label="Stores" className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white">{q.data.map((s) => (
           <li key={s.id} className="flex flex-wrap items-center gap-3 p-4"><div className="min-w-40 flex-1"><p className="flex items-center gap-2 font-semibold text-slate-900">{s.name}<Status value={s.active ? 'active' : 'paused'} /></p><p className="mt-0.5 text-sm text-slate-600">{num(s.used)} {s.used === 1 ? 'voucher' : 'vouchers'} used{s.last_used_at ? `, last on ${day(s.last_used_at)}` : ''}</p></div>
-            {can && <><Button size="sm" variant="secondary" disabled={save.isPending} onClick={() => setRenew(s)}><Link2 className="mr-1.5 h-4 w-4" />New link</Button><Button size="sm" variant="ghost" disabled={save.isPending} onClick={() => save.mutate({ id: s.id, name: s.name, active: !s.active, fresh: false })}>{s.active ? 'Turn off' : 'Turn on'}</Button></>}</li>))}</ul>}
+            {can && <><Button size="sm" variant="secondary" disabled={show.isPending || save.isPending} onClick={() => { save.reset(); if (s.can_show) show.mutate(s); else setRenew(s); }}><Link2 className="mr-1.5 h-4 w-4" />Show link</Button><Button size="sm" variant="secondary" onClick={() => { save.reset(); setEdit(s); }}><Pencil className="mr-1.5 h-4 w-4" />Edit</Button></>}</li>))}</ul>}
       </div>
-      {renew && <Confirm title={`Make a new link for ${renew.name}?`} text="The old link stops working at once. Staff need the new one." action="Make new link" busy={save.isPending} error={save.error} onConfirm={() => save.mutate({ id: renew.id, name: renew.name, active: renew.active, fresh: true })} onClose={() => setRenew(null)} />}
+      {edit && !renew && <EditStore store={edit} busy={save.isPending} error={save.error} onSave={(n, active) => save.mutate({ id: edit.id, name: n, active, fresh: false })} onRenew={() => { save.reset(); setRenew(edit); }} onClose={() => setEdit(null)} />}
+      {renew && <Confirm title={`Make a new link for ${renew.name}?`} text={`${renew.can_show ? '' : 'The link of this store was not kept, so it cannot be shown. Make a new one once; after that you can see it any time. '}The old link stops working at once. Staff need the new one.`} action="Make new link" busy={save.isPending} error={save.error} onConfirm={() => save.mutate({ id: renew.id, name: renew.name, active: renew.active, fresh: true })} onClose={() => setRenew(null)} />}
     </Dialog>
   );
 }

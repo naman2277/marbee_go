@@ -9,7 +9,7 @@ export type Voucher = {
   onsite_allowed?: boolean | null;
 };
 export type AddedCodes = { added: number; already_there: number; not_valid: number; codes: string[] };
-export type VoucherStore = { id: string; name: string; active: boolean; last_used_at: string | null; created_at: string; used: number };
+export type VoucherStore = { id: string; name: string; active: boolean; last_used_at: string | null; created_at: string; used: number; /** its link can be shown again (SQL 206) */ can_show?: boolean };
 export type VoucherCode = { id: string; code: string; customer_id: string | null; customer: string | null; claimed_at: string | null; redeemed_at: string | null; expires_at: string | null; order_id: string | null; discount_applied: number | null; state: 'used' | 'expired' | 'given' | 'available'; redemption_id: string | null };
 
 const scope = (t: string, e: string) => ({ p_tenant_id: t, p_environment: e });
@@ -28,12 +28,20 @@ export const addCodes = (t: string, e: string, id: string, codes: string[] | nul
   rpc<AddedCodes>('voucher_codes_add', { ...scope(t, e), p_campaign_id: id, p_codes: codes, p_count: count, p_handed_out: handedOut });
 export const allowInStore = (t: string, e: string, id: string, allowed: boolean) => rpc<void>('voucher_onsite_set', { ...scope(t, e), p_campaign_id: id, p_allowed: allowed });
 export const fetchStores = (t: string, e: string) => rpc<VoucherStore[]>('voucher_stores_list', scope(t, e));
-/** The answer holds the secret key only when a new link was made. It cannot be read again. */
+/** The answer holds the secret key only when a new link was made. A new name, or on and off, keeps the link. */
 export async function saveStore(t: string, e: string, id: string | null, name: string, active: boolean, newLink: boolean) {
   const out = await rpc<{ id: string; key: string | null }>('voucher_store_save', { ...scope(t, e), p_id: id, p_name: name, p_active: active, p_new_link: newLink });
   void logAudit({ tenantId: t, environment: e, action: id ? 'update' : 'create', resourceType: 'voucher_store', resourceId: out.id, resourceName: name });
   return out;
 }
+/** The key of a store's link, or null when it was made before links were kept. */
+export async function fetchStoreKey(t: string, e: string, s: VoucherStore) {
+  const key = await rpc<string | null>('voucher_store_link', { ...scope(t, e), p_id: s.id });
+  void logAudit({ tenantId: t, environment: e, action: 'view', resourceType: 'voucher_store', resourceId: s.id, resourceName: s.name });
+  return key;
+}
+/** codes = null: every code in stock. */
+export const markGiven = (t: string, e: string, id: string, codes: string[] | null) => rpc<number>('voucher_codes_mark_given', { ...scope(t, e), p_campaign_id: id, p_codes: codes });
 export const fetchCodes = (t: string, e: string, id: string, search: string, state: string, page: number) =>
   rpc<{ total: number; rows: VoucherCode[] }>('voucher_codes_list', { ...scope(t, e), p_campaign_id: id, p_search: search || null, p_state: state || null, p_page: page, p_page_size: 25 });
 export const markUsed = (t: string, e: string, code: string, order: string, cart: number | null) =>

@@ -4,7 +4,7 @@ import { AlertTriangle, CalendarDays, Copy, Gift, IndianRupee, KeyRound, Plus, Q
 import { Button, EmptyState } from '@/components/ui';
 import { Choice, Group, Meter, TicketStub } from '@/components/loyalty/visuals';
 import { Check, Confirm, Dialog, ErrorState, Field, Kpi, Loading, Nothing, NumberField, Pager, Panel, SectionHeader, bannerButton, Status, day, inputClass, money, num, td, th } from '@/components/loyalty/kit';
-import { AddCodesDialog, QrDialog, RedeemDialog, StoresDialog } from '@/components/loyalty/VoucherTools';
+import { AddCodesDialog, GivenDialog, QrDialog, RedeemDialog, StoresDialog } from '@/components/loyalty/VoucherTools';
 import { useAuth } from '@/contexts/AuthContext';
 import { PERMISSIONS } from '@/lib/permissions';
 import { fetchOffers } from '@/lib/offers';
@@ -119,7 +119,7 @@ const STATE: Record<VoucherCode['state'], string> = { available: 'In stock', giv
 
 function CodesPanel({ voucher: v, canEdit, onEdit }: { voucher: Voucher; canEdit: boolean; onEdit: () => void }) {
   const { tenantId, environment } = useAuth(); const qc = useQueryClient();
-  const [search, setSearch] = useState(''); const [state, setState] = useState(''); const [page, setPage] = useState(1); const [undo, setUndo] = useState<VoucherCode | null>(null); const [add, setAdd] = useState(false); const [use, setUse] = useState(''); const [qr, setQr] = useState('');
+  const [search, setSearch] = useState(''); const [state, setState] = useState(''); const [page, setPage] = useState(1); const [undo, setUndo] = useState<VoucherCode | null>(null); const [add, setAdd] = useState(false); const [use, setUse] = useState(''); const [give, setGive] = useState<string | null>(null); const [qr, setQr] = useState('');
   const q = useQuery({ queryKey: ['voucher-codes', v.id, search, state, page], queryFn: () => fetchCodes(tenantId, environment, v.id, search, state, page), enabled: !v.is_generic, placeholderData: (d) => d });
   const refresh = () => { for (const k of ['voucher-codes', 'vouchers']) void qc.invalidateQueries({ queryKey: [k] }); };
   const back = useMutation({ mutationFn: (id: string) => reverseRedemption(tenantId, environment, id), onSuccess: () => { setUndo(null); refresh(); } });
@@ -131,18 +131,19 @@ function CodesPanel({ voucher: v, canEdit, onEdit }: { voucher: Voucher; canEdit
         <div className="relative flex-1"><Search aria-hidden className="absolute left-3 top-3 h-4 w-4 text-slate-400" /><input type="search" aria-label="Search codes" className={`${inputClass} pl-9`} placeholder="Code or customer" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} /></div>
         <div className="w-40"><select aria-label="Show" className={inputClass} value={state} onChange={(e) => { setState(e.target.value); setPage(1); }}><option value="">All codes</option>{Object.entries(STATE).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
       </div>
+      {canEdit && v.available > 0 && <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl bg-slate-50 p-3 text-sm text-slate-700"><p className="min-w-52 flex-1"><strong>{num(v.available)} in stock.</strong> A code in stock is refused in a store until it is given to someone.</p><Button size="sm" variant="secondary" onClick={() => setGive('')}>Mark all as given</Button></div>}
       {q.isPending ? <Loading /> : q.isError ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : q.data.rows.length === 0 ? <EmptyState icon={Ticket} title="No codes to show" description={v.code_source === 'uploaded' ? 'Choose “Add codes” to type, paste or upload them.' : 'Marbee makes a code the moment a customer gets the offer. To print codes or use your own, choose “Add codes”.'} /> : (
         <div className="overflow-x-auto rounded-xl border border-slate-200">
           <table className="w-full"><thead className="bg-slate-50"><tr><th className={th}>Code</th><th className={th}>Customer</th><th className={th}>Status</th><th className={th}><span className="sr-only">Actions</span></th></tr></thead>
             <tbody className="divide-y divide-slate-100">{q.data.rows.map((c) => (
               <tr key={c.id}><td className={td}><CopyCode code={c.code} /></td><td className={td}>{c.customer ?? (c.state === 'available' ? '—' : 'Not known')}</td>
                 <td className={td}><span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${STATE_LOOK[c.state]}`}>{STATE[c.state]}</span><span className="block text-xs text-slate-500">{c.state === 'used' ? `${day(c.redeemed_at)}, ${c.order_id === 'no order number' || !c.order_id ? 'no order number' : `order ${c.order_id}`}${c.discount_applied != null ? `, ${money(c.discount_applied)} off` : ''}` : c.expires_at ? `until ${day(c.expires_at)}` : ''}</span></td>
-                <td className={`${td} whitespace-nowrap text-right`}>{c.state !== 'used' && c.state !== 'expired' && <><Button size="sm" variant="ghost" aria-label={`Show the QR code of ${c.code}`} onClick={() => setQr(c.code)}><QrCode className="h-4 w-4" /></Button>{canEdit && <Button size="sm" variant="secondary" onClick={() => setUse(c.code)}>Mark as used</Button>}</>}{c.redemption_id && canEdit && <Button size="sm" variant="ghost" onClick={() => setUndo(c)}>Undo</Button>}</td></tr>))}</tbody></table>
+                <td className={`${td} whitespace-nowrap text-right`}>{c.state !== 'used' && c.state !== 'expired' && <><Button size="sm" variant="ghost" aria-label={`Show the QR code of ${c.code}`} onClick={() => setQr(c.code)}><QrCode className="h-4 w-4" /></Button>{canEdit && c.state === 'available' && <Button size="sm" variant="ghost" onClick={() => setGive(c.code)}>Mark as given</Button>}{canEdit && <Button size="sm" variant="secondary" onClick={() => setUse(c.code)}>Mark as used</Button>}</>}{c.redemption_id && canEdit && <Button size="sm" variant="ghost" onClick={() => setUndo(c)}>Undo</Button>}</td></tr>))}</tbody></table>
           <Pager page={page} size={25} total={q.data.total} onPage={setPage} />
         </div>
       )}</>}
       </div>
-      {add && <AddCodesDialog voucher={v} onClose={() => setAdd(false)} />}{use && <RedeemDialog code={use} onClose={() => setUse('')} />}{qr && <QrDialog code={qr} onClose={() => setQr('')} />}
+      {add && <AddCodesDialog voucher={v} onClose={() => setAdd(false)} />}{use && <RedeemDialog code={use} onClose={() => setUse('')} />}{give !== null && <GivenDialog voucher={v} code={give} onClose={() => setGive(null)} />}{qr && <QrDialog code={qr} onClose={() => setQr('')} />}
       {undo && <Confirm title="Undo this use?" text={`Use this when an order was cancelled or a code was marked by mistake. Code ${undo.code} will work again and its discount no longer counts.`} action="Yes, undo the use" busy={back.isPending} error={back.error} onConfirm={() => back.mutate(undo.redemption_id!)} onClose={() => setUndo(null)} />}
     </Panel>
   );
