@@ -267,6 +267,12 @@ if (!hasV1) {
   ok(await reason() === 'rule', 'scope "all" adds other channels');
   await db.exec(`UPDATE suppression_rules SET params = '{"max":2,"days":7,"scope":"channel"}' WHERE name = 'Two a week'`);
   ok(await reason() === 'ok' && await reason('email') === 'ok', 'scope "channel" counts each channel alone');
+  // Real-time messages are sent directly by channel-send: a delivery log row, no outbox row.
+  await db.exec(`INSERT INTO customer_delivery_log (tenant_id, customer_id, channel, status, message_id) VALUES ('${A}', '${P}', 'web_push', 'failed', gen_random_uuid()::text)`);
+  ok(await reason() === 'ok', 'a failed real-time push does not count');
+  await db.exec(`INSERT INTO customer_delivery_log (tenant_id, customer_id, channel, status, message_id) VALUES ('${A}', '${P}', 'web_push', 'delivered', 'direct-1')`);
+  ok(await reason() === 'rule', 'a real-time push that never used the outbox counts too');
+  await db.exec(`DELETE FROM customer_delivery_log WHERE message_id = 'direct-1'`);
   await db.exec(`UPDATE suppression_rules SET params = '{"max":3,"days":60,"scope":"channel"}' WHERE name = 'Two a week';
     INSERT INTO customer_delivery_log (tenant_id, customer_id, channel, status, "timestamp") SELECT '${A}', '${P}', 'web_push', 'delivered', date_trunc('hour', now()) - interval '40 days' + g * interval '1 second' FROM generate_series(1, 2) g`);
   ok(await reason() === 'ok', 'older than the outbox keeps: two devices in one hour count as one (1 + 1 < 3)');

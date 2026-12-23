@@ -511,6 +511,11 @@ BEGIN
            (SELECT count(DISTINCT o.idempotency_key) FROM public.web_push_outbox o
              WHERE o.customer_id = t.customer_id AND o.tenant_id = p_tenant_id AND o.environment = p_environment
                AND o.created_at >= v_at - make_interval(days => least(v_days, 30)) AND o.status IN ('queued', 'sending', 'delivered'))
+           -- Real-time messages are sent directly (channel-send): they are in the log only.
+           + (SELECT count(*) FROM public.customer_delivery_log l
+               WHERE l.customer_id = t.customer_id AND l.channel = 'web_push' AND l.delivery_id IS NULL AND l.status = 'delivered'
+                 AND l."timestamp" >= v_at - make_interval(days => least(v_days, 30))
+                 AND NOT EXISTS (SELECT 1 FROM public.web_push_outbox o WHERE o.customer_id = l.customer_id AND o.message_id::text = l.message_id))
            + CASE WHEN v_days > 30 THEN
              (SELECT count(DISTINCT (l.journey_id, date_trunc('hour', l."timestamp"))) FROM public.customer_delivery_log l
                WHERE l.customer_id = t.customer_id AND l.channel = 'web_push' AND l.delivery_id IS NULL AND l.status = 'delivered'
