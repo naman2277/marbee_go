@@ -100,7 +100,7 @@ BEGIN
   IF v_why IS NULL AND k.is_generic THEN
     UPDATE pg_temp._vc_out o SET code = k.code_pattern, expires_at = k.expires_at, problem = CASE
       WHEN (SELECT count(*) FROM public.voucher_redemptions r WHERE r.campaign_id = k.id AND r.customer_id = o.customer_id AND r.reversed_at IS NULL) >= k.max_redemptions_per_customer THEN 'customer_limit'
-      WHEN k.max_total_redemptions IS NOT NULL AND (SELECT count(*) FROM public.voucher_redemptions r WHERE r.campaign_id = k.id AND r.reversed_at IS NULL) >= k.max_total_redemptions THEN 'voucher_stock' END;
+      WHEN k.max_total_redemptions IS NOT NULL AND (SELECT count(*) FROM public.voucher_redemptions r WHERE r.campaign_id = k.id AND r.reversed_at IS NULL) >= k.max_total_redemptions THEN 'voucher_stock' END WHERE TRUE;      -- Supabase refuses an UPDATE without WHERE
     UPDATE pg_temp._vc_out o SET code = NULL WHERE o.problem IS NOT NULL;
   ELSIF v_why IS NULL THEN
     UPDATE pg_temp._vc_out o SET code_id = d.id, code = d.code, expires_at = d.expires_at

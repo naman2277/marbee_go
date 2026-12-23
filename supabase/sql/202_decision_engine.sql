@@ -422,7 +422,7 @@ BEGIN
   CROSS JOIN LATERAL (SELECT coalesce(d.trials, 0) AS t, coalesce(d.successes, 0) AS s, k * k / (k + coalesce(d.trials, 0)) AS k0) st WHERE y.customer_id = c.customer_id;
   UPDATE pg_temp._dc_c c SET p0 = least(greatest(CASE
       WHEN v_models ? 'none' THEN decision__score(ARRAY(SELECT jsonb_array_elements_text(v_models -> 'none')::float8), decision__vector(c.f, c.stage, 0))
-      WHEN c.usual IS NOT NULL THEN c.base + (c.usual - c.base) * (c.orders / (c.orders + 3.0)) * (200 / (200 + c.n0)) ELSE c.base END, 0.0005), 0.9);
+      WHEN c.usual IS NOT NULL THEN c.base + (c.usual - c.base) * (c.orders / (c.orders + 3.0)) * (200 / (200 + c.n0)) ELSE c.base END, 0.0005), 0.9) WHERE TRUE;      -- Supabase refuses an UPDATE without WHERE
   UPDATE pg_temp._dc_a a SET n_data = z.n, model = v_models ? 'none', p1 = decision__window(least(z.p1, 0.95), v_win), ev = decision__window(least(z.p1, 0.95), v_win) * z.net - decision__window(c.p0, v_win) * c.v,
     sd = z.sd * z.net * v_win / 7.0 * power(1 - least(z.p1, 0.95), v_win / 7.0 - 1)
   FROM pg_temp._dc_a a2 JOIN pg_temp._dc_c c ON c.customer_id = a2.customer_id LEFT JOIN pg_temp._dc_o w ON w.id = a2.offer_id

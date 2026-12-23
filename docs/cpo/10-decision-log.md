@@ -1277,3 +1277,11 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
   Both limits count: the voucher's own and its offer's, where uses promised to customers are taken too. The one reached first is shown.
 - **A warning, not a block:** handing out more codes than uses ("first 100 customers") can be on purpose.
 - **Cost:** none, no SQL. **Rollback:** revert the commit. **Tests:** `voucher-limits.test.ts`.
+
+## D-082 · The decision engine failed on Supabase with "UPDATE requires a WHERE clause" (2026-12-23)
+
+- **What happened:** "Try a customer" stopped with this message. Supabase loads the extension `safeupdate` for every call from the app and refuses an UPDATE or DELETE without WHERE, also on a temporary table inside a function. Two statements had none: one in `decision__run` (every decision), one in `voucher__issue` (vouchers with one shared code).
+- **Why the tests missed it:** the test database (PGlite) does not have that extension. Earlier test results of the engine stand for its choices, not for this rule.
+- **Fix:** `WHERE TRUE` in both; the result is the same. SQL 207 repairs a database that already has 201 and 202; the two scripts are corrected for new installs.
+- **So it does not return:** `210_updates_have_where.test.mjs` reads every function of the database and fails on such a statement.
+- **Cost:** none. **Rollback:** not needed; the change does not alter any result.
