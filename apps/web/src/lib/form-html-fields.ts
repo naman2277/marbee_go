@@ -1,12 +1,14 @@
 import type { FormField, FormFieldType, FormSchemaMapping } from './forms';
 
+const escapeHtml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
 export function applyFormHtmlTokens(
   html: string,
   tokens: { formTitle: string; formDescription: string },
 ): string {
   return html
-    .replace(/\{\{form_title\}\}/g, tokens.formTitle)
-    .replace(/\{\{form_description\}\}/g, tokens.formDescription);
+    .replace(/\{\{form_title\}\}/g, () => escapeHtml(tokens.formTitle))
+    .replace(/\{\{form_description\}\}/g, () => escapeHtml(tokens.formDescription));
 }
 
 export function isFullHtmlDocument(html: string): boolean {
@@ -14,7 +16,7 @@ export function isFullHtmlDocument(html: string): boolean {
   return /<!doctype/i.test(t) || /<html[\s>]/i.test(t);
 }
 
-const SKIP_INPUT_TYPES = new Set(['submit', 'button', 'reset', 'hidden', 'image', 'file']);
+const SKIP_INPUT_TYPES = new Set(['submit', 'button', 'reset', 'image', 'file', 'password']);
 
 function humanizeFieldName(name: string): string {
   return name
@@ -51,10 +53,12 @@ function inferFieldType(el: Element, label: string): FormFieldType {
   if (tag === 'textarea') return 'textarea';
   if (tag === 'select') return 'select';
   const type = (el.getAttribute('type') || 'text').toLowerCase();
+  if (type === 'hidden') return 'hidden';
   if (type === 'email') return 'email';
   if (type === 'tel') return 'phone';
   if (type === 'number' || type === 'range') return 'number';
-  if (type === 'checkbox' || type === 'radio') return 'checkbox';
+  if (type === 'radio') return 'radio';
+  if (type === 'checkbox') return 'checkbox';
   if (type === 'date') return 'date';
 
   const name = (el.getAttribute('name') || el.getAttribute('id') || '').toLowerCase();
@@ -90,18 +94,26 @@ export function parseHtmlFormFields(html: string): FormField[] {
     if (!name || seen.has(name)) return;
     seen.add(name);
 
-    const label = findLabelFor(el, doc) || humanizeFieldName(name);
+    const own = findLabelFor(el, doc);
+    // The label next to one radio button is that choice, not the question.
+    const label = (el.getAttribute('type') === 'radio' ? el.closest('fieldset')?.querySelector('legend')?.textContent?.trim() : own) || humanizeFieldName(name);
     const fieldType = inferFieldType(el, label);
     const required = el.hasAttribute('required') || el.getAttribute('aria-required') === 'true';
 
     let options: string[] | undefined;
     if (fieldType === 'select') {
       options = Array.from(el.querySelectorAll('option'))
-        .map((o) => o.textContent?.trim() || '')
+        // The value is what arrives; the text is only what people see.
+        .map((o) => (o.getAttribute('value') ?? o.textContent ?? '').trim())
         .filter(Boolean);
+    } else if (fieldType === 'radio') {
+      options = Array.from(doc.querySelectorAll('input[type="radio"]'))
+        .filter((o) => o.getAttribute('name') === name)
+        .map((o) => (o.getAttribute('value') ?? 'on').trim());
     }
 
     fields.push({
+      ...(fieldType === 'hidden' && el.getAttribute('value') ? { default_value: el.getAttribute('value')! } : {}),
       id: crypto.randomUUID(),
       name,
       label,
@@ -165,7 +177,7 @@ ${body}
 }
 
 function injectBeforeBodyEnd(html: string, snippet: string): string {
-  if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, `${snippet}\n</body>`);
+  if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, () => `${snippet}\n</body>`);
   return `${html}\n${snippet}`;
 }
 
@@ -236,43 +248,39 @@ const RESIZE_SCRIPT = `
 })();
 `;
 
+/**
+ * Runs before anything in the pasted page. It takes every way of sending the form, so the page's own "Thank you"
+ * can never appear before the answers are really saved.
+ */
 const SUBMIT_CAPTURE_SCRIPT = `
 (function() {
-  function collectFormData(root) {
+  function collect(root) {
     var data = {};
-    var elements = root.querySelectorAll('input, textarea, select');
-    elements.forEach(function(el) {
-      var tag = el.tagName.toLowerCase();
-      var name = el.getAttribute('name');
-      if (!name) return;
+    function add(name, value) {
+      if (data[name] === undefined) data[name] = value;
+      else data[name] = [].concat(data[name], value);
+    }
+    root.querySelectorAll('input, textarea, select').forEach(function(el) {
+      var name = el.getAttribute('name') || el.getAttribute('id');
+      if (!name || el.disabled) return;
+      var tag = el.tagName.toLowerCase(), type = (el.getAttribute('type') || 'text').toLowerCase();
       if (tag === 'input') {
-        var type = (el.getAttribute('type') || 'text').toLowerCase();
-        if (type === 'checkbox') { if (el.checked) data[name] = el.value || true; return; }
-        if (type === 'radio') { if (el.checked) data[name] = el.value; return; }
-        if (['submit','button','reset','hidden','file','image'].includes(type)) return;
+        if (type === 'checkbox' || type === 'radio') { if (el.checked) add(name, el.value || 'on'); return; }
+        if (['submit','button','reset','file','image','password'].indexOf(type) >= 0) return;
       }
-      if (tag === 'select' && el.multiple) {
-        data[name] = Array.from(el.selectedOptions).map(function(o) { return o.value; });
-        return;
-      }
-      data[name] = el.value;
+      if (tag === 'select' && el.multiple) { Array.from(el.selectedOptions).forEach(function(o) { add(name, o.value); }); return; }
+      if (el.value !== '') add(name, el.value);
     });
     return data;
   }
-  function attach(form) {
-    form.addEventListener('submit', function(e) {
-      e.preventDefault();
-      parent.postMessage({ type: 'marbee-form-submit', data: collectFormData(form) }, '*');
-    });
-  }
-  document.querySelectorAll('form').forEach(attach);
-  document.querySelectorAll('button[type="submit"], input[type="submit"]').forEach(function(btn) {
-    if (btn.closest('form')) return;
-    btn.addEventListener('click', function(e) {
-      e.preventDefault();
-      parent.postMessage({ type: 'marbee-form-submit', data: collectFormData(document) }, '*');
-    });
-  });
+  function send(root) { parent.postMessage({ type: 'marbee-form-submit', data: collect(root) }, '*'); }
+  window.addEventListener('submit', function(e) { e.preventDefault(); e.stopImmediatePropagation(); send(e.target); }, true);
+  HTMLFormElement.prototype.submit = function() { send(this); };
+  window.addEventListener('click', function(e) {
+    var b = e.target && e.target.closest ? e.target.closest('button, input[type="submit"]') : null;
+    if (!b || b.closest('form') || (b.getAttribute('type') !== 'submit' && (b.hasAttribute('type') || document.querySelector('form')))) return;
+    e.preventDefault(); e.stopImmediatePropagation(); send(document);
+  }, true);
 })();
 `;
 
@@ -287,7 +295,6 @@ export function buildHtmlFormDocument(html: string, options: HtmlFormDocumentOpt
 
   const scripts: string[] = [RESIZE_SCRIPT];
   if (options.canvasMode) scripts.push(CANVAS_INTERACTION_SCRIPT);
-  if (options.submitMode) scripts.push(SUBMIT_CAPTURE_SCRIPT);
 
   if (scripts.length) {
     const mappedNames =
@@ -301,6 +308,11 @@ ${scripts.join('\n')}
 ${options.canvasMode ? `window.__marbeeApplyFieldStyles(${JSON.stringify(options.selectedFieldName ?? null)}, ${JSON.stringify(mappedNames)});` : ''}
 </script>`;
     doc = injectBeforeBodyEnd(doc, boot);
+  }
+
+  if (options.submitMode) {
+    const first = `<script>${SUBMIT_CAPTURE_SCRIPT}</script>`;
+    doc = /<head[^>]*>/i.test(doc) ? doc.replace(/<head[^>]*>/i, (m) => m + first) : /<html[^>]*>/i.test(doc) ? doc.replace(/<html[^>]*>/i, (m) => m + first) : first + doc;
   }
 
   return doc;

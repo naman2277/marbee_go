@@ -160,7 +160,7 @@ export function CreateFormWizard({ onClose }: Props) {
               onClick={() => setMode(id)}
               className={`flex items-center gap-1.5 rounded-t-lg px-3 py-2 text-sm font-medium transition-colors ${
                 mode === id
-                  ? 'bg-violet-50 text-violet-700'
+                  ? 'bg-brand-50 text-brand-700'
                   : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700'
               }`}
             >
@@ -181,7 +181,7 @@ export function CreateFormWizard({ onClose }: Props) {
                 onChange={(e) => setPrompt(e.target.value)}
                 rows={5}
                 placeholder="e.g. Webinar signup with name, email, company, and job title"
-                className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm focus:border-violet-300 focus:outline-none focus:ring-2 focus:ring-violet-100"
+                className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm focus:border-brand-300 focus:outline-none focus:ring-2 focus:ring-brand-100"
                 autoFocus
               />
               <div className="flex flex-wrap gap-2">
@@ -190,7 +190,7 @@ export function CreateFormWizard({ onClose }: Props) {
                     key={ex}
                     type="button"
                     onClick={() => setPrompt(ex)}
-                    className="rounded-full border border-violet-100 bg-violet-50/50 px-3 py-1 text-xs text-violet-700 hover:bg-violet-100"
+                    className="rounded-full border border-brand-100 bg-brand-50/50 px-3 py-1 text-xs text-brand-700 hover:bg-brand-100"
                   >
                     {ex.length > 55 ? `${ex.slice(0, 55)}…` : ex}
                   </button>
@@ -207,7 +207,7 @@ export function CreateFormWizard({ onClose }: Props) {
                   type="checkbox"
                   checked={generateBanner}
                   onChange={(e) => setGenerateBanner(e.target.checked)}
-                  className="rounded border-slate-300 text-violet-600"
+                  className="rounded border-slate-300 text-brand-600"
                 />
                 Add a header banner
               </label>
@@ -307,7 +307,7 @@ export function CreateFormWizard({ onClose }: Props) {
           <Button
             onClick={() => mutation.mutate()}
             disabled={mutation.isPending || !canCreate}
-            className={mode === 'ai' ? 'bg-violet-600 hover:bg-violet-700' : undefined}
+            
           >
             {mutation.isPending
               ? mode === 'ai'

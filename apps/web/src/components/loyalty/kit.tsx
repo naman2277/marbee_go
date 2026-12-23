@@ -12,7 +12,7 @@ export const inputClass = 'h-10 w-full rounded-lg border border-slate-300 bg-whi
 export function errorText(e: unknown): string {
   const m = (e as { message?: string } | null)?.message;
   if (!m) return 'Something went wrong. Please try again.';
-  if (/could not find the function|does not exist|schema cache/i.test(m)) return 'This part of the database is not installed yet (SQL 200 to 206).';
+  if (/could not find the function|does not exist|schema cache/i.test(m)) return 'This part of the database is not installed yet. Please run the newest SQL scripts first.';
   if (/failed to fetch|networkerror/i.test(m)) return 'No connection to the server. Check your internet and try again.';
   return m;
 }

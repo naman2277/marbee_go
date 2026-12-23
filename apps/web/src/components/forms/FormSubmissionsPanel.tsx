@@ -1,212 +1,111 @@
-import { useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import {
-  Download,
-  Search,
-  Users,
-  Eye,
-  X,
-} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
+import { Download, Inbox, Paperclip, Search, Trash2 } from 'lucide-react';
 import { Button, Card } from '@/components/ui';
-import { fetchFormSubmissions, type FormField, type FormSubmission, type MarbeeForm } from '@/lib/forms';
-import { formatSchemaDate } from '@/lib/schema-stats';
+import { SelectCheckbox } from '@/components/bulk/SelectCheckbox';
+import { Confirm, Dialog, ErrorState, Loading, Nothing, Pager } from '@/components/loyalty/kit';
+import { usePermission } from '@/hooks/usePermission';
+import { decryptSubmissionData, deleteFormResponses, fetchFormResponses, NON_INPUT_FIELD_TYPES, type FormField, type FormSubmission, type MarbeeForm } from '@/lib/forms';
+import { allPages, toCsv } from '@/lib/safe-csv';
 import { downloadTextFile } from '@/lib/schema-export';
+import { answerText, isLocked, ResponseAnswers, ResponseSource } from './ResponseAnswers';
 
-type Props = {
-  form?: MarbeeForm;
-  formId?: string;
-  fields?: FormField[];
-};
+type Props = { form?: MarbeeForm; formId?: string; fields?: FormField[] };
+const SIZE = 25;
+export const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+const input = 'h-9 rounded-lg border border-slate-300 bg-white px-3 text-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20';
+const dayStart = (d: string, plus = 0) => { if (!d) return undefined; const x = new Date(`${d}T00:00:00`); x.setDate(x.getDate() + plus); return x.toISOString(); };
+const STEP: Record<string, string> = { customer: 'Customer profile', consent: 'Consents', own_table: 'Your own table', lead: 'Lead', event: 'Event for journeys', notice: 'Notice to the team' };
 
-export function FormSubmissionsPanel({ form, formId: propFormId, fields: propFields }: Props) {
-  const formId = form?.id ?? propFormId ?? '';
-  const fields = form?.fields ?? propFields ?? [];
+export function FormSubmissionsPanel({ form, formId: propId, fields: propFields }: Props) {
+  const formId = form?.id ?? propId ?? '', fields = (form?.fields ?? propFields ?? []).filter((f) => !NON_INPUT_FIELD_TYPES.includes(f.field_type));
+  const [typed, setTyped] = useState(''), [search, setSearch] = useState(''), [from, setFrom] = useState(''), [to, setTo] = useState(''), [page, setPage] = useState(1);
+  const [open, setOpen] = useState<FormSubmission | null>(null), [picked, setPicked] = useState<Set<string>>(new Set()), [ask, setAsk] = useState<string[] | null>(null), [busy, setBusy] = useState(''), [problem, setProblem] = useState<unknown>(null);
+  const client = useQueryClient(), mayWrite = usePermission('customers.write'), demo = !form?.tenant_id || form.tenant_id === 'demo';
+  useEffect(() => { const t = setTimeout(() => { setSearch(typed); setPage(1); setPicked(new Set()); }, 350); return () => clearTimeout(t); }, [typed]);
 
-  const [search, setSearch] = useState('');
-  const [selectedSub, setSelectedSub] = useState<FormSubmission | null>(null);
+  const range = { from: dayStart(from), to: dayStart(to, 1) }, filtered = Boolean(search || from || to);
+  const { data, error, isLoading, isFetching, refetch } = useQuery({ queryKey: ['form-responses', formId, search, from, to, page], queryFn: () => fetchFormResponses(formId, { search, ...range, limit: SIZE, offset: (page - 1) * SIZE }), enabled: Boolean(formId) && !demo, placeholderData: keepPreviousData, retry: 1 });
+  const rows = data?.rows ?? [], columns = fields.filter((f) => f.field_type !== 'consent').slice(0, 5);
 
-  const { data: submissions, isLoading } = useQuery({
-    queryKey: ['form-submissions', formId],
-    queryFn: () => fetchFormSubmissions(formId, 1000),
-    enabled: Boolean(formId),
-  });
-
-  const columns = fields.length
-    ? fields.slice(0, 6)
-    : [{ id: 'data', name: 'data', label: 'Data', field_type: 'text' as const, sort_order: 0 }];
-
-  const filtered = useMemo(() => {
-    const list = submissions ?? [];
-    const q = search.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter((s) => {
-      const dataStr = JSON.stringify(s.data ?? {}).toLowerCase();
-      return dataStr.includes(q) || s.id.toLowerCase().includes(q);
-    });
-  }, [submissions, search]);
-
-  const handleExportCsv = () => {
-    if (!submissions?.length) return;
-    const allKeys = Array.from(
-      new Set(submissions.flatMap((s) => Object.keys((s.data ?? {}) as Record<string, unknown>)))
-    );
-    const headers = ['submission_id', 'submitted_at', ...allKeys];
-    const csvRows = [
-      headers.join(','),
-      ...submissions.map((s) => {
-        const data = (s.data ?? {}) as Record<string, unknown>;
-        return [
-          `"${s.id}"`,
-          `"${s.created_at}"`,
-          ...allKeys.map((k) => `"${String(data[k] ?? '').replace(/"/g, '""')}"`),
-        ].join(',');
-      }),
-    ].join('\n');
-
-    downloadTextFile(csvRows, `form-submissions-${form?.slug ?? formId}.csv`, 'text/csv;charset=utf-8;');
+  const exportAll = async () => {
+    setBusy('Preparing…'); setProblem(null);
+    try {
+      const all = await allPages((limit, offset) => fetchFormResponses(formId, { search, ...range, limit, offset }), (n, total) => setBusy(`${n.toLocaleString()} of ${total.toLocaleString()}…`));
+      const keys = [...fields.map((f) => f.name), ...new Set(all.flatMap((s) => Object.keys(s.data ?? {})).filter((k) => !fields.some((f) => f.name === k)))];
+      downloadTextFile(toCsv([['Response', 'Received', ...keys, 'Consents', 'Campaign source', 'Campaign'], ...all.map((s) => [s.id, s.created_at, ...keys.map((k) => (isLocked(s.data[k]) ? '(encrypted)' : answerText(s.data[k]))), (s.consents ?? []).filter((c) => c.given).map((c) => c.text).join(' | '), s.meta?.utm_source ?? '', s.meta?.utm_campaign ?? ''])]), `responses-${form?.slug ?? formId}.csv`, 'text/csv;charset=utf-8');
+    } catch (e) { setProblem(e); } finally { setBusy(''); }
   };
+  const remove = async (ids: string[]) => {
+    setBusy('Deleting…'); setProblem(null);
+    const r = await deleteFormResponses(formId, ids);
+    setBusy(''); setAsk(null);
+    if (r.error) { setProblem({ message: r.error }); return; }
+    setPicked(new Set()); setOpen(null); if (ids.length >= rows.length && page > 1) setPage(page - 1);
+    void client.invalidateQueries({ queryKey: ['form-responses', formId] }); void client.invalidateQueries({ queryKey: ['form-stats'] });
+  };
+  const all = rows.length > 0 && rows.every((r) => picked.has(r.id)), toggle = (id: string) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
-  if (isLoading) {
-    return (
-      <div className="p-12 text-center text-xs text-slate-500 font-medium">
-        Loading captured responses…
-      </div>
-    );
-  }
-
+  if (demo) return <Nothing icon={Inbox} title="No responses here" text="This is a test page without a database." />;
   return (
     <div className="space-y-4">
-      {/* TOOLBAR */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
-        <div className="flex items-center gap-3 min-w-[260px] flex-1">
-          <div className="relative flex-1 max-w-md">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search by customer name, email, data…"
-              className="w-full rounded-xl border border-slate-200 bg-slate-50/60 py-2 pl-9 pr-3 text-xs text-slate-800 focus:border-brand-500 focus:outline-none"
-            />
-          </div>
-          <span className="text-xs text-slate-500 font-medium hidden sm:inline">
-            {filtered.length} response{filtered.length === 1 ? '' : 's'}
-          </span>
-        </div>
-
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={handleExportCsv}
-          disabled={!submissions?.length}
-          className="rounded-xl shadow-2xs"
-        >
-          <Download className="mr-1.5 h-3.5 w-3.5" />
-          Export to CSV
-        </Button>
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="min-w-52 flex-1"><span className="mb-1 block text-xs font-medium text-slate-600">Search in answers</span><span className="relative block"><Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" aria-hidden /><input type="search" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Name, email, any answer" className={`${input} w-full pl-9`} /></span></label>
+        <label><span className="mb-1 block text-xs font-medium text-slate-600">From</span><input type="date" value={from} max={to || undefined} onChange={(e) => { setFrom(e.target.value); setPage(1); }} className={input} /></label>
+        <label><span className="mb-1 block text-xs font-medium text-slate-600">To</span><input type="date" value={to} min={from || undefined} onChange={(e) => { setTo(e.target.value); setPage(1); }} className={input} /></label>
+        <Button variant="secondary" size="sm" className="h-9" onClick={() => void exportAll()} disabled={!data?.total || Boolean(busy)}><Download className="mr-1.5 h-4 w-4" />{busy || 'Export CSV'}</Button>
       </div>
-
-      {!submissions?.length ? (
-        <Card className="p-12 text-center border-slate-200 bg-white">
-          <Users className="h-10 w-10 mx-auto text-slate-300 mb-3" />
-          <h4 className="text-sm font-bold text-slate-900">No responses recorded yet</h4>
-          <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
-            Once respondents fill out and submit your form, their lead profile and form entries will appear here in real-time.
-          </p>
-        </Card>
+      {problem != null && <ErrorState error={problem} />}
+      {error ? <ErrorState error={error} onRetry={() => void refetch()} /> : isLoading ? <Loading /> : !rows.length ? (
+        <Nothing icon={Inbox} title={filtered ? 'Nothing found' : 'No responses yet'} text={filtered ? 'Try another word or a longer time. Encrypted answers cannot be searched.' : form?.status === 'published' ? 'Responses appear here as soon as somebody sends the form. Share the link to get started.' : 'Publish the form and share its link to get the first response.'} />
       ) : (
-        <Card className="border-slate-200 bg-white overflow-hidden shadow-xs">
+        <Card className={`overflow-hidden ${isFetching ? 'opacity-70' : ''}`}>
+          <div className="flex min-h-11 flex-wrap items-center gap-3 border-b border-slate-100 px-4 py-2 text-sm text-slate-600">
+            {picked.size ? <><span className="font-medium text-slate-900">{picked.size} chosen</span><Button size="sm" variant="secondary" className="text-red-700" onClick={() => setAsk([...picked])}><Trash2 className="mr-1.5 h-4 w-4" />Delete</Button><Button size="sm" variant="ghost" onClick={() => setPicked(new Set())}>Clear</Button></> : <span>{data!.total.toLocaleString()} response{data!.total === 1 ? '' : 's'}</span>}
+          </div>
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[720px] text-xs">
-              <thead>
-                <tr className="border-b border-slate-100 text-left text-slate-500 bg-slate-50/60">
-                  <th className="px-6 py-3 font-semibold whitespace-nowrap">Submitted At</th>
-                  {columns.map((col) => (
-                    <th key={col.id} className="px-4 py-3 font-semibold whitespace-nowrap">
-                      {col.label}
-                    </th>
-                  ))}
-                  <th className="px-4 py-3 text-right font-semibold">Details</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-50">
-                {filtered.map((sub) => {
-                  const data = (sub.data ?? {}) as Record<string, unknown>;
-                  return (
-                    <tr
-                      key={sub.id}
-                      onClick={() => setSelectedSub(sub)}
-                      className="hover:bg-slate-50/80 cursor-pointer transition"
-                    >
-                      <td className="px-6 py-3 whitespace-nowrap font-medium text-slate-600">
-                        {formatSchemaDate(sub.created_at)}
-                      </td>
-                      {columns.map((col) => (
-                        <td key={col.id} className="max-w-[180px] truncate px-4 py-3 text-slate-800">
-                          {data[col.name] !== undefined ? String(data[col.name]) : '—'}
-                        </td>
-                      ))}
-                      <td className="px-4 py-3 text-right">
-                        <span className="inline-flex items-center gap-1 font-bold text-brand-600 hover:text-brand-700">
-                          <Eye className="h-3.5 w-3.5" />
-                          <span>View</span>
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })}
+            <table className="w-full min-w-[720px] text-sm">
+              <thead><tr className="border-b border-slate-100 bg-slate-50 text-left text-xs text-slate-600">
+                {mayWrite && <th className="w-10 px-4 py-3"><SelectCheckbox checked={all} indeterminate={!all && picked.size > 0} onChange={() => setPicked(all ? new Set() : new Set(rows.map((r) => r.id)))} aria-label="Choose all on this page" /></th>}
+                <th className="whitespace-nowrap px-4 py-3 font-semibold">Received</th>{columns.map((c) => <th key={c.id} className="max-w-[200px] truncate px-4 py-3 font-semibold" title={c.label}>{c.label || c.name}</th>)}<th className="px-4 py-3"><span className="sr-only">Open</span></th>
+              </tr></thead>
+              <tbody className="divide-y divide-slate-100">
+                {rows.map((s) => (
+                  <tr key={s.id} className="hover:bg-slate-50">
+                    {mayWrite && <td className="px-4 py-2.5"><SelectCheckbox checked={picked.has(s.id)} onChange={() => toggle(s.id)} aria-label={`Choose the response of ${when(s.created_at)}`} /></td>}
+                    <td className="whitespace-nowrap px-4 py-2.5 text-slate-600">{when(s.created_at)}</td>
+                    {columns.map((c) => { const n = s.files?.filter((f) => f.field === c.name).length; return <td key={c.id} className="max-w-[200px] truncate px-4 py-2.5 text-slate-900" title={isLocked(s.data[c.name]) ? undefined : answerText(s.data[c.name])}>{n ? <span className="inline-flex items-center gap-1"><Paperclip className="h-3.5 w-3.5" aria-hidden />{n} file{n === 1 ? '' : 's'}</span> : isLocked(s.data[c.name]) ? <span className="text-slate-500">Encrypted</span> : answerText(s.data[c.name]) || '—'}</td>; })}
+                    <td className="px-4 py-2.5 text-right"><button type="button" onClick={() => setOpen(s)} className="rounded px-2 py-1 font-medium text-brand-700 hover:bg-brand-50">Open</button></td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
+          <Pager page={page} size={SIZE} total={data!.total} onPage={(p) => { setPage(p); setPicked(new Set()); }} />
         </Card>
       )}
-
-      {/* LEAD SUBMISSION DETAILS MODAL */}
-      {selectedSub && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-brand-50 text-brand-600">
-                  <Users className="h-4 w-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">Lead Response Details</h3>
-                  <p className="text-[11px] text-slate-400">ID: {selectedSub.id}</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedSub(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="text-xs text-slate-500">
-              <span className="font-semibold text-slate-700">Submitted on: </span>
-              {formatSchemaDate(selectedSub.created_at)}
-            </div>
-
-            {/* FORM FIELD VALUES */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-2.5 max-h-72 overflow-y-auto">
-              {Object.entries((selectedSub.data ?? {}) as Record<string, unknown>).map(([key, val]) => (
-                <div key={key} className="flex items-start justify-between gap-4 border-b border-slate-100 pb-2 last:border-0 last:pb-0 text-xs">
-                  <span className="font-bold text-slate-600 capitalize">{key.replace(/_/g, ' ')}:</span>
-                  <span className="font-mono text-slate-900 text-right">{String(val)}</span>
-                </div>
-              ))}
-            </div>
-
-            <div className="flex justify-end pt-2">
-              <Button variant="secondary" size="sm" onClick={() => setSelectedSub(null)}>
-                Close
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
+      {open && <ResponseDialog response={open} form={form} fields={form?.fields ?? propFields ?? []} onClose={() => setOpen(null)} onDelete={mayWrite ? () => setAsk([open.id]) : undefined} />}
+      {ask && <Confirm title={ask.length === 1 ? 'Delete this response?' : `Delete ${ask.length} responses?`} text="The answers and uploaded files are deleted for good. Leads, customers and the record of consents stay." action="Delete for good" busy={Boolean(busy)} onClose={() => setAsk(null)} onConfirm={() => void remove(ask)} />}
     </div>
+  );
+}
+
+function ResponseDialog({ response: r, form, fields, onClose, onDelete }: { response: FormSubmission; form?: MarbeeForm; fields: FormField[]; onClose: () => void; onDelete?: () => void }) {
+  const [data, setData] = useState(r.data ?? {}), [state, setState] = useState('');
+  const locked = Object.values(data).some(isLocked), failed = Object.entries((r.steps?.failed ?? {}) as Record<string, string>);
+  const unlock = async () => {
+    setState('busy');
+    try { const d = await decryptSubmissionData(form!, form!.tenant_id, form!.environment, data); setData(d); setState(Object.values(d).some(isLocked) ? 'The answers could not be opened. The key may be missing, or you may not have the permission.' : ''); } catch (e) { setState((e as Error).message || 'The answers could not be opened.'); }
+  };
+  return (
+    <Dialog title="Response" description={`${when(r.created_at)}${r.form_version ? ` · form version ${r.form_version}` : ''}`} wide onClose={onClose}
+      footer={<>{onDelete && <Button variant="ghost" className="mr-auto text-red-700" onClick={onDelete}><Trash2 className="mr-1.5 h-4 w-4" />Delete</Button>}{r.customer_id && <Link to={`/customers/${r.customer_id}`} className="inline-flex items-center rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">Open customer</Link>}<Button onClick={onClose}>Close</Button></>}>
+      {locked && form && <div className="mb-3 flex flex-wrap items-center gap-3 rounded-lg bg-slate-100 p-3 text-sm text-slate-700"><span className="flex-1">Some answers are encrypted.</span><Button size="sm" variant="secondary" disabled={state === 'busy'} onClick={() => void unlock()}>{state === 'busy' ? 'Opening…' : 'Show them'}</Button></div>}
+      {state && state !== 'busy' && <p role="alert" className="mb-3 text-sm text-red-700">{state}</p>}
+      <ResponseAnswers fields={fields} data={data} files={r.files} consents={r.consents} />
+      <h3 className="mb-2 mt-5 text-sm font-semibold text-slate-900">Where it came from</h3><ResponseSource meta={r.meta} />
+      {failed.length > 0 && <div className="mt-5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><p className="font-semibold">Not everything is done yet</p><p className="mt-0.5">The response is safe. Marbee tries these steps again by itself:</p><ul className="mt-1 list-disc pl-5">{failed.map(([k, v]) => <li key={k}>{STEP[k] ?? k}: {v}</li>)}</ul></div>}
+    </Dialog>
   );
 }

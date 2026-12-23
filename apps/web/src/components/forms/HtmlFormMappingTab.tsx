@@ -95,7 +95,6 @@ export function HtmlFormMappingTab({ form, html = '', schemas = [], isHtmlMode =
       const normalized = normalizeMapping(targetMapping);
       const result = await updateForm(form.id, {
         schema_mapping: normalized,
-        fields,
       });
       if (result.error) throw new Error(result.error);
       return normalized;

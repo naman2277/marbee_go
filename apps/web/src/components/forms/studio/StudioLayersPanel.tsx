@@ -1,136 +1,39 @@
 import { useState } from 'react';
-import {
-  GripVertical,
-  Copy,
-  Trash2,
-  Type,
-  Mail,
-  Phone,
-  Hash,
-  Calendar,
-  AlignLeft,
-  ChevronDown,
-  Circle,
-  CheckSquare,
-  Star,
-  Heading,
-  Minus,
-  EyeOff,
-  ScrollText,
-  Link as LinkIcon,
-  Split,
-  Asterisk,
-} from 'lucide-react';
-import type { FormField, FormFieldType } from '@/lib/forms';
+import { ArrowDown, ArrowUp, Copy, GripVertical, Split, Trash2 } from 'lucide-react';
+import type { FormField } from '@/lib/forms';
+import { FIELD_META } from './field-meta';
 
-const FIELD_ICONS: Record<FormFieldType, typeof Type> = {
-  text: Type,
-  email: Mail,
-  phone: Phone,
-  url: LinkIcon,
-  number: Hash,
-  date: Calendar,
-  textarea: AlignLeft,
-  select: ChevronDown,
-  radio: Circle,
-  multiselect: CheckSquare,
-  checkbox: CheckSquare,
-  rating: Star,
-  heading: Heading,
-  divider: Minus,
-  hidden: EyeOff,
-  consent: ScrollText,
-};
+type Props = { fields: FormField[]; selectedId: string | null; onSelect: (id: string) => void; onReorder: (from: string, to: string) => void; onMove: (id: string, dir: -1 | 1) => void; onDuplicate: (id: string) => void; onRemove: (id: string) => void };
+const small = 'rounded p-1 text-slate-500 hover:bg-slate-200 hover:text-slate-800 disabled:opacity-30';
 
-type Props = {
-  fields: FormField[];
-  selectedId: string | null;
-  onSelect: (id: string) => void;
-  onReorder: (sourceId: string, targetId: string) => void;
-  onDuplicate: (id: string) => void;
-  onRemove: (id: string) => void;
-};
-
-export function StudioLayersPanel({ fields, selectedId, onSelect, onReorder, onDuplicate, onRemove }: Props) {
-  const [dragId, setDragId] = useState<string | null>(null);
-  const [overId, setOverId] = useState<string | null>(null);
-
-  const handleDragStart = (id: string) => setDragId(id);
-  const handleDragOver = (e: React.DragEvent, id: string) => {
-    e.preventDefault();
-    setOverId(id);
-  };
-  const handleDrop = (targetId: string) => {
-    if (dragId && dragId !== targetId) onReorder(dragId, targetId);
-    setDragId(null);
-    setOverId(null);
-  };
-  const handleDragEnd = () => { setDragId(null); setOverId(null); };
-
-  if (fields.length === 0) {
-    return (
-      <p className="py-8 text-center text-xs text-slate-400">
-        No fields yet. Add fields from the Fields tab.
-      </p>
-    );
-  }
-
+export function StudioLayersPanel({ fields, selectedId, onSelect, onReorder, onMove, onDuplicate, onRemove }: Props) {
+  const [drag, setDrag] = useState<string | null>(null), [over, setOver] = useState<string | null>(null);
+  if (!fields.length) return <p className="py-8 text-center text-xs text-slate-500">No fields yet. Add one from “Fields”.</p>;
   return (
-    <div className="space-y-0.5">
-      {fields.map((f) => {
-        const Icon = FIELD_ICONS[f.field_type] ?? Type;
-        const isSelected = f.id === selectedId;
-        const isDragOver = f.id === overId && dragId !== f.id;
-
+    <ul className="space-y-1">
+      {fields.map((f, i) => {
+        const { icon: Icon, label } = FIELD_META[f.field_type] ?? FIELD_META.text, on = f.id === selectedId, name = f.label || label;
         return (
-          <div
-            key={f.id}
-            draggable
-            onDragStart={() => handleDragStart(f.id)}
-            onDragOver={(e) => handleDragOver(e, f.id)}
-            onDrop={() => handleDrop(f.id)}
-            onDragEnd={handleDragEnd}
-            onClick={() => onSelect(f.id)}
-            className={`group flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs cursor-pointer transition ${
-              isSelected
-                ? 'bg-brand-50 border border-brand-200 text-brand-900'
-                : isDragOver
-                ? 'bg-blue-50 border border-blue-200'
-                : 'border border-transparent hover:bg-slate-50'
-            } ${dragId === f.id ? 'opacity-40' : ''}`}
-          >
-            <GripVertical className="h-3 w-3 shrink-0 cursor-grab text-slate-300 group-hover:text-slate-500" />
-            <Icon className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-            <span className="flex-1 truncate font-medium">{f.label || f.name}</span>
-
-            {f.required && <span title="Required"><Asterisk className="h-3 w-3 shrink-0 text-rose-400" /></span>}
-            {f.condition?.field && <span title="Has condition"><Split className="h-3 w-3 shrink-0 text-violet-400" /></span>}
-
-            <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">
-              {f.field_type}
-            </span>
-
-            <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
-              <button
-                type="button"
-                onClick={(e) => { e.stopPropagation(); onDuplicate(f.id); }}
-                className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-600"
-                title="Duplicate"
-              >
-                <Copy className="h-3 w-3" />
-              </button>
-              <button
-                type="button"
-                onClick={(e) => { e.stopPropagation(); onRemove(f.id); }}
-                className="rounded p-0.5 text-slate-400 hover:bg-rose-100 hover:text-rose-600"
-                title="Delete"
-              >
-                <Trash2 className="h-3 w-3" />
+          <li key={f.id} draggable onDragStart={() => setDrag(f.id)} onDragOver={(e) => { e.preventDefault(); setOver(f.id); }} onDrop={() => { if (drag && drag !== f.id) onReorder(drag, f.id); setDrag(null); setOver(null); }} onDragEnd={() => { setDrag(null); setOver(null); }}
+            className={`rounded-lg border text-xs ${on ? 'border-brand-300 bg-brand-50' : over === f.id && drag !== f.id ? 'border-brand-300 bg-white' : 'border-transparent hover:bg-white'} ${drag === f.id ? 'opacity-40' : ''}`}>
+            <div className="flex items-center gap-1.5 px-1.5">
+              <GripVertical className="h-3.5 w-3.5 shrink-0 cursor-grab text-slate-400" aria-hidden />
+              <button type="button" onClick={() => onSelect(f.id)} aria-current={on || undefined} className="flex min-w-0 flex-1 items-center gap-1.5 py-2 text-left font-medium text-slate-800">
+                <Icon className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden /><span className="truncate" title={name}>{name}</span>{f.required && <span className="text-red-600" title="Required">*</span>}
+                {f.condition?.field && <Split className="h-3 w-3 shrink-0 text-slate-500" aria-label="Has a rule" />}
               </button>
             </div>
-          </div>
+            {on && (
+              <div className="flex justify-end gap-0.5 px-1.5 pb-1.5">
+                <button type="button" className={small} disabled={i === 0} onClick={() => onMove(f.id, -1)} aria-label={`Move ${name} up`}><ArrowUp className="h-3.5 w-3.5" /></button>
+                <button type="button" className={small} disabled={i === fields.length - 1} onClick={() => onMove(f.id, 1)} aria-label={`Move ${name} down`}><ArrowDown className="h-3.5 w-3.5" /></button>
+                <button type="button" className={small} onClick={() => onDuplicate(f.id)} aria-label={`Copy ${name}`}><Copy className="h-3.5 w-3.5" /></button>
+                <button type="button" className={`${small} hover:text-red-700`} onClick={() => onRemove(f.id)} aria-label={`Delete ${name}`}><Trash2 className="h-3.5 w-3.5" /></button>
+              </div>
+            )}
+          </li>
         );
       })}
-    </div>
+    </ul>
   );
 }

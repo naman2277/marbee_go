@@ -238,12 +238,12 @@ const CONSENT_COLUMNS: Record<string, string> = { consent_email: 'email', consen
 
 /** Every tick that is a permission, with the exact text the visitor saw. Boxes mapped to a consent column count too. */
 export function consentsOf(fields: RuleField[], data: Record<string, unknown>, mapping: RuleMapping, noticeUrl: string | null): ConsentGiven[] {
-  return fields.filter((f) => f.name in data).flatMap((f) => {
+  return fields.filter((f) => f.name in data && !isLayoutType(f.field_type)).flatMap((f) => {
     const mapped = (mapping.field_mappings ?? []).filter((m) => m.form_field === f.name && CONSENT_COLUMNS[m.schema_field]).map((m) => CONSENT_COLUMNS[m.schema_field]);
     if (f.field_type !== 'consent' && !mapped.length) return [];
     const channels = [...new Set([...(f.consent_channels ?? []), ...mapped])];
     const purpose = f.consent_purpose === 'marketing' || f.consent_purpose === 'transactional' ? f.consent_purpose : mapped.length || channels.length ? 'marketing' : null;
-    return [{ field: f.name, purpose, channels, text: (f.placeholder || f.label || '').slice(0, 2000), version: f.consent_version ?? 1, given: data[f.name] === true || data[f.name] === 'true' || data[f.name] === 'on', ...(noticeUrl ? { notice_url: noticeUrl } : {}), ...(f.consent_service_id ? { service_id: f.consent_service_id } : {}) }];
+    return [{ field: f.name, purpose, channels, text: (f.placeholder || f.label || '').slice(0, 2000), version: f.consent_version ?? 1, given: !isEmpty(data[f.name]) && !['false', 'no', '0', 'off'].includes(String(data[f.name]).toLowerCase()), ...(noticeUrl ? { notice_url: noticeUrl } : {}), ...(f.consent_service_id ? { service_id: f.consent_service_id } : {}) }];
   });
 }
 

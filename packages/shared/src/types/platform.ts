@@ -45,6 +45,7 @@ export const NAV_SECTIONS = [
     title: 'Customer',
     items: [
       { label: 'Customer Profiles', path: '/customers', icon: 'Users' },
+      { label: 'Leads', path: '/leads', icon: 'UserCheck' },
       { label: 'Audience', path: '/customers/audiences', icon: 'Target' },
       { label: 'Subscriptions', path: '/subscriptions', icon: 'Bell' },
     ],

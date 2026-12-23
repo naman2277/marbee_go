@@ -50,6 +50,8 @@ import { SetupPasswordPage } from '@/pages/SetupPasswordPage';
 import { AssetLibraryPage } from '@/pages/content/AssetLibraryPage';
 import { FilesPage } from '@/pages/content/FilesPage';
 import { FormsPage } from '@/pages/content/FormsPage';
+import { LeadsPage } from '@/pages/leads/LeadsPage';
+import { LeadDetailPage } from '@/pages/leads/LeadDetailPage';
 import { FormDetailPage } from '@/pages/content/FormDetailPage';
 import { PublicFormPage } from '@/pages/content/PublicFormPage';
 import { LandingPagesPage } from '@/pages/content/LandingPagesPage';
@@ -216,6 +218,8 @@ function AppRoutes() {
       <Route path="/journey-analytics" element={<Navigate to="/journeys" replace />} />
       <Route path="/content/assets" element={<ProtectedRoute><AssetLibraryPage /></ProtectedRoute>} />
       <Route path="/content/files" element={<ProtectedRoute><FilesPage /></ProtectedRoute>} />
+      <Route path="/leads" element={<ProtectedRoute><LeadsPage /></ProtectedRoute>} />
+      <Route path="/leads/:id" element={<ProtectedRoute><LeadDetailPage /></ProtectedRoute>} />
       <Route path="/content/forms" element={<ProtectedRoute><FormsPage /></ProtectedRoute>} />
       <Route path="/content/forms/:id" element={<ProtectedRoute><FormDetailPage /></ProtectedRoute>} />
       <Route path="/content/landing-pages" element={<ProtectedRoute><LandingPagesPage /></ProtectedRoute>} />

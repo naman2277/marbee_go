@@ -1,12 +1,7 @@
 import { supabase } from './supabase';
 import { toSchemaSlug } from './schema-slug';
-import { createSchemaRecord } from './schema-records';
 import { logAudit, diffChanges } from './audit';
-import { invokeFunction } from './functions';
-import { getStorageTarget } from './form-mapping';
-import { upsertCustomerFromForm } from './form-customer-upsert';
-import { applyFieldMappingValue } from './form-field-mapping-rules';
-import { decryptFormRecords, encryptFormFields } from './global-variables';
+import { decryptFormRecords } from './global-variables';
 import type { FormBanner, FormTheme } from './form-design';
 import type { FormSecurityConfig } from './form-security';
 
@@ -24,12 +19,14 @@ export type FormFieldType =
   | 'consent'
   | 'rating'
   | 'date'
+  | 'file'
   | 'hidden'
   | 'heading'
-  | 'divider';
+  | 'divider'
+  | 'page_break';
 
 /** Field types that are visual/structural only — never collect a value. */
-export const NON_INPUT_FIELD_TYPES: FormFieldType[] = ['heading', 'divider'];
+export const NON_INPUT_FIELD_TYPES: FormFieldType[] = ['heading', 'divider', 'page_break'];
 
 export type FormBuildMode = 'template' | 'builder' | 'html' | 'ai';
 
@@ -70,6 +67,17 @@ export type FormField = {
   pattern_error?: string;
   // --- Conditional visibility ---
   condition?: FormFieldCondition | null;
+  // --- File upload ---
+  /** Kinds of files: image, pdf, document, spreadsheet. */
+  accept?: string[];
+  max_files?: number;
+  max_size_mb?: number;
+  // --- Consent (what the tick allows; empty purpose = agreement to terms only) ---
+  consent_purpose?: 'marketing' | 'transactional';
+  consent_channels?: string[];
+  consent_service_id?: string;
+  /** Goes up when the wording changes, so the ledger shows which text somebody agreed to. */
+  consent_version?: number;
 };
 
 export type CustomerMatchKey = 'email' | 'mobile' | 'email_or_mobile';
@@ -170,8 +178,13 @@ export type FormSettings = {
   // --- Data retention ---
   /** Delete submissions older than this many days; unset means keep forever. */
   retention_days?: number;
-  /** Strip IP address and user agent from stored submissions. */
+  /** Old switch. IP address and browser are never stored with a response now. */
   anonymize_metadata?: boolean;
+
+  /** Link to the privacy notice and a short text, shown above the send button. */
+  privacy?: { notice_url?: string; notice_text?: string };
+  /** Make a lead from each response. Unset: when it has an email or phone number. */
+  lead?: { enabled?: boolean };
 };
 
 export type FormEncryptionSettings = {
@@ -205,6 +218,12 @@ export type FormSubmission = {
   customer_id: string | null;
   data: Record<string, unknown>;
   created_at: string;
+  form_version?: number | null;
+  consents?: Array<{ field: string; purpose: string | null; channels: string[]; text: string; version: number; given: boolean }> | null;
+  meta?: Record<string, string> | null;
+  /** Follow-up steps and how they went: 'done', 'skipped' or an error. */
+  steps?: Record<string, unknown> | null;
+  files?: Array<{ id: string; field: string; name: string; mime: string; size: number; path: string }> | null;
 };
 
 export const FORM_FIELD_TYPES: Array<{ value: FormFieldType; label: string }> = [
@@ -221,9 +240,11 @@ export const FORM_FIELD_TYPES: Array<{ value: FormFieldType; label: string }> = 
   { value: 'consent', label: 'Consent / Terms' },
   { value: 'rating', label: 'Star rating' },
   { value: 'date', label: 'Date' },
+  { value: 'file', label: 'File upload' },
   { value: 'hidden', label: 'Hidden field' },
   { value: 'heading', label: 'Section heading' },
   { value: 'divider', label: 'Divider' },
+  { value: 'page_break', label: 'New page (step)' },
 ];
 
 export function normalizeFieldName(label: string): string {
@@ -255,7 +276,12 @@ export function createFormField(label: string, sortOrder: number, type: FormFiel
         label: label.trim() || 'I agree to the Terms of Service',
         placeholder: 'I agree to the Terms of Service and Privacy Policy',
         required: true,
+        consent_version: 1,
       };
+    case 'file':
+      return { ...base, accept: ['image', 'pdf'], max_files: 1, max_size_mb: 5 };
+    case 'page_break':
+      return { ...base, label: 'Next step' };
     case 'rating':
       return { ...base, label: label.trim() || 'How would you rate this?' };
     case 'heading':
@@ -373,42 +399,27 @@ export async function createForm(
   return { form };
 }
 
-export async function publishForm(
-  id: string,
-  publish: boolean,
-): Promise<{ error?: string }> {
+export type SaveFormResult = { error?: string; conflict?: boolean; form?: MarbeeForm };
+
+/** Saves questions and settings together, and with a status also publishes or takes offline (answers stay). */
+export async function saveForm(id: string, edits: { fields?: FormField[]; settings?: FormSettings }, status?: 'published' | 'draft', expectedUpdatedAt?: string): Promise<SaveFormResult> {
   const form = await fetchFormById(id);
   if (!form) return { error: 'Form not found' };
-
-  const settings: FormSettings = { ...form.settings };
-  if (publish) {
-    settings.published_at = new Date().toISOString();
-    settings.live_version = (settings.live_version ?? 0) + 1;
-  }
-
-  return updateForm(id, {
-    status: publish ? 'published' : 'draft',
-    settings,
-  });
+  // Version and time of publishing belong to this function, not to what a screen happened to hold.
+  const settings: FormSettings = { ...(edits.settings ?? form.settings), published_at: form.settings.published_at, live_version: form.settings.live_version };
+  if (status === 'published') { settings.published_at = new Date().toISOString(); settings.live_version = (form.settings.live_version ?? 0) + 1; }
+  return updateForm(id, { ...(edits.fields ? { fields: edits.fields } : {}), ...(status ? { status } : {}), settings }, expectedUpdatedAt);
 }
 
-export async function fetchFormSubmissionCounts(
-  formIds: string[],
-): Promise<Map<string, number>> {
-  const counts = new Map<string, number>();
-  if (!formIds.length) return counts;
+export const publishForm = (id: string, publish: boolean): Promise<SaveFormResult> => saveForm(id, {}, publish ? 'published' : 'draft');
 
-  const { data, error } = await supabase
-    .from('form_submissions')
-    .select('form_id')
-    .in('form_id', formIds);
+export type FormStats = { form_id: string; responses: number; last_7_days: number; last_at: string | null };
 
+/** Counted by the database, for every form of the workspace. */
+export async function fetchFormStats(tenantId: string, environment: string): Promise<Map<string, FormStats>> {
+  const { data, error } = await supabase.rpc('forms_stats', { p_tenant_id: tenantId, p_environment: environment });
   if (error) throw error;
-
-  for (const row of data ?? []) {
-    counts.set(row.form_id, (counts.get(row.form_id) ?? 0) + 1);
-  }
-  return counts;
+  return new Map(((data ?? []) as FormStats[]).map((r) => [r.form_id, r]));
 }
 
 export function getFormPublicUrl(
@@ -425,6 +436,7 @@ export function getFormEmbedCode(publicUrl: string, height = 640): string {
   return `<iframe
   src="${publicUrl}"
   width="100%"
+  loading="lazy"
   height="${height}"
   frameborder="0"
   style="border:0;max-width:640px;"
@@ -435,16 +447,25 @@ export function getFormEmbedCode(publicUrl: string, height = 640): string {
 export async function updateForm(
   id: string,
   patch: Partial<Pick<MarbeeForm, 'name' | 'fields' | 'schema_mapping' | 'settings' | 'status'>>,
-): Promise<{ error?: string }> {
+  /** Refuse when somebody else saved the form after this moment. */
+  expectedUpdatedAt?: string,
+): Promise<SaveFormResult> {
   const prev = await fetchFormById(id);
-  const { error } = await supabase
+  let query = supabase
     .from('forms')
     .update({ ...patch, updated_at: new Date().toISOString() })
     .eq('id', id);
+  if (expectedUpdatedAt) query = query.eq('updated_at', expectedUpdatedAt);
+  const { data: changed, error } = await query.select('*');
 
   if (error) return { error: error.message };
+  if (!changed?.length) {
+    return prev && expectedUpdatedAt && prev.updated_at !== expectedUpdatedAt
+      ? { conflict: true, error: 'Somebody else changed this form in the meantime.' }
+      : { error: 'The form could not be saved. You may not have the permission to change forms.' };
+  }
   if (prev) {
-    const action = patch.status === 'published' ? 'publish' : patch.status === 'draft' ? 'unpublish' : 'update';
+    const action = patch.status === 'published' && prev.status !== 'published' ? 'publish' : patch.status === 'draft' && prev.status !== 'draft' ? 'unpublish' : 'update';
     void logAudit({
       tenantId: prev.tenant_id,
       environment: prev.environment,
@@ -456,7 +477,7 @@ export async function updateForm(
       changes: diffChanges(prev as unknown as Record<string, unknown>, patch as Record<string, unknown>),
     });
   }
-  return {};
+  return { form: normalizeFormRow(changed[0]) };
 }
 
 export async function deleteForm(id: string): Promise<{ error?: string }> {
@@ -476,184 +497,27 @@ export async function deleteForm(id: string): Promise<{ error?: string }> {
   return {};
 }
 
-export async function fetchFormSubmissions(formId: string, limit = 100): Promise<FormSubmission[]> {
-  const { data, error } = await supabase
-    .from('form_submissions')
-    .select('*')
-    .eq('form_id', formId)
-    .order('created_at', { ascending: false })
-    .limit(limit);
+export type ResponseQuery = { search?: string; from?: string; to?: string; limit?: number; offset?: number };
 
+/** One page of responses, searched and counted by the database. */
+export async function fetchFormResponses(formId: string, q: ResponseQuery = {}): Promise<{ total: number; rows: FormSubmission[] }> {
+  const { data, error } = await supabase.rpc('form_responses', {
+    p_form_id: formId, p_search: q.search?.trim() || null, p_from: q.from || null, p_to: q.to || null, p_limit: q.limit ?? 25, p_offset: q.offset ?? 0,
+  });
   if (error) throw error;
-  return (data ?? []) as FormSubmission[];
+  return data as { total: number; rows: FormSubmission[] };
 }
 
-async function resolveTargetSchema(
-  tenantId: string,
-  environment: string,
-  slug: string,
-): Promise<{ table_name: string | null; schema_fields: Array<{ name: string }> } | null> {
-  const { data } = await supabase
-    .from('schema_definitions')
-    .select('table_name, schema_fields(name)')
-    .eq('tenant_id', tenantId)
-    .eq('environment', environment)
-    .eq('slug', slug)
-    .maybeSingle();
-
-  if (!data) return null;
-  const fields = (data.schema_fields ?? []) as Array<{ name: string }>;
-  return { table_name: data.table_name, schema_fields: fields };
+/** Deletes responses with their files. The files leave the storage first, so nothing is left behind unseen. */
+export async function deleteFormResponses(formId: string, ids: string[]): Promise<{ error?: string }> {
+  const { error } = await supabase.rpc('form_responses_delete', { p_form_id: formId, p_ids: ids });
+  return error ? { error: error.message } : {};
 }
 
-async function broadcastFormTrigger(
-  tenantId: string,
-  form: { id: string; name: string },
-  submissionId: string,
-  data: Record<string, unknown>,
-) {
-  try {
-    const { data: jobs } = await supabase
-      .from('data_jobs')
-      .select('id, workflow_json')
-      .eq('tenant_id', tenantId)
-      .eq('status', 'active')
-      .eq('pipeline_status', 'started');
-    if (!jobs?.length) return;
-
-    const triggerPayload = {
-      event_type: 'form_submission',
-      form_id: form.id,
-      form_name: form.name,
-      submission_id: submissionId,
-      data,
-      submitted_at: new Date().toISOString(),
-    };
-
-    for (const job of jobs) {
-      const wf = job.workflow_json as { nodes?: { data?: { stepType?: string } }[] } | null;
-      const hasFormTrigger = wf?.nodes?.some((n) => n.data?.stepType === 'trigger_form');
-      if (!hasFormTrigger) continue;
-
-      const ch = supabase.channel(`workflow-trigger:${job.id}`);
-      await new Promise<void>((resolve) => {
-        ch.subscribe((status) => {
-          if (status === 'SUBSCRIBED') resolve();
-        });
-        setTimeout(resolve, 2000);
-      });
-      await ch.send({ type: 'broadcast', event: 'trigger_fire', payload: triggerPayload });
-      setTimeout(() => supabase.removeChannel(ch), 500);
-    }
-  } catch { /* best-effort */ }
-}
-
-export async function submitFormResponse(input: {
-  form: MarbeeForm;
-  tenantId: string;
-  environment: string;
-  data: Record<string, unknown>;
-  allowDraft?: boolean;
-}): Promise<{ submissionId?: string; error?: string }> {
-  const { form, tenantId, environment, data, allowDraft } = input;
-
-  if (form.status !== 'published' && !allowDraft) {
-    return { error: 'Form is not published' };
-  }
-
-  if (form.status === 'published' && !allowDraft) {
-    const remote = await invokeFunction<{ submissionId?: string; error?: string }>('form-submit', {
-      form_id: form.id,
-      tenant_id: tenantId,
-      environment,
-      data,
-    });
-    if (!remote.ok) {
-      return { error: remote.error ?? 'Form submission failed' };
-    }
-    await broadcastFormTrigger(tenantId, form, remote.data?.submissionId ?? '', data);
-    return { submissionId: remote.data?.submissionId };
-  }
-
-  for (const field of form.fields) {
-    if (!field.required) continue;
-    const val = data[field.name];
-    if (val === undefined || val === null || val === '') {
-      return { error: `${field.label} is required` };
-    }
-  }
-
-  let customerId: string | null = null;
-  const mapping = form.schema_mapping;
-  const storageTarget = getStorageTarget(mapping);
-  const shouldUpsertCustomer =
-    storageTarget === 'customer' || Boolean(mapping.upsert_customer);
-
-  if (shouldUpsertCustomer) {
-    try {
-      const result = await upsertCustomerFromForm({
-        supabase,
-        tenantId,
-        environment,
-        data,
-        fields: form.fields,
-        mapping,
-      });
-      customerId = result.customerId;
-    } catch (e) {
-      return { error: e instanceof Error ? e.message : 'Customer upsert failed' };
-    }
-  }
-
-  if (storageTarget === 'schema' && mapping.target_schema_slug && mapping.field_mappings?.length) {
-    const target = await resolveTargetSchema(tenantId, environment, mapping.target_schema_slug);
-    if (target?.table_name) {
-      const record: Record<string, unknown> = {};
-      for (const m of mapping.field_mappings) {
-        if (data[m.form_field] !== undefined) {
-          record[m.schema_field] = applyFieldMappingValue(data[m.form_field], m);
-        }
-      }
-      if (Object.keys(record).length) {
-        await createSchemaRecord(target.table_name, tenantId, environment, record);
-      }
-    }
-  }
-
-  // Seal configured answers before they leave the browser. Mapped schema records
-  // and customer upserts above intentionally receive plaintext — encryption
-  // applies to the stored submission payload.
-  let storedData = data;
-  const encryption = form.settings.encryption;
-  if (encryption?.enabled && encryption.key_variable) {
-    // Encrypted on the server with the named key — the key never reaches the browser (SEC-05).
-    const targets = encryption.encrypt_all
-      ? form.fields.filter((f) => !NON_INPUT_FIELD_TYPES.includes(f.field_type)).map((f) => f.name)
-      : encryption.fields ?? [];
-    const sealed = await encryptFormFields(tenantId, environment, encryption.key_variable, targets, data);
-    if (sealed.error || !sealed.data) {
-      return { error: sealed.error ?? 'Failed to encrypt submission' };
-    }
-    storedData = sealed.data;
-  }
-
-  const { data: submission, error } = await supabase
-    .from('form_submissions')
-    .insert({
-      form_id: form.id,
-      tenant_id: tenantId,
-      environment,
-      customer_id: customerId,
-      data: storedData,
-    })
-    .select('id')
-    .single();
-
-  if (error) return { error: error.message };
-
-  await broadcastFormTrigger(tenantId, form, submission.id, data);
-
-  return { submissionId: submission.id };
+/** A link to a private file that stops working after one minute. */
+export async function formFileLink(path: string, name: string): Promise<{ url?: string; error?: string }> {
+  const { data, error } = await supabase.storage.from('form-files').createSignedUrl(path, 60, { download: name });
+  return error ? { error: error.message } : { url: data.signedUrl };
 }
 
 /**
@@ -676,130 +540,30 @@ export async function decryptSubmissionData(
   return r.records?.[0]?.data ?? data;
 }
 
-/** Does `field` currently apply given the other submitted values (conditional visibility)? */
-export function isFieldVisible(field: FormField, values: Record<string, unknown>): boolean {
-  const cond = field.condition;
-  if (!cond || !cond.field) return true;
-  const raw = values[cond.field];
-  const current = Array.isArray(raw) ? raw.join(', ') : String(raw ?? '').trim();
-  switch (cond.operator) {
-    case 'is_empty':
-      return current === '';
-    case 'is_not_empty':
-      return current !== '';
-    case 'not_equals':
-      return current.toLowerCase() !== (cond.value ?? '').trim().toLowerCase();
-    case 'contains':
-      return current.toLowerCase().includes((cond.value ?? '').trim().toLowerCase());
-    case 'equals':
-    default:
-      return current.toLowerCase() === (cond.value ?? '').trim().toLowerCase();
-  }
-}
-
-/** Client-side validation for one field's value. Returns an error message, or null if valid. */
-export function validateFieldValue(field: FormField, value: unknown): string | null {
-  if (NON_INPUT_FIELD_TYPES.includes(field.field_type)) return null;
-
-  const isEmpty =
-    value === undefined ||
-    value === null ||
-    value === '' ||
-    (Array.isArray(value) && value.length === 0) ||
-    (field.field_type === 'checkbox' && value === false) ||
-    (field.field_type === 'consent' && value === false);
-
-  if (field.required && isEmpty) {
-    return `${field.label || 'This field'} is required`;
-  }
-  if (isEmpty) return null;
-
-  const str = Array.isArray(value) ? value.join(', ') : String(value);
-
-  if (field.field_type === 'text' || field.field_type === 'textarea' || field.field_type === 'url') {
-    if (typeof field.min_length === 'number' && str.length < field.min_length) {
-      return `${field.label} must be at least ${field.min_length} characters`;
-    }
-    if (typeof field.max_length === 'number' && str.length > field.max_length) {
-      return `${field.label} must be at most ${field.max_length} characters`;
-    }
-  }
-
-  if (field.field_type === 'number' || field.field_type === 'rating') {
-    const num = Number(value);
-    if (Number.isNaN(num)) return `${field.label} must be a number`;
-    if (typeof field.min_value === 'number' && num < field.min_value) {
-      return `${field.label} must be at least ${field.min_value}`;
-    }
-    if (typeof field.max_value === 'number' && num > field.max_value) {
-      return `${field.label} must be at most ${field.max_value}`;
-    }
-  }
-
-  if (field.field_type === 'url' && str) {
-    try {
-      new URL(str.match(/^https?:\/\//) ? str : `https://${str}`);
-    } catch {
-      return `${field.label} must be a valid URL`;
-    }
-  }
-
-  if (field.field_type === 'email' && str) {
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(str)) {
-      return `${field.label} must be a valid email address`;
-    }
-  }
-
-  if (field.pattern) {
-    try {
-      const re = new RegExp(field.pattern);
-      if (!re.test(str)) {
-        return field.pattern_error || `${field.label} is not in the expected format`;
-      }
-    } catch {
-      // Malformed pattern authored in the builder — don't block real users on it.
-    }
-  }
-
-  return null;
-}
-
-/** Validate an entire submission, honoring conditional visibility. First error wins. */
-export function validateFormSubmission(
-  fields: FormField[],
-  values: Record<string, unknown>,
-): { field: string; message: string } | null {
-  for (const field of fields) {
-    if (NON_INPUT_FIELD_TYPES.includes(field.field_type)) continue;
-    if (!isFieldVisible(field, values)) continue;
-    const message = validateFieldValue(field, values[field.name]);
-    if (message) return { field: field.name, message };
-  }
-  return null;
-}
-
 export function getFormPublicPath(slug: string): string {
   return `/forms/${slug}`;
 }
 
-export async function fetchPublicForm(
-  slug: string,
-  tenantId: string,
-  environment: string,
-  allowDraft = false,
-): Promise<MarbeeForm | null> {
-  let query = supabase
-    .from('forms')
-    .select('*')
-    .eq('slug', slug)
-    .eq('tenant_id', tenantId)
-    .eq('environment', environment);
-
-  if (!allowDraft) {
-    query = query.eq('status', 'published');
-  }
-
-  const { data, error } = await query.maybeSingle();
+/** For the test view: read with the rights of the signed-in person. */
+export async function fetchFormByAddress(slug: string, tenantId: string, environment: string): Promise<MarbeeForm | null> {
+  const { data, error } = await supabase.from('forms').select('*').eq('slug', slug).eq('tenant_id', tenantId).eq('environment', environment).maybeSingle();
   if (error) throw error;
   return data ? normalizeFormRow(data) : null;
+}
+
+export async function fetchSecurityReport(formId: string): Promise<Record<string, number>> {
+  const { data, error } = await supabase.rpc('form_security_report', { p_form_id: formId });
+  if (error) throw error;
+  return (data ?? {}) as Record<string, number>;
+}
+type PersonRef = { email?: string; mobile?: string };
+export async function exportPersonFormData(tenantId: string, environment: string, ref: PersonRef): Promise<Record<string, unknown>> {
+  const { data, error } = await supabase.rpc('form_person_export', { p_tenant_id: tenantId, p_environment: environment, p_ref: ref });
+  if (error) throw error;
+  return data as Record<string, unknown>;
+}
+export async function erasePersonFormData(tenantId: string, environment: string, ref: PersonRef): Promise<{ responses: number; files: number; leads: number }> {
+  const { data, error } = await supabase.rpc('form_person_erase', { p_tenant_id: tenantId, p_environment: environment, p_ref: ref });
+  if (error) throw error;
+  return data as { responses: number; files: number; leads: number };
 }

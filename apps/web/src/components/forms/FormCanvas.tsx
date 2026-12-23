@@ -5,13 +5,18 @@ import {
   Copy,
   GripVertical,
   Split,
+  SeparatorHorizontal,
   Star,
+  Upload,
   X,
-  ShieldCheck,
 } from 'lucide-react';
 import type { FormField, FormSchemaMapping, FormSettings, MarbeeForm } from '@/lib/forms';
 import { DEFAULT_FORM_THEME, FORM_THEME_PRESETS, radiusClass } from '@/lib/form-design';
 import { FormBanner } from '@/components/forms/FormBanner';
+import { HtmlFormIframe } from '@/components/forms/HtmlFormIframe';
+import { HumanCheck } from '@/components/forms/HumanCheck';
+import type { Challenge } from '@/lib/form-public';
+import { captchaSetup } from '../../../../../supabase/functions/_shared/form-rules';
 import { getFieldMappingLabel, isFieldMapped } from '@/lib/form-mapping';
 import {
   buildHtmlFormDocument,
@@ -35,7 +40,7 @@ type Props = {
 
 function fieldInputPreview(field: FormField) {
   const base =
-    'w-full rounded border border-slate-200 bg-white px-3 py-2 text-sm text-slate-400 pointer-events-none';
+    'w-full rounded border border-slate-200 bg-white px-3 py-2 text-sm text-slate-500 pointer-events-none';
 
   switch (field.field_type) {
     case 'textarea':
@@ -108,6 +113,10 @@ function fieldInputPreview(field: FormField) {
       );
     case 'divider':
       return <hr className="border-slate-200" />;
+    case 'page_break':
+      return <p className="flex items-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-600"><SeparatorHorizontal className="h-4 w-4" aria-hidden /> New page: {field.label}</p>;
+    case 'file':
+      return <p className="flex items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 px-3 py-4 text-sm text-slate-500"><Upload className="h-4 w-4" aria-hidden /> Choose a file</p>;
     default:
       return (
         <input
@@ -132,8 +141,8 @@ function fieldInputPreview(field: FormField) {
   }
 }
 
-const LAYOUT_ONLY_TYPES: FormField['field_type'][] = ['heading', 'divider'];
-const NO_LABEL_TYPES: FormField['field_type'][] = ['checkbox', 'consent', 'heading', 'divider', 'hidden'];
+const LAYOUT_ONLY_TYPES: FormField['field_type'][] = ['heading', 'divider', 'page_break'];
+const NO_LABEL_TYPES: FormField['field_type'][] = ['checkbox', 'consent', 'heading', 'divider', 'hidden', 'page_break'];
 
 function CanvasField({
   field,
@@ -191,7 +200,7 @@ function CanvasField({
         e.preventDefault();
         onDrop?.();
       }}
-      className={`relative ${isLayoutOnly ? 'sm:col-span-2' : field.width === 'half' ? 'sm:col-span-1' : 'sm:col-span-2'} ${
+      className={`relative ${isLayoutOnly ? '@lg:col-span-2' : field.width === 'half' ? '@lg:col-span-1' : '@lg:col-span-2'} ${
         isDropTarget ? 'rounded-lg outline-2 outline-dashed outline-brand-400 outline-offset-2' : ''
       }`}
       onClick={(e) => {
@@ -199,9 +208,10 @@ function CanvasField({
         e.stopPropagation();
         onSelect();
       }}
+      {...(interactive ? { role: 'button', tabIndex: 0, 'aria-pressed': selected, 'aria-label': `Edit ${field.label || field.name}`, onKeyDown: (e: React.KeyboardEvent) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onSelect(); } } } : {})}
     >
       {selected && interactive && (
-        <div className="absolute -top-10 left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-700 px-1 py-1 shadow-lg">
+        <div className="absolute -top-9 right-0 z-20 flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-700 px-1 py-1 shadow-lg">
           {draggable && (
             <span
               title="Drag to reorder"
@@ -213,7 +223,7 @@ function CanvasField({
           {onRemove && (
             <button
               type="button"
-              title="Delete field"
+              title="Delete" aria-label="Delete"
               onClick={(e) => {
                 e.stopPropagation();
                 onRemove();
@@ -227,7 +237,7 @@ function CanvasField({
             <>
               <button
                 type="button"
-                title="Move up"
+                title="Move up" aria-label="Move up"
                 onClick={(e) => {
                   e.stopPropagation();
                   onMove(-1);
@@ -238,7 +248,7 @@ function CanvasField({
               </button>
               <button
                 type="button"
-                title="Move down"
+                title="Move down" aria-label="Move down"
                 onClick={(e) => {
                   e.stopPropagation();
                   onMove(1);
@@ -252,7 +262,7 @@ function CanvasField({
           {onDuplicate && mode === 'edit' && (
             <button
               type="button"
-              title="Duplicate"
+              title="Copy" aria-label="Copy"
               onClick={(e) => {
                 e.stopPropagation();
                 onDuplicate();
@@ -268,7 +278,7 @@ function CanvasField({
       <div
         className={`rounded-lg p-3 transition-all ${
           selected && interactive
-            ? 'border-2 border-blue-500 bg-blue-50/30 shadow-sm'
+            ? 'border border-brand-500 bg-brand-50/40 ring-1 ring-brand-500'
             : interactive
               ? 'border border-transparent hover:border-slate-200 hover:bg-slate-50/50'
               : 'border border-transparent'
@@ -284,7 +294,7 @@ function CanvasField({
         )}
         {fieldInputPreview(field)}
         {field.condition?.field && (
-          <p className="mt-1.5 flex items-center gap-1 text-[10px] font-medium text-violet-600">
+          <p className="mt-1.5 flex items-center gap-1 text-[10px] font-medium text-slate-600">
             <Split className="h-3 w-3" />
             Shown when <span className="font-mono">{field.condition.field}</span> {field.condition.operator.replace(/_/g, ' ')}
             {field.condition.value ? ` "${field.condition.value}"` : ''}
@@ -321,6 +331,7 @@ export function FormCanvas({
   const [overId, setOverId] = useState<string | null>(null);
   const theme = settings.theme ?? DEFAULT_FORM_THEME;
   const radius = radiusClass(theme.radius);
+  const captcha = captchaSetup(settings as Record<string, unknown>);
   const isHtmlMode = (settings.build_mode === 'html' || Boolean(htmlOverride)) && (htmlOverride ?? settings.html_content);
 
   const htmlContent = htmlOverride ?? settings.html_content ?? '';
@@ -336,7 +347,7 @@ export function FormCanvas({
 
     return (
       <div
-        className="flex min-h-[520px] flex-1 items-start justify-center overflow-auto bg-slate-100 p-6"
+        className="flex min-h-[420px] items-start justify-center pt-8"
         onClick={() => mode !== 'preview' && onSelectField(null)}
       >
         <div className="w-full max-w-2xl overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
@@ -345,12 +356,7 @@ export function FormCanvas({
               No fields detected. Add <code className="rounded bg-amber-100 px-1">name</code> attributes to your HTML inputs, then save.
             </div>
           )}
-          <iframe
-            title="Form canvas"
-            srcDoc={iframeDoc}
-            className="block min-h-[560px] w-full border-0"
-            sandbox={mode !== 'preview' ? 'allow-same-origin allow-scripts' : 'allow-same-origin allow-scripts'}
-          />
+          <HtmlFormIframe title="Form canvas" srcDoc={iframeDoc} seamless onSelectField={(name) => onSelectField(fields.find((f) => f.name === name)?.id ?? null)} />
         </div>
       </div>
     );
@@ -358,11 +364,11 @@ export function FormCanvas({
 
   return (
     <div
-      className="flex min-h-[520px] flex-1 items-start justify-center overflow-auto bg-slate-100 p-6"
+      className="flex min-h-[420px] items-start justify-center pt-8"
       onClick={() => mode !== 'preview' && onSelectField(null)}
     >
       <div
-        className={`w-full max-w-lg overflow-hidden border border-slate-200 bg-white shadow-sm ${radius}`}
+        className={`w-full max-w-2xl border border-slate-200 bg-white shadow-sm ${radius}`}
         onClick={(e) => e.stopPropagation()}
       >
         <FormBanner banner={settings.banner} formName={form.name} preset={theme.preset} />
@@ -378,10 +384,10 @@ export function FormCanvas({
 
           {fields.length === 0 ? (
             <div className="flex h-48 flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-200 text-center text-sm text-slate-500">
-              No fields yet — add inputs from the left panel
+              No questions yet. Add one from the left.
             </div>
           ) : (
-            <div className={`grid gap-3 sm:grid-cols-2 ${!settings.banner?.enabled ? 'mt-6' : ''}`}>
+            <div className={`@container ${!settings.banner?.enabled ? 'mt-6' : ''}`}><div className="grid gap-3 @lg:grid-cols-2">
               {fields.map((field) => (
                 <CanvasField
                   key={field.id}
@@ -419,69 +425,16 @@ export function FormCanvas({
                   }}
                 />
               ))}
-            </div>
+            </div></div>
           )}
 
-          {settings.captcha_enabled && fields.length > 0 && (
-            <div
-              className={`mt-4 ${
-                settings.captcha_align === 'left'
-                  ? 'w-full sm:max-w-sm mr-auto'
-                  : settings.captcha_align === 'center'
-                    ? 'w-full sm:max-w-sm mx-auto'
-                    : settings.captcha_align === 'right'
-                      ? 'w-full sm:max-w-sm ml-auto'
-                      : 'w-full'
-              }`}
-            >
-              <div
-                role="button"
-                tabIndex={0}
-                onClick={() => onSelectField('__captcha__')}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') onSelectField('__captcha__');
-                }}
-                className={`relative rounded-xl border p-3.5 transition cursor-pointer text-left ${
-                  selectedFieldId === '__captcha__'
-                    ? 'border-brand-500 bg-brand-50/20 ring-2 ring-brand-500/20 shadow-xs'
-                    : 'border-slate-200 bg-slate-50/80 hover:border-slate-300'
-                }`}
-              >
-                <div className="flex items-center justify-between mb-2">
-                  <span className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                    <ShieldCheck className="h-4 w-4 text-emerald-600" />
-                    {settings.captcha_label || 'Anti-Spam Verification'}
-                  </span>
-                  <span className="text-[10px] font-bold text-slate-500 bg-white border border-slate-200 px-2 py-0.5 rounded-full capitalize">
-                    {settings.captcha_type === 'turnstile' ? 'Smart Checkbox' : 'Math Challenge'}
-                  </span>
-                </div>
-
-                {settings.captcha_type === 'turnstile' ? (
-                  <div className="flex items-center gap-2.5 bg-white p-2 rounded-lg border border-slate-200 text-xs text-slate-700">
-                    <div className="h-4 w-4 rounded border border-slate-300 bg-white" />
-                    <span className="font-medium">I am a human (verify)</span>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <div className="flex-1 bg-white px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800">
-                      What is 7 + 4 = ?
-                    </div>
-                    <div className="w-24 bg-white px-3 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-400 font-medium">
-                      Answer
-                    </div>
-                  </div>
-                )}
-
-                <div className="mt-2 flex items-center justify-between text-[10px] text-slate-400">
-                  <span>
-                    Alignment: <strong className="text-slate-600 uppercase">{settings.captcha_align || 'full'}</strong>
-                  </span>
-                  <span className="text-brand-600 font-semibold">Click to configure</span>
-                </div>
-              </div>
+          {captcha.provider !== 'none' && fields.length > 0 && (
+            <div className="mt-4 px-3">
+              {captcha.trigger === 'suspicious' ? <p className="text-xs text-slate-500">The human check appears here only when a visitor behaves like a robot.</p>
+                : <HumanCheck sample label={captcha.label} align={captcha.align} challenge={{ provider: captcha.provider as Challenge['provider'], question: 'What is 7 plus 4?' }} />}
             </div>
           )}
+          {settings.privacy?.notice_url && <p className="mt-3 px-3 text-xs text-slate-600">{settings.privacy.notice_text} <span className="font-medium underline">Privacy notice</span></p>}
 
           {fields.length > 0 && (
             <button

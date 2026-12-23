@@ -64,11 +64,11 @@ export function DevFormStudioPage() {
           form={MOCK_FORM}
           tenantId="demo"
           environment="production"
-          schemas={SCHEMAS}
+          onSave={async (d, status) => ({ form: { ...MOCK_FORM, ...d, status: status ?? 'draft', updated_at: new Date().toISOString() } })}
           backTo="/dev/form-studio"
-          mappingContent={
+          mappingContent={(f) =>
             <HtmlFormMappingTab
-              form={MOCK_FORM}
+              form={f}
               html=""
               schemas={SCHEMAS}
               isHtmlMode={false}

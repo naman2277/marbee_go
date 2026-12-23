@@ -1,1153 +1,261 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import {
-  AlarmClock,
-  Bell,
-  Check,
-  Database,
-  Fingerprint,
-  Info,
-  KeyRound,
-  Link2,
-  Loader2,
-  Lock,
-  Save,
-  Settings2,
-  Share2,
-  ShieldCheck,
-  Sparkles,
-  Table2,
-  X,
-} from 'lucide-react';
-import { Button } from '@/components/ui';
+import { Link } from 'react-router-dom';
+import { AlarmClock, Bell, Check, Database, Info, KeyRound, Lock, Settings2, ShieldCheck, Table2, Users } from 'lucide-react';
 import { fetchGlobalVariables, listEncryptionKeys } from '@/lib/global-variables';
-import {
-  CAPTCHA_PROVIDERS,
-  DIFFICULTY_SPEC,
-  type BotProtectionConfig,
-  type CaptchaConfig,
-  type CaptchaDifficulty,
-  type CaptchaTrigger,
-  type InjectionAction,
-  type InputHardeningConfig,
-} from '@/lib/form-security';
-import { NON_INPUT_FIELD_TYPES, type FormSettings, type MarbeeForm } from '@/lib/forms';
+import { CAPTCHA_PROVIDERS, DIFFICULTY_LABEL, type BotProtectionConfig, type CaptchaDifficulty, type CaptchaTrigger, type InjectionAction, type InputHardeningConfig } from '@/lib/form-security';
+import { fetchSecurityReport, NON_INPUT_FIELD_TYPES, type FormSettings, type MarbeeForm } from '@/lib/forms';
+import { PersonDataTool } from '@/components/forms/PersonDataTool';
+import { captchaSetup, safeRedirect } from '../../../../../../supabase/functions/_shared/form-rules';
+import { withCaptcha } from './StudioThemePanel';
 
-type SectionId =
-  | 'general'
-  | 'submission'
-  | 'availability'
-  | 'notifications'
-  | 'security'
-  | 'encryption'
-  | 'data'
-  | 'mapping'
-  | 'embed'
-  | 'responses';
-
+type SectionId = 'general' | 'submission' | 'availability' | 'notifications' | 'leads' | 'mapping' | 'security' | 'encryption' | 'data';
 const SECTIONS: Array<{ id: SectionId; label: string; icon: typeof Settings2; group: string }> = [
   { id: 'general', label: 'General', icon: Settings2, group: 'Form' },
-  { id: 'submission', label: 'Submission', icon: Check, group: 'Form' },
-  { id: 'availability', label: 'Availability', icon: AlarmClock, group: 'Form' },
-  { id: 'notifications', label: 'Notifications', icon: Bell, group: 'Form' },
-  { id: 'security', label: 'Security & anti-spam', icon: ShieldCheck, group: 'Protection' },
-  { id: 'encryption', label: 'Encryption', icon: Lock, group: 'Protection' },
-  { id: 'data', label: 'Data & retention', icon: Database, group: 'Protection' },
-  { id: 'mapping', label: 'Schema mapping', icon: Table2, group: 'Integrations' },
-  { id: 'embed', label: 'Embed & share', icon: Share2, group: 'Integrations' },
-  { id: 'responses', label: 'Responses', icon: Link2, group: 'Integrations' },
+  { id: 'submission', label: 'Sending', icon: Check, group: 'Form' },
+  { id: 'availability', label: 'Open and close', icon: AlarmClock, group: 'Form' },
+  { id: 'notifications', label: 'Notices', icon: Bell, group: 'Form' },
+  { id: 'mapping', label: 'Where answers go', icon: Table2, group: 'Data' },
+  { id: 'leads', label: 'Leads', icon: Users, group: 'Data' },
+  { id: 'security', label: 'Protection', icon: ShieldCheck, group: 'Safety' },
+  { id: 'data', label: 'Data and privacy', icon: Database, group: 'Safety' },
+  { id: 'encryption', label: 'Encryption', icon: Lock, group: 'Safety' },
 ];
+const input = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 disabled:bg-slate-50';
 
-const input =
-  'w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500/20 transition';
-
-function Field({
-  label,
-  hint,
-  children,
-}: {
-  label: string;
-  hint?: string;
-  children: ReactNode;
-}) {
-  return (
-    <div>
-      <label className="mb-1.5 block text-sm font-semibold text-slate-800">{label}</label>
-      {children}
-      {hint && <p className="mt-1.5 text-xs text-slate-500">{hint}</p>}
-    </div>
-  );
+function Field({ label, hint, error, children }: { label: string; hint?: ReactNode; error?: string; children: (id: string) => ReactNode }) {
+  const id = useId();
+  return <div><label htmlFor={id} className="mb-1.5 block text-sm font-medium text-slate-800">{label}</label>{children(id)}{error ? <p role="alert" className="mt-1.5 text-xs text-red-700">{error}</p> : hint && <p className="mt-1.5 text-xs text-slate-600">{hint}</p>}</div>;
 }
-
-function Toggle({
-  checked,
-  onChange,
-  label,
-  hint,
-  icon: Icon,
-}: {
-  checked: boolean;
-  onChange: (v: boolean) => void;
-  label: string;
-  hint?: string;
-  icon?: typeof ShieldCheck;
-}) {
+function Toggle({ checked, onChange, label, hint, disabled }: { checked: boolean; onChange: (v: boolean) => void; label: string; hint?: ReactNode; disabled?: boolean }) {
   return (
-    <label className="flex cursor-pointer items-start justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 hover:border-slate-300 transition">
-      <span className="flex min-w-0 gap-3">
-        {Icon && (
-          <span
-            className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
-              checked ? 'bg-emerald-50 text-emerald-600' : 'bg-slate-100 text-slate-400'
-            }`}
-          >
-            <Icon className="h-4 w-4" />
-          </span>
-        )}
-        <span className="min-w-0">
-          <span className="block text-sm font-semibold text-slate-900">{label}</span>
-          {hint && <span className="mt-0.5 block text-xs leading-relaxed text-slate-500">{hint}</span>}
-        </span>
-      </span>
-      <span className="relative inline-flex shrink-0 items-center pt-0.5">
-        <input
-          type="checkbox"
-          checked={checked}
-          onChange={(e) => onChange(e.target.checked)}
-          className="peer sr-only"
-        />
-        <span className="h-5 w-9 rounded-full bg-slate-200 transition-colors after:absolute after:left-[2px] after:top-[2px] after:h-4 after:w-4 after:rounded-full after:border after:border-slate-300 after:bg-white after:transition-all peer-checked:bg-emerald-600 peer-checked:after:translate-x-full peer-checked:after:border-white" />
-      </span>
+    <label className={`flex items-start justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 has-focus-visible:ring-2 has-focus-visible:ring-brand-500 ${disabled ? 'opacity-70' : 'cursor-pointer hover:border-slate-300'}`}>
+      <span className="min-w-0"><span className="block text-sm font-medium text-slate-900">{label}</span>{hint && <span className="mt-0.5 block text-xs leading-relaxed text-slate-600">{hint}</span>}</span>
+      <span className="relative mt-0.5 inline-flex shrink-0"><input type="checkbox" role="switch" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} className="peer sr-only" /><span aria-hidden className="h-5 w-9 rounded-full bg-slate-300 transition-colors after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform peer-checked:bg-brand-600 peer-checked:after:translate-x-4" /></span>
     </label>
   );
 }
+const Head = ({ title, text }: { title: string; text: string }) => <div className="mb-5"><h2 className="text-lg font-semibold text-slate-900">{title}</h2><p className="mt-1 text-sm text-slate-600">{text}</p></div>;
+const Sub = ({ children }: { children: ReactNode }) => <h3 className="mb-3 mt-8 text-sm font-semibold text-slate-900 first:mt-0">{children}</h3>;
+const Note = ({ children, tone = 'info' }: { children: ReactNode; tone?: 'info' | 'warn' }) => <p className={`flex gap-2 rounded-lg border px-3 py-2.5 text-sm ${tone === 'warn' ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-sky-200 bg-sky-50 text-sky-900'}`}><Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden /><span>{children}</span></p>;
 
-function SectionHeader({ title, description }: { title: string; description: string }) {
-  return (
-    <div className="mb-5 border-b border-slate-200 pb-4">
-      <h2 className="text-lg font-bold text-slate-900">{title}</h2>
-      <p className="mt-1 text-sm text-slate-500">{description}</p>
-    </div>
-  );
+/** Commas or lines in, a list out. The text stays as typed until the field is left. */
+function ListField({ value, onChange, ...rest }: { value?: string[]; onChange: (v: string[]) => void; id: string; placeholder?: string }) {
+  const joined = (value ?? []).join(', '), [text, setText] = useState(joined);
+  useEffect(() => setText(joined), [joined]);
+  return <input {...rest} value={text} onChange={(e) => setText(e.target.value)} onBlur={() => { const next = [...new Set(text.split(/[\s,;]+/).filter(Boolean))]; if (next.join() !== (value ?? []).join()) onChange(next); }} className={input} />;
 }
+/** The time of this computer, not of London. */
+const localTime = (iso?: string) => { if (!iso) return ''; const d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16); };
+const numberOr = (v: string) => (v === '' ? undefined : Number(v));
 
-/** Comma/newline separated text ⇄ string[] */
-function useListField(value: string[] | undefined, onChange: (next: string[]) => void) {
-  const [text, setText] = useState((value ?? []).join(', '));
-  useEffect(() => setText((value ?? []).join(', ')), [value?.join(',')]);
-  return {
-    text,
-    setText,
-    commit: () =>
-      onChange(
-        text
-          .split(/[\n,]/)
-          .map((s) => s.trim())
-          .filter(Boolean),
-      ),
-  };
-}
+const REASONS: Record<string, string> = { saved: 'Saved', answers: 'Answers not complete', limit: 'Too many from one network', robot: 'Trap field filled (robot)', too_fast: 'Too fast', captcha_needed: 'Human check not done yet', captcha_wrong: 'Human check wrong', captcha_expired: 'Human check too old', captcha_used: 'Human check used twice', captcha_setup: 'Captcha keys missing or wrong', captcha_down: 'Captcha service not reachable', session: 'Page open too long', blocked: 'Blocked address', origin: 'Website not allowed', attack: 'Suspicious text', duplicate: 'Same answers again', already_answered: 'Already answered', full: 'Form full', throwaway: 'Throwaway email', files: 'Files missing', sign_in: 'Not signed in', server: 'Error on our side', unknown: 'Not finished' };
 
-type Props = {
-  open: boolean;
-  onClose: () => void;
-  form: MarbeeForm;
-  tenantId: string;
-  environment: string;
-  onSave: (settings: FormSettings) => void;
-  saving?: boolean;
-  /** Existing panels rendered inside the integration sections. */
-  mappingContent?: ReactNode;
-  embedContent?: ReactNode;
-  responsesContent?: ReactNode;
-};
+type Props = { form: MarbeeForm; settings: FormSettings; onChange: (patch: Partial<FormSettings>) => void; canEdit: boolean; tenantId: string; environment: string; mappingContent?: ReactNode; mappingStale?: boolean };
 
-export function FormSettingsPage({
-  open,
-  onClose,
-  form,
-  tenantId,
-  environment,
-  onSave,
-  saving,
-  mappingContent,
-  embedContent,
-  responsesContent,
-}: Props) {
+export function FormSettingsPage({ form, settings: s, onChange, canEdit, tenantId, environment, mappingContent, mappingStale }: Props) {
   const [section, setSection] = useState<SectionId>('general');
-  const [draft, setDraft] = useState<FormSettings>(form.settings);
-  const [saved, setSaved] = useState(false);
-
-  // Re-seed whenever the drawer opens or the underlying form changes
-  useEffect(() => {
-    if (open) {
-      setDraft(form.settings);
-      setSaved(false);
-    }
-  }, [open, form.id, form.updated_at]);
-
-  const dirty = useMemo(
-    () => JSON.stringify(draft) !== JSON.stringify(form.settings),
-    [draft, form.settings],
-  );
-
-  const { data: encryptionKeys = [] } = useQuery({
-    queryKey: ['encryption-keys', tenantId, environment],
-    queryFn: () => listEncryptionKeys(tenantId, environment),
-    enabled: open,
-  });
-
-  const inputFields = form.fields.filter((f) => !NON_INPUT_FIELD_TYPES.includes(f.field_type));
-  const emailFields = inputFields.filter((f) => f.field_type === 'email');
-
-  const set = <K extends keyof FormSettings>(key: K, value: FormSettings[K]) =>
-    setDraft((d) => ({ ...d, [key]: value }));
-
-  const notifyList = useListField(draft.notify_emails, (v) => set('notify_emails', v));
-  const domainList = useListField(draft.allowed_domains, (v) => set('allowed_domains', v));
-
-  // --- Security config, split into its three groups for editing ---
-  const securityCfg = draft.security ?? {};
-  const captchaCfg = securityCfg.captcha ?? {};
-  const botCfg = securityCfg.bot ?? {};
-  const inputCfg = securityCfg.input ?? {};
-
-  const setCaptcha = (patch: Partial<CaptchaConfig>) =>
-    set('security', { ...securityCfg, captcha: { ...captchaCfg, ...patch } });
-  const setBot = (patch: Partial<BotProtectionConfig>) =>
-    set('security', { ...securityCfg, bot: { ...botCfg, ...patch } });
-  const setInput = (patch: Partial<InputHardeningConfig>) =>
-    set('security', { ...securityCfg, input: { ...inputCfg, ...patch } });
-
-  const blockedIpList = useListField(botCfg.blocked_ips, (v) => setBot({ blocked_ips: v }));
-
-  const provider = captchaCfg.provider ?? 'none';
-  const isSelfHostedCaptcha = provider === 'smart_math' || provider === 'proof_of_work';
-  const isHostedCaptcha =
-    provider === 'turnstile' || provider === 'hcaptcha' || provider === 'recaptcha_v3';
-
-  const { data: allVariables = [] } = useQuery({
-    queryKey: ['global-variables', tenantId, environment],
-    queryFn: () => fetchGlobalVariables(tenantId, environment),
-    enabled: open,
-  });
-  const secretVariables = allVariables.filter((v) => v.kind === 'secret');
-
-  // Esc closes, but only when there is nothing to lose
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (dirty && !confirm('Discard unsaved settings changes?')) return;
-      onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose, dirty]);
-
-  if (!open) return null;
-
-  const encryption = draft.encryption ?? {};
-  const setEncryption = (patch: Partial<NonNullable<FormSettings['encryption']>>) =>
-    set('encryption', { ...encryption, ...patch });
-
-  const handleSave = () => {
-    onSave(draft);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2500);
-  };
-
-  const handleClose = () => {
-    if (dirty && !confirm('Discard unsaved settings changes?')) return;
-    onClose();
-  };
-
-  const groups = [...new Set(SECTIONS.map((s) => s.group))];
-  const isWideSection = SECTIONS.find((s) => s.id === section)?.group === 'Integrations';
+  const real = Boolean(tenantId) && tenantId !== 'demo';
+  const { data: keys = [] } = useQuery({ queryKey: ['encryption-keys', tenantId, environment], queryFn: () => listEncryptionKeys(tenantId, environment), enabled: real && section === 'encryption' });
+  const { data: variables = [] } = useQuery({ queryKey: ['global-variables', tenantId, environment], queryFn: () => fetchGlobalVariables(tenantId, environment), enabled: real && section === 'security' });
+  const { data: report } = useQuery({ queryKey: ['form-security-report', form.id], queryFn: () => fetchSecurityReport(form.id), enabled: real && section === 'security', retry: false });
+  const secrets = variables.filter((v) => v.kind === 'secret');
+  const asks = form.fields.filter((f) => !NON_INPUT_FIELD_TYPES.includes(f.field_type)), emails = asks.filter((f) => f.field_type === 'email');
+  const captcha = captchaSetup(s as Record<string, unknown>), raw = s.security?.captcha ?? {}, bot = s.security?.bot ?? {}, clean = s.security?.input ?? {}, enc = s.encryption ?? {};
+  const hosted = ['turnstile', 'hcaptcha', 'recaptcha_v3'].includes(captcha.provider);
+  const set = <K extends keyof FormSettings>(k: K, v: FormSettings[K]) => onChange({ [k]: v } as Partial<FormSettings>);
+  const setCaptcha = (p: Parameters<typeof withCaptcha>[1]) => onChange(withCaptcha(s, { ...raw, provider: captcha.provider as typeof raw.provider, ...p }));
+  const setBot = (p: Partial<BotProtectionConfig>) => set('security', { ...s.security, bot: { ...bot, ...p } }), setClean = (p: Partial<InputHardeningConfig>) => set('security', { ...s.security, input: { ...clean, ...p } }), setEnc = (p: Partial<NonNullable<FormSettings['encryption']>>) => set('encryption', { ...enc, ...p });
+  const badRedirect = s.redirect_url && !safeRedirect(s.redirect_url) ? 'The address must start with https://' : undefined;
+  const text = (k: 'submit_label' | 'success_message' | 'error_message' | 'closed_message' | 'autoresponder_subject', placeholder: string) => (id: string) => <input id={id} value={s[k] ?? ''} onChange={(e) => set(k, e.target.value)} className={input} placeholder={placeholder} />;
+  const count = (value: number | undefined, on: (n?: number) => void, placeholder: string, min = 0) => (id: string) => <input id={id} type="number" min={min} value={value ?? ''} onChange={(e) => on(numberOr(e.target.value))} className={input} placeholder={placeholder} />;
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-slate-50">
-      {/* Header */}
-      <header className="flex h-16 shrink-0 items-center gap-4 border-b border-slate-200 bg-white px-6">
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate text-base font-bold text-slate-900">Form settings</h1>
-          <p className="truncate text-xs text-slate-500">{form.name}</p>
-        </div>
+    <div className="flex min-h-0 flex-1 flex-col bg-slate-50 md:flex-row">
+      <nav aria-label="Settings" className="flex shrink-0 gap-1 overflow-x-auto border-b border-slate-200 bg-white p-2 md:w-56 md:flex-col md:overflow-y-auto md:border-b-0 md:border-r md:p-4">
+        {SECTIONS.map(({ id, label, icon: Icon, group }, i) => (
+          <div key={id} className="shrink-0">
+            {group !== SECTIONS[i - 1]?.group && <p className={`hidden px-3 pb-1 text-xs font-semibold text-slate-500 md:block ${i ? 'pt-4' : ''}`}>{group}</p>}
+            <button type="button" aria-current={section === id ? 'page' : undefined} onClick={() => setSection(id)} className={`flex w-full items-center gap-2.5 whitespace-nowrap rounded-lg px-3 py-2 text-left text-sm font-medium ${section === id ? 'bg-brand-50 text-brand-700' : 'text-slate-700 hover:bg-slate-100'}`}><Icon className="h-4 w-4 shrink-0" aria-hidden />{label}</button>
+          </div>
+        ))}
+      </nav>
+      <div className="min-w-0 flex-1 overflow-y-auto">
+        <fieldset disabled={!canEdit} className={`mx-auto min-w-0 p-4 sm:p-8 ${section === 'mapping' ? 'max-w-7xl' : 'max-w-3xl'}`}>
+          {section === 'general' && (
+            <div className="space-y-5">
+              <Head title="General" text="What visitors see at the top of the form." />
+              <Field label="Address" hint="The full link is under “Share”.">{(id) => <input id={id} readOnly value={`/forms/${form.slug}`} className={`${input} bg-slate-50 font-mono`} />}</Field>
+              <Field label="Description">{(id) => <textarea id={id} rows={3} value={s.description ?? ''} onChange={(e) => set('description', e.target.value)} className={input} placeholder="What is this form for?" />}</Field>
+              {s.ai_generated && <p className="text-xs text-slate-500">The first version of this form was made with AI. Visitors do not see this.</p>}
+            </div>
+          )}
 
-        {saved && !dirty && (
-          <span className="flex items-center gap-1.5 text-sm font-semibold text-emerald-600">
-            <Check className="h-4 w-4" /> Saved
-          </span>
-        )}
-        {dirty && (
-          <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700">
-            Unsaved changes
-          </span>
-        )}
+          {section === 'submission' && (
+            <div className="space-y-5">
+              <Head title="Sending" text="The button, and what happens after the answers are saved." />
+              {s.build_mode !== 'html' && <Field label="Text on the button">{text('submit_label', 'Submit')}</Field>}
+              <Field label="After sending">{(id) => <select id={id} value={s.submit_action ?? (s.redirect_url ? 'redirect' : 'thank_you')} onChange={(e) => set('submit_action', e.target.value as FormSettings['submit_action'])} className={input}><option value="thank_you">Show a thank-you message</option><option value="redirect">Show the message, then open another page</option></select>}</Field>
+              <Field label="Thank-you message">{(id) => <textarea id={id} rows={2} value={s.success_message ?? ''} onChange={(e) => set('success_message', e.target.value)} className={input} placeholder="Thank you! We have received your answers." />}</Field>
+              {(s.submit_action ?? (s.redirect_url ? 'redirect' : 'thank_you')) === 'redirect' && <Field label="Page to open" error={badRedirect}>{(id) => <input id={id} type="url" value={s.redirect_url ?? ''} onChange={(e) => set('redirect_url', e.target.value.trim())} className={input} placeholder="https://example.com/thank-you" />}</Field>}
+              <Field label="Message when answers are not right" hint="The exact problem is always shown next to each question.">{text('error_message', 'Please check your answers.')}</Field>
+              {s.build_mode === 'html' ? <Note>Progress bar, resume and the warning before leaving are for forms made in the builder, not for pasted HTML.</Note> : (
+                <div className="space-y-2.5">
+                  <Toggle checked={s.show_progress_bar ?? false} onChange={(v) => set('show_progress_bar', v)} label="Progress bar" hint="Add a field “New page” to split a long form into steps." />
+                  <Toggle checked={s.save_and_resume ?? false} onChange={(v) => set('save_and_resume', v)} label="Continue later" hint="Keeps unsent answers in the visitor's own browser for 7 days, without files and consents. Leave it off for shared computers." />
+                  <Toggle checked={s.confirm_before_leaving ?? false} onChange={(v) => set('confirm_before_leaving', v)} label="Warn before leaving" hint="Asks before a visitor closes the page with unsent answers." />
+                </div>
+              )}
+            </div>
+          )}
 
-        <Button onClick={handleSave} disabled={!dirty || saving}>
-          {saving ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Save className="mr-1.5 h-4 w-4" />}
-          Save changes
-        </Button>
+          {section === 'availability' && (
+            <div className="space-y-5">
+              <Head title="Open and close" text="When this form takes answers, and how many." />
+              <Toggle checked={s.accepting_responses ?? true} onChange={(v) => set('accepting_responses', v)} label="Accepting responses" hint="Off closes the form but keeps the page and your closing message." />
+              <div className="grid gap-5 sm:grid-cols-2">
+                <Field label="Opens" hint="Empty: at once.">{(id) => <input id={id} type="datetime-local" value={localTime(s.opens_at)} onChange={(e) => set('opens_at', e.target.value ? new Date(e.target.value).toISOString() : undefined)} className={input} />}</Field>
+                <Field label="Closes" hint="Empty: stays open." error={s.opens_at && s.closes_at && s.closes_at <= s.opens_at ? 'This is before the opening time.' : undefined}>{(id) => <input id={id} type="datetime-local" value={localTime(s.closes_at)} onChange={(e) => set('closes_at', e.target.value ? new Date(e.target.value).toISOString() : undefined)} className={input} />}</Field>
+              </div>
+              <p className="text-xs text-slate-600">Times are in your time zone ({Intl.DateTimeFormat().resolvedOptions().timeZone}).</p>
+              <Field label="Most responses" hint="The form closes by itself after this many. Empty: no limit.">{count(s.max_submissions, (n) => set('max_submissions', n), 'No limit', 1)}</Field>
+              <Field label="Message when closed">{text('closed_message', 'This form no longer accepts responses.')}</Field>
+              <Toggle checked={s.allow_multiple_submissions ?? true} onChange={(v) => set('allow_multiple_submissions', v)} label="A person may answer more than once" hint="Off: a second response with the same email (or phone) is refused. Needs one of these questions." />
+            </div>
+          )}
 
-        <button
-          type="button"
-          onClick={handleClose}
-          className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition"
-          title="Close settings (Esc)"
-        >
-          <X className="h-5 w-5" />
-        </button>
-      </header>
+          {section === 'notifications' && (
+            <div className="space-y-5">
+              <Head title="Notices" text="Who hears about a new response." />
+              <Toggle checked={s.notify_on_submission ?? true} onChange={(v) => set('notify_on_submission', v)} label="Tell the team" hint="Shows a notice in Marbee (the bell) when responses arrive, at most one in ten minutes for each form." />
+              <Note tone="warn">Emails are <b>not sent yet</b>: sending email is not connected in Marbee. You can fill in the texts below; they start to work once email is connected.</Note>
+              <Field label="Email the team at">{(id) => <ListField id={id} value={s.notify_emails} onChange={(v) => set('notify_emails', v)} placeholder="sales@example.com, ops@example.com" />}</Field>
+              <Toggle checked={s.autoresponder_enabled ?? false} onChange={(v) => set('autoresponder_enabled', v)} label="Email the visitor a confirmation" hint="Not sending yet: email is not connected." />
+              {s.autoresponder_enabled && (
+                <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-4">
+                  <Field label="Send to the answer of" hint={emails.length ? undefined : 'This form has no email question yet.'}>{(id) => <select id={id} value={s.autoresponder_to_field ?? ''} onChange={(e) => set('autoresponder_to_field', e.target.value || undefined)} className={input}><option value="">Please choose</option>{emails.map((f) => <option key={f.id} value={f.name}>{f.label}</option>)}</select>}</Field>
+                  <Field label="Subject">{text('autoresponder_subject', 'We received your response')}</Field>
+                  <Field label="Message">{(id) => <textarea id={id} rows={4} value={s.autoresponder_body ?? ''} onChange={(e) => set('autoresponder_body', e.target.value)} className={input} />}</Field>
+                </div>
+              )}
+            </div>
+          )}
 
-      <div className="flex min-h-0 flex-1">
-        {/* Left nav */}
-        <nav className="w-60 shrink-0 overflow-y-auto border-r border-slate-200 bg-white p-4">
-          {groups.map((group) => (
-            <div key={group} className="mb-5">
-              <p className="mb-2 px-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">{group}</p>
-              <div className="space-y-0.5">
-                {SECTIONS.filter((s) => s.group === group).map(({ id, label, icon: Icon }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setSection(id)}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition ${
-                      section === id
-                        ? 'bg-brand-50 text-brand-700'
-                        : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                    }`}
-                  >
-                    <Icon className={`h-4 w-4 shrink-0 ${section === id ? 'text-brand-600' : 'text-slate-400'}`} />
-                    {label}
-                  </button>
+          {section === 'leads' && (
+            <div className="space-y-5">
+              <Head title="Leads" text="A lead is a person your team wants to follow up." />
+              <Toggle checked={s.lead?.enabled ?? asks.some((f) => ['email', 'phone'].includes(f.field_type))} onChange={(v) => set('lead', { ...s.lead, enabled: v })} label="Make a lead from each response" hint={s.lead?.enabled === undefined ? 'Automatic now: a response with an email or phone number becomes a lead.' : 'A second response of the same person is added to the open lead.'} />
+              <Note>A form never changes what you already know about a customer. Different details are shown on the lead, and your team decides. <Link to="/leads" className="font-semibold underline">Open leads</Link></Note>
+            </div>
+          )}
+
+          {section === 'mapping' && (
+            <>
+              <Head title="Where answers go" text="Choose which answer fills which detail of the customer, or of your own table." />
+              {mappingStale && <div className="mb-4"><Note tone="warn">You have unsaved changes to the form. Save them first, so that new questions are stored.</Note></div>}
+              {mappingContent ?? <p className="text-sm text-slate-500">Not available here.</p>}
+            </>
+          )}
+
+          {section === 'security' && (
+            <>
+              <Head title="Protection" text="Every rule here is checked on the server, so a robot cannot skip it." />
+              <Sub>Human check (captcha)</Sub>
+              <div role="radiogroup" aria-label="Human check" className="grid gap-2 sm:grid-cols-2">
+                {CAPTCHA_PROVIDERS.map((p) => (
+                  <label key={p.value} className={`cursor-pointer rounded-xl border bg-white p-3 has-focus-visible:ring-2 has-focus-visible:ring-brand-500 ${captcha.provider === p.value ? 'border-brand-600 ring-1 ring-brand-600' : 'border-slate-200 hover:border-slate-300'}`}>
+                    <input type="radio" name="captcha" className="sr-only" checked={captcha.provider === p.value} onChange={() => setCaptcha({ provider: p.value })} />
+                    <span className="text-sm font-medium text-slate-900">{p.label}</span>{p.hosted && <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600">needs keys</span>}
+                    <span className="mt-1 block text-xs text-slate-600">{p.hint}</span>
+                  </label>
                 ))}
               </div>
-            </div>
-          ))}
-        </nav>
-
-        {/* Content */}
-        <main className="min-w-0 flex-1 overflow-y-auto">
-          {/* Integration panels carry tables and grids — give them the full width
-              instead of the reading-width column the settings fields use. */}
-          <div className={`mx-auto p-8 ${isWideSection ? 'max-w-7xl' : 'max-w-3xl'}`}>
-            {section === 'general' && (
-              <>
-                <SectionHeader
-                  title="General"
-                  description="Basic identity and the copy respondents see at the top of the form."
-                />
-                <div className="space-y-5">
-                  <Field label="Public URL" hint="Where the published form is served from.">
-                    <div className="flex items-center rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-sm text-slate-600">
-                      /forms/<span className="font-bold text-slate-900">{form.slug}</span>
-                    </div>
-                  </Field>
-
-                  <Field
-                    label="Description"
-                    hint="Shown under the form title as helper text for respondents."
-                  >
-                    <textarea
-                      rows={3}
-                      value={draft.description ?? ''}
-                      onChange={(e) => set('description', e.target.value)}
-                      className={input}
-                      placeholder="Tell respondents what this form is for…"
-                    />
-                  </Field>
-                </div>
-              </>
-            )}
-
-            {section === 'submission' && (
-              <>
-                <SectionHeader
-                  title="Submission"
-                  description="What the submit button says and what happens once a response lands."
-                />
-                <div className="space-y-5">
-                  <div className="grid gap-5 sm:grid-cols-2">
-                    <Field label="Submit button text">
-                      <input
-                        value={draft.submit_label ?? ''}
-                        onChange={(e) => set('submit_label', e.target.value)}
-                        className={input}
-                        placeholder="Submit"
-                      />
-                    </Field>
-                    <Field label="Redirect URL" hint="Leave empty to show the thank-you message instead.">
-                      <input
-                        type="url"
-                        value={draft.redirect_url ?? ''}
-                        onChange={(e) => set('redirect_url', e.target.value)}
-                        className={input}
-                        placeholder="https://example.com/thank-you"
-                      />
-                    </Field>
-                  </div>
-
-                  <Field label="Thank-you message">
-                    <input
-                      value={draft.success_message ?? ''}
-                      onChange={(e) => set('success_message', e.target.value)}
-                      className={input}
-                      placeholder="Thank you — your response was recorded."
-                    />
-                  </Field>
-
-                  <Field label="Validation error message">
-                    <input
-                      value={draft.error_message ?? ''}
-                      onChange={(e) => set('error_message', e.target.value)}
-                      className={input}
-                      placeholder="Please check your inputs and try again."
-                    />
-                  </Field>
-
-                  <div className="space-y-2.5">
-                    <Toggle
-                      checked={draft.show_progress_bar ?? false}
-                      onChange={(v) => set('show_progress_bar', v)}
-                      label="Show progress bar"
-                      hint="Displays completion progress as the respondent moves through the form."
-                    />
-                    <Toggle
-                      checked={draft.save_and_resume ?? false}
-                      onChange={(v) => set('save_and_resume', v)}
-                      label="Save and resume"
-                      hint="Keeps partial answers in the respondent's browser so they can finish later."
-                    />
-                    <Toggle
-                      checked={draft.confirm_before_leaving ?? false}
-                      onChange={(v) => set('confirm_before_leaving', v)}
-                      label="Warn before leaving"
-                      hint="Prompts the respondent if they navigate away with answers unsaved."
-                    />
-                  </div>
-                </div>
-              </>
-            )}
-
-            {section === 'availability' && (
-              <>
-                <SectionHeader
-                  title="Availability"
-                  description="Control the window in which this form accepts responses."
-                />
-                <div className="space-y-5">
-                  <Toggle
-                    checked={draft.accepting_responses ?? true}
-                    onChange={(v) => set('accepting_responses', v)}
-                    label="Accepting responses"
-                    hint="Turn off to close the form without unpublishing it."
-                    icon={AlarmClock}
-                  />
-
-                  <div className="grid gap-5 sm:grid-cols-2">
-                    <Field label="Opens at" hint="Leave empty to open immediately.">
-                      <input
-                        type="datetime-local"
-                        value={draft.opens_at?.slice(0, 16) ?? ''}
-                        onChange={(e) =>
-                          set('opens_at', e.target.value ? new Date(e.target.value).toISOString() : undefined)
-                        }
-                        className={input}
-                      />
-                    </Field>
-                    <Field label="Closes at" hint="Leave empty to stay open indefinitely.">
-                      <input
-                        type="datetime-local"
-                        value={draft.closes_at?.slice(0, 16) ?? ''}
-                        onChange={(e) =>
-                          set('closes_at', e.target.value ? new Date(e.target.value).toISOString() : undefined)
-                        }
-                        className={input}
-                      />
-                    </Field>
-                  </div>
-
-                  <Field
-                    label="Response limit"
-                    hint="Stop accepting responses after this many submissions. Leave empty for unlimited."
-                  >
-                    <input
-                      type="number"
-                      min={1}
-                      value={draft.max_submissions ?? ''}
-                      onChange={(e) =>
-                        set('max_submissions', e.target.value ? Number(e.target.value) : undefined)
-                      }
-                      className={input}
-                      placeholder="Unlimited"
-                    />
-                  </Field>
-
-                  <Field label="Closed message" hint="Shown when the form is closed or the limit is reached.">
-                    <input
-                      value={draft.closed_message ?? ''}
-                      onChange={(e) => set('closed_message', e.target.value)}
-                      className={input}
-                      placeholder="This form is no longer accepting responses."
-                    />
-                  </Field>
-
-                  <Toggle
-                    checked={draft.allow_multiple_submissions ?? true}
-                    onChange={(v) => set('allow_multiple_submissions', v)}
-                    label="Allow multiple submissions"
-                    hint="When off, a respondent who already submitted from this browser is blocked."
-                  />
-                </div>
-              </>
-            )}
-
-            {section === 'notifications' && (
-              <>
-                <SectionHeader
-                  title="Notifications"
-                  description="Alert your team when a response arrives, and confirm receipt to the respondent."
-                />
-                <div className="space-y-5">
-                  <Toggle
-                    checked={draft.notify_on_submission ?? false}
-                    onChange={(v) => set('notify_on_submission', v)}
-                    label="Notify on every submission"
-                    hint="Send an email to your team as soon as a response is recorded."
-                    icon={Bell}
-                  />
-
-                  {draft.notify_on_submission && (
-                    <Field
-                      label="Notification recipients"
-                      hint="Comma separated. These addresses receive the submitted answers."
-                    >
-                      <input
-                        value={notifyList.text}
-                        onChange={(e) => notifyList.setText(e.target.value)}
-                        onBlur={notifyList.commit}
-                        className={input}
-                        placeholder="ops@example.com, sales@example.com"
-                      />
-                    </Field>
-                  )}
-
-                  <Toggle
-                    checked={draft.autoresponder_enabled ?? false}
-                    onChange={(v) => set('autoresponder_enabled', v)}
-                    label="Send a confirmation to the respondent"
-                    hint="Emails the person who filled in the form a copy or a thank-you note."
-                    icon={Sparkles}
-                  />
-
-                  {draft.autoresponder_enabled && (
-                    <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-4">
-                      <Field
-                        label="Email field"
-                        hint={
-                          emailFields.length === 0
-                            ? 'This form has no email field yet — add one so replies have somewhere to go.'
-                            : 'Which answer holds the respondent’s address.'
-                        }
-                      >
-                        <select
-                          value={draft.autoresponder_to_field ?? ''}
-                          onChange={(e) => set('autoresponder_to_field', e.target.value || undefined)}
-                          className={input}
-                        >
-                          <option value="">Select a field…</option>
-                          {emailFields.map((f) => (
-                            <option key={f.id} value={f.name}>
-                              {f.label} ({f.name})
-                            </option>
-                          ))}
-                        </select>
-                      </Field>
-
-                      <Field label="Subject">
-                        <input
-                          value={draft.autoresponder_subject ?? ''}
-                          onChange={(e) => set('autoresponder_subject', e.target.value)}
-                          className={input}
-                          placeholder="We received your response"
-                        />
-                      </Field>
-
-                      <Field label="Message">
-                        <textarea
-                          rows={4}
-                          value={draft.autoresponder_body ?? ''}
-                          onChange={(e) => set('autoresponder_body', e.target.value)}
-                          className={input}
-                          placeholder="Thanks for getting in touch — we'll be back to you shortly."
-                        />
-                      </Field>
-                    </div>
-                  )}
-                </div>
-              </>
-            )}
-
-            {section === 'security' && (
-              <>
-                <SectionHeader
-                  title="Security & anti-spam"
-                  description="Every control here is enforced in the submit endpoint, not just in the browser."
-                />
-
-                {/* ---------------- CAPTCHA ---------------- */}
-                <h3 className="mb-3 text-sm font-bold uppercase tracking-wider text-slate-500">
-                  CAPTCHA
-                </h3>
-                <div className="space-y-4">
-                  <Field label="Provider">
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      {CAPTCHA_PROVIDERS.map((p) => (
-                        <button
-                          key={p.value}
-                          type="button"
-                          onClick={() => setCaptcha({ provider: p.value })}
-                          className={`rounded-xl border p-3 text-left transition ${
-                            captchaCfg.provider === p.value
-                              ? 'border-brand-500 bg-brand-50/50 shadow-xs'
-                              : 'border-slate-200 bg-white hover:border-slate-300'
-                          }`}
-                        >
-                          <span className="flex items-center gap-1.5">
-                            <span className="text-sm font-bold text-slate-900">{p.label}</span>
-                            {p.hosted && (
-                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-slate-500">
-                                3rd party
-                              </span>
-                            )}
-                          </span>
-                          <span className="mt-1 block text-xs leading-snug text-slate-500">{p.hint}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </Field>
-
-                  {captchaCfg.provider && captchaCfg.provider !== 'none' && (
-                    <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-4">
-                      <div className="grid gap-4 sm:grid-cols-2">
-                        <Field label="Show challenge">
-                          <select
-                            value={captchaCfg.trigger ?? 'always'}
-                            onChange={(e) => setCaptcha({ trigger: e.target.value as CaptchaTrigger })}
-                            className={input}
-                          >
-                            <option value="always">Always</option>
-                            <option value="suspicious">Only for suspicious traffic</option>
-                          </select>
-                        </Field>
-                        <Field label="Challenge validity">
-                          <select
-                            value={captchaCfg.ttl_seconds ?? 600}
-                            onChange={(e) => setCaptcha({ ttl_seconds: Number(e.target.value) })}
-                            className={input}
-                          >
-                            <option value={300}>5 minutes</option>
-                            <option value={600}>10 minutes</option>
-                            <option value={1800}>30 minutes</option>
-                            <option value={3600}>1 hour</option>
-                          </select>
-                        </Field>
-                      </div>
-
-                      {isSelfHostedCaptcha && (
-                        <Field
-                          label="Difficulty"
-                          hint={DIFFICULTY_SPEC[captchaCfg.difficulty ?? 'medium'].label}
-                        >
-                          <div className="grid grid-cols-3 gap-2">
-                            {(['easy', 'medium', 'hard'] as CaptchaDifficulty[]).map((d) => (
-                              <button
-                                key={d}
-                                type="button"
-                                onClick={() => setCaptcha({ difficulty: d })}
-                                className={`rounded-lg border py-2 text-sm font-semibold capitalize transition ${
-                                  (captchaCfg.difficulty ?? 'medium') === d
-                                    ? 'border-brand-500 bg-brand-50 text-brand-700'
-                                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                                }`}
-                              >
-                                {d}
-                              </button>
-                            ))}
-                          </div>
-                        </Field>
-                      )}
-
-                      {isHostedCaptcha && (
-                        <>
-                          <Field label="Site key" hint="Public key, safe to include in the page.">
-                            <input
-                              value={captchaCfg.site_key ?? ''}
-                              onChange={(e) => setCaptcha({ site_key: e.target.value })}
-                              className={`${input} font-mono text-xs`}
-                              placeholder="0x4AAAAAAA…"
-                            />
-                          </Field>
-
-                          <Field
-                            label="Secret key"
-                            hint="Held as a secret global variable so it never lands in form settings and rotates centrally."
-                          >
-                            {secretVariables.length === 0 ? (
-                              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
-                                <p className="flex items-center gap-2 text-sm font-semibold text-amber-800">
-                                  <KeyRound className="h-4 w-4" /> No secrets defined yet
-                                </p>
-                                <p className="mt-1 text-xs text-amber-700">
-                                  Add one under Settings → API → Encryption &amp; variables, then select it here.
-                                </p>
-                              </div>
-                            ) : (
-                              <select
-                                value={captchaCfg.secret_variable ?? ''}
-                                onChange={(e) => setCaptcha({ secret_variable: e.target.value || undefined })}
-                                className={input}
-                              >
-                                <option value="">Select a secret…</option>
-                                {secretVariables.map((v) => (
-                                  <option key={v.id} value={v.name}>
-                                    {`{{vars.${v.name}}}`}
-                                    {v.description ? ` — ${v.description}` : ''}
-                                  </option>
-                                ))}
-                              </select>
-                            )}
-                          </Field>
-
-                          {captchaCfg.provider === 'recaptcha_v3' && (
-                            <Field
-                              label={`Score threshold — ${(captchaCfg.score_threshold ?? 0.5).toFixed(2)}`}
-                              hint="Higher is stricter. 0.5 is a balanced starting point; raise it if spam gets through."
-                            >
-                              <input
-                                type="range"
-                                min={0}
-                                max={1}
-                                step={0.05}
-                                value={captchaCfg.score_threshold ?? 0.5}
-                                onChange={(e) => setCaptcha({ score_threshold: Number(e.target.value) })}
-                                className="w-full accent-brand-600"
-                              />
-                            </Field>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* ---------------- Bot protection ---------------- */}
-                <h3 className="mb-3 mt-8 text-sm font-bold uppercase tracking-wider text-slate-500">
-                  Bot protection
-                </h3>
-                <div className="space-y-2.5">
-                  <Toggle
-                    checked={botCfg.honeypot_enabled ?? false}
-                    onChange={(v) => setBot({ honeypot_enabled: v })}
-                    label="Honeypot trap"
-                    hint="A hidden field real people never fill. Bots that fill it get a success response and nothing is stored, so they never learn they were caught."
-                    icon={ShieldCheck}
-                  />
-                  <Toggle
-                    checked={botCfg.require_nonce ?? false}
-                    onChange={(v) => setBot({ require_nonce: v })}
-                    label="Single-use submission token"
-                    hint="Each rendered form carries a signed one-time token, so a captured request cannot be replayed."
-                    icon={Fingerprint}
-                  />
-                  <Toggle
-                    checked={botCfg.block_disposable_email ?? false}
-                    onChange={(v) => setBot({ block_disposable_email: v })}
-                    label="Block disposable email"
-                    hint="Rejects known throwaway mailbox domains such as mailinator.com."
-                  />
-                  <Toggle
-                    checked={botCfg.enforce_origin ?? false}
-                    onChange={(v) => setBot({ enforce_origin: v })}
-                    label="Enforce embed origin"
-                    hint="Only accept submissions whose Origin matches the allowed domains below."
-                  />
-                  <Toggle
-                    checked={draft.require_auth ?? false}
-                    onChange={(v) => set('require_auth', v)}
-                    label="Require sign-in"
-                    hint="Only authenticated users can submit this form."
-                  />
-                </div>
-
-                <div className="mt-5 space-y-5">
+              {captcha.provider !== 'none' && (
+                <div className="mt-4 space-y-4 rounded-xl border border-slate-200 bg-white p-4">
                   <div className="grid gap-4 sm:grid-cols-2">
-                    <Field
-                      label="Minimum fill time"
-                      hint="Seconds. Submissions faster than this are almost certainly scripted."
-                    >
-                      <input
-                        type="number"
-                        min={0}
-                        value={botCfg.min_fill_seconds ?? ''}
-                        onChange={(e) =>
-                          setBot({ min_fill_seconds: e.target.value ? Number(e.target.value) : undefined })
-                        }
-                        className={input}
-                        placeholder="2"
-                      />
-                    </Field>
-                    <Field label="Session expiry" hint="Seconds a rendered form stays submittable.">
-                      <input
-                        type="number"
-                        min={60}
-                        value={botCfg.max_fill_seconds ?? ''}
-                        onChange={(e) =>
-                          setBot({ max_fill_seconds: e.target.value ? Number(e.target.value) : undefined })
-                        }
-                        className={input}
-                        placeholder="3600"
-                      />
-                    </Field>
+                    <Field label="Ask">{(id) => <select id={id} value={captcha.trigger} onChange={(e) => setCaptcha({ trigger: e.target.value as CaptchaTrigger })} className={input}><option value="always">Always</option><option value="suspicious">Only when suspicious</option></select>}</Field>
+                    <Field label="Valid for">{(id) => <select id={id} value={captcha.ttl} onChange={(e) => setCaptcha({ ttl_seconds: Number(e.target.value) })} className={input}>{[[300, '5 minutes'], [600, '10 minutes'], [1800, '30 minutes'], [3600, '1 hour']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>}</Field>
                   </div>
-
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <Field label="Rate limit — per hour" hint="Per IP address. Empty means no throttle.">
-                      <input
-                        type="number"
-                        min={1}
-                        value={botCfg.rate_limit_per_hour ?? ''}
-                        onChange={(e) =>
-                          setBot({ rate_limit_per_hour: e.target.value ? Number(e.target.value) : undefined })
-                        }
-                        className={input}
-                        placeholder="No limit"
-                      />
-                    </Field>
-                    <Field label="Rate limit — per day" hint="Per IP address. Empty means no throttle.">
-                      <input
-                        type="number"
-                        min={1}
-                        value={botCfg.rate_limit_per_day ?? ''}
-                        onChange={(e) =>
-                          setBot({ rate_limit_per_day: e.target.value ? Number(e.target.value) : undefined })
-                        }
-                        className={input}
-                        placeholder="No limit"
-                      />
-                    </Field>
-                  </div>
-
-                  <Field
-                    label="Duplicate window"
-                    hint="Minutes. An identical payload seen again inside this window is rejected. 0 disables."
-                  >
-                    <input
-                      type="number"
-                      min={0}
-                      value={botCfg.duplicate_window_minutes ?? ''}
-                      onChange={(e) =>
-                        setBot({
-                          duplicate_window_minutes: e.target.value ? Number(e.target.value) : undefined,
-                        })
-                      }
-                      className={input}
-                      placeholder="5"
-                    />
-                  </Field>
-
-                  <Field
-                    label="Allowed embed domains"
-                    hint="Comma separated. Supports wildcards such as *.example.com."
-                  >
-                    <input
-                      value={domainList.text}
-                      onChange={(e) => domainList.setText(e.target.value)}
-                      onBlur={domainList.commit}
-                      className={input}
-                      placeholder="example.com, *.example.com"
-                    />
-                  </Field>
-
-                  <Field label="Blocked IP addresses" hint="Comma separated. These are rejected outright.">
-                    <input
-                      value={blockedIpList.text}
-                      onChange={(e) => blockedIpList.setText(e.target.value)}
-                      onBlur={blockedIpList.commit}
-                      className={`${input} font-mono text-xs`}
-                      placeholder="203.0.113.7, 198.51.100.22"
-                    />
-                  </Field>
-                </div>
-
-                {/* ---------------- Input hardening ---------------- */}
-                <h3 className="mb-3 mt-8 text-sm font-bold uppercase tracking-wider text-slate-500">
-                  Input hardening
-                </h3>
-
-                <div className="mb-4 rounded-xl border border-sky-200 bg-sky-50 p-4">
-                  <p className="flex items-center gap-2 text-sm font-bold text-sky-900">
-                    <Info className="h-4 w-4" /> About SQL injection
-                  </p>
-                  <p className="mt-1.5 text-xs leading-relaxed text-sky-800">
-                    Answers reach the database through parameterized queries, so SQL injection is not a live
-                    vector here and no setting is needed to stop it. The injection risk that does apply is
-                    stored XSS — answers rendered later in dashboards, exports and notification emails — which
-                    is what HTML sanitization below addresses. Signature scanning is a tripwire for probing
-                    attempts, useful for audit, never the primary defence.
-                  </p>
-                </div>
-
-                <div className="space-y-2.5">
-                  <Toggle
-                    checked={inputCfg.sanitize_html ?? true}
-                    onChange={(v) => setInput({ sanitize_html: v })}
-                    label="Strip HTML from answers"
-                    hint="Removes tags and angle brackets so submitted markup cannot execute when rendered later."
-                    icon={Lock}
-                  />
-                  <Toggle
-                    checked={inputCfg.strict_field_whitelist ?? true}
-                    onChange={(v) => setInput({ strict_field_whitelist: v })}
-                    label="Drop undeclared fields"
-                    hint="Silently discards any key that is not a field on this form, so a crafted POST cannot stuff extra data into storage."
-                  />
-                  <Toggle
-                    checked={inputCfg.reject_control_chars ?? true}
-                    onChange={(v) => setInput({ reject_control_chars: v })}
-                    label="Strip control characters"
-                    hint="Removes NUL and other control bytes that break downstream parsers and exports."
-                  />
-                </div>
-
-                <div className="mt-5 space-y-5">
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <Field label="Max field length" hint="Characters per answer. Longer values are truncated.">
-                      <input
-                        type="number"
-                        min={1}
-                        value={inputCfg.max_field_length ?? ''}
-                        onChange={(e) =>
-                          setInput({ max_field_length: e.target.value ? Number(e.target.value) : undefined })
-                        }
-                        className={input}
-                        placeholder="5000"
-                      />
-                    </Field>
-                    <Field label="Max payload size" hint="Kilobytes. Larger submissions are rejected.">
-                      <input
-                        type="number"
-                        min={1}
-                        value={inputCfg.max_payload_kb ?? ''}
-                        onChange={(e) =>
-                          setInput({ max_payload_kb: e.target.value ? Number(e.target.value) : undefined })
-                        }
-                        className={input}
-                        placeholder="256"
-                      />
-                    </Field>
-                  </div>
-
-                  <Field
-                    label="Attack signature scanning"
-                    hint="Matches answers against known probing payloads — SQL fragments, script tags, traversal, command chaining."
-                  >
-                    <select
-                      value={inputCfg.injection_scan ?? 'flag'}
-                      onChange={(e) => setInput({ injection_scan: e.target.value as InjectionAction })}
-                      className={input}
-                    >
-                      <option value="off">Off — do not scan</option>
-                      <option value="flag">Flag — store the match and accept the submission</option>
-                      <option value="block">Block — reject submissions that match</option>
-                    </select>
-                  </Field>
-
-                  {inputCfg.injection_scan === 'block' && (
-                    <p className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                      <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                      Blocking can reject genuine answers — a developer pasting a code snippet, or prose
-                      containing <code className="font-mono">{'{{'}</code>. Flag mode is the safer default
-                      unless you are seeing active abuse.
-                    </p>
+                  {captcha.trigger === 'suspicious' && <p className="text-xs text-slate-600">Suspicious means: more than three tries from one network within an hour, or text that looks like an attack.</p>}
+                  {!hosted && <Field label="Difficulty" hint={DIFFICULTY_LABEL[captcha.difficulty]}>{(id) => <select id={id} value={captcha.difficulty} onChange={(e) => setCaptcha({ difficulty: e.target.value as CaptchaDifficulty })} className={input}><option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option></select>}</Field>}
+                  {captcha.provider !== 'proof_of_work' && captcha.provider !== 'recaptcha_v3' && (
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <Field label="Title of the box">{(id) => <input id={id} value={raw.label ?? s.captcha_label ?? ''} onChange={(e) => setCaptcha({ label: e.target.value })} className={input} placeholder="Are you a person?" />}</Field>
+                      <Field label="Position">{(id) => <select id={id} value={raw.align ?? s.captcha_align ?? 'full'} onChange={(e) => setCaptcha({ align: e.target.value as typeof raw.align })} className={input}><option value="full">Full width</option><option value="left">Left</option><option value="center">Middle</option><option value="right">Right</option></select>}</Field>
+                    </div>
                   )}
-                </div>
-              </>
-            )}
-
-            {section === 'encryption' && (
-              <>
-                <SectionHeader
-                  title="Encryption"
-                  description="Encrypt sensitive answers with AES-256-GCM before they are written to storage."
-                />
-
-                <div className="space-y-5">
-                  <Toggle
-                    checked={encryption.enabled ?? false}
-                    onChange={(v) => setEncryption({ enabled: v })}
-                    label="Encrypt submissions at rest"
-                    hint="Selected answers are sealed in the browser and stored as ciphertext. Only holders of the key can read them back."
-                    icon={Lock}
-                  />
-
-                  {encryption.enabled && (
+                  {hosted && (
                     <>
-                      <Field
-                        label="Encryption key"
-                        hint="Managed under Settings → API → Encryption & variables. Referenced by name so a rotation applies everywhere at once."
-                      >
-                        {encryptionKeys.length === 0 ? (
-                          <div className="rounded-lg border border-amber-200 bg-amber-50 p-4">
-                            <p className="flex items-center gap-2 text-sm font-semibold text-amber-800">
-                              <KeyRound className="h-4 w-4" /> No AES-256 keys defined yet
-                            </p>
-                            <p className="mt-1 text-xs text-amber-700">
-                              Create one under Settings → API → Encryption &amp; variables, then select it here.
-                            </p>
-                          </div>
-                        ) : (
-                          <select
-                            value={encryption.key_variable ?? ''}
-                            onChange={(e) => setEncryption({ key_variable: e.target.value || undefined })}
-                            className={input}
-                          >
-                            <option value="">Select a key…</option>
-                            {encryptionKeys.map((k) => (
-                              <option key={k.id} value={k.name}>
-                                {`{{vars.${k.name}}}`}
-                                {k.description ? ` — ${k.description}` : ''}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                      </Field>
-
-                      <Toggle
-                        checked={encryption.encrypt_all ?? false}
-                        onChange={(v) => setEncryption({ encrypt_all: v })}
-                        label="Encrypt every field"
-                        hint="Seals all input answers. Turn off to pick individual fields below."
-                      />
-
-                      {!encryption.encrypt_all && (
-                        <Field
-                          label="Fields to encrypt"
-                          hint="Pick the answers holding personal or sensitive data."
-                        >
-                          <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
-                            {inputFields.length === 0 && (
-                              <p className="p-2 text-xs text-slate-400">This form has no input fields yet.</p>
-                            )}
-                            {inputFields.map((f) => {
-                              const selected = (encryption.fields ?? []).includes(f.name);
-                              return (
-                                <label
-                                  key={f.id}
-                                  className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-slate-50"
-                                >
-                                  <input
-                                    type="checkbox"
-                                    checked={selected}
-                                    onChange={() => {
-                                      const current = encryption.fields ?? [];
-                                      setEncryption({
-                                        fields: selected
-                                          ? current.filter((n) => n !== f.name)
-                                          : [...current, f.name],
-                                      });
-                                    }}
-                                    className="rounded text-brand-600 focus:ring-brand-500"
-                                  />
-                                  <span className="text-sm font-medium text-slate-700">{f.label}</span>
-                                  <code className="ml-auto font-mono text-[11px] text-slate-400">{f.name}</code>
-                                </label>
-                              );
-                            })}
-                          </div>
-                        </Field>
-                      )}
-
-                      <div className="rounded-xl border border-violet-200 bg-violet-50 p-4">
-                        <p className="flex items-center gap-2 text-sm font-bold text-violet-900">
-                          <Lock className="h-4 w-4" /> AES-256-GCM
-                        </p>
-                        <p className="mt-1.5 text-xs leading-relaxed text-violet-800">
-                          Each value gets a fresh random IV and an authentication tag, so tampering is detectable.
-                          Encrypted answers appear as ciphertext in exports and the submissions table until they are
-                          decrypted with the selected key. Rotating the key does not re-encrypt existing data — decrypt
-                          and re-encrypt it before you rotate.
-                        </p>
-                      </div>
+                      <Field label="Site key" hint="Public. Copy it from the service.">{(id) => <input id={id} value={raw.site_key ?? ''} onChange={(e) => setCaptcha({ site_key: e.target.value.trim() })} className={`${input} font-mono`} placeholder="0x4AAA…" />}</Field>
+                      <Field label="Secret key" hint={<>Never typed here. Save it as a “secret” under <Link className="underline" to="/settings/api">Settings, API, Encryption and variables</Link>, then choose it.</>}>{(id) => (
+                        <select id={id} value={raw.secret_variable ?? ''} onChange={(e) => setCaptcha({ secret_variable: e.target.value || undefined })} className={input}><option value="">{secrets.length ? 'Please choose' : 'No secret saved yet'}</option>{secrets.map((v) => <option key={v.id} value={v.name}>{v.name}{v.description ? ` (${v.description})` : ''}</option>)}</select>)}</Field>
+                      {captcha.provider === 'recaptcha_v3' && <Field label={`Lowest score: ${captcha.score.toFixed(2)}`} hint="Higher is stricter. 0.5 is a good start.">{(id) => <input id={id} type="range" min={0} max={1} step={0.05} value={captcha.score} onChange={(e) => setCaptcha({ score_threshold: Number(e.target.value) })} className="w-full accent-brand-600" />}</Field>}
+                      {(!captcha.site_key || !captcha.secret_variable) && <Note tone="warn">Without both keys the free invisible check is used. The form works and stays protected.</Note>}
                     </>
                   )}
                 </div>
-              </>
-            )}
+              )}
 
-            {section === 'data' && (
-              <>
-                <SectionHeader
-                  title="Data & retention"
-                  description="How long responses are kept and how much metadata is stored alongside them."
-                />
-                <div className="space-y-5">
-                  <Field
-                    label="Retention period"
-                    hint="Submissions older than this are deleted automatically. Leave empty to keep them indefinitely."
-                  >
-                    <input
-                      type="number"
-                      min={1}
-                      value={draft.retention_days ?? ''}
-                      onChange={(e) =>
-                        set('retention_days', e.target.value ? Number(e.target.value) : undefined)
-                      }
-                      className={input}
-                      placeholder="Keep forever"
-                    />
-                  </Field>
+              <Sub>Robots and limits</Sub>
+              <div className="space-y-2.5">
+                <Toggle checked={bot.honeypot_enabled ?? true} onChange={(v) => setBot({ honeypot_enabled: v })} label="Trap field" hint="An invisible field only robots fill in. They hear “thank you”, and nothing is saved." />
+                <Toggle checked={bot.block_disposable_email ?? false} onChange={(v) => setBot({ block_disposable_email: v })} label="Refuse throwaway email addresses" hint="Such as mailinator.com." />
+                <Toggle checked={s.require_auth ?? false} onChange={(v) => set('require_auth', v)} label="Only for your team" hint="Visitors must be signed in to Marbee as members of this workspace. Good for internal forms." />
+                <Toggle checked={bot.enforce_origin ?? false} onChange={(v) => setBot({ enforce_origin: v })} label="Only on my websites" hint="The form can be embedded only on the websites below. Its own link keeps working." />
+              </div>
+              {bot.enforce_origin && <div className="mt-4"><Field label="My websites" hint="*.example.com includes all subdomains." error={s.allowed_domains?.length ? undefined : 'Add at least one website, or the rule does nothing.'}>{(id) => <ListField id={id} value={s.allowed_domains} onChange={(v) => set('allowed_domains', v)} placeholder="example.com, *.example.com" />}</Field></div>}
+              <div className="mt-5 grid gap-4 sm:grid-cols-2">
+                <Field label="Fastest time (seconds)" hint="Faster than this is a robot.">{count(bot.min_fill_seconds, (n) => setBot({ min_fill_seconds: n }), '1')}</Field>
+                <Field label="Page may stay open (seconds)" hint="Later the page renews itself; answers are kept.">{count(bot.max_fill_seconds, (n) => setBot({ max_fill_seconds: n }), '86400', 60)}</Field>
+                <Field label="Per visitor and minute">{count(bot.rate_limit_per_minute, (n) => setBot({ rate_limit_per_minute: n }), '10', 1)}</Field>
+                <Field label="Per visitor and hour" hint="An office or college shares one address: choose a higher number there.">{count(bot.rate_limit_per_hour, (n) => setBot({ rate_limit_per_hour: n }), '100', 1)}</Field>
+                <Field label="Per visitor and day">{count(bot.rate_limit_per_day, (n) => setBot({ rate_limit_per_day: n }), 'No limit', 1)}</Field>
+                <Field label="Same answers again (minutes)" hint="Refuses an identical response in this time. A double click never counts twice, also without this.">{count(bot.duplicate_window_minutes, (n) => setBot({ duplicate_window_minutes: n }), 'Off')}</Field>
+              </div>
+              <div className="mt-4"><Field label="Blocked addresses (IP)">{(id) => <ListField id={id} value={bot.blocked_ips} onChange={(v) => setBot({ blocked_ips: v })} placeholder="203.0.113.7" />}</Field></div>
 
-                  <Toggle
-                    checked={draft.anonymize_metadata ?? false}
-                    onChange={(v) => set('anonymize_metadata', v)}
-                    label="Anonymize metadata"
-                    hint="Strips IP address and user agent from stored submissions."
-                    icon={Database}
-                  />
-                </div>
-              </>
-            )}
+              <Sub>Cleaning of answers</Sub>
+              <div className="space-y-2.5">
+                <Toggle checked={clean.sanitize_html ?? true} onChange={(v) => setClean({ sanitize_html: v })} label="Remove HTML from answers" hint="Keeps harmful code out of your lists, exports and messages." />
+                <Toggle checked={clean.strict_field_whitelist ?? true} onChange={(v) => setClean({ strict_field_whitelist: v })} label="Keep only answers to questions of this form" hint="Anything extra that a robot adds is dropped." />
+              </div>
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <Field label="Longest answer (characters)">{count(clean.max_field_length, (n) => setClean({ max_field_length: n }), '5000', 1)}</Field>
+                <Field label="Text that looks like an attack">{(id) => <select id={id} value={clean.injection_scan ?? 'flag'} onChange={(e) => setClean({ injection_scan: e.target.value as InjectionAction })} className={input}><option value="off">Ignore</option><option value="flag">Accept and note it</option><option value="block">Refuse</option></select>}</Field>
+              </div>
+              <p className="mt-3 text-xs text-slate-600">Always on: one-time token for each opened form, no control characters, at most 300 KB per response.</p>
 
-            {section === 'mapping' && (
-              <>
-                <SectionHeader
-                  title="Schema mapping"
-                  description="Route answers into your customer schema so responses become profile data."
-                />
-                {mappingContent ?? <p className="text-sm text-slate-400">Mapping is unavailable here.</p>}
-              </>
-            )}
+              <Sub>Last 7 days</Sub>
+              {report && Object.keys(report).length ? <dl className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">{Object.entries(report).sort((a, b) => b[1] - a[1]).map(([k, n]) => <div key={k} className="flex justify-between px-4 py-2 text-sm"><dt className="text-slate-700">{REASONS[k] ?? k}</dt><dd className="font-medium tabular-nums text-slate-900">{n.toLocaleString()}</dd></div>)}</dl> : <p className="text-sm text-slate-600">No tries yet.</p>}
+            </>
+          )}
 
-            {section === 'embed' && (
-              <>
-                <SectionHeader
-                  title="Embed & share"
-                  description="Publish this form on your site or share a direct link."
-                />
-                {embedContent ?? <p className="text-sm text-slate-400">Embedding is unavailable here.</p>}
-              </>
-            )}
+          {section === 'encryption' && (
+            <div className="space-y-5">
+              <Head title="Encryption" text="Stores chosen answers in coded form. Only people with “View customer data” can open them." />
+              <Toggle checked={enc.enabled ?? false} onChange={(v) => setEnc({ enabled: v })} label="Encrypt answers" hint="AES-256, done on the server before saving." />
+              {enc.enabled && (
+                <>
+                  <Field label="Key" hint={<>Made under <Link className="underline" to="/settings/api">Settings, API, Encryption and variables</Link>.</>} error={enc.key_variable ? undefined : 'Choose a key, or the form cannot be published.'}>{(id) => <select id={id} value={enc.key_variable ?? ''} onChange={(e) => setEnc({ key_variable: e.target.value || undefined })} className={input}><option value="">{keys.length ? 'Please choose' : 'No key yet'}</option>{keys.map((k) => <option key={k.id} value={k.name}>{k.name}{k.description ? ` (${k.description})` : ''}</option>)}</select>}</Field>
+                  <Toggle checked={enc.encrypt_all ?? false} onChange={(v) => setEnc({ encrypt_all: v })} label="Encrypt every answer" />
+                  {!enc.encrypt_all && <fieldset className="rounded-xl border border-slate-200 bg-white p-4"><legend className="px-1 text-sm font-medium text-slate-800">Encrypt these answers</legend>{asks.filter((f) => f.field_type !== 'file').map((f) => { const on = enc.fields?.includes(f.name) ?? false; return <label key={f.id} className="flex cursor-pointer items-center gap-2.5 py-1.5 text-sm text-slate-700"><input type="checkbox" checked={on} onChange={() => setEnc({ fields: on ? enc.fields!.filter((x) => x !== f.name) : [...(enc.fields ?? []), f.name] })} className="h-4 w-4 accent-brand-600" />{f.label || f.name}</label>; })}</fieldset>}
+                  <Note><KeyRound className="mr-1 inline h-3.5 w-3.5" aria-hidden />Coded answers cannot be searched and are not shown on leads. If the key is deleted, the answers cannot be opened again. Answers saved before stay as they are.</Note>
+                </>
+              )}
+            </div>
+          )}
 
-            {section === 'responses' && (
-              <>
-                <SectionHeader title="Responses" description="Submissions recorded against this form." />
-                {responsesContent ?? <p className="text-sm text-slate-400">Responses are unavailable here.</p>}
-              </>
-            )}
-          </div>
-        </main>
+          {section === 'data' && (
+            <div className="space-y-5">
+              <Head title="Data and privacy" text="What you tell visitors, and how long you keep their answers." />
+              <Field label="Link to your privacy notice" hint="Shown above the button and next to consents. Law in India (DPDP) and the EU (GDPR) asks for it." error={s.privacy?.notice_url && !/^https?:\/\//i.test(s.privacy.notice_url) ? 'The address must start with https://' : undefined}>{(id) => <input id={id} type="url" value={s.privacy?.notice_url ?? ''} onChange={(e) => set('privacy', { ...s.privacy, notice_url: e.target.value.trim() })} className={input} placeholder="https://example.com/privacy" />}</Field>
+              <Field label="Short text above the button">{(id) => <textarea id={id} rows={2} value={s.privacy?.notice_text ?? ''} onChange={(e) => set('privacy', { ...s.privacy, notice_text: e.target.value })} className={input} placeholder="We use your details only to answer your request." />}</Field>
+              <Field label="Delete responses after (days)" hint="Every night, with their files. Leads and customers stay. Empty: keep.">{count(s.retention_days, (n) => set('retention_days', n), 'Keep', 1)}</Field>
+              <Note>The visitor's IP address and browser are never stored with a response. For the limits, a code of the address is kept for a short time; it cannot be turned back into the address.</Note>
+              {real && <PersonDataTool tenantId={tenantId} environment={environment} />}
+            </div>
+          )}
+        </fieldset>
       </div>
     </div>
   );

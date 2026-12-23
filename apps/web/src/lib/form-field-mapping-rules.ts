@@ -33,6 +33,8 @@ const FORM_TYPE_FAMILY: Record<FormFieldType, MappingTypeFamily> = {
   hidden: 'string',
   heading: 'string',
   divider: 'string',
+  page_break: 'string',
+  file: 'string',
 };
 
 /** Normalize schema field_type strings to mapping families */

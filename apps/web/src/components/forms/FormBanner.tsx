@@ -11,7 +11,7 @@ export function FormBanner({ banner, formName, preset = 'indigo' }: Props) {
   if (!banner?.enabled) return null;
 
   const theme = FORM_THEME_PRESETS[preset];
-  const headline = banner.headline ?? formName;
+  const headline = banner.headline || formName;
   const sub = banner.subheadline ?? '';
 
   if (banner.image_url) {
@@ -22,7 +22,7 @@ export function FormBanner({ banner, formName, preset = 'indigo' }: Props) {
           className="absolute inset-0 flex flex-col justify-end p-6 text-white"
           style={{ background: `linear-gradient(to top, rgba(0,0,0,${banner.overlay_opacity ?? 0.45}), transparent)` }}
         >
-          <h2 className="text-2xl font-bold">{headline}</h2>
+          <h1 className="break-words text-2xl font-bold">{headline}</h1>
           {sub && <p className="mt-1 text-sm text-white/90">{sub}</p>}
         </div>
       </div>
@@ -31,7 +31,7 @@ export function FormBanner({ banner, formName, preset = 'indigo' }: Props) {
 
   return (
     <div className="rounded-t-2xl px-6 py-10 text-white" style={{ background: theme.gradient }}>
-      <h2 className="text-2xl font-bold">{headline}</h2>
+      <h1 className="break-words text-2xl font-bold">{headline}</h1>
       {sub && <p className="mt-2 text-sm text-white/90">{sub}</p>}
     </div>
   );
