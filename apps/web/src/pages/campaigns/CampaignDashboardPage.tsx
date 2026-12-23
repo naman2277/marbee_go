@@ -113,6 +113,7 @@ export function CampaignDashboardPage() {
   const queryClient = useQueryClient();
   const { tenantId, environment, displayName, user, hasPermission } = useAuth();
   const canSend = hasPermission(PERMISSIONS.JOURNEYS_PUBLISH);
+  const canEdit = hasPermission(PERMISSIONS.JOURNEYS_WRITE);
   const approver = displayName || user?.email || 'User';
 
   const resolved = resolveTab(params.get('tab'));
@@ -571,7 +572,7 @@ export function CampaignDashboardPage() {
         onReport={() => go('dashboard', view === 'reports' ? 'overview' : 'reports')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            {moreMenu}
+            {canEdit ? moreMenu : <span className="text-xs font-medium text-slate-500">View only</span>}
           </div>
         }
       />
@@ -651,6 +652,7 @@ export function CampaignDashboardPage() {
           journey={journey}
           tenantId={tenantId}
           status={status}
+          canEdit={canEdit}
           formId={SETTINGS_FORM_ID}
           onDirtyChange={setDirty}
           onSave={(f) => saveSettings.mutate(f)}
@@ -663,6 +665,7 @@ export function CampaignDashboardPage() {
           deliveries={exec.deliveries}
           aside={
             <CampaignDetailsAside
+              canEdit={canEdit}
               journey={journey}
               audit={audit?.logs ?? []}
               auditLoading={auditLoading}
@@ -680,6 +683,7 @@ export function CampaignDashboardPage() {
       {tab === 'targeting' && (
         <div className="space-y-6">
           <WorkflowsTab
+            canEdit={canEdit}
             campaignId={journey.id}
             exec={exec}
             linkMissing={linkMissing}

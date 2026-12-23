@@ -1215,3 +1215,14 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Limits accepted:** no loops, no journeys inside journeys, one engine run at a time, step history kept 90 days, webhooks
   rely on the receiver honouring our idempotency key after a crash.
 - **Rollback:** SQL header of 181.
+
+## D-073 · Only campaign editors can change campaigns (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). Closes the campaign half of SEC-27. Priority P0. Running it on dev needs the founder's yes (RLS).
+- **Rule (SQL 182):** creating, editing and deleting campaigns, journeys, their canvases and folders needs `journeys.write`
+  ("Edit journeys"). Everybody still sees them. Sending and approving keep `journeys.publish`.
+- **Effect:** Tenant Admin and Marketing Manager notice nothing. Data Engineer and Analyst can no longer edit campaigns. A
+  custom role that may publish but not edit can still approve and send, but not pause or activate a campaign.
+- **App:** without the permission the campaign screens are read-only and say so. A blocked edit changes nothing without an
+  error message, so the buttons must not be there.
+- **Not covered:** campaign workflows (`data_jobs`), shared with Pipelines; see SEC-27. **Cost:** none. **Rollback:** SQL header of 182.

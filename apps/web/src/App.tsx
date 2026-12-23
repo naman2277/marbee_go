@@ -22,6 +22,7 @@ import { LegacyCampaignCanvasPage } from '@/pages/campaigns/LegacyCampaignCanvas
 import { JourneysListPage } from '@/pages/journeys/JourneysListPage';
 import { JourneyDashboardPage } from '@/pages/journeys/JourneyDashboardPage';
 import { JourneyCanvasPage } from '@/pages/journeys/JourneyCanvasPage';
+import { RequirePermission } from '@/components/auth/RequirePermission';
 import { CampaignsPage } from '@/pages/CampaignsPage';
 import { BroadcastPage, WebPushCampaignReportPage, WebPushReportRedirect } from '@/pages/campaigns/WebPushCampaignsPage';
 import { CampaignWizardPage } from '@/pages/campaigns/CampaignWizardPage';
@@ -198,14 +199,14 @@ function AppRoutes() {
       <Route path="/subscriptions" element={<ProtectedRoute><SubscriptionsPage /></ProtectedRoute>} />
       <Route path="/subscriptions/:id" element={<ProtectedRoute><SubscriptionDetailPage /></ProtectedRoute>} />
       <Route path="/campaigns" element={<ProtectedRoute><CampaignsPage /></ProtectedRoute>} />
-      <Route path="/campaigns/new" element={<ProtectedRoute><CampaignWizardPage /></ProtectedRoute>} />
+      <Route path="/campaigns/new" element={<ProtectedRoute><RequirePermission permission="journeys.write"><CampaignWizardPage /></RequirePermission></ProtectedRoute>} />
       <Route path="/campaigns/broadcast" element={<ProtectedRoute><BroadcastPage /></ProtectedRoute>} />
       <Route path="/campaigns/broadcast/:id" element={<ProtectedRoute><WebPushCampaignReportPage /></ProtectedRoute>} />
       <Route path="/campaigns/web-push" element={<Navigate to="/campaigns/broadcast" replace />} />
       <Route path="/campaigns/web-push/:id" element={<WebPushReportRedirect />} />
       <Route path="/campaigns/:id" element={<ProtectedRoute><CampaignDashboardPage /></ProtectedRoute>} />
       <Route path="/campaigns/:id/deliveries/:deliveryId" element={<ProtectedRoute><CampaignDeliveryPage /></ProtectedRoute>} />
-      <Route path="/campaigns/:id/legacy" element={<ProtectedRoute><LegacyCampaignCanvasPage /></ProtectedRoute>} />
+      <Route path="/campaigns/:id/legacy" element={<ProtectedRoute><RequirePermission permission="journeys.write"><LegacyCampaignCanvasPage /></RequirePermission></ProtectedRoute>} />
       <Route path="/journeys" element={<ProtectedRoute><JourneysListPage /></ProtectedRoute>} />
       <Route path="/journeys/:id" element={<ProtectedRoute><JourneyDashboardPage /></ProtectedRoute>} />
       <Route path="/journeys/:id/canvas" element={<ProtectedRoute><JourneyCanvasPage /></ProtectedRoute>} />

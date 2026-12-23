@@ -264,6 +264,7 @@ export function SettingsTab({
   journey,
   tenantId,
   status,
+  canEdit = true,
   formId,
   onDirtyChange,
   onSave,
@@ -279,6 +280,8 @@ export function SettingsTab({
   journey: JourneyRow;
   tenantId: string;
   status: CampaignStatus;
+  /** Member may edit campaigns (journeys.write). Without it the form is read-only. */
+  canEdit?: boolean;
   /** Real execution, so the "status after save" preview matches the dashboard. */
   workflows?: CampaignWorkflow[];
   deliveries?: CampaignDelivery[];
@@ -350,6 +353,7 @@ export function SettingsTab({
           }}
           className="scroll-mt-24 rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
         >
+          <fieldset disabled={!canEdit} className="min-w-0">
           <div ref={topRef} className="flex flex-wrap items-start justify-between gap-2 px-6 pt-5">
             <div>
               <h3 className="text-base font-semibold text-slate-900">Campaign parameters</h3>
@@ -493,7 +497,9 @@ export function SettingsTab({
 
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-b-2xl border-t border-slate-100 bg-slate-50/60 px-6 py-3.5">
             <p className="text-[11px] text-slate-500">
-              {saveMessage ? (
+              {!canEdit ? (
+                'View only. Your role cannot change campaigns; ask a workspace admin for "Edit journeys".'
+              ) : saveMessage ? (
                 <span className={saveMessage.tone === 'ok' ? 'font-semibold text-emerald-600' : 'font-semibold text-red-600'}>{saveMessage.text}</span>
               ) : dirty ? (
                 <span className="font-medium text-amber-600">Unsaved changes</span>
@@ -501,7 +507,7 @@ export function SettingsTab({
                 'Changes apply as soon as you save. Delivery approvals are not affected.'
               )}
             </p>
-            <div className="flex items-center gap-2">
+            {canEdit && <div className="flex items-center gap-2">
               <Button type="button" variant="secondary" disabled={!dirty || saving} onClick={() => (onDiscard ? onDiscard() : setForm(initial))} className="text-xs">
                 Discard
               </Button>
@@ -509,11 +515,12 @@ export function SettingsTab({
                 {saving ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : null}
                 {saving ? 'Saving…' : 'Save changes'}
               </Button>
-            </div>
+            </div>}
           </div>
+          </fieldset>
         </form>
 
-        <section className="rounded-2xl border border-red-200/80 bg-white p-6 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+        {canEdit && <section className="rounded-2xl border border-red-200/80 bg-white p-6 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
           <h3 className="text-sm font-semibold text-red-700">Danger zone</h3>
           <p className="mt-0.5 text-xs text-slate-500">These actions affect the whole campaign.</p>
           <div className="mt-4 divide-y divide-slate-100 rounded-xl border border-slate-200">
@@ -538,7 +545,7 @@ export function SettingsTab({
               </Button>
             </div>
           </div>
-        </section>
+        </section>}
       </div>
       {aside && <aside className="min-w-0">{aside}</aside>}
     </div>

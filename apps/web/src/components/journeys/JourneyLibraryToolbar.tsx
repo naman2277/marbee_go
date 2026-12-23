@@ -12,6 +12,8 @@ type Props = {
   onRenameFolder?: () => void;
   onDeleteFolder?: () => void;
   canDeleteFolder?: boolean;
+  /** Member may edit (journeys.write). Without it the folder buttons are hidden. */
+  canEdit?: boolean;
 };
 
 export function JourneyLibraryToolbar({
@@ -24,6 +26,7 @@ export function JourneyLibraryToolbar({
   onRenameFolder,
   onDeleteFolder,
   canDeleteFolder,
+  canEdit = true,
 }: Props) {
   const breadcrumbs = journeyFolderBreadcrumbs(currentFolder);
 
@@ -52,7 +55,7 @@ export function JourneyLibraryToolbar({
           </h3>
           <p className="text-xs text-slate-500">{itemCount} items</p>
         </div>
-        <div className="flex gap-2">
+        {canEdit && <div className="flex gap-2">
           {canDeleteFolder && onRenameFolder && (
             <Button size="sm" variant="ghost" onClick={onRenameFolder}>
               <Pencil className="mr-1.5 h-3.5 w-3.5" />
@@ -69,7 +72,7 @@ export function JourneyLibraryToolbar({
             <FolderPlus className="mr-1.5 h-3.5 w-3.5" />
             New folder
           </Button>
-        </div>
+        </div>}
       </div>
     </div>
   );

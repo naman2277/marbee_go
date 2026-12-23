@@ -99,7 +99,7 @@ export function JourneysListPage() {
           <JourneyFolderSidebar tree={tree} currentPath={folder} dropTarget={drop} dragging={drag !== null} onDragOver={setDrop} onSelect={(p) => { setFolder(p); setSearch(''); }}
             onDrop={(path, id) => { setDrag(null); setDrop(null); act.mutate(async () => must(await moveJourneyToFolder(id, path))); }} />
           <div className="min-w-0 flex-1">
-            <JourneyLibraryToolbar currentFolder={folder} folderLabel={label} folderTitle={isRoot ? 'All journeys' : label} itemCount={shown.length} onNavigateFolder={setFolder} onNewFolder={() => open({ kind: 'folder' })} canDeleteFolder={!isRoot}
+            <JourneyLibraryToolbar canEdit={canWrite} currentFolder={folder} folderLabel={label} folderTitle={isRoot ? 'All journeys' : label} itemCount={shown.length} onNavigateFolder={setFolder} onNewFolder={() => open({ kind: 'folder' })} canDeleteFolder={!isRoot}
               onRenameFolder={isRoot ? undefined : () => open({ kind: 'renameFolder', path: folder }, label)}
               onDeleteFolder={() => { if (window.confirm(`Delete folder "${label}"? Journeys inside move to the parent folder.`)) act.mutate(async () => { must(await deleteJourneyFolder(tenantId, environment, folder)); setFolder(parentFolderPath(folder)); }); }} />
             <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-4 py-3 sm:px-5">
