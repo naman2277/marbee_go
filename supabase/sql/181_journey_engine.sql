@@ -78,6 +78,8 @@ CREATE TABLE IF NOT EXISTS public.journey_runtime (
   state_changed_by UUID,
   served_at       TIMESTAMPTZ   -- when people were last moved: journeys take turns
 );
+-- Stopped, but people inside may finish (D-089): closed for the engine, "stopping" in the app, stopped once everybody is through.
+ALTER TABLE public.journey_runtime ADD COLUMN IF NOT EXISTS stopping BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX IF NOT EXISTS idx_journey_runtime_tenant ON public.journey_runtime (tenant_id, environment);
 CREATE INDEX IF NOT EXISTS idx_journey_runtime_entry ON public.journey_runtime (next_entry_at) WHERE state = 'live' AND next_entry_at IS NOT NULL;
 
@@ -1691,9 +1693,11 @@ RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
 BEGIN
   UPDATE public.journey_engine_status SET last_started = now() WHERE TRUE;
   UPDATE public.journey_runtime SET state = 'closed', state_changed_at = now(), next_entry_at = NULL WHERE state = 'live' AND ends_at <= now();
-  UPDATE public.journey_runtime r SET state = 'finished', state_changed_at = now()
+  WITH f AS (UPDATE public.journey_runtime r SET state = CASE WHEN r.stopping THEN 'stopped' ELSE 'finished' END, stopping = FALSE, state_changed_at = now()
   WHERE (r.state = 'closed' OR (r.state = 'live' AND r.entry ->> 'kind' IS DISTINCT FROM 'event' AND r.next_entry_at IS NULL))
-    AND NOT EXISTS (SELECT 1 FROM public.journey_instances i WHERE i.journey_id = r.journey_id AND i.published_version_id IS NOT NULL AND i.status IN ('entered', 'active', 'waiting'));
+    AND NOT EXISTS (SELECT 1 FROM public.journey_instances i WHERE i.journey_id = r.journey_id AND i.published_version_id IS NOT NULL AND i.status IN ('entered', 'active', 'waiting'))
+  RETURNING r.journey_id, r.state)
+  UPDATE public.journeys j SET status = 'archived' FROM f WHERE j.id = f.journey_id AND f.state = 'stopped';
 END $$;
 
 -- Start journey-worker for steps that call the internet. The address is the pipeline worker's with the last part changed.
@@ -1937,7 +1941,7 @@ BEGIN
   VALUES (j.tenant_id, j.environment, j.id, no, g, cv, auth.uid()) RETURNING id INTO v;
   INSERT INTO public.journey_runtime (journey_id, tenant_id, environment, state, live_version_id, version_no, entry, timezone, starts_at, ends_at, next_entry_at, state_changed_by)
   VALUES (j.id, j.tenant_id, j.environment, 'live', v, no, ent, tz, st, en, nxt, auth.uid())
-  ON CONFLICT (journey_id) DO UPDATE SET state = 'live', resume_to = 'live', live_version_id = v, version_no = no, entry = ent, timezone = tz, starts_at = st, ends_at = en, next_entry_at = nxt,
+  ON CONFLICT (journey_id) DO UPDATE SET state = 'live', stopping = FALSE, resume_to = 'live', live_version_id = v, version_no = no, entry = ent, timezone = tz, starts_at = st, ends_at = en, next_entry_at = nxt,
     last_error = NULL, published_at = now(), state_changed_at = now(), state_changed_by = auth.uid(),
     -- another audience, or devices instead of customers: everybody in it may enter, also after an earlier one-time entry
     last_entry_at = CASE WHEN journey_runtime.entry ->> 'audience_id' IS NOT DISTINCT FROM ent ->> 'audience_id' AND coalesce(journey_runtime.entry ->> 'people', 'customers') = coalesce(ent ->> 'people', 'customers') THEN journey_runtime.last_entry_at END;
@@ -1953,22 +1957,26 @@ END $$;
 -- pause · resume · close (nobody new) · reopen · stop (everybody leaves)
 CREATE OR REPLACE FUNCTION public.journey_set_state(p_journey_id UUID, p_action TEXT)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-DECLARE j public.journeys := public.journey__allowed(p_journey_id, 'journeys.publish'); r public.journey_runtime; ns TEXT; nxt TIMESTAMPTZ;
+DECLARE j public.journeys := public.journey__allowed(p_journey_id, 'journeys.publish'); r public.journey_runtime; ns TEXT; nxt TIMESTAMPTZ; ending BOOLEAN; busy BOOLEAN;
 BEGIN
   SELECT * INTO r FROM public.journey_runtime WHERE journey_id = j.id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Publish the journey first' USING ERRCODE = 'check_violation'; END IF;
+  busy := EXISTS (SELECT 1 FROM public.journey_instances i WHERE i.journey_id = j.id AND i.published_version_id IS NOT NULL AND i.status IN ('entered', 'active', 'waiting'));
   ns := CASE
+    -- finish: nobody new, people inside go on to the end, then it is stopped. Also from a pause: they could not finish otherwise.
+    WHEN p_action = 'finish' AND r.state IN ('live', 'paused', 'closed') THEN CASE WHEN busy THEN 'closed' ELSE 'stopped' END
     WHEN p_action = 'pause' AND r.state IN ('live', 'closed') THEN 'paused'
     WHEN p_action = 'resume' AND r.state = 'paused' THEN r.resume_to
     WHEN p_action = 'close' AND r.state IN ('live', 'paused') THEN CASE WHEN r.state = 'paused' THEN 'paused' ELSE 'closed' END
-    WHEN p_action = 'reopen' AND r.state = 'closed' AND (r.ends_at IS NULL OR r.ends_at > now()) THEN 'live'
+    WHEN p_action = 'reopen' AND r.state = 'closed' AND NOT r.stopping AND (r.ends_at IS NULL OR r.ends_at > now()) THEN 'live'
     WHEN p_action = 'stop' AND r.state IN ('live', 'paused', 'closed') THEN 'stopped' END;
-  IF ns IS NULL THEN RAISE EXCEPTION 'This is not possible while the journey is %', CASE r.state WHEN 'closed' THEN 'closed to new people' ELSE r.state END USING ERRCODE = 'check_violation'; END IF;
-  nxt := r.next_entry_at;
+  IF ns IS NULL THEN RAISE EXCEPTION 'This is not possible while the journey is %', CASE WHEN r.state = 'closed' AND r.stopping THEN 'stopped' WHEN r.state = 'closed' THEN 'closed to new people' ELSE r.state END USING ERRCODE = 'check_violation'; END IF;
+  ending := ns <> 'stopped' AND (p_action = 'finish' OR r.stopping);
+  nxt := CASE WHEN NOT ending AND ns <> 'stopped' THEN r.next_entry_at END;
   -- Repeats missed during a pause are not caught up; the next planned one counts.
   IF ns = 'live' AND nxt < now() AND coalesce(r.entry -> 'schedule' ->> 'repeat', 'once') <> 'once' THEN nxt := public.journey__next_entry(r.entry, r.timezone, now()); END IF;
-  UPDATE public.journey_runtime SET state = ns, next_entry_at = nxt, state_changed_at = now(), state_changed_by = auth.uid(),
-    resume_to = CASE WHEN p_action = 'close' THEN 'closed' WHEN p_action = 'pause' THEN CASE r.state WHEN 'closed' THEN 'closed' ELSE 'live' END WHEN p_action = 'reopen' THEN 'live' ELSE resume_to END
+  UPDATE public.journey_runtime SET state = ns, stopping = ending, next_entry_at = nxt, state_changed_at = now(), state_changed_by = auth.uid(),
+    resume_to = CASE WHEN p_action IN ('close', 'finish') THEN 'closed' WHEN p_action = 'pause' THEN CASE r.state WHEN 'closed' THEN 'closed' ELSE 'live' END WHEN p_action = 'reopen' THEN 'live' ELSE resume_to END
   WHERE journey_id = j.id;
   IF ns = 'live' THEN  -- it listens to its entry event again, whatever was cleaned up meanwhile
     INSERT INTO public.journey_listeners (tenant_id, environment, event_type, journey_id, version_id)
@@ -1979,9 +1987,12 @@ BEGIN
     UPDATE public.web_push_outbox SET status = 'skipped', last_error = 'Journey was stopped', updated_at = now()
     WHERE tenant_id = j.tenant_id AND journey_id = j.id AND status = 'queued' AND delivery_id LIKE 'j:' || j.id || ':%';
     UPDATE public.journey_tasks SET status = 'cancelled', finished_at = now() WHERE journey_id = j.id AND status = 'queued';
+    -- The first 2,000 people leave at once; the engine takes out the rest, minute by minute.
+    PERFORM public.journey__leave(ARRAY(SELECT i.id FROM public.journey_instances i WHERE i.journey_id = j.id AND i.published_version_id IS NOT NULL AND i.status IN ('entered', 'active', 'waiting')
+                                        LIMIT 2000 FOR UPDATE SKIP LOCKED), 'Journey was stopped');
   END IF;
-  PERFORM public.journey__audit(j, CASE p_action WHEN 'stop' THEN 'archive' ELSE 'update' END, jsonb_build_object('change', p_action, 'state', ns));
-  RETURN jsonb_build_object('ok', TRUE, 'state', ns);
+  PERFORM public.journey__audit(j, CASE WHEN p_action IN ('stop', 'finish') THEN 'archive' ELSE 'update' END, jsonb_build_object('change', p_action, 'state', ns));
+  RETURN jsonb_build_object('ok', TRUE, 'state', CASE WHEN ending AND ns = 'closed' THEN 'stopping' ELSE ns END);
 END $$;
 
 -- Take one person out.
@@ -2061,7 +2072,7 @@ BEGIN
   RETURN QUERY  -- counted once for all journeys, not once per journey
   WITH c AS (SELECT i.journey_id, count(*) AS n FROM public.journey_instances i WHERE i.journey_id = ANY (ids) AND i.published_version_id IS NOT NULL AND i.status IN ('entered', 'active', 'waiting') GROUP BY 1),
        s AS (SELECT x.journey_id, sum(x.queued) AS q, sum(x.failed) AS f FROM public.journey_step_stats x WHERE x.journey_id = ANY (ids) GROUP BY 1)
-  SELECT r.journey_id, r.state, r.version_no, r.entered_count, coalesce(c.n, 0), coalesce(s.q, 0)::bigint, coalesce(s.f, 0)::bigint, r.last_error, r.next_entry_at, r.published_at
+  SELECT r.journey_id, CASE WHEN r.stopping AND r.state = 'closed' THEN 'stopping' ELSE r.state END, r.version_no, r.entered_count, coalesce(c.n, 0), coalesce(s.q, 0)::bigint, coalesce(s.f, 0)::bigint, r.last_error, r.next_entry_at, r.published_at
   FROM public.journey_runtime r LEFT JOIN c ON c.journey_id = r.journey_id LEFT JOIN s ON s.journey_id = r.journey_id WHERE r.journey_id = ANY (ids);
 END $$;
 
@@ -2093,7 +2104,7 @@ BEGIN
     'by', (SELECT u.email FROM auth.users u WHERE u.id = v.published_by),
     'inside', (SELECT count(*) FROM public.journey_instances i WHERE i.published_version_id = v.id AND i.status IN ('entered', 'active', 'waiting'))) ORDER BY v.version_no DESC), '[]') INTO vers
   FROM public.journey_published_versions v WHERE v.journey_id = j.id;
-  RETURN jsonb_build_object('state', r.state, 'version_no', r.version_no, 'published_at', r.published_at, 'state_changed_at', r.state_changed_at, 'starts_at', r.starts_at, 'ends_at', r.ends_at,
+  RETURN jsonb_build_object('state', CASE WHEN r.stopping AND r.state = 'closed' THEN 'stopping' ELSE r.state END, 'version_no', r.version_no, 'published_at', r.published_at, 'state_changed_at', r.state_changed_at, 'starts_at', r.starts_at, 'ends_at', r.ends_at,
     'next_entry_at', r.next_entry_at, 'last_entry_at', r.last_entry_at, 'last_error', r.last_error, 'timezone', r.timezone, 'entry', r.entry, 'totals', tot, 'nodes', nodes, 'reasons', reasons, 'versions', vers,
     'draft_changed', (SELECT p.canvas FROM public.journey_published_versions p WHERE p.id = r.live_version_id) IS DISTINCT FROM (SELECT v.canvas_json FROM public.journey_versions v WHERE v.id = j.current_version_id),
     'engine_seen_at', (SELECT last_finished FROM public.journey_engine_status), 'engine_on', (SELECT enabled FROM public.journey_engine_status),

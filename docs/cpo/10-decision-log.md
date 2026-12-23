@@ -1394,3 +1394,11 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Rejected:** a check per person (about 90 times slower in the local measurement); a separate override of sql/181 (lost when 181 is re-run); blocking by default (would change live sends without warning).
 - **Cost:** ₹0. **Priority:** P1.
 - **Verdict (CTO):** APPROVE WITH CONDITIONS — recording stays the default; starts after the Journeys session's current work is merged; founder validates on dev.
+
+## D-089 · Stop asks what happens to the people inside (2026-12-24)
+
+- **Asked by the founder,** who clicked Stop and saw nothing happen. The question before stopping used the browser's own confirm box. A browser can block that box, and then the app took it as "Cancel" without a word. This is the likely cause, not a proven one. Journeys now ask inside the app: stop, publish, take a person out, delete a folder.
+- **Stop offers two ways.** *Let them finish:* nobody new enters, people inside go through the remaining steps, status "Stopped, people finishing", then "Stopped". *Take everybody out now:* everybody leaves at the step where they are; waits, AI calls and messages not sent yet are cancelled. The first 2,000 people leave at once, the engine takes out the rest.
+- **"Close to new people" left the menu:** "Let them finish" does the same and ends as Stopped. Journeys closed before keep working.
+- **How:** `journey_set_state` knows `finish`; `journey_runtime.stopping` marks a journey that is ending (SQL 181). Same permission as before (`journeys.publish`).
+- **Cost:** none. **Rollback:** revert the commit, run 181, 183 and 184 of the version before; the extra column can stay. **Tests:** `181_journey_stop.test.mjs`.
