@@ -5,13 +5,16 @@ import { PageHeader, Card } from '@/components/ui';
 import { fromHere, jobFactoryHref } from '@/lib/job-factory';
 import { useAuth } from '@/contexts/AuthContext';
 import { cn } from '@/lib/utils';
+import { PERMISSIONS } from '@/lib/permissions';
 import { cronDescribe } from '@/lib/cron';
 import { DataTable, type Column } from '@/components/data/DataTable';
 import { StatusPill } from '@/components/data/StatusPill';
 import { usePipelineSchedules, useToggleSchedule, useBackfillPipeline, type ScheduleRow } from '@/lib/schedules';
 
 export function SchedulesPage({ embedded = false }: { embedded?: boolean } = {}) {
-  const { tenantId, environment } = useAuth();
+  const { tenantId, environment, hasPermission } = useAuth();
+  // A campaign's workflow is changed and run only by campaign editors (sql/182).
+  const canEditCampaigns = hasPermission(PERMISSIONS.JOURNEYS_WRITE);
   const { data, isLoading, isError, refetch } = usePipelineSchedules(tenantId, environment);
   const toggle = useToggleSchedule();
   const backfill = useBackfillPipeline();
@@ -75,8 +78,10 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean } = {})
           <button
             type="button"
             onClick={() => toggle.mutate({ id: r.id, enabled: !r.schedule_enabled, cron: r.schedule_cron, tz: r.schedule_tz })}
+            disabled={Boolean(r.campaign_id) && !canEditCampaigns}
+            title={r.campaign_id && !canEditCampaigns ? 'Needs the "Edit journeys" permission: this workflow belongs to a campaign' : undefined}
             className={cn(
-              'relative inline-flex h-5 w-9 items-center rounded-full transition-colors',
+              'relative inline-flex h-5 w-9 items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50',
               r.schedule_enabled ? 'bg-brand-600' : 'bg-slate-300',
             )}
             aria-pressed={r.schedule_enabled}
@@ -94,7 +99,7 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean } = {})
         key: 'actions',
         header: '',
         width: 130,
-        render: (r) => (
+        render: (r) => (r.campaign_id && !canEditCampaigns ? null :
           <button
             type="button"
             onClick={() => setBackfillFor(r)}
@@ -106,7 +111,7 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean } = {})
         ),
       },
     ],
-    [toggle],
+    [toggle, canEditCampaigns],
   );
 
   return (

@@ -16,6 +16,7 @@ import {
 import { setBreadcrumbOverride } from '@/lib/breadcrumb-override';
 import type { Node, Edge } from 'reactflow';
 import { supabase } from '@/lib/supabase';
+import { PERMISSIONS } from '@/lib/permissions';
 import { fetchStepAllRows, fetchStepSamples } from '@/lib/step-samples';
 import { fetchSchemasWithFields } from '@/lib/fetch-schemas';
 import { workflowSamplePath } from '@/lib/storage-paths';
@@ -333,7 +334,8 @@ async function purge7DayLogs(jobId?: string) {
 export function DataJobDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { tenantId, environment, displayName } = useAuth();
+  const { tenantId, environment, displayName, hasPermission } = useAuth();
+  const viewOnlyRef = useRef(false);
   const queryClient = useQueryClient();
   const canvasRef = useRef<HTMLDivElement>(null);
   const autosaveBaselineRef = useRef(false);
@@ -442,7 +444,7 @@ export function DataJobDetailPage() {
     setLiveStatusRaw(prev => {
       const next = typeof s === 'function' ? s(prev) : s;
       try { localStorage.setItem(`pipeline_live_status_${id}`, next); } catch {}
-      if (id) {
+      if (id && !viewOnlyRef.current) {
         supabase.from('data_jobs').update({ pipeline_status: next }).eq('id', id).then(() => {});
       }
       return next;
@@ -724,6 +726,11 @@ export function DataJobDetailPage() {
     enabled: Boolean(id),
   });
 
+  // A campaign's workflow is changed and started only by campaign editors (journeys.write, sql/182). Others look at it:
+  // the database would skip their changes without an error, so nothing here may offer or save one.
+  const viewOnly = Boolean((job as Record<string, unknown> | null | undefined)?.campaign_id) && !hasPermission(PERMISSIONS.JOURNEYS_WRITE);
+  viewOnlyRef.current = viewOnly;
+
   // Campaign context: a pipeline owned by a campaign navigates back to it (Campaigns → Campaign → Workflow).
   const [searchParams] = useSearchParams();
   const parentCampaignId = ((job as Record<string, unknown> | null | undefined)?.campaign_id as string | null) ?? searchParams.get('campaign');
@@ -907,6 +914,7 @@ export function DataJobDetailPage() {
 
   const saveWorkflow = useMutation({
     mutationFn: async () => {
+      if (viewOnly) throw new Error('View only');
       const { rfNodes, rfEdges } = canvasToRf(nodes, edges);
       const payload = {
         name: titleDraft || job?.name || 'Untitled',
@@ -1004,7 +1012,7 @@ export function DataJobDetailPage() {
       setHasUnsavedChanges(false);
       return;
     }
-    if (graphKey === savedKeyRef.current) return;
+    if (graphKey === savedKeyRef.current || viewOnly) return;
     const t = setTimeout(() => {
       if (saveWorkflow.isPending) return;
       const key = graphKey;
@@ -1012,7 +1020,7 @@ export function DataJobDetailPage() {
     }, 1500);
     return () => clearTimeout(t);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [graphKey, job]);
+  }, [graphKey, job, viewOnly]);
 
 
   // ─── Canvas pan ─────────────────────────────────────────────────────
@@ -1170,6 +1178,7 @@ export function DataJobDetailPage() {
       setSelectedNode(nodeId);
     }
     selectedNodesRef.current = nextSel;
+    if (viewOnly) return;
     setDraggingNode(nodeId);
     const node = nodes.find((n) => n.id === nodeId)!;
     dragStartRef.current = { x: e.clientX, y: e.clientY, nodeX: node.x, nodeY: node.y };
@@ -1180,6 +1189,7 @@ export function DataJobDetailPage() {
 
   const handleInputMouseDown = (e: React.MouseEvent, nodeId: string) => {
     e.stopPropagation();
+    if (viewOnly) return;
     const incomingEdges = edges.filter((ed) => ed.toId === nodeId);
     if (incomingEdges.length > 0) {
       const edge = incomingEdges[incomingEdges.length - 1];
@@ -1189,6 +1199,7 @@ export function DataJobDetailPage() {
 
   const handleOutputMouseDown = (e: React.MouseEvent, nodeId: string, handle?: string) => {
     e.stopPropagation();
+    if (viewOnly) return;
     const outgoing = edges.filter((ed) => ed.fromId === nodeId && ed.fromHandle === handle);
     if (outgoing.length > 0) {
       const edge = outgoing[outgoing.length - 1];
@@ -1227,6 +1238,7 @@ export function DataJobDetailPage() {
 
   const handleEdgeGrab = (e: React.MouseEvent, edge: CanvasEdge) => {
     e.stopPropagation();
+    if (viewOnly) return;
     setEdges((prev) => prev.filter((ed) => ed.id !== edge.id));
     setReconnectingEdge({ edgeId: edge.id, fromId: edge.fromId, fromHandle: edge.fromHandle, toId: edge.toId, label: edge.label });
     const fromNode = nodes.find((n) => n.id === edge.fromId);
@@ -1239,6 +1251,7 @@ export function DataJobDetailPage() {
   // ─── Add / delete node ──────────────────────────────────────────────
 
   const addNode = (item: NodePaletteItem) => {
+    if (viewOnly) return;
     const cx = canvasRef.current ? canvasRef.current.clientWidth / 2 : 400;
     const cy = canvasRef.current ? canvasRef.current.clientHeight / 2 : 300;
     const node: CanvasNode = {
@@ -1257,6 +1270,7 @@ export function DataJobDetailPage() {
   };
 
   const deleteNode = (nodeId: string) => {
+    if (viewOnly) return;
     setNodes((prev) => prev.filter((n) => n.id !== nodeId));
     setEdges((prev) => prev.filter((e) => e.fromId !== nodeId && e.toId !== nodeId));
     setSelectedNodes((prev) => { const next = new Set(prev); next.delete(nodeId); return next; });
@@ -1274,6 +1288,7 @@ export function DataJobDetailPage() {
   };
 
   const deleteSelectedNodes = () => {
+    if (viewOnly) return;
     const ids = getActiveSelection();
     if (ids.size === 0) return;
     setNodes((prev) => prev.filter((n) => !ids.has(n.id)));
@@ -1293,6 +1308,7 @@ export function DataJobDetailPage() {
   };
 
   const pasteNodes = () => {
+    if (viewOnly) return;
     const clip = clipboardRef.current;
     if (!clip || clip.nodes.length === 0) return;
     const idMap = new Map<string, string>();
@@ -1383,7 +1399,7 @@ export function DataJobDetailPage() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [nodes, edges, selectedNode]);
+  }, [nodes, edges, selectedNode, viewOnly]);
 
   // ─── Execution with blink ──────────────────────────────────────────
 
@@ -1626,7 +1642,7 @@ export function DataJobDetailPage() {
       <div ref={containerRef} className="h-full flex flex-col bg-gray-100 overflow-hidden">
         {/* ─── Toolbar ────────────────────────────────────────────── */}
         <div className="h-12 border-b border-gray-200 bg-white flex items-center px-3 gap-2 flex-shrink-0 z-20 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          <button onClick={() => { if (hasUnsavedChanges) saveWorkflow.mutate(); navigate(backHref); }} className="p-1.5 rounded hover:bg-gray-100 text-gray-500" title={parentCampaign ? `Back to ${parentCampaign.name}` : 'Back to Pipelines'}>
+          <button onClick={() => { if (hasUnsavedChanges && !viewOnly) saveWorkflow.mutate(); navigate(backHref); }} className="p-1.5 rounded hover:bg-gray-100 text-gray-500" title={parentCampaign ? `Back to ${parentCampaign.name}` : 'Back to Pipelines'}>
             <ArrowLeft className="w-4 h-4" />
           </button>
           <div className="w-px h-6 bg-gray-200" />
@@ -1638,7 +1654,7 @@ export function DataJobDetailPage() {
               onKeyDown={(e) => { if (e.key === 'Enter') setEditingTitle(false); }}
               className="text-sm font-medium text-gray-900 border-b border-indigo-400 outline-none bg-transparent px-1 py-0.5 w-60" />
           ) : (
-            <button onClick={() => { setTitleDraft(job.name); setEditingTitle(true); }} className="text-sm font-medium px-1 py-0.5 truncate max-w-[240px] text-gray-900 hover:text-indigo-600">{job.name}</button>
+            <button disabled={viewOnly} onClick={() => { setTitleDraft(job.name); setEditingTitle(true); }} className="text-sm font-medium px-1 py-0.5 truncate max-w-[240px] text-gray-900 hover:text-indigo-600">{job.name}</button>
           )}
 
           {/* Current status (one chip) */}
@@ -1680,7 +1696,11 @@ export function DataJobDetailPage() {
           </span>
 
           {/* ── Run controls (D-031) ── */}
-          {!isEmailStudioOpen && (hasTriggerStep ? (
+          {viewOnly && (
+            <span className="whitespace-nowrap rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-600"
+              title='Needs the "Edit journeys" permission: this workflow belongs to a campaign'>View only</span>
+          )}
+          {!viewOnly && !isEmailStudioOpen && (hasTriggerStep ? (
             /* Trigger workflows: four buttons. Start = watch for the trigger (or resume a paused run), Pause, Stop,
                Restart (after the first run). The run a file started is controlled with the same buttons. */
             (() => {
@@ -1817,6 +1837,7 @@ export function DataJobDetailPage() {
             {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
 
+          {!viewOnly && <>
           <div className="w-px h-6 bg-gray-200" />
 
           {/* Save: changes autosave 1.5 s after you stop editing; Save writes now. Runs publish a version on Start. */}
@@ -1866,6 +1887,7 @@ export function DataJobDetailPage() {
             className="p-1.5 rounded-md text-gray-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-40 disabled:cursor-not-allowed">
             {deletingWorkflow ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
           </button>
+          </>}
         </div>
 
         {editedWhileLive && (
@@ -1885,7 +1907,7 @@ export function DataJobDetailPage() {
 
         <div className="flex-1 flex overflow-hidden relative">
           {/* ─── Node palette (left) ──────────────────────────────── */}
-          {paletteOpen && (
+          {paletteOpen && !viewOnly && (
             <div className="w-64 bg-white border-r border-gray-200 flex flex-col flex-shrink-0 z-10 shadow-lg">
               <div className="p-3 border-b border-gray-100">
                 <span className="text-sm font-medium text-gray-700">Add Node</span>
@@ -1961,11 +1983,11 @@ export function DataJobDetailPage() {
             onWheel={handleWheel}
             style={{ backgroundImage: `radial-gradient(circle, #d1d5db 1px, transparent 1px)`, backgroundSize: `${20 * zoom}px ${20 * zoom}px`, backgroundPosition: `${pan.x}px ${pan.y}px` }}>
 
-            <button onClick={() => { setPaletteOpen(!paletteOpen); if (paletteOpen) setPaletteSearch(''); }}
+            {!viewOnly && <button onClick={() => { setPaletteOpen(!paletteOpen); if (paletteOpen) setPaletteSearch(''); }}
               className={`absolute top-3 left-3 z-10 w-8 h-8 flex items-center justify-center rounded-lg shadow-sm border transition-all duration-200 ${paletteOpen ? 'bg-indigo-50 border-indigo-300 text-indigo-600 rotate-45' : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50 hover:border-indigo-300'}`}
               title={paletteOpen ? 'Close node palette' : 'Add node'}>
               <Plus className="w-4 h-4 transition-transform duration-200" />
-            </button>
+            </button>}
 
             <div style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`, transformOrigin: '0 0', position: 'absolute', top: 0, left: 0, width: '3200px', height: '2000px' }}>
               {/* SVG edges */}
@@ -2388,10 +2410,10 @@ export function DataJobDetailPage() {
                     })()}
 
                     {/* Delete */}
-                    <button onClick={(e) => { e.stopPropagation(); deleteNode(node.id); }}
+                    {!viewOnly && <button onClick={(e) => { e.stopPropagation(); deleteNode(node.id); }}
                       className="absolute -top-2 -right-2 w-5 h-5 rounded-full bg-red-500 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity z-10 hover:bg-red-600" title="Delete node">
                       <X className="w-3 h-3" />
-                    </button>
+                    </button>}
                   </div>
                 );
               })}
@@ -2439,6 +2461,7 @@ export function DataJobDetailPage() {
                     {opts.map((o) => (
                       <button key={o.id} role="menuitemradio" aria-checked={mode === o.id}
                         onClick={() => setMode(o.id)}
+                        disabled={viewOnly}
                         className={cn('flex w-full items-start gap-2.5 px-3 py-2 text-left hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50', mode === o.id && 'bg-indigo-50/60')}>
                         <o.Icon className={cn('mt-0.5 h-3.5 w-3.5 shrink-0 fill-current', o.tone)} />
                         <span className="min-w-0 flex-1">
@@ -2487,11 +2510,11 @@ export function DataJobDetailPage() {
                           <p className="text-[10px] text-gray-400">{hasData ? 'View records flowing through this edge' : 'Run workflow first to see data'}</p>
                         </div>
                       </button>
-                      <button onClick={() => { setEdges((prev) => prev.filter((e) => e.id !== edge.id)); setEdgeDataPreview(null); }}
+                      {!viewOnly && <button onClick={() => { setEdges((prev) => prev.filter((e) => e.id !== edge.id)); setEdgeDataPreview(null); }}
                         className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-red-600 hover:bg-red-50">
                         <Trash2 className="w-4 h-4" />
                         <p className="font-medium">Disconnect</p>
-                      </button>
+                      </button>}
                     </div>
                   </div>
                 </>
@@ -2940,7 +2963,7 @@ export function DataJobDetailPage() {
                         })()}
 
                         {/* File Arrival */}
-                        {selectedNodeData.stepType === 'trigger_file' && (
+                        {selectedNodeData.stepType === 'trigger_file' && !viewOnly && (
                           <TriggerFileUploader
                             node={selectedNodeData}
                             jobId={id!}
@@ -2950,7 +2973,7 @@ export function DataJobDetailPage() {
                         )}
 
                         {/* Form Submission */}
-                        {selectedNodeData.stepType === 'trigger_form' && (
+                        {selectedNodeData.stepType === 'trigger_form' && !viewOnly && (
                           <TriggerFormPicker
                             node={selectedNodeData}
                             tenantId={tenantId}
@@ -3001,7 +3024,7 @@ export function DataJobDetailPage() {
                       </>
                     )}
 
-                    <fieldset className="min-w-0">
+                    <fieldset disabled={viewOnly} className="min-w-0">
                       {selectedNodeData.stepType === 'source' ? (
                         <ReadSchemaInspector node={selectedNodeData} onChange={(updated) => setNodes((prev) => prev.map((n) => n.id === updated.id ? updated : n))} />
                       ) : (
@@ -3116,7 +3139,7 @@ export function DataJobDetailPage() {
               </div>
 
               {/* Footer Actions */}
-              <div className="p-4 bg-white border-t border-slate-200/80">
+              {!viewOnly && <div className="p-4 bg-white border-t border-slate-200/80">
                 <button
                   onClick={() => deleteNode(selectedNodeData.id)}
                   className="w-full flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-rose-600 bg-rose-50/70 hover:bg-rose-100/90 border border-rose-200/80 rounded-xl transition-all shadow-xs active:scale-[0.99]"
@@ -3124,7 +3147,7 @@ export function DataJobDetailPage() {
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Delete Node</span>
                 </button>
-              </div>
+              </div>}
             </div>
           )}
         </div>
@@ -3394,7 +3417,7 @@ export function DataJobDetailPage() {
       </div>
 
       <div className="p-6 flex-1 overflow-y-auto max-w-7xl w-full mx-auto">
-        <VersionsTab jobId={id!} currentVersion={job.current_version ?? 0} />
+        <VersionsTab jobId={id!} currentVersion={job.current_version ?? 0} viewOnly={viewOnly} />
       </div>
     </div>
   );
@@ -4241,7 +4264,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 // Versions Tab (Revamped with 7-Day Purge Notice & Modern Design System)
 // ═══════════════════════════════════════════════════════════════════════════
 
-function VersionsTab({ jobId, currentVersion }: { jobId: string; currentVersion: number }) {
+function VersionsTab({ jobId, currentVersion, viewOnly }: { jobId: string; currentVersion: number; viewOnly: boolean }) {
   const { data: dbVersions, isLoading } = usePipelineVersions(jobId);
   const restore = useRestorePipelineVersion(jobId);
   const [fromV, setFromV] = useState<number | null>(null);
@@ -4263,8 +4286,8 @@ function VersionsTab({ jobId, currentVersion }: { jobId: string; currentVersion:
 
   useEffect(() => {
     // Automatically purge execution logs older than 7 days on versions tab visit
-    void purge7DayLogs(jobId);
-  }, [jobId]);
+    if (!viewOnly) void purge7DayLogs(jobId);
+  }, [jobId, viewOnly]);
 
   useEffect(() => {
     if (!versions || versions.length < 2) return;
@@ -4411,7 +4434,7 @@ function VersionsTab({ jobId, currentVersion }: { jobId: string; currentVersion:
                     <span className={cn('font-mono', isCurrent ? 'text-slate-400' : 'text-slate-500')}>
                       {nodeCount} nodes · {edgeCount} connections
                     </span>
-                    {!isCurrent && (
+                    {!isCurrent && !viewOnly && (
                       <button
                         type="button"
                         onClick={() => {

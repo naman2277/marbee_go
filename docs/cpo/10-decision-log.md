@@ -1225,4 +1225,8 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
   custom role that may publish but not edit can still approve and send, but not pause or activate a campaign.
 - **App:** without the permission the campaign screens are read-only and say so. A blocked edit changes nothing without an
   error message, so the buttons must not be there.
-- **Not covered:** campaign workflows (`data_jobs`), shared with Pipelines; see SEC-27. **Cost:** none. **Rollback:** SQL header of 182.
+- **Workflows (added the same day, founder request):** a workflow that belongs to a campaign, and its saved versions, follow the
+  same rule; linking one to a campaign or taking it out counts as changing it. Starting or cancelling its runs directly needs
+  `journeys.write` or `journeys.publish`. A Data Engineer keeps full use of pipelines without a campaign, can open a campaign's
+  workflow but not change it, and can still pause or stop its runs through the server functions of 106 (not from the read-only page).
+- **Not covered:** pipelines without a campaign can still be changed by every member; see SEC-27. **Cost:** none. **Rollback:** SQL header of 182.

@@ -27,6 +27,7 @@ import {
 import { Card, Button } from '@/components/ui';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/contexts/AuthContext';
+import { PERMISSIONS } from '@/lib/permissions';
 import {
   JOB_TYPES,
   NODE_PALETTE,
@@ -98,7 +99,9 @@ function RunStatsBlock({ history, runsCount, lastRun }: { history: { logs?: { ms
 }
 
 export function DataJobsPage() {
-  const { tenantId, environment } = useAuth();
+  const { tenantId, environment, hasPermission } = useAuth();
+  // A campaign's workflow is changed only by campaign editors (sql/182); everybody can open it.
+  const canEditCampaigns = hasPermission(PERMISSIONS.JOURNEYS_WRITE);
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState('');
   const [jobType, setJobType] = useState<string>(JOB_TYPES[0].value);
@@ -208,8 +211,9 @@ export function DataJobsPage() {
 
       // Child tables (runs, versions, logs, artifacts) cascade via ON DELETE CASCADE.
       // Just delete the parent row.
-      const { error: err } = await supabase.from('data_jobs').delete().eq('id', jobId);
+      const { data: gone, error: err } = await supabase.from('data_jobs').delete().eq('id', jobId).select('id');
       if (err) throw err;
+      if (!gone?.length) throw new Error('you do not have permission, or it no longer exists.');
 
       // Clear local storage cache
       localStorage.removeItem(`data_job_draft_${jobId}`);
@@ -473,6 +477,7 @@ export function DataJobsPage() {
       {filteredJobs.length ? (
         <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
           {filteredJobs.map((j) => {
+            const locked = Boolean((j as { campaign_id?: string | null }).campaign_id) && !canEditCampaigns;
             const graph = getWorkflowGraph(j);
             const nodeCount = graph.nodes.length;
             const jobLabel = JOB_TYPES.find((t) => t.value === j.job_type)?.label ?? j.job_type;
@@ -562,8 +567,8 @@ export function DataJobsPage() {
                                 <Copy className="w-3.5 h-3.5 text-purple-500" />
                                 Duplicate
                               </button>
-                              <div className="my-1 border-t border-slate-100" />
-                              <button
+                              {!locked && <div className="my-1 border-t border-slate-100" />}
+                              {!locked && <button
                                 onClick={() => {
                                   setOpenMenuId(null);
                                   setDeletingJob({ id: j.id, name: j.name });
@@ -572,7 +577,7 @@ export function DataJobsPage() {
                               >
                                 <Trash2 className="w-3.5 h-3.5 text-red-500" />
                                 Delete Pipeline
-                              </button>
+                              </button>}
                             </div>
                           </>
                         )}
@@ -634,7 +639,7 @@ export function DataJobsPage() {
 
                   {/* Pipeline Controls Strip */}
                   <div className="bg-slate-50/80 px-5 py-2.5 border-t border-slate-100 flex items-center justify-between">
-                    <div className="flex items-center gap-1">
+                    {locked ? <span className="text-[11px] font-medium text-slate-500" title='Needs the "Edit journeys" permission: this workflow belongs to a campaign'>Campaign workflow · view only</span> : <div className="flex items-center gap-1">
                       {/* Start / Resume */}
                       <button
                         onClick={(e) => {
@@ -697,7 +702,7 @@ export function DataJobsPage() {
                         <Square className="w-3 h-3 fill-current" />
                         <span>Stop</span>
                       </button>
-                    </div>
+                    </div>}
 
                     <div className="flex items-center gap-1">
                       <Link
@@ -714,13 +719,13 @@ export function DataJobsPage() {
                       >
                         <Copy className="w-3.5 h-3.5" />
                       </button>
-                      <button
+                      {!locked && <button
                         onClick={() => setDeletingJob({ id: j.id, name: j.name })}
                         className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors"
                         title="Delete workflow"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      </button>}
                     </div>
                   </div>
                 </Card>
