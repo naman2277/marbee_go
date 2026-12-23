@@ -4,7 +4,7 @@
 import { supabase } from './supabase';
 import { logAudit } from './audit';
 import type {
-  RuleField, AddSuppressionResult, AddressType, ConsentLogEntry, HubPage, HubRow, RuleAppliesTo, RuleKind, SuppressionChannel, SuppressionRule,
+  EligibilityMode, EligibilitySummary, RuleField, AddSuppressionResult, AddressType, ConsentLogEntry, HubPage, HubRow, RuleAppliesTo, RuleKind, SuppressionChannel, SuppressionRule,
 } from './preferences-model';
 
 export * from './preferences-model';
@@ -95,7 +95,17 @@ export async function reorderSuppressionRules(tenantId: string, environment: str
   fail(error);
 }
 
-export type EligibilitySummary = { checked: number; eligible: number; reasons: Record<string, number>; rules: Record<string, number> };
+/** Recording only ('shadow') or Blocking ('enforce'), for campaigns and journeys (D-088). */
+export async function fetchEligibilityMode(tenantId: string): Promise<EligibilityMode> {
+  const { data, error } = await supabase.rpc('eligibility_mode', { p_tenant_id: tenantId });
+  fail(error);
+  return data as EligibilityMode;
+}
+export async function setEligibilityMode(tenantId: string, mode: EligibilityMode): Promise<EligibilityMode> {
+  const { data, error } = await supabase.rpc('eligibility_mode_set', { p_tenant_id: tenantId, p_mode: mode });
+  fail(error);
+  return data as EligibilityMode;
+}
 
 /** Workspace-wide "who would be suppressed" for one channel + purpose (≤200k profiles). */
 export async function fetchEligibilitySummary(tenantId: string, environment: string, channel: string, purpose: 'marketing' | 'transactional'): Promise<EligibilitySummary> {

@@ -245,5 +245,45 @@ if (!hasV1) {
   ok(br.rows.length >= 1, 'per-delivery eligibility breakdown is readable by members');
 }
 
+// ---------------------------------------------------------------- frequency cap counts messages, not devices (D-088)
+{
+  const P = 'cccccccc-0000-0000-0000-000000000077';
+  await db.exec(`UPDATE suppression_rules SET enabled = false WHERE tenant_id = '${A}';
+    INSERT INTO suppression_rules (tenant_id, name, kind, params, channels) VALUES ('${A}', 'Two a week', 'frequency_cap', '{"max":2,"days":7,"scope":"all"}', '{}');
+    INSERT INTO customers (id, tenant_id, email, consent_email, status) VALUES ('${P}', '${A}', 'cap@test.in', true, 'active');
+    INSERT INTO web_push_subscribers (tenant_id, environment, customer_id, fcm_token, subscription_status) VALUES ('${A}','production','${P}','cap-1','active'), ('${A}','production','${P}','cap-2','active')`);
+  const send = (key) => db.query(`INSERT INTO web_push_outbox (tenant_id, environment, idempotency_key, subscriber_id, customer_id, content)
+    SELECT '${A}', 'production', $1, id, customer_id, '{"title":"x"}' FROM web_push_subscribers WHERE customer_id = '${P}'`, [key]);
+  const deliver = async () => { for (const o of (await db.query("UPDATE web_push_outbox SET status = 'sending', attempts = 1 WHERE status = 'queued' RETURNING id")).rows) await db.query("SELECT complete_web_push($1, 'delivered')", [o.id]); };
+  const reason = async (channel = 'web_push') => (await db.query("SELECT coalesce(reason_code, 'ok') AS r FROM eligibility_check_internal($1, 'production', $2, 'marketing', NULL, ARRAY[$3::uuid], NULL)", [A, channel, P])).rows[0].r;
+  await send('one'); await deliver();
+  const rows = (await q1(`SELECT count(*)::int AS n FROM customer_delivery_log WHERE customer_id = '${P}'`)).n;
+  ok(rows === 2 && await reason() === 'ok' && await reason('email') === 'ok', 'one push to two devices (2 log rows) counts as one message');
+  await send('two');
+  ok(await reason() === 'rule' && await reason('email') === 'rule', 'the second message reaches the cap while it is still queued, on every channel for scope "all"');
+  await db.exec(`UPDATE web_push_outbox SET status = 'failed' WHERE idempotency_key = 'two'`);
+  ok(await reason() === 'ok', 'a failed message does not count');
+  await db.exec(`INSERT INTO customer_delivery_log (tenant_id, customer_id, channel, status) VALUES ('${A}', '${P}', 'email', 'sent')`);
+  ok(await reason() === 'rule', 'scope "all" adds other channels');
+  await db.exec(`UPDATE suppression_rules SET params = '{"max":2,"days":7,"scope":"channel"}' WHERE name = 'Two a week'`);
+  ok(await reason() === 'ok' && await reason('email') === 'ok', 'scope "channel" counts each channel alone');
+  await db.exec(`UPDATE suppression_rules SET params = '{"max":3,"days":60,"scope":"channel"}' WHERE name = 'Two a week';
+    INSERT INTO customer_delivery_log (tenant_id, customer_id, channel, status, "timestamp") SELECT '${A}', '${P}', 'web_push', 'delivered', date_trunc('hour', now()) - interval '40 days' + g * interval '1 second' FROM generate_series(1, 2) g`);
+  ok(await reason() === 'ok', 'older than the outbox keeps: two devices in one hour count as one (1 + 1 < 3)');
+  await db.exec(`UPDATE suppression_rules SET params = '{"max":2,"days":60,"scope":"channel"}' WHERE name = 'Two a week'`);
+  ok(await reason() === 'rule', 'a 60-day cap still sees messages older than 30 days');
+}
+// ---------------------------------------------------------------- Recording only / Blocking (D-088)
+{
+  const mode = (uid, t = A) => call(uid, 'SELECT public.eligibility_mode($1) AS r', [t]);
+  const set = (uid, m, t = A) => call(uid, 'SELECT public.eligibility_mode_set($1, $2) AS r', [t, m]);
+  await db.exec(`UPDATE tenants SET settings = '{"keep":1}' WHERE id = '${A}'`);
+  ok(await mode(UR) === 'shadow', 'not set = recording only; readers can see it');
+  ok(await set(UA, 'enforce') === 'enforce' && await mode(UA) === 'enforce' && (await q1(`SELECT settings->>'keep' AS k FROM tenants WHERE id = '${A}'`)).k === '1', 'an admin switches to blocking; other settings stay');
+  ok((await q1("SELECT count(*)::int AS n FROM audit_logs WHERE resource_type = 'eligibility_mode' AND metadata->>'to' = 'enforce'")).n === 1, 'the switch is in the audit log');
+  ok(await rejects(set(UR, 'shadow')) && await rejects(set(UB, 'shadow')) && await rejects(mode(UB)) && await rejects(as('anon', null, 'SELECT public.eligibility_mode($1)', [A])), 'no permission, another workspace or not signed in: refused');
+  ok(await rejects(set(UA, 'off')) && await rejects(set(UA, null)) && await mode(UA) === 'enforce', 'only the two known modes');
+}
+
 console.log(failures ? `\n${failures} FAILED` : '\nALL PASS');
 process.exit(failures ? 1 : 0);

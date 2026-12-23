@@ -288,3 +288,12 @@ export function hubRowsToCsv(rows: HubRow[]): string {
 export function consentActionLabel(action: string): string {
   return ({ subscribe: 'Subscribed', resubscribe: 'Re-subscribed', unsubscribe: 'Unsubscribed', confirm: 'Confirmed', expire: 'Expired', opt_out: 'Opted out', opt_in: 'Opt-out removed' } as Record<string, string>)[action] ?? action;
 }
+
+export type EligibilityMode = 'shadow' | 'enforce';
+export type EligibilitySummary = { checked: number; eligible: number; reasons: Record<string, number>; rules: Record<string, number> };
+
+/** "By web push: 12 of 300 people." People without an address on the channel are left out: they get nothing either way. */
+export function wouldSkipText(channel: string, s: EligibilitySummary): string {
+  const could = s.checked - (s.reasons.no_contact ?? 0);
+  return `By ${channel} today: ${(could - s.eligible).toLocaleString()} of ${could.toLocaleString()} people would be skipped.`;
+}

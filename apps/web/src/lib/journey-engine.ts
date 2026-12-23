@@ -535,6 +535,8 @@ export const visitJson = (v: JourneyVisit) => ({
 export const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—');
 const OUT_WORDS: Record<string, string> = { yes: 'Yes', no: 'No', happened: 'Happened', timeout: 'Timed out', done: 'Done', failed: 'Failed', offer: 'Offer', no_offer: 'No offer', holdout: 'Control group', unsure: 'Unsure' };
 /** One line of a person's path in plain words. Events and details as journey__walk (SQL 181) writes them. */
+/** Suppression is on Recording only: sent, but Blocking would have skipped this person (D-088). */
+const wouldSkip = (d: Record<string, unknown>) => (d.would_skip ? `. Would have been skipped with Blocking on: ${txt(d.would_skip)}` : '');
 export function describeEvent(e: { event: string; details?: Record<string, unknown> | null }): { text: string; tone: 'ok' | 'wait' | 'bad' | 'skip' | 'plain' } {
   const d = e.details ?? {};
   const why = txt(d.why ?? d.reason ?? d.error);
@@ -544,8 +546,8 @@ export function describeEvent(e: { event: string; details?: Record<string, unkno
     case 'waiting': return { text: `Waiting${until}`, tone: 'wait' };
     case 'held': return { text: `Message held${until}${why ? `: ${why}` : ''}`, tone: 'wait' };
     case 'queued': return d.test
-      ? { text: `Would send "${txt(d.title)}" to ${txt(d.devices)} device(s)`, tone: 'ok' }
-      : { text: `Message "${txt(d.title)}" queued for ${txt(d.devices)} device(s)`, tone: 'ok' };
+      ? { text: `Would send "${txt(d.title)}" to ${txt(d.devices)} device(s)${wouldSkip(d)}`, tone: 'ok' }
+      : { text: `Message "${txt(d.title)}" queued for ${txt(d.devices)} device(s)${wouldSkip(d)}`, tone: 'ok' };
     case 'skipped': return { text: `${d.test ? 'Would not send' : 'Not sent'}${why ? `: ${why}` : ''}`, tone: 'skip' };
     case 'passed': {
       const o = txt(d.out);

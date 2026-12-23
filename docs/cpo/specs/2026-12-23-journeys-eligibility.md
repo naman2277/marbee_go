@@ -1,6 +1,6 @@
 # Journeys use the one eligibility check (D-088)
 
-Extends D-056 (preference centre). Status: **Proposed**, waiting for the founder. Labels: *verified* = read in the code or measured;
+Extends D-056 (preference centre). Status: **Approved 2026-12-23**, built; founder runs the SQL on dev next. Labels: *verified* = read in the code or measured;
 *estimate* / *assumption* = not.
 
 ## 1. Problem
@@ -9,7 +9,7 @@ Extends D-056 (preference centre). Status: **Proposed**, waiting for the founder
 - **Campaigns only record, too.** The check runs in shadow mode unless `tenants.settings.eligibility_v2 = 'enforce'`; no screen
   shows this or can change it (*verified*). A member who adds a rule today will think it blocks. Real-time messages do block.
 - **The frequency cap counts devices, not messages.** `complete_web_push` writes one `customer_delivery_log` row per device, and the
-  rule counts rows (*verified by reading*). One push to a phone and a laptop uses 2 of "3 a week". Campaign pushes also have their
+  rule counts rows (*verified by a test that fails on the old code*). One push to a phone and a laptop uses 2 of "3 a week". Campaign pushes also have their
   own recipient row, so they can count again. Messages queued but not sent yet are not counted. This affects real-time sends now.
 - "Can receive web push" in a journey condition ignores web-push-only exclusions (*verified*).
 
@@ -43,16 +43,19 @@ Fix the count first. Then ask the one check, once per batch, inside the journey 
   is held back by legal opt-outs and hub entries only, not by marketing exclusions.
 - Anonymous subscribers have no profile, email or phone: only the device checks apply. If the device now belongs to a known
   customer, that customer is checked.
-- If the check itself fails: the batch is undone and retried and the error is shown on the journey. Nothing is sent unchecked.
+- If the check itself fails: the step is tried again after 1, 5, 15 and 60 minutes, with the error in the person's path. Nothing is sent unchecked.
+- The check runs when the first person in the batch reaches a message, so batches without a message cost nothing. Where script 151 is
+  not installed, journeys work as before.
 - The "can receive" condition also respects web-push exclusions.
 
 ## 6. Database & API
-- **sql/154 (new):** the frequency cap counts distinct messages. For web push it reads `web_push_outbox` by `idempotency_key`
-  (queued + sending + delivered), as the journey limit already does. That table keeps 30 days, so web push caps are limited to 30 days.
-  Other channels keep the delivery log. Also `eligibility_mode(tenant)` (read) and `eligibility_mode_set(tenant, mode)`: permission
+- **sql/151 (edited in place; planned as 154):** it still has to be re-run everywhere, so this saves a script and an order to remember. The frequency cap counts distinct messages. For web push it reads `web_push_outbox` by `idempotency_key`
+  (queued + sending + delivered), as the journey limit already does. That table keeps 30 days; for a longer window,
+  older deliveries of one journey in the same hour count as one. Other channels keep the delivery log. Also `eligibility_mode(tenant)` (read) and `eligibility_mode_set(tenant, mode)`: permission
   checked on the tenant, audited, only `shadow` / `enforce` accepted.
 - **sql/181 (edited in place):** that file is re-run by its owners, so a separate override would be lost on the next run.
-- No new tables. No edge-function change. 154 must also be re-run after any re-run of 151.
+- **sql/184:** the report also lists "Sent. Blocking would skip it".
+- No new tables. No edge-function change. **Run order:** 150, 151, 181, 183, 184 (183 replaces a function of 181, so it always follows 181).
 
 ## 7. Cost
 ₹0. About 0.1 ms of database time per person per batch (*estimate* from the local measurement).
@@ -70,13 +73,13 @@ Cost grows per batch, not per person. The outbox already has an index for the pe
 | Fixing the count lets more real-time messages through | Correct behaviour, stated in the PR |
 | Slower batches | Speed test in the suite: 200 people, one check |
 
-Rollback: switch to Recording only (immediate). Full: run the previous 181 and re-run 151.
+Rollback: switch to Recording only (immediate). Full: run the previous 151, 181, 183 and 184.
 
 ## 10. Implementation plan
-1. sql/154: frequency-cap count, with a test that first shows today's fault (two devices, one message); mode functions.
+1. sql/151: frequency-cap count, with a test that first shows today's fault (two devices, one message); mode functions.
 2. sql/181: batch check, step result, "can receive" condition; tests for both modes, anonymous devices, two messages in one move, tenant isolation.
 3. Screens: strip and switch, message type on the step, reasons in the path and report; unit tests.
-4. Founder runs 154 then 181 on dev; one real journey in each mode; `/code-review`, `/security-review`; PR.
+4. Founder runs 150, 151, 181, 183, 184 on dev; one real journey in each mode; `/code-review`, `/security-review`; PR.
 
 ## 11. Acceptance criteria
 - One push to a customer with two devices counts as one message.

@@ -57,7 +57,7 @@ BEGIN
   res := res || jsonb_build_object('duration', x);
 
   -- per step: time spent, exits taken, reasons
-  WITH h AS MATERIALIZED (SELECT s.instance_id, s.node_id, s.event, s.at, s.details ->> 'out' AS out, left(coalesce(s.details ->> 'why', s.details ->> 'reason', s.details ->> 'error'), 200) AS why
+  WITH h AS MATERIALIZED (SELECT s.instance_id, s.node_id, s.event, s.at, s.details ->> 'out' AS out, left(coalesce(s.details ->> 'why', s.details ->> 'reason', s.details ->> 'error'), 200) AS why, left(s.details ->> 'would_skip', 200) AS would_skip
                           FROM public.journey_step_history s WHERE s.instance_id = ANY (ids) AND s.node_id IS NOT NULL),
   t AS (SELECT node_id, extract(epoch FROM max(at) FILTER (WHERE event IN ('passed', 'exited', 'failed')) - min(at))::float8 AS s FROM h GROUP BY instance_id, node_id)
   SELECT jsonb_build_object(
@@ -65,7 +65,9 @@ BEGIN
     'paths', (SELECT coalesce(jsonb_agg(to_jsonb(q) ORDER BY q.node, q.n DESC), '[]') FROM (SELECT h.node_id AS node, h.out, count(*) AS n, count(i.goal_reached_at) AS goal, count(*) FILTER (WHERE i.status = 'completed') AS completed
         FROM h JOIN public.journey_instances i ON i.id = h.instance_id WHERE h.event = 'passed' AND h.out IS NOT NULL AND h.out <> 'next' GROUP BY 1, 2) q),
     'problems', (SELECT coalesce(jsonb_agg(to_jsonb(q) ORDER BY q.n DESC), '[]') FROM (SELECT h.node_id AS node, h.event, h.why, count(*) AS n FROM h WHERE h.event IN ('skipped', 'failed', 'retry', 'exited') AND h.why IS NOT NULL
-        GROUP BY 1, 2, 3 ORDER BY 4 DESC LIMIT 20) q)) INTO x;
+        GROUP BY 1, 2, 3
+        UNION ALL SELECT h.node_id, 'would_skip', h.would_skip, count(*) FROM h WHERE h.event = 'queued' AND h.would_skip IS NOT NULL GROUP BY 1, 3  -- recording only (D-088)
+        ORDER BY 4 DESC LIMIT 20) q)) INTO x;
   res := res || x;
 
   -- messages: by day, by hour of the day

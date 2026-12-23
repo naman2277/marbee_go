@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   cleanCondition, csvCell, describeRule, fieldLabel, hubRowsToCsv, operatorsFor, parseDomains, parseValueList, ruleKindLabel,
-  suppressionReasonLabel, toConditionParams, validateCondition, validateRule, type HubRow, type RuleField,
+  suppressionReasonLabel, toConditionParams, validateCondition, validateRule, wouldSkipText, type HubRow, type RuleField,
 } from '../src/lib/preferences-model.ts';
 
 test('csvCell neutralises spreadsheet formulas and quotes', () => {
@@ -92,4 +92,8 @@ test('numbers and dates are not quoted in rule descriptions', () => {
   const d = describeRule({ kind: 'profile_condition', applies_to: 'all', channels: [],
     params: { match: 'all', conditions: [{ field: 'loyalty_points_balance', op: 'gt', value: '0' }, { field: 'city', op: 'equals', value: 'Pune' }] } });
   assert.equal(d, 'Loyalty points balance greater than 0 and City is "Pune" · all channels · marketing + transactional');
+});
+
+test('the blocking confirmation counts only people who can be reached', () => {
+  assert.equal(wouldSkipText('web push', { checked: 1000, eligible: 180, reasons: { no_contact: 800, manual: 5 }, rules: { r: 15 } }), 'By web push today: 20 of 200 people would be skipped.');
 });

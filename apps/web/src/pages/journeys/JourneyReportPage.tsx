@@ -143,7 +143,7 @@ function Body({ r, steps, metric, setMetric, map, inside, onPeople }: { r: Journ
       </SectionCard>}
 
       <SectionCard title="Why messages were not sent, and why people left or failed" action={<span className="text-xs text-slate-500">In this period.{sampled}</span>}>
-        <Table empty="Nothing to report: every message was sent and nobody left early or failed." head={['Reason', 'What happened', 'Step', 'People']} rows={r.problems.map((x) => [x.why, { skipped: 'Message not sent', failed: 'Failed', retry: 'Tried again', exited: 'Left early' }[x.event] ?? x.event, label(x.node).label, num(x.n)])} />
+        <Table empty="Nothing to report: every message was sent and nobody left early or failed." head={['Reason', 'What happened', 'Step', 'People']} rows={r.problems.map((x) => [x.why, { skipped: 'Message not sent', failed: 'Failed', retry: 'Tried again', exited: 'Left early', would_skip: 'Sent. Blocking would skip it' }[x.event] ?? x.event, label(x.node).label, num(x.n)])} />
       </SectionCard>
 
       <SectionCard title="Versions" action={<span className="text-xs text-slate-500">People who entered in this period</span>}>
