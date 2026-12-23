@@ -1380,7 +1380,14 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Many people at once:** a journey is one drawing; each person has their own visit with their own step and time. Measured on a PC, not on Supabase: 200,000 people inside one journey, report 0.7 s, a quiet engine minute under 0.1 s. Known limits: about 27,000 people a minute through a condition and a push on one engine line, and at most 800 AI or webhook calls a minute. Raise both only after measuring on dev.
 - **Cost:** none. **Rollback:** revert the commit; the function can stay or be dropped. **Tests:** `184_journey_report.test.mjs`.
 
-## D-088 · Stop asks what happens to the people inside (2026-12-24)
+## D-088 · Journeys use the one eligibility check (2026-12-23) — APPROVED by the founder 2026-12-23
+- **Problem:** journeys ignore the Suppression hub and suppression rules; campaigns only record matches and no screen says so; the frequency-cap rule counts one row per device, so one push to two devices counts twice. Spec: `specs/2026-12-23-journeys-eligibility.md` (extends D-056).
+- **Selected:** fix the count (sql/151, edited in place); one check per batch inside the journey engine (sql/181); a visible Recording only / Blocking switch for campaigns and journeys; marketing or transactional per message step.
+- **Rejected:** a check per person (about 90 times slower in the local measurement); a separate override of sql/181 (lost when 181 is re-run); blocking by default (would change live sends without warning).
+- **Cost:** ₹0. **Priority:** P1.
+- **Verdict (CTO):** APPROVE WITH CONDITIONS — recording stays the default; starts after the Journeys session's current work is merged; founder validates on dev.
+
+## D-089 · Stop asks what happens to the people inside (2026-12-24)
 
 - **Asked by the founder,** who clicked Stop and saw nothing happen. The question before stopping used the browser's own confirm box. A browser can block that box, and then the app took it as "Cancel" without a word. This is the likely cause, not a proven one. Journeys now ask inside the app: stop, publish, take a person out, delete a folder.
 - **Stop offers two ways.** *Let them finish:* nobody new enters, people inside go through the remaining steps, status "Stopped, people finishing", then "Stopped". *Take everybody out now:* everybody leaves at the step where they are; waits, AI calls and messages not sent yet are cancelled. The first 2,000 people leave at once, the engine takes out the rest.

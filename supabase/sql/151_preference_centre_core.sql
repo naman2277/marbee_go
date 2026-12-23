@@ -497,11 +497,30 @@ BEGIN
            AND e.event = 'failed' AND e.timestamp >= v_at - make_interval(days => v_days));
     ELSIF r.kind = 'frequency_cap' THEN
       v_n := (r.params ->> 'max')::int; v_days := (r.params ->> 'days')::int;
+      -- Messages, not devices (D-088): the delivery log has one web push row per device, so web push is counted from the
+      -- outbox, where one message to one person has one key. That also counts messages still in the queue.
+      -- The outbox keeps 30 days; for a longer window, older deliveries of one journey or send in the same hour count as one.
       UPDATE elig_tmp t SET reason = 'rule', layer = 'rule', rule_id = r.id, detail = r.name
-       WHERE t.reason IS NULL AND (SELECT count(*) FROM public.customer_delivery_log l
-         WHERE l.customer_id = t.customer_id AND l."timestamp" >= v_at - make_interval(days => v_days)
-           AND l.status NOT IN ('pending', 'excluded', 'failed', 'cancelled')
-           AND (COALESCE(r.params ->> 'scope', 'channel') = 'all' OR l.channel = p_channel)) >= v_n;
+       WHERE t.reason IS NULL AND
+         CASE WHEN COALESCE(r.params ->> 'scope', 'channel') = 'all' OR p_channel <> 'web_push' THEN
+           (SELECT count(*) FROM public.customer_delivery_log l
+             WHERE l.customer_id = t.customer_id AND l."timestamp" >= v_at - make_interval(days => v_days)
+               AND l.status NOT IN ('pending', 'excluded', 'failed', 'cancelled') AND l.channel <> 'web_push'
+               AND (COALESCE(r.params ->> 'scope', 'channel') = 'all' OR l.channel = p_channel)) ELSE 0 END
+         + CASE WHEN COALESCE(r.params ->> 'scope', 'channel') = 'all' OR p_channel = 'web_push' THEN
+           (SELECT count(DISTINCT o.idempotency_key) FROM public.web_push_outbox o
+             WHERE o.customer_id = t.customer_id AND o.tenant_id = p_tenant_id AND o.environment = p_environment
+               AND o.created_at >= v_at - make_interval(days => least(v_days, 30)) AND o.status IN ('queued', 'sending', 'delivered'))
+           -- Real-time messages are sent directly (channel-send): they are in the log only.
+           + (SELECT count(*) FROM public.customer_delivery_log l
+               WHERE l.customer_id = t.customer_id AND l.channel = 'web_push' AND l.delivery_id IS NULL AND l.status = 'delivered'
+                 AND l."timestamp" >= v_at - make_interval(days => least(v_days, 30))
+                 AND NOT EXISTS (SELECT 1 FROM public.web_push_outbox o WHERE o.customer_id = l.customer_id AND o.message_id::text = l.message_id))
+           + CASE WHEN v_days > 30 THEN
+             (SELECT count(DISTINCT (l.journey_id, date_trunc('hour', l."timestamp"))) FROM public.customer_delivery_log l
+               WHERE l.customer_id = t.customer_id AND l.channel = 'web_push' AND l.delivery_id IS NULL AND l.status = 'delivered'
+                 AND l."timestamp" >= v_at - make_interval(days => v_days) AND l."timestamp" < v_at - interval '30 days') ELSE 0 END
+           ELSE 0 END >= v_n;
     ELSIF r.kind = 'domain_block' THEN
       SELECT array_agg(public.pref__norm('domain', d)) INTO v_domains FROM jsonb_array_elements_text(r.params -> 'domains') d;
       UPDATE elig_tmp t SET reason = 'rule', layer = 'rule', rule_id = r.id, detail = r.name
@@ -993,6 +1012,35 @@ BEGIN
 END $$;
 
 -- What the one check said about each delivery (both modes), for the delivery report. RLS applies (invoker).
+-- Recording only ('shadow', the default) or Blocking ('enforce') for campaigns and journeys (D-088). Real-time messages always block.
+CREATE OR REPLACE FUNCTION public.eligibility_mode(p_tenant_id UUID)
+RETURNS TEXT LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+  IF auth.uid() IS NULL OR NOT COALESCE(public.user_has_permission(p_tenant_id, 'customers.read'), FALSE) THEN
+    RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'Permission denied: customers.read';
+  END IF;
+  RETURN (SELECT CASE WHEN t.settings ->> 'eligibility_v2' = 'enforce' THEN 'enforce' ELSE 'shadow' END FROM public.tenants t WHERE t.id = p_tenant_id);
+END $$;
+
+CREATE OR REPLACE FUNCTION public.eligibility_mode_set(p_tenant_id UUID, p_mode TEXT)
+RETURNS TEXT LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE v_old TEXT;
+BEGIN
+  IF auth.uid() IS NULL OR NOT COALESCE(public.user_has_permission(p_tenant_id, 'settings.manage'), FALSE) THEN
+    RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'Permission denied: settings.manage';
+  END IF;
+  IF p_mode IS NULL OR p_mode NOT IN ('shadow', 'enforce') THEN
+    RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Mode must be shadow or enforce';
+  END IF;
+  SELECT COALESCE(t.settings ->> 'eligibility_v2', 'shadow') INTO v_old FROM public.tenants t WHERE t.id = p_tenant_id FOR UPDATE;
+  IF v_old IS DISTINCT FROM p_mode THEN
+    UPDATE public.tenants SET settings = COALESCE(settings, '{}'::jsonb) || jsonb_build_object('eligibility_v2', p_mode) WHERE id = p_tenant_id;
+    INSERT INTO public.audit_logs (tenant_id, environment, user_id, action, resource_type, resource_id, metadata)
+    VALUES (p_tenant_id, 'production', auth.uid(), 'update', 'eligibility_mode', p_tenant_id, jsonb_build_object('from', v_old, 'to', p_mode));
+  END IF;
+  RETURN p_mode;
+END $$;
+
 CREATE OR REPLACE FUNCTION public.campaign_delivery_eligibility(p_delivery_ids UUID[])
 RETURNS TABLE (delivery_id UUID, reason_code TEXT, enforced BOOLEAN, n BIGINT)
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path = public, pg_temp AS $$
@@ -1027,6 +1075,7 @@ BEGIN
   END IF;
   FOREACH f IN ARRAY ARRAY[
     'public.eligibility_check(uuid, text, text, text, uuid, uuid[])', 'public.eligibility_summary(uuid, text, text, text)',
+    'public.eligibility_mode(uuid)', 'public.eligibility_mode_set(uuid, text)',
     'public.sub_services_overview(uuid, text)', 'public.sub_service_stats(uuid, integer)',
     'public.sub_members(uuid, text, text, integer, integer)',
     'public.suppression_hub(uuid, text, text, text, text, integer, integer, boolean)',
@@ -1055,6 +1104,7 @@ $g$;
 -- ALTER FUNCTION public.campaign_delivery_suppress_v1(uuid) RENAME TO campaign_delivery_suppress;
 --   (then re-run its GRANT/REVOKE lines from 105/111)
 -- DROP FUNCTION IF EXISTS public.suppression_rule_fields(), public.pref__rule_predicate(text, jsonb), public.pref__field_kind(text);
+-- DROP FUNCTION IF EXISTS public.eligibility_mode(uuid), public.eligibility_mode_set(uuid, text);
 -- DROP FUNCTION IF EXISTS public.campaign_delivery_eligibility(uuid[]), public.consent_log(uuid, integer),
 --   public.suppression_rule_reorder(uuid, text, uuid[]), public.suppression_rule_delete(uuid),
 --   public.suppression_rule_save(uuid, text, uuid, text, text, jsonb, text, text[], boolean), public.suppression_remove(uuid),

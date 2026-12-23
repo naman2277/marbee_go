@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS public.journey_runtime (
   state_changed_by UUID,
   served_at       TIMESTAMPTZ   -- when people were last moved: journeys take turns
 );
--- Stopped, but people inside may finish (D-088): closed for the engine, "stopping" in the app, stopped once everybody is through.
+-- Stopped, but people inside may finish (D-089): closed for the engine, "stopping" in the app, stopped once everybody is through.
 ALTER TABLE public.journey_runtime ADD COLUMN IF NOT EXISTS stopping BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX IF NOT EXISTS idx_journey_runtime_tenant ON public.journey_runtime (tenant_id, environment);
 CREATE INDEX IF NOT EXISTS idx_journey_runtime_entry ON public.journey_runtime (next_entry_at) WHERE state = 'live' AND next_entry_at IS NOT NULL;
@@ -891,6 +891,27 @@ END $$;
 -- ---------------------------------------------------------------------------
 -- 5. Moving one person
 -- ---------------------------------------------------------------------------
+-- Why this person may not be messaged now, from the one eligibility check (D-088, script 151): Suppression hub, consent and rules. NULL = may be messaged.
+-- The first person in a batch who reaches a message has the whole batch checked in one call (one call per person is about 90 times slower).
+-- journey.batch = the people of this batch; journey.checked = {purpose: {customer: reason or null}}. Both last for one batch only.
+-- NULL where script 151 is not installed, and for a device without a known customer (it has no address and no profile).
+CREATE OR REPLACE FUNCTION public.journey__blocked(p_i public.journey_instances, p_purpose TEXT)
+RETURNS TEXT LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+DECLARE c JSONB; me TEXT := p_i.customer_id::text; ids UUID[] := ARRAY[p_i.customer_id]; found JSONB;
+BEGIN
+  IF me IS NULL OR to_regprocedure('public.eligibility_check_internal(uuid,text,text,text,uuid,uuid[],timestamptz)') IS NULL THEN RETURN NULL; END IF;
+  c := coalesce(nullif(current_setting('journey.checked', TRUE), ''), '{}')::jsonb;
+  IF NOT coalesce(c -> p_purpose ? me, FALSE) THEN
+    IF NOT c ? p_purpose THEN ids := ids || coalesce(nullif(current_setting('journey.batch', TRUE), ''), '{}')::uuid[]; END IF;
+    SELECT jsonb_object_agg(e.customer_id, CASE WHEN e.eligible OR e.reason_code = 'no_contact' THEN NULL  -- the device was checked just before
+        ELSE public.eligibility_reason_label(e.reason_code) || CASE WHEN e.reason_code = 'rule' THEN coalesce(': ' || e.detail, '') ELSE '' END END) INTO found
+    FROM public.eligibility_check_internal(p_i.tenant_id, p_i.environment, 'web_push', p_purpose, NULL, ids, NULL) e;
+    c := c || jsonb_build_object(p_purpose, coalesce(c -> p_purpose, '{}') || found);
+    PERFORM set_config('journey.checked', c::text, TRUE);
+  END IF;
+  RETURN c -> p_purpose ->> me;
+END $$;
+
 -- Queue one push at the moment of sending. All checks happen here, not when the person entered.
 -- Returns {r: queued|skipped|hold, ...}. In a test nothing is queued.
 CREATE OR REPLACE FUNCTION public.journey__push(p_i public.journey_instances, p_node_id TEXT, p_node JSONB, p_settings JSONB, p_vars JSONB, p_test BOOLEAN)
@@ -898,8 +919,13 @@ RETURNS JSONB LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 DECLARE
   tz TEXT := p_settings ->> 'timezone'; cfg JSONB := p_node -> 'config'; devs UUID[]; until_at TIMESTAMPTZ; cap JSONB := p_settings -> 'frequency_cap';
   n INT; room INT; most INT; content JSONB; prov UUID; msgs TEXT[]; ikey TEXT := 'j:' || p_i.id || ':' || public.journey__node_key(p_node_id); day DATE := (timezone('utc', now()))::date;
+  purpose TEXT := CASE WHEN p_node -> 'config' ->> 'purpose' = 'transactional' THEN 'transactional' ELSE 'marketing' END; no TEXT; would JSONB := '{}';
+  -- Blocking or Recording only: one setting for campaigns and journeys (eligibility_mode_set, script 151).
+  blocking BOOLEAN := coalesce((SELECT t.settings ->> 'eligibility_v2' = 'enforce' FROM public.tenants t WHERE t.id = p_i.tenant_id), FALSE)
+    AND to_regprocedure('public.eligibility_check_internal(uuid,text,text,text,uuid,uuid[],timestamptz)') IS NOT NULL;
 BEGIN
-  IF EXISTS (SELECT 1 FROM public.exclusions x WHERE x.tenant_id = p_i.tenant_id AND x.environment = p_i.environment AND x.customer_id = p_i.customer_id
+  -- When blocking, the check below decides for a transactional message: a marketing exclusion does not hold it back, a legal opt-out does.
+  IF NOT (blocking AND purpose = 'transactional') AND EXISTS (SELECT 1 FROM public.exclusions x WHERE x.tenant_id = p_i.tenant_id AND x.environment = p_i.environment AND x.customer_id = p_i.customer_id
       AND (x.channel IS NULL OR x.channel = 'web_push') AND x.start_date <= current_date AND (x.end_date IS NULL OR x.end_date >= current_date)) THEN
     RETURN '{"r":"skipped","why":"Opted out or on the exclusion list"}';
   END IF;
@@ -908,8 +934,11 @@ BEGIN
       AND (p_i.context -> '_devs' IS NULL OR p_i.context -> '_devs' ? w.id::text)  -- entered from an audience of devices
       AND w.subscription_status = 'active' AND coalesce(w.permission_status, 'granted') = 'granted' ORDER BY w.last_seen DESC NULLS LAST LIMIT 20) w;
   IF devs IS NULL THEN RETURN jsonb_build_object('r', 'skipped', 'why', CASE WHEN p_i.subscriber_id IS NOT NULL OR p_i.context ? '_devs' THEN 'The device they entered with does not accept web push (unsubscribed, blocked or expired)' ELSE 'No device that accepts web push' END); END IF;
+  no := public.journey__blocked(p_i, purpose);
+  IF no IS NOT NULL AND blocking THEN RETURN jsonb_build_object('r', 'skipped', 'why', no); END IF;
+  IF no IS NOT NULL THEN would := jsonb_build_object('would_skip', no); END IF;  -- recording only: sent, with a note
   content := public.push_render_content(cfg -> 'content', p_vars, tz, p_node ->> 'label');
-  IF p_test THEN RETURN jsonb_build_object('r', 'queued', 'devices', cardinality(devs), 'title', content ->> 'title', 'body', content ->> 'body', 'url', content ->> 'click_url'); END IF;
+  IF p_test THEN RETURN jsonb_build_object('r', 'queued', 'devices', cardinality(devs), 'title', content ->> 'title', 'body', content ->> 'body', 'url', content ->> 'click_url') || would; END IF;
 
   until_at := public.journey__quiet_until(p_settings, tz, now());
   IF until_at IS NOT NULL THEN RETURN jsonb_build_object('r', 'hold', 'until', until_at, 'why', 'Quiet hours'); END IF;
@@ -954,7 +983,11 @@ BEGIN
     SELECT array_agg(o.message_id::text) INTO msgs FROM public.web_push_outbox o
     WHERE o.tenant_id = p_i.tenant_id AND o.environment = p_i.environment AND o.idempotency_key = ikey;
   END IF;
-  RETURN jsonb_build_object('r', 'queued', 'devices', cardinality(msgs), 'title', content ->> 'title', 'body', content ->> 'body', 'url', content ->> 'click_url', 'msgs', to_jsonb(msgs));
+  -- Another message to this person in the same batch is checked again, so message limits see this one.
+  IF coalesce(current_setting('journey.checked', TRUE), '') <> '' THEN
+    PERFORM set_config('journey.checked', (SELECT coalesce(jsonb_object_agg(k, v - coalesce(p_i.customer_id::text, '')), '{}')::text FROM jsonb_each(current_setting('journey.checked')::jsonb) z(k, v)), TRUE);
+  END IF;
+  RETURN jsonb_build_object('r', 'queued', 'devices', cardinality(msgs), 'title', content ->> 'title', 'body', content ->> 'body', 'url', content ->> 'click_url', 'msgs', to_jsonb(msgs)) || would;
 END $$;
 
 -- The messages after an offer carry it, as in campaigns (decision_message_sync, script 204): this is how the decision engine learns that the
@@ -1094,7 +1127,7 @@ BEGIN
               IF i.subscriber_id IS NOT NULL THEN b := sub.subscription_status = 'active' AND coalesce(sub.permission_status, 'granted') = 'granted';
               ELSE EXECUTE 'SELECT EXISTS (SELECT 1 FROM public.customers c WHERE c.id = $3 AND ' || public.audience__reach('web_push') || ')' INTO b USING i.tenant_id, i.environment, i.customer_id; END IF;
               b := b AND NOT EXISTS (SELECT 1 FROM public.exclusions e WHERE e.tenant_id = i.tenant_id AND e.environment = i.environment AND e.customer_id = i.customer_id
-                AND e.channel IS NULL AND e.start_date <= current_date AND (e.end_date IS NULL OR e.end_date >= current_date));
+                AND (e.channel IS NULL OR e.channel = 'web_push') AND e.start_date <= current_date AND (e.end_date IS NULL OR e.end_date >= current_date));
             WHEN 'event' THEN
               since := CASE WHEN cfg ->> 'since' = 'days' THEN now() - make_interval(days => (cfg ->> 'days')::int) ELSE i.entered_at END;
               x := public.journey__did(i, sub.ecid, cfg ->> 'event_type', cfg -> 'rules', since, 'infinity', TRUE);
@@ -1610,7 +1643,7 @@ BEGIN
   -- Shared lock: Pause and Stop wait for this batch and nothing moves after them.
   SELECT * INTO r FROM public.journey_runtime WHERE journey_id = p_journey FOR SHARE;
   IF NOT FOUND OR r.state NOT IN ('live', 'closed', 'stopped') THEN RETURN 0; END IF;
-  PERFORM set_config('journey.push_room', '', TRUE);
+  PERFORM set_config('journey.push_room', '', TRUE), set_config('journey.checked', '', TRUE), set_config('journey.batch', '', TRUE);
 
   IF r.state = 'stopped' THEN
     ids := ARRAY(SELECT id FROM public.journey_instances WHERE journey_id = p_journey AND published_version_id IS NOT NULL AND status IN ('entered', 'active', 'waiting')
@@ -1622,6 +1655,7 @@ BEGIN
     SELECT * FROM public.journey_instances WHERE journey_id = p_journey AND published_version_id IS NOT NULL AND status IN ('entered', 'active', 'waiting') AND next_run_at <= now()
     ORDER BY next_run_at LIMIT p_limit FOR UPDATE SKIP LOCKED) q;
   IF people IS NULL THEN RETURN 0; END IF;
+  PERFORM set_config('journey.batch', ARRAY(SELECT DISTINCT p.customer_id FROM unnest(people) p WHERE p.customer_id IS NOT NULL)::text, TRUE);
 
   FOREACH i IN ARRAY people LOOP
     n := n + 1;

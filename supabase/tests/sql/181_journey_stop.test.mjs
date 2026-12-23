@@ -1,4 +1,4 @@
-// Stopping a journey (D-088): let the people inside finish, or take everybody out now.
+// Stopping a journey (D-089): let the people inside finish, or take everybody out now.
 // Run: node supabase/tests/sql/181_journey_stop.test.mjs
 import { setup, push } from './_journey_harness.mjs';
 const T = await setup();
