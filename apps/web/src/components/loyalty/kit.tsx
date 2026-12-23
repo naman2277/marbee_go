@@ -157,8 +157,8 @@ export function Check({ label, hint, checked, onChange, disabled }: { label: str
   );
 }
 
-/** Dialog on the right (long forms) or in the centre. Esc closes; focus stays inside and returns afterwards. */
-export function Dialog({ title, description, onClose, children, footer, side, wide, icon, preview }: { title: string; description?: string; onClose: () => void; children: ReactNode; footer?: ReactNode; side?: boolean; wide?: boolean; icon?: LucideIcon; /** shown beside the form on wide screens */ preview?: ReactNode }) {
+/** The whole screen (`full`, for settings and details) or a box in the centre. The cross is at the top right. Esc closes the top one; focus stays inside and returns afterwards. */
+export function Dialog({ title, description, onClose, children, footer, full, wide, icon, preview }: { title: string; description?: string; onClose: () => void; children: ReactNode; footer?: ReactNode; full?: boolean; wide?: boolean; icon?: LucideIcon; /** shown beside the form on wide screens */ preview?: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const id = useId();
   const close = useRef(onClose);
@@ -168,6 +168,7 @@ export function Dialog({ title, description, onClose, children, footer, side, wi
     const items = () => Array.from(box.current?.querySelectorAll<HTMLElement>('button, a[href], input, select, textarea') ?? []).filter((el) => !el.hasAttribute('disabled') && el.offsetParent !== null);
     (box.current?.querySelector<HTMLElement>('[data-body] input, [data-body] select, [data-body] textarea') ?? items()[0])?.focus();
     const key = (e: KeyboardEvent) => {
+      if ([...document.querySelectorAll('[role="dialog"]')].pop() !== box.current) return;
       if (e.key === 'Escape') close.current();
       if (e.key !== 'Tab') return;
       const all = items();
@@ -179,13 +180,18 @@ export function Dialog({ title, description, onClose, children, footer, side, wi
     return () => { document.removeEventListener('keydown', key); before?.focus(); };
   }, []);
   return (
-    <div className={cn('fixed inset-0 z-50 flex bg-slate-950/50 backdrop-blur-[2px]', side ? 'justify-end' : 'items-center justify-center p-4')} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div ref={box} role="dialog" aria-modal="true" aria-labelledby={id} className={cn('flex flex-col bg-white shadow-xl', side ? cn('h-full w-full', preview ? 'max-w-5xl' : 'max-w-2xl') : cn('max-h-[90vh] w-full rounded-2xl', wide ? 'max-w-3xl' : 'max-w-lg'))}>
+    <div className={cn('fixed inset-0 z-50 flex bg-slate-950/50 backdrop-blur-[2px]', !full && 'items-center justify-center p-4')} onMouseDown={(e) => { if (!full && e.target === e.currentTarget) onClose(); }}>
+      <div ref={box} role="dialog" aria-modal="true" aria-labelledby={id} className={cn('flex flex-col bg-white shadow-xl', full ? 'h-full w-full' : cn('max-h-[90vh] w-full rounded-2xl', wide ? 'max-w-3xl' : 'max-w-lg'))}>
         <div className="flex items-center gap-3 border-b border-slate-200 px-6 py-4">
           {icon && <IconTile icon={icon} />}<div className="min-w-0 flex-1"><h2 id={id} className="text-lg font-semibold text-slate-900">{title}</h2>{description && <p className="mt-0.5 text-sm text-slate-600">{description}</p>}</div>
-          <button type="button" aria-label="Close" onClick={onClose} className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button>
+          <button type="button" aria-label="Close" onClick={onClose} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-brand-600"><X className="h-6 w-6" /></button>
         </div>
-        <div className="flex min-h-0 flex-1"><div data-body className={cn('min-w-0 flex-1 overflow-y-auto px-6 py-5', preview && 'bg-slate-50')}>{children}</div>{preview && <aside aria-label="Preview" className="hidden w-80 shrink-0 overflow-y-auto border-l border-slate-200 bg-white p-5 lg:block">{preview}</aside>}</div>
+        <div className={cn('min-h-0 flex-1 overflow-y-auto px-6 py-5', full && 'bg-slate-50 py-8')}>
+          <div className={cn(full && 'mx-auto flex items-start gap-8', full && (preview ? 'max-w-6xl' : 'max-w-3xl'))}>
+            <div data-body className="min-w-0 flex-1">{children}</div>
+            {preview && <aside aria-label="Preview" className="sticky top-0 hidden w-80 shrink-0 lg:block">{preview}</aside>}
+          </div>
+        </div>
         {footer && <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 px-6 py-4">{footer}</div>}
       </div>
     </div>

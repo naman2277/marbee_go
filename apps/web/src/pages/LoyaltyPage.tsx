@@ -267,11 +267,11 @@ function MemberDialog({ program, member, canEdit, onClose }: { program: string; 
   });
   const flip = useMutation({ mutationFn: () => setMemberStatus(tenantId, environment, member.id, status === 'active' ? 'suspended' : 'active'), onSuccess: () => { setStatus(status === 'active' ? 'suspended' : 'active'); setSuspend(false); refresh(); } });
   return (
-    <Dialog side title={member.name ?? member.email ?? 'Member'} icon={Award} description={`Member since ${day(member.enrolled_at)}`} onClose={onClose}
+    <Dialog full title={member.name ?? member.email ?? 'Member'} icon={Award} description={`Member since ${day(member.enrolled_at)}`} onClose={onClose}
       footer={<><Link to={`/customers/${member.customer_id}`} className="mr-auto text-sm font-medium text-brand-600 hover:underline">Open customer profile</Link>{canEdit && <Button variant="secondary" disabled={flip.isPending} onClick={() => (status === 'active' ? setSuspend(true) : flip.mutate())}>{status === 'active' ? 'Suspend member' : 'Make active again'}</Button>}</>}>
       <div className="mb-6"><MemberCard program={program} name={member.name ?? member.email ?? 'Member'} tier={member.tier ?? 'No tier'} color={member.tier_color ?? '#94a3b8'} points={num(balance)} note={member.expiring_30d ? `${num(member.expiring_30d)} expire in 30 days` : `${num(member.lifetime)} earned in total`} /></div>
       {canEdit && status === 'active' && (
-        <form className="mb-6 rounded-xl border border-slate-200 p-4" onSubmit={(e) => { e.preventDefault(); change.mutate(); }}>
+        <form className="mb-6 rounded-xl border border-slate-200 bg-white p-4" onSubmit={(e) => { e.preventDefault(); change.mutate(); }}>
           <h3 className="mb-3 text-sm font-semibold text-slate-900">Change points</h3>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="What">{(id) => <select id={id} className={inputClass} value={action} onChange={(e) => setAction(e.target.value as typeof action)}><option value="bonus">Give bonus points</option><option value="redeem">Use points</option><option value="adjust">Correct a mistake</option></select>}</Field>
@@ -286,7 +286,7 @@ function MemberDialog({ program, member, canEdit, onClose }: { program: string; 
       )}
       <h3 className="mb-2 text-sm font-semibold text-slate-900">Points history</h3>
       {ledger.isPending ? <Loading rows={3} /> : ledger.isError ? <ErrorState error={ledger.error} onRetry={() => void ledger.refetch()} /> : ledger.data.length === 0 ? <p className="text-sm text-slate-500">Nothing yet.</p> : (
-        <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+        <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
           {ledger.data.map((l) => (
             <li key={l.id} className="flex items-start gap-3 px-4 py-3 text-sm">
               <span aria-hidden className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-base font-bold ring-1 ${TONE[l.points < 0 ? 'rose' : l.points > 0 ? 'emerald' : 'slate'].tile}`}>{l.points < 0 ? '−' : l.points > 0 ? '+' : '='}</span><div className="flex-1"><p className="font-medium text-slate-900">{ENTRY[l.entry_type] ?? l.entry_type}</p><p className="text-xs text-slate-500">{day(l.created_at)}{l.reason ? ` · ${l.reason}` : ''}{l.reference ? ` · order ${l.reference}` : ''}{l.expires_at && l.points > 0 ? ` · expires ${day(l.expires_at)}` : ''}</p></div>
