@@ -1379,3 +1379,11 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **How:** one read-only function, `journey_report` (SQL 184), for members who may read journeys. Counts cover everybody in the period. Times, ways and reasons use the newest 5,000 people, and the page says so.
 - **Many people at once:** a journey is one drawing; each person has their own visit with their own step and time. Measured on a PC, not on Supabase: 200,000 people inside one journey, report 0.7 s, a quiet engine minute under 0.1 s. Known limits: about 27,000 people a minute through a condition and a push on one engine line, and at most 800 AI or webhook calls a minute. Raise both only after measuring on dev.
 - **Cost:** none. **Rollback:** revert the commit; the function can stay or be dropped. **Tests:** `184_journey_report.test.mjs`.
+
+## D-090 · AI steps write a text also when the person's name is unknown (2026-12-24)
+
+- **Problem (seen on dev):** a prompt with only `{{first_name}}` skipped 10 of 11 people, because anonymous push subscribers have no name. They got the fallback text.
+- **Now:** when all blank fields are personal details (name, city, country, language, age and so on), the AI is called and told the value is unknown: write without it, never print the placeholder, never make up a value.
+- **Not changed:** when what the text is about is blank (a review, a ticket, a product, or `{{name}}`, which can be a product), the AI is still not called. Translate and Classify still need their input.
+- **Applies to** AI Generate and AI Personalize in campaigns, pipelines and journeys. **Cost:** one AI call more for each such person; "Max rows" still caps it.
+- **Rollback:** revert the commit and deploy `journey-worker` and `pipeline-run-worker` again. No SQL.

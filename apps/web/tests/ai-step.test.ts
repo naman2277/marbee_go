@@ -271,3 +271,29 @@ test('Error reasons and safe log text (no keys)', () => {
   assert.equal(s.includes('AIzaSy'), false);
   assert.match(s, /key=\*\*\*/);
 });
+
+test('Blank personal details: an anonymous person still gets a text; blank content is still not sent', async () => {
+  const d = deps(() => '{"text":"Happy holidays!"}');
+  const run = (type: string, config: Record<string, unknown>, row: Record<string, unknown>) =>
+    runAiStep(ctxFor(creditsDb()), { id: 'n', type, config }, { rows: [row], truncated: false }, d);
+  let r = await run('ai_generate', { prompt: 'Write a holiday push. {{first_name}}', output_field: 'Push_content', output_fallback: 'Hello buddy' }, { id: 1 });
+  assert.equal(r.branches.done.rows[0].Push_content, 'Happy holidays!');
+  const system = (row: Record<string, unknown>) => buildMessages(aiTask('ai_generate', { prompt: 'Hi {{first_name}}' }), row).system;
+  assert.match(system({}), /unknown: write naturally without it/);
+  assert.doesNotMatch(system({ first_name: 'Asha' }), /is unknown/, 'nothing changes when the values are there');
+  r = await run('ai_personalize', { template: 'Greet {{customer.first_name}} from {{city}}' }, { first_name: '  ', city: null });
+  assert.equal(r.branches.done.rows.length, 1);
+  assert.equal(d.calls.length, 2);
+
+  for (const [type, config] of [
+    ['ai_generate', { prompt: 'Summarise {{review}}' }],
+    ['ai_generate', { prompt: 'Describe {{product_name}} for {{first_name}}' }],
+    ['ai_generate', { prompt: 'Describe {{name}}' }],
+    ['ai_translate', { input_field: 'review', target_lang: 'hi' }],
+    ['ai_classify', { input_field: 'first_name', categories: 'A\nB' }],
+  ] as const) {
+    r = await run(type, config, { review: '', first_name: '', product_name: null });
+    assert.equal(r.branches.failed.rows[0]?._ai_error, 'empty_input', JSON.stringify(config));
+  }
+  assert.equal(d.calls.length, 2, 'none of those called the AI');
+});
