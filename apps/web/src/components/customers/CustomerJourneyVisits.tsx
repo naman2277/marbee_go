@@ -23,7 +23,7 @@ export function CustomerJourneyVisits({ customerId }: { customerId: string }) {
           <button type="button" aria-expanded={open === v.id} onClick={() => setOpen(open === v.id ? null : v.id)} className="flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800">
             <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', open === v.id && 'rotate-180')} />{open === v.id ? 'Hide the path' : 'Show the path'}
           </button>
-          {open === v.id && <div className="mt-4"><PathTimeline history={v.history} messages={v.messages} /></div>}
+          {open === v.id && <div className="mt-4"><PathTimeline history={v.history} messages={v.messages} values={v.values} /></div>}
         </li>
       ))}
     </ul>

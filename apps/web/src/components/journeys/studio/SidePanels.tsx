@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { CircleAlert, CircleCheck, Loader2, Search, TriangleAlert, X } from 'lucide-react';
-import { searchProfiles, stepOuts, txt, type CheckResult, type JourneyNode, type JourneySettings, type Problem, type TestResult } from '@/lib/journey-engine';
+import { forDevices, searchProfiles, searchSubscribers, stepOuts, txt, type CheckResult, type JourneyNode, type JourneySettings, type Problem, type TestResult } from '@/lib/journey-engine';
 import { AudiencePick, EventPick } from './StepInspector';
 import { Check, Field, INPUT, Pick } from './fields';
 import { PathTimeline } from './VisitPath';
@@ -81,7 +81,9 @@ export function TestPanel({ nodes, tenantId, environment, onRun, onClose, onPath
   const [event, setEvent] = useState('');
   const [res, setRes] = useState<TestResult | null>(null);
   const [state, setState] = useState<{ busy: boolean; error: string }>({ busy: false, error: '' });
-  const found = useQuery({ queryKey: ['journey-test-profiles', tenantId, environment, q], queryFn: () => searchProfiles(tenantId, environment, q), staleTime: 30_000, retry: false });
+  const entry = nodes.find((n) => n.data.stepType === 'entry')?.data;
+  const devices = entry ? forDevices('entry', entry.config) : false;
+  const found = useQuery({ queryKey: ['journey-test-profiles', tenantId, environment, q, devices], queryFn: () => (devices ? searchSubscribers : searchProfiles)(tenantId, environment, q), staleTime: 30_000, retry: false });
   const forks = nodes.filter((n) => ['wait_event', 'webhook', 'ai_generate', 'ai_classify', 'best_offer', 'condition'].includes(n.data.stepType));
   const byEvent = nodes.find((n) => n.data.stepType === 'entry')?.data.config.kind === 'event';
   const label = new Map(nodes.map((n) => [n.id, n.data]));
@@ -95,9 +97,9 @@ export function TestPanel({ nodes, tenantId, environment, onRun, onClose, onPath
   return (
     <Panel title="Test with profiles" onClose={onClose}>
       <p className="rounded-lg bg-sky-50 px-3 py-2 text-[11px] leading-snug text-sky-900">Nothing is sent, called or saved. Waits are skipped and shown with the time they would end.</p>
-      <Group title="Profiles (up to 10)">
-        <span className="relative block"><Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-gray-400" /><input aria-label="Search profiles" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Name, email or mobile" className={`${INPUT} pl-8`} /></span>
-        {found.error ? <p role="alert" className="text-[11px] text-red-700">{found.error.message}</p> : found.isLoading ? <p className="text-[11px] text-gray-500">Loading…</p> : !found.data?.length ? <p className="text-[11px] text-gray-500">No profile found.</p> : (
+      <Group title={devices ? 'Web push subscribers (up to 10)' : 'Profiles (up to 10)'}>
+        <span className="relative block"><Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-gray-400" /><input aria-label={devices ? 'Search subscribers' : 'Search profiles'} value={q} onChange={(e) => setQ(e.target.value)} placeholder={devices ? 'Browser or operating system' : 'Name, email or mobile'} className={`${INPUT} pl-8`} /></span>
+        {found.error ? <p role="alert" className="text-[11px] text-red-700">{found.error.message}</p> : found.isLoading ? <p className="text-[11px] text-gray-500">Loading…</p> : !found.data?.length ? <p className="text-[11px] text-gray-500">{devices ? 'No subscriber found.' : 'No profile found.'}</p> : (
           <ul className="max-h-40 space-y-0.5 overflow-y-auto">{found.data.map((c) => <li key={c.id}><label className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-xs hover:bg-gray-50"><input type="checkbox" checked={picked.some((x) => x.id === c.id)} disabled={picked.length >= 10 && !picked.some((x) => x.id === c.id)} onChange={(e) => setPicked((v) => (e.target.checked ? [...v, c] : v.filter((x) => x.id !== c.id)))} /><span className="truncate">{c.name}{c.email && c.email !== c.name && <span className="text-gray-400"> {c.email}</span>}</span></label></li>)}</ul>
         )}
         {picked.length > 0 && <p className="text-[11px] text-gray-600">Chosen: {picked.map((x) => x.name).join(', ')}</p>}
@@ -112,7 +114,7 @@ export function TestPanel({ nodes, tenantId, environment, onRun, onClose, onPath
       {state.error && <p role="alert" className="text-xs text-red-700">{state.error}</p>}
       {res && !res.ok && <ul className="space-y-1 text-xs text-red-700">{res.errors.map((e, i) => <li key={i}>{e.message}</li>)}</ul>}
       {res?.people?.map((p) => (
-        <details key={p.customer_id} open={res.people!.length === 1} onToggle={(e) => e.currentTarget.open && onPath(p.steps.map((s) => s.n))} className="rounded-xl border border-gray-200 p-3">
+        <details key={p.id ?? p.customer_id} open={res.people!.length === 1} onToggle={(e) => e.currentTarget.open && onPath(p.steps.map((s) => s.n))} className="rounded-xl border border-gray-200 p-3">
           <summary className="cursor-pointer text-xs font-semibold text-gray-900">{p.name}</summary>
           <div className="mt-3"><PathTimeline history={p.steps.map((s) => ({ node_id: s.n, label: label.get(s.n)?.label ?? null, type: label.get(s.n)?.stepType ?? null, event: s.e, at: '', details: s.d }))} /></div>
         </details>
