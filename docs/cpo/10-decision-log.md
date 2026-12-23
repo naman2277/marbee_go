@@ -1230,3 +1230,42 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
   `journeys.write` or `journeys.publish`. A Data Engineer keeps full use of pipelines without a campaign, can open a campaign's
   workflow but not change it, and can still pause or stop its runs through the server functions of 106 (not from the read-only page).
 - **Not covered:** pipelines without a campaign can still be changed by every member; see SEC-27. **Cost:** none. **Rollback:** SQL header of 182.
+
+## D-075 · Loyalty, offers, vouchers and one decision engine (2026-12-23)
+
+(072 to 074 are left free for the journeys work running at the same time.)
+
+- **Verdict:** APPROVE (founder request). Priority P1. **Supersedes the part of D-004** that froze Loyalty/Coupons and
+  Decisioning/Offers, and D-050's "ranking runs in the worker". The other modules of D-004 stay frozen.
+- **Why now:** the founder asked for it. The audit found vouchers that exist only in a browser, no points ledger, and two security faults.
+- **One engine:** a database function decides for one customer or a batch. The v2, v3, `decide_best_offer` and browser engines are
+  retired. Existing offer policies keep their names, so workflows keep working.
+- **"Do nothing" is a real answer.** An offer must be expected to earn more than it costs, compared with leaving the customer alone.
+- **Hard rules come before any model:** consent, limits, budget, stock, margin floor. Unknown means unknown: no value is ever made up.
+- **Honest levels:** starting assumptions → early data → trained model, shown on every decision. No paid service, no new database.
+- **Fairness:** gender and age are never used, also not in an offer's own rules: such an offer is not given and the reason says so.
+- **Points ledger:** a balance is always the sum of its entries. Refunds may take a balance below zero. Merging two members adds
+  their points (spec §8).
+- **Budgets are strict:** each open offer holds its cost until used or expired.
+- **Not built:** product recommendations (no catalogue), creating codes inside a shop (codes are uploaded or exported), redeeming from a till by API.
+- **Cost:** none. **Rollback:** headers of SQL 200 to 204. **Spec:** `specs/2026-12-decision-engine.md`.
+
+## D-076 · Decision engine: stricter after two independent checks (2026-12-23)
+
+- **Verdict:** APPROVE. Adds to D-075; where they differ, this entry counts.
+- **Why:** a data-science review and an independent tester, neither of whom wrote the code, found 10 and 13 faults. All 23 were handled.
+- **Budgets:** D-075 said a budget is strict. Precisely: Marbee never *promises* more than the budget, and refuses a code entered in Marbee that no
+  longer fits. A discount the brand's own shop already gave is recorded, even if it passes the budget.
+- **"It works" needs stronger proof** (2.8 standard errors), because results are looked at many times. Without clear evidence the engine does nothing.
+- **Goal "profit" needs a margin.** Older policies without one become "sales value", which is what they really counted.
+- **A failed order amount is "unknown"**, never a reason for a job to stop for all workspaces.
+- **Cost:** none. **Rollback:** as in D-075. **Evidence:** `specs/2026-12-decision-test-report.md`.
+
+## D-077 · Loyalty and decision screens: the rich look is back (2026-12-23)
+
+- **Verdict:** APPROVE. Changes only how the screens of D-075 look; the engine and the SQL stay the same.
+- **Why:** the founder found the new screens too basic next to the old ones, and was right: plain tables had replaced the banner, cards and pictures.
+- **What:** one dark banner with the four areas; offers as picture cards (a list is one click away); vouchers as tickets with their codes beside them; a
+  tier ladder and member card; a live preview beside every form; the best next action and the results as large panels.
+- **Kept:** brand indigo for the main action, text of 12px or more, and no number on a screen that does not come from the database.
+- **Cost:** none. **Rollback:** revert the commit; no SQL or function is involved.

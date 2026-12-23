@@ -53,7 +53,7 @@ export const ELIGIBILITY_FIELDS: EligibilityField[] = [
   { value: 'state', label: 'State', group: 'Profile', kind: 'text', column: 'state' },
   { value: 'country', label: 'Country', group: 'Profile', kind: 'text', column: 'country' },
   { value: 'pincode', label: 'Postal code', group: 'Profile', kind: 'text', column: 'pincode' },
-  { value: 'gender', label: 'Gender', group: 'Profile', kind: 'text', column: 'gender' },
+  // Gender is left out on purpose: offers never depend on it, and the engine refuses such a rule (D-075).
   { value: 'status', label: 'Profile status', group: 'Profile', kind: 'text', column: 'status' },
   { value: 'email', label: 'Email', group: 'Profile', kind: 'text', column: 'email' },
   { value: 'mobile', label: 'Mobile', group: 'Profile', kind: 'text', column: 'mobile' },

@@ -1,6 +1,6 @@
 import { supabase } from './supabase';
 import { logAudit, diffChanges } from './audit';
-import type { LoyaltyOffer, OfferType } from './loyalty-types';
+import { OFFER_TYPE_LABELS, type LoyaltyOffer, type OfferType } from './loyalty-types';
 
 function mapOffer(row: Record<string, unknown>): LoyaltyOffer {
   return {
@@ -32,9 +32,11 @@ function mapOffer(row: Record<string, unknown>): LoyaltyOffer {
     eligibilityRules: (row.eligibility_rules as unknown[]) ?? [],
     personalization: (row.personalization as Record<string, unknown>) ?? {},
     tags: (row.tags as string[]) ?? [],
-    expectedLift: Number(row.expected_lift ?? 0),
-    marginImpact: Number(row.margin_impact ?? 0),
-    propensityWeight: Number(row.propensity_weight ?? 1),
+    costPerUse: row.cost_per_use != null ? Number(row.cost_per_use) : null,
+    maxPerCustomer: row.max_per_customer != null ? Number(row.max_per_customer) : null,
+    budgetReserved: Number(row.budget_reserved ?? 0),
+    reservedCount: Number(row.reserved_count ?? 0),
+    voucherCampaignId: (row.voucher_campaign_id as string | null) ?? null,
     imageUrl: (row.image_url as string | null) ?? null,
     thumbnailUrl: (row.thumbnail_url as string | null) ?? null,
     termsAndConditions: (row.terms_and_conditions as string | null) ?? null,
@@ -83,9 +85,8 @@ export async function saveOffer(input: {
   audienceId?: string | null;
   eligibilityRules?: unknown[];
   tags?: string[];
-  expectedLift?: number;
-  marginImpact?: number;
-  propensityWeight?: number;
+  costPerUse?: number | null;
+  maxPerCustomer?: number | null;
   imageUrl?: string | null;
   thumbnailUrl?: string | null;
   termsAndConditions?: string | null;
@@ -118,9 +119,8 @@ export async function saveOffer(input: {
     required_tier_slug: input.requiredTierSlug ?? '',
     audience_id: input.audienceId ?? null,
     tags: input.tags ?? [],
-    expected_lift: input.expectedLift ?? 0,
-    margin_impact: input.marginImpact ?? 0,
-    propensity_weight: input.propensityWeight ?? 1,
+    cost_per_use: input.costPerUse ?? null,
+    max_per_customer: input.maxPerCustomer ?? null,
     eligibility_rules: input.eligibilityRules ?? [],
     personalization: {},
     image_url: input.imageUrl ?? null,
@@ -199,10 +199,6 @@ export async function deleteOffer(tenantId: string, environment: string, id: str
     resourceId: id,
     resourceName: name,
   });
-}
-
-export async function clearAllOffers(tenantId: string, environment: string): Promise<void> {
-  await supabase.from('loyalty_offers').delete().eq('tenant_id', tenantId).eq('environment', environment);
 }
 
 /* ------------------------------------------------------------------ *
@@ -321,11 +317,11 @@ export function offerStatusMeta(status: string): { label: string; chip: string; 
     case 'active':
       return { label: 'Live', chip: 'bg-emerald-50 text-emerald-700 border-emerald-200', dot: 'bg-emerald-500' };
     case 'scheduled':
-      return { label: 'Scheduled', chip: 'bg-blue-50 text-blue-700 border-blue-200', dot: 'bg-blue-500' };
+      return { label: 'Scheduled', chip: 'bg-sky-50 text-sky-700 border-sky-200', dot: 'bg-blue-500' };
     case 'paused':
       return { label: 'Paused', chip: 'bg-amber-50 text-amber-700 border-amber-200', dot: 'bg-amber-500' };
     case 'expired':
-      return { label: 'Expired', chip: 'bg-rose-50 text-rose-700 border-rose-200', dot: 'bg-rose-500' };
+      return { label: 'Ended', chip: 'bg-rose-50 text-rose-700 border-rose-200', dot: 'bg-rose-500' };
     default:
       return { label: 'Draft', chip: 'bg-slate-100 text-slate-600 border-slate-200', dot: 'bg-slate-400' };
   }
@@ -384,12 +380,12 @@ export function formatOfferValue(offer: Pick<LoyaltyOffer, 'offerType' | 'offerV
     case 'cashback':
       return `₹${offer.offerValue}`;
     case 'points_bonus':
-      return `${offer.offerValue}% bonus points`;
+      return `${offer.offerValue} bonus points`;
     case 'free_shipping':
       return 'Free shipping';
     case 'bogo':
-      return 'BOGO';
+      return 'Buy one, get one';
     default:
-      return String(offer.offerValue);
+      return OFFER_TYPE_LABELS[offer.offerType] ?? 'Custom';
   }
 }

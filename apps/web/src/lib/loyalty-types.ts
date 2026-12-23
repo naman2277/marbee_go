@@ -10,6 +10,7 @@ export type LoyaltyProgram = {
   pointsCurrency: string;
   earnRate: number;
   status: LoyaltyProgramStatus;
+  settings: { auto_earn?: boolean; points_expiry_days?: number | null; tier_window_days?: number | null; point_value?: number | null };
   memberCount: number;
   createdAt: string;
   updatedAt: string;
@@ -25,19 +26,6 @@ export type LoyaltyTier = {
   color: string;
   benefits: unknown[];
   sortOrder: number;
-};
-
-export type LoyaltyMember = {
-  id: string;
-  programId: string;
-  customerId: string;
-  tierId: string | null;
-  pointsBalance: number;
-  lifetimePoints: number;
-  status: 'active' | 'suspended' | 'churned';
-  enrolledAt: string;
-  customer?: { email: string | null; first_name: string | null; last_name: string | null };
-  tier?: { name: string; slug: string; color: string };
 };
 
 export type OfferType =
@@ -90,9 +78,12 @@ export type LoyaltyOffer = {
   eligibilityRules: unknown[];
   personalization: Record<string, unknown>;
   tags: string[];
-  expectedLift: number;
-  marginImpact: number;
-  propensityWeight: number;
+  /** what one use costs the brand, when it cannot be worked out from the order */
+  costPerUse: number | null;
+  maxPerCustomer: number | null;
+  budgetReserved: number;
+  reservedCount: number;
+  voucherCampaignId: string | null;
   imageUrl: string | null;
   thumbnailUrl: string | null;
   termsAndConditions: string | null;
@@ -106,58 +97,6 @@ export type LoyaltyOffer = {
   updatedAt: string;
 };
 
-export type DecisionStrategy =
-  | 'highest_value'
-  | 'margin_aware'
-  | 'balanced'
-  | 'explore_exploit'
-  | 'personalized';
-
-export type OfferDecisionPolicy = {
-  id: string;
-  tenantId: string;
-  environment: string;
-  name: string;
-  slug: string;
-  description: string | null;
-  status: 'draft' | 'active' | 'paused';
-  strategy: DecisionStrategy;
-  channel: string;
-  placement: string;
-  fallbackOfferId: string | null;
-  settings: {
-    exploration_rate?: number;
-    frequency_cap_hours?: number;
-    holdout_percent?: number;
-    tie_breaker?: string;
-    value_weight?: number;
-    margin_weight?: number;
-    propensity_weight?: number;
-  };
-  createdAt: string;
-  updatedAt: string;
-};
-
-export type DecisionResult = {
-  policy_id?: string;
-  policy_slug?: string;
-  strategy?: string;
-  winner?: {
-    offer_id: string;
-    name: string;
-    slug: string;
-    offer_type: string;
-    offer_value: number;
-    score: number;
-    fallback?: boolean;
-  };
-  alternatives?: unknown[];
-  candidates?: unknown[];
-  holdout?: boolean;
-  message?: string;
-  error?: string;
-};
-
 export const OFFER_TYPE_LABELS: Record<OfferType, string> = {
   discount_percent: '% Discount',
   discount_fixed: 'Fixed discount',
@@ -168,14 +107,6 @@ export const OFFER_TYPE_LABELS: Record<OfferType, string> = {
   bundle: 'Bundle deal',
   tier_upgrade: 'Tier upgrade',
   custom: 'Custom',
-};
-
-export const STRATEGY_LABELS: Record<DecisionStrategy, string> = {
-  highest_value: 'Highest value',
-  margin_aware: 'Margin-aware',
-  balanced: 'Balanced (recommended)',
-  explore_exploit: 'Explore / exploit',
-  personalized: 'Personalized',
 };
 
 export const CHANNEL_OPTIONS = ['any', 'web', 'app', 'email', 'sms', 'whatsapp', 'pos', 'journey'] as const;

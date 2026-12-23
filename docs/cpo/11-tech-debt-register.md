@@ -5,11 +5,11 @@ Severity H/M/L. Security findings live in `09-security-baseline.md`; this regist
 | ID | Sev | Debt | Location | Plan |
 |---|---|---|---|---|
 | TD-01 | H | Engines duplicated in browser and server (journey blast; the pipeline browser engine was removed in D-043) | `lib/journey-runner.ts`, `functions/pipeline-run-worker` | D-005, D-043 |
-| TD-02 | H | localStorage fallback stores in ~15 lib modules | `lib/ai-engine-config.ts`, `decision-engine.ts`, `cohorts/store.ts`, `coupons.ts`, `automations.ts`, `web-analytics.ts`, … | Remove; fail visibly |
+| TD-02 | H | localStorage fallback stores in ~15 lib modules | `lib/ai-engine-config.ts`, `decision-engine.ts`, `cohorts/store.ts`, `coupons.ts`, `automations.ts`, `web-analytics.ts`, … | Remove; fail visibly. **2026-12-23:** done for decisions, vouchers, offers and loyalty (D-075) |
 | TD-03 | H | No automated tests / CI | repo | Vitest + GitHub Actions (Roadmap Phase 1) |
 | TD-04 | H | Two migration trails, manual SQL deploy, no staging | `supabase/sql`, `supabase/migrations` | D-006 |
 | TD-05 | M | Giant components (8k-line `EmailTemplateStudio.tsx`, 3.4k `TaskManagerPortal.tsx`, several >1.2k) | `components/*` | Split only when next touched |
-| TD-06 | M | Duplicate generations: legacy campaign canvas vs journey builder; workflow v1 vs v2; decision engine v2 vs v3; audiences vs cohorts | various | Pick one each; hide/remove the other after migration |
+| TD-06 | M | Duplicate generations: legacy campaign canvas vs journey builder; workflow v1 vs v2; decision engine v2 vs v3; audiences vs cohorts | various | Pick one each; hide/remove the other after migration. **2026-12-23:** decision engines done: one in the database (SQL 202), browser and worker engines removed |
 | TD-07 | M | Thin UI kit, 4+ primary colours | `components/ui`, `index.css` | `06-design-system.md` §4 |
 | TD-08 | M | Unpinned edge-function imports (`esm.sh/@supabase/supabase-js@2`, `deno.land/std@0.208.0`) | `supabase/functions` | Pin exact versions, use `deno.json` import map |
 | TD-09 | M | Duplicate function sources (`functions/` and `web-deploy/` copies) can drift | `supabase/web-deploy` | **Started 2026-11-20:** `npm run bundle:functions -- <name>` generates paste copies from source (schema-records, events-ingest, push-subscribe, push-engage, web-analytics-ingest done). Regenerate the rest when next touched. |

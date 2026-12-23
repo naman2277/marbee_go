@@ -50,6 +50,7 @@ type DataRow = Record<string, unknown>;
 import { ReadSchemaInspector } from '@/components/data/ReadSchemaInspector';
 import { SendEmailActivityConfigurator } from '@/components/channels/SendEmailActivityConfigurator';
 import { SendPushActivityConfigurator } from '@/components/channels/SendPushActivityConfigurator';
+import { DecisionPickerField } from '@/components/data-jobs/DecisionPickerField';
 import { DedupeConfig } from '@/components/data-jobs/DedupeConfig';
 import { SplitStreamConfig } from '@/components/data-jobs/SplitStreamConfig';
 import { SetStepConfig, type SetInput } from '@/components/data-jobs/SetStepConfig';
@@ -4208,6 +4209,13 @@ function PipelineInspectorParams({
               </Field>
             );
           }
+          case 'decision_picker':
+            return (
+              <Field key={f.key} label={f.label}>
+                <DecisionPickerField source={f.source} value={String(node.config[f.key] ?? '')} tenantId={tenantId} environment={environment ?? 'production'} onChange={(v) => updateConfig(f.key, v)} />
+                {f.hint && <p className="text-[9px] text-gray-400 mt-0.5">{f.hint}</p>}
+              </Field>
+            );
           case 'audience_picker':
             return (
               <Field key={f.key} label={f.label}>

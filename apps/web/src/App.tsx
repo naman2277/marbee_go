@@ -10,8 +10,8 @@ import { ProjectsPage } from '@/pages/ProjectsPage';
 import { CommandCenterPage } from '@/pages/CommandCenterPage';
 import { LoyaltyPage } from '@/pages/LoyaltyPage';
 import { OffersPage } from '@/pages/OffersPage';
-import { CouponsPage } from '@/pages/CouponsPage';
-import { DecisionStudioPage } from '@/pages/DecisionStudioPage';
+import { VouchersPage } from '@/pages/VouchersPage';
+import { DecisionsPage } from '@/pages/DecisionsPage';
 import { InsightsPage } from '@/pages/InsightsPage';
 import { AiAssistantPage } from '@/pages/AiAssistantPage';
 import { CustomersPage } from '@/pages/CustomersPage';
@@ -88,7 +88,6 @@ import { DevLandingStudioPage } from '@/pages/dev/DevLandingStudioPage';
 import { DevCohortStudioPage } from '@/pages/dev/DevCohortStudioPage';
 import { DevFilesPage } from '@/pages/dev/DevFilesPage';
 import { DevPipelinesPage } from '@/pages/dev/DevPipelinesPage';
-import { DevDecisionStudioPage } from '@/pages/dev/DevDecisionStudioPage';
 import { DevEmailDomainsPage } from '@/pages/dev/DevEmailDomainsPage';
 import { DevCampaignDashboardPage } from '@/pages/dev/DevCampaignDashboardPage';
 import { DevDeliveryLifecyclePage } from '@/pages/dev/DevDeliveryLifecyclePage';
@@ -179,14 +178,11 @@ function AppRoutes() {
       {import.meta.env.DEV && (
         <Route path="/dev/pipelines" element={<DevPipelinesPage />} />
       )}
-      {import.meta.env.DEV && (
-        <Route path="/dev/decision-studio" element={<DevDecisionStudioPage />} />
-      )}
       <Route path="/" element={<LandingPage />} />
       <Route path="/loyalty" element={<ProtectedRoute><LoyaltyPage /></ProtectedRoute>} />
       <Route path="/loyalty/offers" element={<ProtectedRoute><OffersPage /></ProtectedRoute>} />
-      <Route path="/loyalty/coupons" element={<ProtectedRoute><CouponsPage /></ProtectedRoute>} />
-      <Route path="/loyalty/decision-engine" element={<ProtectedRoute><DecisionStudioPage /></ProtectedRoute>} />
+      <Route path="/loyalty/coupons" element={<ProtectedRoute><VouchersPage /></ProtectedRoute>} />
+      <Route path="/loyalty/decision-engine" element={<ProtectedRoute><DecisionsPage /></ProtectedRoute>} />
       <Route path="/dashboard" element={<ProtectedRoute><CommandCenterPage /></ProtectedRoute>} />
       <Route path="/projects" element={<ProtectedRoute><ProjectsPage /></ProtectedRoute>} />
       <Route path="/insights" element={<ProtectedRoute><InsightsPage /></ProtectedRoute>} />
