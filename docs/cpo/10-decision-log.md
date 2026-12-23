@@ -1240,3 +1240,9 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
   tier ladder and member card; a live preview beside every form; the best next action and the results as large panels.
 - **Kept:** brand indigo for the main action, text of 12px or more, and no number on a screen that does not come from the database.
 - **Cost:** none. **Rollback:** revert the commit; no SQL or function is involved.
+
+## D-078 · Loyalty settings open full screen (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). Replaces the right-hand panel of D-077 for offers, vouchers, policies and members. The cross is at the top right.
+- **Also:** offers show a separate start date and end date, on cards, in the list and in the form.
+- **Cost:** none. **Rollback:** revert the commit.

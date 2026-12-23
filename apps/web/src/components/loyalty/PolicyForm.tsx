@@ -35,7 +35,7 @@ export function PolicyForm({ policy: p, onClose }: { policy: Policy | null; onCl
   const short: Array<[string, string]> = [['Goal', GOALS.find((g) => g.id === f.goal)?.label ?? ''], ['May use', `${f.actions.length} of ${ACTIONS.length} kinds of action`], ['Offers', f.all ? 'All live offers' : `${f.offers.length} chosen`], ['Channel', channelLabel(f.channel)], ['Per customer', s.max_actions ? `At most ${s.max_actions} in ${s.period_days || 30} days` : 'No limit'], ['Control group', `${s.holdout_percent || 0}%`], ['Tries other actions', `${s.exploration_rate || 0}%`]];
   const profit = Number(s.typical_order_value) * Number(s.margin_pct) / 100;
   return (
-    <Dialog side icon={Brain} preview={<div className="space-y-4">
+    <Dialog full icon={Brain} preview={<div className="space-y-4">
       <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-950 via-indigo-950 to-violet-950 p-5 text-white"><Brain aria-hidden className="absolute -right-3 -top-3 h-20 w-20 text-white/10" /><p className="text-sm font-semibold text-indigo-200">In short</p><p className="mt-1 text-lg font-bold">{f.name || 'New policy'}</p>
         <dl className="mt-4 space-y-2 text-sm">{short.map(([l, v]) => <div key={l} className="flex justify-between gap-3"><dt className="text-indigo-200">{l}</dt><dd className="text-right font-semibold">{v}</dd></div>)}</dl></div>
       {profit > 0 && <p className="rounded-2xl bg-emerald-50 p-4 text-sm text-slate-700">A typical order leaves <strong className="text-slate-900">{money(profit)}</strong>. The engine weighs every offer against that.</p>}

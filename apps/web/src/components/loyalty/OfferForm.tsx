@@ -46,15 +46,15 @@ export function OfferForm({ offer: o, onClose }: { offer: LoyaltyOffer | null; o
   const ready = f.name.trim() && (noValue || Number(f.value) > 0) && !wrongDates && !badRule && !save.isPending; const live = o?.status === 'active';
   const grid = 'grid gap-4 sm:grid-cols-2';
   return (
-    <Dialog side icon={Gift} preview={<div className="space-y-4">
+    <Dialog full icon={Gift} preview={<div className="space-y-4">
       <p className="text-sm font-semibold text-slate-900">What the customer sees</p>
-      <div className="overflow-hidden rounded-2xl border border-slate-200 shadow-sm"><OfferArt tall type={f.type} image={f.image || null} value={noValue || Number(f.value) > 0 ? formatOfferValue({ offerType: f.type, offerValue: Number(f.value || 0) }) : '…'} />
+      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"><OfferArt tall type={f.type} image={f.image || null} value={noValue || Number(f.value) > 0 ? formatOfferValue({ offerType: f.type, offerValue: Number(f.value || 0) }) : '…'} />
         <div className="space-y-2 p-4"><p className="font-semibold text-slate-900">{f.name || 'Name of the offer'}</p>{f.description && <p className="text-sm text-slate-600">{f.description}</p>}{f.cta && <p className="rounded-lg bg-brand-600 px-4 py-2 text-center text-sm font-semibold text-white">{f.cta}</p>}
           <p className="text-xs text-slate-600">{Number(f.min) > 0 ? `Orders from ${money(f.min)}. ` : ''}{f.type === 'discount_percent' && Number(f.max) > 0 ? `At most ${money(f.max)} off. ` : ''}{f.ends && !wrongDates ? `Until ${day(f.ends)}.` : ''}</p></div></div>
-      <div className="rounded-2xl bg-slate-50 p-4 text-sm"><p className="mb-2 font-semibold text-slate-900">In short</p><ul className="space-y-2 text-slate-700">
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 text-sm"><p className="mb-2 font-semibold text-slate-900">In short</p><ul className="space-y-2 text-slate-700">
         <li className="flex gap-2"><Users aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />{who.audienceId || who.requiredTierSlug || who.rules.length ? 'Only customers who match your rules' : 'Every customer may get it'}</li>
         <li className="flex gap-2"><ShieldCheck aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />{Number(f.budget) > 0 ? `Never costs more than ${money(f.budget)}` : 'No budget limit is set'}</li>
-        <li className="flex gap-2"><CalendarDays aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />{f.starts || f.ends ? `${f.starts ? day(f.starts) : 'Now'} to ${f.ends ? day(f.ends) : 'no end'}` : 'Always, until you pause it'}</li>
+        <li className="flex gap-2"><CalendarDays aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" /><span>Starts: {f.starts ? day(f.starts) : 'now'}<br />Ends: {f.ends ? day(f.ends) : 'when you pause it'}</span></li>
         <li className="flex gap-2"><Gift aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />{offerChannelLabel(f.channel)}</li></ul></div></div>} title={o ? o.name : 'Create offer'} description={o ? undefined : 'It is not given to anyone until you make it live.'} onClose={onClose} footer={<>
       <Button variant="secondary" onClick={onClose}>Cancel</Button>
       {live ? <Button disabled={!ready} onClick={() => save.mutate('active')}>{save.isPending ? 'Saving…' : 'Save changes'}</Button> : <><Button variant="secondary" disabled={!ready} onClick={() => save.mutate(o?.status ?? 'draft')}>Save{o ? '' : ' as draft'}</Button><Button disabled={!ready || !canPublish} title={canPublish ? undefined : 'You need permission to publish'} onClick={() => save.mutate('active')}>{save.isPending ? 'Saving…' : 'Save and make live'}</Button></>}</>}>
@@ -72,8 +72,8 @@ export function OfferForm({ offer: o, onClose }: { offer: LoyaltyOffer | null; o
           <p className="flex items-start gap-2 rounded-xl border border-violet-100 bg-violet-50 p-3 text-sm text-slate-700"><Ticket aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-violet-600" /><span>{o?.voucherCampaignId ? 'This offer comes with a voucher code. ' : 'Should each customer get their own code? '}<Link to="/loyalty/coupons" className="font-medium text-brand-600 hover:underline">{o?.voucherCampaignId ? 'See the voucher' : 'Link a voucher after saving'}</Link></span></p>
         </div></Group>
         <Group icon={ShieldCheck} tone="emerald" title="Limits" hint="When it runs and what it may cost"><div className={grid}>
-          <Field label="First day">{(id) => <input id={id} type="date" className={inputClass} value={f.starts} onChange={(e) => set({ starts: e.target.value })} />}</Field>
-          <Field label="Last day" hint={wrongDates ? 'The last day is before the first day' : undefined}>{(id) => <input id={id} type="date" aria-invalid={wrongDates} className={inputClass} value={f.ends} onChange={(e) => set({ ends: e.target.value })} />}</Field>
+          <Field label="Start date" hint="Empty = from now">{(id) => <input id={id} type="date" className={inputClass} value={f.starts} onChange={(e) => set({ starts: e.target.value })} />}</Field>
+          <Field label="End date" hint={wrongDates ? 'The end date is before the start date' : 'Empty = until you pause it'}>{(id) => <input id={id} type="date" aria-invalid={wrongDates} className={inputClass} value={f.ends} onChange={(e) => set({ ends: e.target.value })} />}</Field>
           <NumberField label="Budget" prefix="₹" placeholder="No limit" value={f.budget} onChange={(budget) => set({ budget })} hint="Never passed: open offers are counted too" /><NumberField label="Uses in total" placeholder="No limit" value={f.uses} onChange={(uses) => set({ uses })} />
           <NumberField label="Uses per customer" placeholder="No limit" value={f.per} onChange={(per) => set({ per })} /><NumberField label="Not again within" suffix="hours" placeholder="0" value={f.gap} onChange={(gap) => set({ gap })} />
         </div></Group>

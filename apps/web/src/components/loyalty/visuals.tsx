@@ -54,7 +54,7 @@ export function OfferArt({ type, value, image, children, tall }: { type: OfferTy
       <Icon aria-hidden className={cn('absolute right-5 top-1/2 -translate-y-1/2 text-white/30', tall ? 'h-20 w-20' : 'h-14 w-14')} />
       {image && <><img src={image} alt="" className="absolute inset-0 h-full w-full object-cover" onError={(e) => { e.currentTarget.style.display = 'none'; }} /><span aria-hidden className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-slate-950/30 to-transparent" /></>}
       {children}
-      <p className={cn('absolute bottom-3 left-4 right-20 truncate font-extrabold tracking-tight drop-shadow-sm', tall ? 'text-4xl leading-tight' : 'text-2xl')}>{type === 'discount_fixed' && /\d$/.test(value) ? `${value} off` : value}</p>
+      <p className={cn('absolute bottom-3 left-4 right-20 font-extrabold tracking-tight drop-shadow-sm', tall ? 'line-clamp-2 text-3xl leading-tight' : 'truncate text-2xl')}>{type === 'discount_fixed' && /\d$/.test(value) ? `${value} off` : value}</p>
     </div>
   );
 }
