@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, MoreHorizontal, Pencil, RotateCcw, Search } from 'lucide-react';
+import { AlertTriangle, BarChart3, MoreHorizontal, Pencil, RotateCcw, Search } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { FunnelBars, KpiCard, SectionCard, TabBar } from '@/components/campaigns/CampaignUi';
 import { RenameModal } from '@/components/journeys/RenameModal';
+import { JourneyMap } from '@/components/journeys/studio/JourneyMap';
 import { STATE_ACTIONS, StateBadge } from '@/components/journeys/studio/JourneyStudio';
 import { VisitBadge, VisitDrawer, whereNow } from '@/components/journeys/studio/VisitPath';
 import { useAuth } from '@/contexts/AuthContext';
@@ -36,6 +37,7 @@ export function JourneyDashboardPage() {
     return () => setBreadcrumbOverride(null);
   }, [id, name]);
   const canvas = useMemo(() => readCanvas(resolveJourneyVersion(q.data)?.canvas_json), [q.data]);
+  const peopleAt = useCallback((step: string) => setParams({ tab: 'customers', status: 'inside', step }, { replace: true }), [setParams]);
   const refresh = () => ['journey', 'journey-stats', 'journey-people', 'journey-visit', 'journey-list-stats', 'journeys'].forEach((k) => void qc.invalidateQueries({ queryKey: [k] }));
   const act = useMutation({ mutationFn: (fn: () => Promise<string | void>) => fn(), onMutate: () => { setError(''); setNotice(''); }, onSuccess: (m) => { if (m) setNotice(m); refresh(); }, onError: (e: Error) => setError(e.message) });
   const state = (a: StateAction) => { setMenu(false); const c = STATE_ACTIONS[a].confirm; if (!c || window.confirm(c)) act.mutate(async () => { await setJourneyState(id, a); }); };
@@ -56,6 +58,7 @@ export function JourneyDashboardPage() {
         <div className="flex items-center gap-2">
           {actions.length > 0 && <div className="relative"><Button variant="secondary" aria-haspopup="menu" aria-expanded={menu} disabled={act.isPending} onClick={() => setMenu((v) => !v)} className="text-xs"><MoreHorizontal className="mr-1.5 h-4 w-4" />Pause or stop</Button>
             {menu && <><div className="fixed inset-0 z-30" onClick={() => setMenu(false)} /><div role="menu" className="absolute right-0 top-10 z-40 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">{actions.map((a) => { const A = STATE_ACTIONS[a]; return <button key={a} role="menuitem" type="button" onClick={() => state(a)} className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-slate-50 ${a === 'stop' ? 'text-red-600' : 'text-slate-700'}`}><A.icon className="h-3.5 w-3.5" />{A.label}</button>; })}</div></>}</div>}
+          <Link to={`/journeys/${id}/report`} className="inline-flex items-center rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"><BarChart3 className="mr-1.5 h-4 w-4" />Report</Link>
           <Link to={`/journeys/${id}/canvas`} className="inline-flex items-center rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700">Open canvas</Link>
         </div>
       </div>
@@ -64,7 +67,7 @@ export function JourneyDashboardPage() {
       {trouble && <p role="alert" className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900"><AlertTriangle className="h-4 w-4 shrink-0" />{trouble}</p>}
       <TabBar<Tab> active={tab} onChange={(t) => go({ tab: t })} tabs={[{ id: 'overview', label: 'Overview' }, { id: 'customers', label: 'Customers', count: s?.totals?.entered }, { id: 'versions', label: 'Versions', count: s?.versions?.length }]} />
       {statsQ.isLoading ? <p className="py-12 text-center text-sm text-slate-500">Loading results…</p>
-        : tab === 'overview' ? <Overview s={s} nodes={canvas.nodes} onStep={(step) => go({ tab: 'customers', status: 'inside', step })} onStatus={(status) => go({ tab: 'customers', status })} onRetry={canPublish && s?.totals?.failed && ['live', 'closed', 'paused', 'finished'].includes(st) ? () => retry() : undefined} />
+        : tab === 'overview' ? <Overview s={s} nodes={canvas.nodes} map={s?.totals && <JourneyMap journeyId={id} stats={s} draft={canvas} tenantId={tenantId} environment={environment} onPeople={peopleAt} />} onStep={peopleAt} onStatus={(status) => go({ tab: 'customers', status })} onRetry={canPublish && s?.totals?.failed && ['live', 'closed', 'paused', 'finished'].includes(st) ? () => retry() : undefined} />
         : tab === 'customers' ? <Customers id={id} s={s} labels={canvas.nodes.map((n) => [n.id, n.data.label])} status={params.get('status') ?? (params.get('step') ? 'inside' : 'all')} step={params.get('step') ?? ''} go={(p) => go({ tab: 'customers', ...p })}
             onRetry={canPublish && ['live', 'closed', 'paused', 'finished'].includes(st) ? (v) => retry([v]) : undefined} onRemove={canPublish ? (v) => { if (window.confirm('Take this person out of the journey? Messages already sent stay sent.')) act.mutate(async () => { await removeFromJourney(v); }); } : undefined} />
         : <Versions s={s} />}
@@ -73,7 +76,7 @@ export function JourneyDashboardPage() {
   );
 }
 
-function Overview({ s, nodes, onStep, onStatus, onRetry }: { s?: JourneyStats; nodes: ReturnType<typeof readCanvas>['nodes']; onStep: (id: string) => void; onStatus: (s: string) => void; onRetry?: () => void }) {
+function Overview({ s, nodes, map, onStep, onStatus, onRetry }: { map: ReactNode; s?: JourneyStats; nodes: ReturnType<typeof readCanvas>['nodes']; onStep: (id: string) => void; onStatus: (s: string) => void; onRetry?: () => void }) {
   if (!s?.totals) return <SectionCard><p className="py-8 text-center text-sm text-slate-500">Results appear here once the journey is published and people enter.</p></SectionCard>;
   const t = s.totals, counts = s.nodes ?? {};
   const order = [...nodes].sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y);
@@ -105,6 +108,7 @@ function Overview({ s, nodes, onStep, onStatus, onRetry }: { s?: JourneyStats; n
           <SectionCard title="How visits ended">{s.reasons?.length ? <ul className="space-y-2 text-xs">{s.reasons.map((r, i) => <li key={i} className="flex items-start justify-between gap-3"><span className="text-slate-700">{r.reason}</span><b className="tabular-nums text-slate-900">{r.n.toLocaleString()}</b></li>)}</ul> : <p className="text-xs text-slate-500">Nobody has finished or left yet.</p>}</SectionCard>
         </div>
       </div>
+      <SectionCard title="Where people are" action={<span className="text-xs text-slate-500">{t.inside.toLocaleString()} inside now, updated every 15 seconds. Choose a step to see who is there.</span>}><div className="-mx-5 -my-5 overflow-hidden rounded-b-2xl">{map}</div></SectionCard>
     </div>
   );
 }

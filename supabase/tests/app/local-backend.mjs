@@ -12,6 +12,7 @@ const PORT = 54399;
 const T = await setup();
 const { db, q, one, A, UA, UV, cust } = T;
 await db.exec(readFileSync('supabase/sql/182_campaign_edit_permission.sql', 'utf8'));
+await db.exec(readFileSync('supabase/sql/184_journey_report.sql', 'utf8'));
 await db.query("UPDATE auth.users SET email = CASE id WHEN $1 THEN 'admin@local.test' WHEN $2 THEN 'viewer@local.test' ELSE email END", [UA, UV]);
 await db.query("INSERT INTO role_permissions (role_id, permission_id) SELECT 'aaaaaaaa-0000-0000-0000-0000000000a2', id FROM permissions WHERE slug IN ('journeys.read','customers.read') ON CONFLICT DO NOTHING").catch((e) => console.log('viewer role:', e.message));
 await db.query("UPDATE tenants SET name = 'Local test shop' WHERE id = $1", [A]);

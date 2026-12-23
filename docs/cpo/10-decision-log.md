@@ -1370,3 +1370,12 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **For anonymous subscribers:** device conditions, waits, opens and clicks, AI, webhooks and tests work. Profile conditions go to No. Update profile, Add to / Remove from audience and Best offer are skipped with the reason. Events count only when the event carries the same browser id (ecid) as the subscriber.
 - **A person's path shows what AI wrote** (or the category, or the offer) and the message text. Each step has a JSON view with Copy, and the whole visit can be copied as JSON. Values over 20,000 characters are not stored a second time. History is deleted with the visit's other details after 90 days, as before. The push token is never shown.
 - **Cost:** none. **Rollback:** revert the commit and run 181 and 183 of the version before; first run the two `subscriber_id` rollback lines at the top of 181 (they delete the visits of anonymous subscribers). **Tests:** `181_journey_devices.test.mjs`.
+
+## D-087 · Journey overview shows the live canvas; a Report page (2026-12-23)
+
+- **Asked by the founder:** see on the journey how many people are at which place, and a detailed report.
+- **Overview:** the published drawing, read only, with entered, here now, passed, left and failed at each step and the number of people on each link. A click on a step lists who is there. It refreshes every 15 seconds.
+- **Report** (button between Pause or stop and Open canvas): people, day by day, live canvas, where people are and when they go on, every step with time spent, messages, clicks by hour, browsers, ways taken, AI and webhook calls, reasons, versions, CSV download.
+- **How:** one read-only function, `journey_report` (SQL 184), for members who may read journeys. Counts cover everybody in the period. Times, ways and reasons use the newest 5,000 people, and the page says so.
+- **Many people at once:** a journey is one drawing; each person has their own visit with their own step and time. Measured on a PC, not on Supabase: 200,000 people inside one journey, report 0.7 s, a quiet engine minute under 0.1 s. Known limits: about 27,000 people a minute through a condition and a push on one engine line, and at most 800 AI or webhook calls a minute. Raise both only after measuring on dev.
+- **Cost:** none. **Rollback:** revert the commit; the function can stay or be dropped. **Tests:** `184_journey_report.test.mjs`.

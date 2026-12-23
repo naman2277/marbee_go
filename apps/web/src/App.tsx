@@ -21,6 +21,7 @@ import { AudienceDetailPage } from '@/pages/AudienceDetailPage';
 import { LegacyCampaignCanvasPage } from '@/pages/campaigns/LegacyCampaignCanvasPage';
 import { JourneysListPage } from '@/pages/journeys/JourneysListPage';
 import { JourneyDashboardPage } from '@/pages/journeys/JourneyDashboardPage';
+import { JourneyReportPage } from '@/pages/journeys/JourneyReportPage';
 import { JourneyCanvasPage } from '@/pages/journeys/JourneyCanvasPage';
 import { RequirePermission } from '@/components/auth/RequirePermission';
 import { CampaignsPage } from '@/pages/CampaignsPage';
@@ -207,6 +208,7 @@ function AppRoutes() {
       <Route path="/campaigns/:id/legacy" element={<ProtectedRoute><RequirePermission permission="journeys.write"><LegacyCampaignCanvasPage /></RequirePermission></ProtectedRoute>} />
       <Route path="/journeys" element={<ProtectedRoute><JourneysListPage /></ProtectedRoute>} />
       <Route path="/journeys/:id" element={<ProtectedRoute><JourneyDashboardPage /></ProtectedRoute>} />
+      <Route path="/journeys/:id/report" element={<ProtectedRoute><JourneyReportPage /></ProtectedRoute>} />
       <Route path="/journeys/:id/canvas" element={<ProtectedRoute><JourneyCanvasPage /></ProtectedRoute>} />
       <Route path="/real-time" element={<ProtectedRoute><RealTimePage /></ProtectedRoute>} />
       <Route path="/real-time/:tab" element={<ProtectedRoute><RealTimePage /></ProtectedRoute>} />
