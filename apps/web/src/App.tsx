@@ -211,7 +211,7 @@ function AppRoutes() {
       <Route path="/real-time" element={<ProtectedRoute><RealTimePage /></ProtectedRoute>} />
       <Route path="/real-time/:tab" element={<ProtectedRoute><RealTimePage /></ProtectedRoute>} />
       <Route path="/triggers" element={<Navigate to="/real-time/mappings" replace />} />
-      <Route path="/journey-analytics" element={<ProtectedRoute><PlaceholderPage title="Journey Analytics" /></ProtectedRoute>} />
+      <Route path="/journey-analytics" element={<Navigate to="/journeys" replace />} />
       <Route path="/content/assets" element={<ProtectedRoute><AssetLibraryPage /></ProtectedRoute>} />
       <Route path="/content/files" element={<ProtectedRoute><FilesPage /></ProtectedRoute>} />
       <Route path="/content/forms" element={<ProtectedRoute><FormsPage /></ProtectedRoute>} />

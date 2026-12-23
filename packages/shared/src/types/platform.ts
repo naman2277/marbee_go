@@ -55,7 +55,6 @@ export const NAV_SECTIONS = [
       { label: 'Campaigns', path: '/campaigns', icon: 'BellRing' },
       { label: 'Broadcast', path: '/campaigns/broadcast', icon: 'Megaphone' },
       { label: 'Journeys', path: '/journeys', icon: 'GitBranch' },
-      { label: 'Journey Analytics', path: '/journey-analytics', icon: 'BarChart3' },
       { label: 'Real-Time Messaging', path: '/real-time', icon: 'Zap' },
     ],
   },
