@@ -1,11 +1,13 @@
 import { useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import qrcode from 'qrcode-generator';
-import { Copy, Download, ExternalLink, HandCoins, KeyRound, Keyboard, Link2, Pencil, Plus, QrCode, ScanLine, Store, Upload } from 'lucide-react';
+import { AlertTriangle, Copy, Download, ExternalLink, HandCoins, KeyRound, Keyboard, Link2, Pencil, Plus, QrCode, ScanLine, Store, Upload } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { Choice } from '@/components/loyalty/visuals';
 import { Check, Confirm, Dialog, ErrorState, Field, Loading, NumberField, Status, day, inputClass, money, num } from '@/components/loyalty/kit';
 import { useAuth } from '@/contexts/AuthContext';
+import { codesOverLimit, usesLeft } from '@/lib/voucher-limits';
+import type { LoyaltyOffer } from '@/lib/loyalty-types';
 import { PERMISSIONS } from '@/lib/permissions';
 import { storeLink } from '@/lib/store-redeem';
 import { addCodes, fetchStoreKey, fetchStores, markGiven, markUsed, saveStore, type AddedCodes, type Voucher, type VoucherStore } from '@/lib/vouchers';
@@ -25,9 +27,16 @@ function CopyLink({ text }: { text: string }) {
   return <Button size="sm" variant="secondary" onClick={() => void navigator.clipboard?.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1500); })}><Copy className="mr-1.5 h-4 w-4" />{done ? 'Copied' : 'Copy link'}</Button>;
 }
 
-const useRefresh = () => { const qc = useQueryClient(); return () => { for (const k of ['vouchers', 'voucher-codes', 'voucher-stores']) void qc.invalidateQueries({ queryKey: [k] }); }; };
+const useRefresh = () => { const qc = useQueryClient(); return () => { for (const k of ['vouchers', 'voucher-codes', 'voucher-stores', 'loyalty-offers']) void qc.invalidateQueries({ queryKey: [k] }); }; };
 
-export function AddCodesDialog({ voucher: v, onClose }: { voucher: Voucher; onClose: () => void }) {
+/** Shown before more codes go out than can ever be used. */
+function OverLimit({ voucher: v, offer, more }: { voucher: Voucher; offer?: LoyaltyOffer; more: number }) {
+  const over = codesOverLimit(v, offer, more); const u = usesLeft(v, offer);
+  if (!u || over <= 0) return null;
+  return <p role="alert" className="mt-4 flex gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900"><AlertTriangle aria-hidden className="mt-0.5 h-4 w-4 shrink-0" /><span><strong>{num(over)} {over === 1 ? 'code' : 'codes'} too many.</strong> The {u.where === 'offer' ? `linked offer “${v.offer_name}”` : 'voucher'} allows {num(u.max)} {u.max === 1 ? 'use' : 'uses'} in total and {u.left === 0 ? 'none is' : `${num(u.left)} ${u.left === 1 ? 'is' : 'are'}`} left. The last codes will be refused, unless you raise “Uses in total” of the {u.where}.</span></p>;
+}
+
+export function AddCodesDialog({ voucher: v, offer, onClose }: { voucher: Voucher; offer?: LoyaltyOffer; onClose: () => void }) {
   const { tenantId, environment } = useAuth(); const refresh = useRefresh(); const file = useRef<HTMLInputElement>(null);
   const [own, setOwn] = useState(v.code_source === 'uploaded'); const [count, setCount] = useState('50'); const [text, setText] = useState(''); const [out, setOut] = useState(false);
   const list = useMemo(() => text.split(/[\s,;]+/).map((x) => x.replace(/^"|"$/g, '')).filter((x) => x && !/^codes?$/i.test(x)), [text]);
@@ -53,6 +62,7 @@ export function AddCodesDialog({ voucher: v, onClose }: { voucher: Voucher; onCl
           <div><input ref={file} type="file" accept=".csv,.txt" className="hidden" aria-label="File with codes" onChange={(e) => { const f = e.target.files?.[0]; if (f) void f.text().then(setText); e.target.value = ''; }} /><Button size="sm" variant="secondary" onClick={() => file.current?.click()}><Upload className="mr-1.5 h-4 w-4" />Take them from a file</Button></div></>
           : <NumberField label="How many" value={count} onChange={setCount} hint={tooMany ? 'At most 10,000 at a time' : v.code_pattern ? `They start with ${v.code_pattern}` : 'Up to 10,000 at a time'} />}
         <Check label="I give these codes out myself" hint="For printed cards or leaflets. They work at once, for whoever brings them. Leave it off if Marbee should give them to customers." checked={out} onChange={setOut} />
+        <OverLimit voucher={v} offer={offer} more={out ? n : n + v.available} />
         {go.isError && <ErrorState error={go.error} />}
       </div>
     </Dialog>
@@ -77,13 +87,14 @@ export function RedeemDialog({ code, onClose }: { code?: string; onClose: () => 
 }
 
 /** One code, or every code in stock when code is empty. */
-export function GivenDialog({ voucher: v, code, onClose }: { voucher: Voucher; code: string; onClose: () => void }) {
+export function GivenDialog({ voucher: v, offer, code, onClose }: { voucher: Voucher; offer?: LoyaltyOffer; code: string; onClose: () => void }) {
   const { tenantId, environment } = useAuth(); const refresh = useRefresh();
   const go = useMutation({ mutationFn: () => markGiven(tenantId, environment, v.id, code ? [code] : null), onSuccess: () => { refresh(); onClose(); } }); const many = !code && v.available !== 1;
   return (
     <Dialog icon={HandCoins} title={code ? `Mark ${code} as given?` : `Mark ${num(v.available)} ${many ? 'codes' : 'code'} as given?`} onClose={onClose}
       footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={go.isPending} onClick={() => go.mutate()}>{go.isPending ? 'Saving…' : 'Mark as given'}</Button></>}>
       <p className="text-sm text-slate-700">Do this when you hand out {many ? 'the codes' : 'the code'} yourself, for example on a printed card. {many ? 'They work' : 'It works'} at once for whoever brings {many ? 'them' : 'it'}, and Marbee will not give {many ? 'them' : 'it'} to anyone else. This cannot be undone.</p>
+      <OverLimit voucher={v} offer={offer} more={code ? 1 : v.available} />
       {go.isError && <div className="mt-4"><ErrorState error={go.error} /></div>}
     </Dialog>
   );

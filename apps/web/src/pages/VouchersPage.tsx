@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, CalendarDays, Copy, Gift, IndianRupee, KeyRound, Plus, QrCode, ScanLine, Search, Settings2, ShieldCheck, ShoppingBag, Store, Ticket, Upload } from 'lucide-react';
 import { Button, EmptyState } from '@/components/ui';
@@ -8,12 +9,15 @@ import { AddCodesDialog, GivenDialog, QrDialog, RedeemDialog, StoresDialog } fro
 import { useAuth } from '@/contexts/AuthContext';
 import { PERMISSIONS } from '@/lib/permissions';
 import { fetchOffers } from '@/lib/offers';
+import { codesOverLimit, openCodes, usesLeft } from '@/lib/voucher-limits';
+import type { LoyaltyOffer } from '@/lib/loyalty-types';
 import { allowInStore, deleteVoucher, fetchCodes, fetchVouchers, reverseRedemption, saveVoucher, voucherText, type Voucher, type VoucherCode } from '@/lib/vouchers';
 
 export function VouchersPage() {
   const { tenantId, environment, hasPermission } = useAuth(); const canEdit = hasPermission(PERMISSIONS.LOYALTY_WRITE);
   const [edit, setEdit] = useState<Voucher | 'new' | null>(null); const [chosen, setChosen] = useState(''); const [check, setCheck] = useState(false); const [stores, setStores] = useState(false);
   const q = useQuery({ queryKey: ['vouchers', tenantId, environment], queryFn: () => fetchVouchers(tenantId, environment), enabled: Boolean(tenantId) });
+  const offers = useQuery({ queryKey: ['loyalty-offers', tenantId, environment], queryFn: () => fetchOffers(tenantId, environment), enabled: Boolean(tenantId) }); const offerOf = (v: Voucher) => offers.data?.find((o) => o.id === v.offer_id);
   const list = q.data ?? []; const sum = (k: 'issued' | 'redeemed' | 'revenue') => list.reduce((s, v) => s + Number(v[k] ?? 0), 0);
   const shown = list.find((v) => v.id === chosen) ?? list.find((v) => !v.is_generic) ?? list[0];
   return (
@@ -31,7 +35,7 @@ export function VouchersPage() {
             <Kpi icon={IndianRupee} tone="amber" label="Order value with a code" value={money(sum('revenue'))} hint="Includes customers who would have bought anyway" />
           </div>
           <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
-            <ul className="space-y-3" aria-label="Vouchers">{list.map((v) => { const on = v.id === shown.id; return (
+            <ul className="space-y-3" aria-label="Vouchers">{list.map((v) => { const on = v.id === shown.id; const u = usesLeft(v, offerOf(v)); return (
               <li key={v.id} className={`relative flex overflow-hidden rounded-2xl border bg-white shadow-sm transition hover:shadow-md ${on ? 'border-brand-600 ring-2 ring-brand-600/20' : 'border-slate-200'}`}>
                 <TicketStub text={voucherText(v)} muted={v.status !== 'active'} />
                 <div className="min-w-0 flex-1 border-l-2 border-dashed border-slate-200 p-4 pl-5">
@@ -41,11 +45,12 @@ export function VouchersPage() {
                     {Number(v.min_cart_value) > 0 && <span className="rounded-md bg-slate-100 px-2 py-1">From {money(v.min_cart_value)}</span>}{v.expires_at && <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-1"><CalendarDays aria-hidden className="h-3.5 w-3.5 text-slate-500" />Until {day(v.expires_at)}</span>}
                     {v.onsite_allowed && <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-1 text-emerald-800"><Store aria-hidden className="h-3.5 w-3.5" />Works in store</span>}
                     {v.code_source === 'uploaded' && !v.is_generic && <span className={`rounded-md px-2 py-1 ${v.available === 0 ? 'bg-amber-100 font-medium text-amber-800' : 'bg-slate-100'}`}>{num(v.available)} codes left</span>}
+                    {u && <span className={`inline-flex items-center gap-1 rounded-md px-2 py-1 ${u.left === 0 || codesOverLimit(v, offerOf(v)) > 0 ? 'bg-amber-100 font-medium text-amber-800' : 'bg-slate-100'}`}>{(u.left === 0 || codesOverLimit(v, offerOf(v)) > 0) && <AlertTriangle aria-hidden className="h-3.5 w-3.5" />}{num(Math.min(u.max, u.used + u.promised))} of {num(u.max)} {u.max === 1 ? 'use' : 'uses'} taken</span>}
                     {v.problems > 0 && <span title="Your shop accepted a code that was used, expired or over its limit" className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-1 font-medium text-amber-800"><AlertTriangle aria-hidden className="h-3.5 w-3.5" />{v.problems} to check</span>}</div>
                   <div className="mt-3"><div className="mb-1 flex justify-between text-xs text-slate-600"><span><strong className="tabular-nums text-slate-900">{num(v.redeemed)}</strong> used</span>{!v.is_generic && <span><strong className="tabular-nums text-slate-900">{num(v.issued)}</strong> given</span>}</div>{!v.is_generic && <Meter value={v.redeemed} max={v.issued} tone="emerald" label={`${num(v.redeemed)} used of ${num(v.issued)} given`} />}</div>
                 </div>
               </li>); })}</ul>
-            <CodesPanel key={shown.id} voucher={shown} canEdit={canEdit} onEdit={() => setEdit(shown)} />
+            <CodesPanel key={shown.id} voucher={shown} offer={offerOf(shown)} canEdit={canEdit} onEdit={() => setEdit(shown)} />
           </div>
           <p className="flex items-start gap-3 rounded-2xl border border-sky-100 bg-sky-50 p-4 text-sm text-slate-700"><Store aria-hidden className="mt-0.5 h-5 w-5 shrink-0 text-sky-600" /><span><strong className="text-slate-900">How a code becomes used.</strong> Online: Marbee reads it from your purchase events (coupon_code or discount_code), and your online shop must know the codes too. In a store: staff enter it in the store app. By hand: choose “Mark as used” beside the code.</span></p>
         </div>
@@ -103,7 +108,8 @@ function VoucherForm({ voucher: v, onClose }: { voucher: Voucher | null; onClose
         {!['free_shipping', 'free_gift'].includes(f.type) && <NumberField label="Value" value={f.value} onChange={(value) => set({ value })} suffix={f.type === 'percentage' ? '%' : f.type === 'points_multiplier' ? '× points' : undefined} prefix={f.type === 'fixed_amount' ? '₹' : undefined} />}
         <NumberField label="Smallest order" prefix="₹" placeholder="No minimum" value={f.min} onChange={(min) => set({ min })} />
         {f.type === 'percentage' && <NumberField label="Largest discount" prefix="₹" placeholder="No maximum" value={f.cap} onChange={(cap) => set({ cap })} />}
-        <NumberField label="Uses per customer" value={f.per} onChange={(per) => set({ per })} /><NumberField label="Uses in total" placeholder="No limit" value={f.total} onChange={(total) => set({ total })} />
+        <NumberField label="Uses per customer" value={f.per} onChange={(per) => set({ per })} /><NumberField label="Uses in total" placeholder="No limit" value={f.total} onChange={(total) => set({ total })} hint={v ? `${num(v.redeemed)} used so far` : undefined} />
+        {v && f.total !== '' && Number(f.total) < Number(v.redeemed) + openCodes(v) && <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800 sm:col-span-2">{num(v.redeemed)} used and {num(openCodes(v))} more {openCodes(v) === 1 ? 'code is' : 'codes are'} with customers. With a limit of {num(f.total)}, some of them will be refused.</p>}
         {f.kind !== 'shared' && <NumberField label="Each code works for" suffix="days" placeholder="Until the end date" value={f.days} onChange={(days) => set({ days })} />}
         <Field label="End date">{(id) => <input id={id} type="date" className={inputClass} value={f.ends} onChange={(e) => set({ ends: e.target.value })} />}</Field>
         <div className="sm:col-span-2"><Check label="Live" hint="Codes can be given and used" checked={f.live} disabled={!hasPermission(PERMISSIONS.LOYALTY_PUBLISH)} onChange={(live) => set({ live })} /><Check label="Allow use in store" hint="Store staff can accept this voucher with the store app" checked={f.store} onChange={(store) => set({ store })} /></div>
@@ -117,15 +123,16 @@ function VoucherForm({ voucher: v, onClose }: { voucher: Voucher | null; onClose
 
 const STATE: Record<VoucherCode['state'], string> = { available: 'In stock', given: 'Given', used: 'Used', expired: 'Expired' };
 
-function CodesPanel({ voucher: v, canEdit, onEdit }: { voucher: Voucher; canEdit: boolean; onEdit: () => void }) {
+function CodesPanel({ voucher: v, offer, canEdit, onEdit }: { voucher: Voucher; offer?: LoyaltyOffer; canEdit: boolean; onEdit: () => void }) {
   const { tenantId, environment } = useAuth(); const qc = useQueryClient();
   const [search, setSearch] = useState(''); const [state, setState] = useState(''); const [page, setPage] = useState(1); const [undo, setUndo] = useState<VoucherCode | null>(null); const [add, setAdd] = useState(false); const [use, setUse] = useState(''); const [give, setGive] = useState<string | null>(null); const [qr, setQr] = useState('');
   const q = useQuery({ queryKey: ['voucher-codes', v.id, search, state, page], queryFn: () => fetchCodes(tenantId, environment, v.id, search, state, page), enabled: !v.is_generic, placeholderData: (d) => d });
-  const refresh = () => { for (const k of ['voucher-codes', 'vouchers']) void qc.invalidateQueries({ queryKey: [k] }); };
+  const refresh = () => { for (const k of ['voucher-codes', 'vouchers', 'loyalty-offers']) void qc.invalidateQueries({ queryKey: [k] }); };
   const back = useMutation({ mutationFn: (id: string) => reverseRedemption(tenantId, environment, id), onSuccess: () => { setUndo(null); refresh(); } });
   return (
     <Panel icon={KeyRound} tone="violet" title={v.name} subtitle={v.is_generic ? 'One shared code for everyone' : 'Every code, who has it and if it was used'} action={canEdit && <div className="flex shrink-0 gap-2">{!v.is_generic && <Button size="sm" onClick={() => setAdd(true)}><Plus className="mr-1.5 h-4 w-4" />Add codes</Button>}<Button size="sm" variant="secondary" onClick={onEdit}>Edit voucher</Button></div>}>
       <div className="p-5">
+      <LimitNotice voucher={v} offer={offer} />
       {v.is_generic ? <SharedCode code={v.code_pattern} used={v.redeemed} /> : <>
       <div className="mb-4 flex gap-3">
         <div className="relative flex-1"><Search aria-hidden className="absolute left-3 top-3 h-4 w-4 text-slate-400" /><input type="search" aria-label="Search codes" className={`${inputClass} pl-9`} placeholder="Code or customer" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} /></div>
@@ -143,10 +150,18 @@ function CodesPanel({ voucher: v, canEdit, onEdit }: { voucher: Voucher; canEdit
         </div>
       )}</>}
       </div>
-      {add && <AddCodesDialog voucher={v} onClose={() => setAdd(false)} />}{use && <RedeemDialog code={use} onClose={() => setUse('')} />}{give !== null && <GivenDialog voucher={v} code={give} onClose={() => setGive(null)} />}{qr && <QrDialog code={qr} onClose={() => setQr('')} />}
+      {add && <AddCodesDialog voucher={v} offer={offer} onClose={() => setAdd(false)} />}{use && <RedeemDialog code={use} onClose={() => setUse('')} />}{give !== null && <GivenDialog voucher={v} offer={offer} code={give} onClose={() => setGive(null)} />}{qr && <QrDialog code={qr} onClose={() => setQr('')} />}
       {undo && <Confirm title="Undo this use?" text={`Use this when an order was cancelled or a code was marked by mistake. Code ${undo.code} will work again and its discount no longer counts.`} action="Yes, undo the use" busy={back.isPending} error={back.error} onConfirm={() => back.mutate(undo.redemption_id!)} onClose={() => setUndo(null)} />}
     </Panel>
   );
+}
+
+/** Says it here, before a customer hears it at the counter. */
+function LimitNotice({ voucher: v, offer }: { voucher: Voucher; offer?: LoyaltyOffer }) {
+  const u = usesLeft(v, offer); const over = codesOverLimit(v, offer);
+  if (!u || (u.left > 0 && over === 0)) return null;
+  const taken = `${num(u.used)} used${u.promised ? `, ${num(u.promised)} promised to customers` : ''}, limit ${num(u.max)}`;
+  return <div role="status" className="mb-4 flex gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><AlertTriangle aria-hidden className="mt-0.5 h-4 w-4 shrink-0" /><p><strong>{u.left === 0 ? (u.promised ? 'All uses are taken or promised.' : 'All uses are taken.') : `${num(over)} more ${over === 1 ? 'code is' : 'codes are'} out than can be used.`}</strong> {u.where === 'offer' ? `Offer “${v.offer_name}”` : 'This voucher'}: {taken}. {u.left === 0 ? (u.promised ? 'Only codes promised to customers still work.' : 'Every other code is refused.') : 'The last ones will be refused.'} To allow more, raise “Uses in total” {u.where === 'offer' ? <>of the offer on the <Link to="/loyalty/offers" className="font-medium underline">Offers page</Link></> : 'in Edit voucher'}.</p></div>;
 }
 
 const STATE_LOOK: Record<VoucherCode['state'], string> = { available: 'bg-slate-100 text-slate-700', given: 'bg-sky-100 text-sky-800', used: 'bg-emerald-100 text-emerald-800', expired: 'bg-amber-100 text-amber-800' };

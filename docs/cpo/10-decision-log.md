@@ -1269,3 +1269,11 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Stores from before 206** need one new link, because only their hash exists.
 - **Mark as given:** one code, or all codes in stock of a voucher. Before this, a code added without "I give these codes out myself" could never be used in a store.
 - **Cost:** none (Vault is part of Supabase). **Rollback:** header of 206. **Tests:** `209_store_links.test.mjs`, `207_independent.test.mjs`.
+
+## D-081 · Vouchers show how many uses are taken, and warn before too many codes go out (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). A store refused a good code because "Uses in total" was reached, and nothing in Marbee had said so.
+- **What:** "3 of 3 uses taken" on each voucher with a limit, the reason and where to change it above the codes, and a warning in Add codes, Mark as given and Edit voucher.
+  Both limits count: the voucher's own and its offer's, where uses promised to customers are taken too. The one reached first is shown.
+- **A warning, not a block:** handing out more codes than uses ("first 100 customers") can be on purpose.
+- **Cost:** none, no SQL. **Rollback:** revert the commit. **Tests:** `voucher-limits.test.ts`.
