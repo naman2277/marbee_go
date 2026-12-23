@@ -30,7 +30,7 @@ Fix the count first. Then ask the one check, once per batch, inside the journey 
   rules, never a legal opt-out").
 - **Person's path and journey report:** skipped with the reason ("Suppression rule: Max 3 a week"). In recording mode the message is
   sent and the step shows "would have been skipped: …".
-- **Test run:** shows the same result and sends nothing.
+- **Test run:** shows the same result and sends nothing. It counts its own earlier messages towards rules and the journey's message limit, and moves its clock over waits (2026-12-24). Simulated messages are written and undone inside `journey_test`; quiet hours and the workspace daily limit are not simulated.
 - States: no permission = strip without a button; preview failed = the switch stays available with a plain error. Mobile: strip stacks.
 
 ## 5. Technical architecture

@@ -1386,3 +1386,4 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Rejected:** a check per person (about 90 times slower in the local measurement); a separate override of sql/181 (lost when 181 is re-run); blocking by default (would change live sends without warning).
 - **Cost:** ₹0. **Priority:** P1.
 - **Verdict (CTO):** APPROVE WITH CONDITIONS — recording stays the default; starts after the Journeys session's current work is merged; founder validates on dev.
+- **Addition (2026-12-24):** a journey test run counts its own earlier messages towards suppression rules and the journey message limit, and moves its clock over waits. The simulated messages are written and always undone inside `journey_test` (sql/181 only).

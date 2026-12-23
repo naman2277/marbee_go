@@ -892,6 +892,7 @@ END $$;
 -- Why this person may not be messaged now, from the one eligibility check (D-088, script 151): Suppression hub, consent and rules. NULL = may be messaged.
 -- The first person in a batch who reaches a message has the whole batch checked in one call (one call per person is about 90 times slower).
 -- journey.batch = the people of this batch; journey.checked = {purpose: {customer: reason or null}}. Both last for one batch only.
+-- journey.test_at = the moment a test run has reached (journey_test); empty in a live journey.
 -- NULL where script 151 is not installed, and for a device without a known customer (it has no address and no profile).
 CREATE OR REPLACE FUNCTION public.journey__blocked(p_i public.journey_instances, p_purpose TEXT)
 RETURNS TEXT LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
@@ -903,7 +904,7 @@ BEGIN
     IF NOT c ? p_purpose THEN ids := ids || coalesce(nullif(current_setting('journey.batch', TRUE), ''), '{}')::uuid[]; END IF;
     SELECT jsonb_object_agg(e.customer_id, CASE WHEN e.eligible OR e.reason_code = 'no_contact' THEN NULL  -- the device was checked just before
         ELSE public.eligibility_reason_label(e.reason_code) || CASE WHEN e.reason_code = 'rule' THEN coalesce(': ' || e.detail, '') ELSE '' END END) INTO found
-    FROM public.eligibility_check_internal(p_i.tenant_id, p_i.environment, 'web_push', p_purpose, NULL, ids, NULL) e;
+    FROM public.eligibility_check_internal(p_i.tenant_id, p_i.environment, 'web_push', p_purpose, NULL, ids, nullif(current_setting('journey.test_at', TRUE), '')::timestamptz) e;
     c := c || jsonb_build_object(p_purpose, coalesce(c -> p_purpose, '{}') || found);
     PERFORM set_config('journey.checked', c::text, TRUE);
   END IF;
@@ -911,13 +912,14 @@ BEGIN
 END $$;
 
 -- Queue one push at the moment of sending. All checks happen here, not when the person entered.
--- Returns {r: queued|skipped|hold, ...}. In a test nothing is queued.
+-- Returns {r: queued|skipped|hold, ...}. In a test the message is written only so that later steps count it; journey_test undoes it.
 CREATE OR REPLACE FUNCTION public.journey__push(p_i public.journey_instances, p_node_id TEXT, p_node JSONB, p_settings JSONB, p_vars JSONB, p_test BOOLEAN)
 RETURNS JSONB LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 DECLARE
   tz TEXT := p_settings ->> 'timezone'; cfg JSONB := p_node -> 'config'; devs UUID[]; until_at TIMESTAMPTZ; cap JSONB := p_settings -> 'frequency_cap';
   n INT; room INT; most INT; content JSONB; prov UUID; msgs TEXT[]; ikey TEXT := 'j:' || p_i.id || ':' || public.journey__node_key(p_node_id); day DATE := (timezone('utc', now()))::date;
   purpose TEXT := CASE WHEN p_node -> 'config' ->> 'purpose' = 'transactional' THEN 'transactional' ELSE 'marketing' END; no TEXT; would JSONB := '{}';
+  at TIMESTAMPTZ := CASE WHEN p_test THEN coalesce(nullif(current_setting('journey.test_at', TRUE), '')::timestamptz, now()) ELSE now() END;
   -- Blocking or Recording only: one setting for campaigns and journeys (eligibility_mode_set, script 151).
   blocking BOOLEAN := coalesce((SELECT t.settings ->> 'eligibility_v2' = 'enforce' FROM public.tenants t WHERE t.id = p_i.tenant_id), FALSE)
     AND to_regprocedure('public.eligibility_check_internal(uuid,text,text,text,uuid,uuid[],timestamptz)') IS NOT NULL;
@@ -936,17 +938,23 @@ BEGIN
   IF no IS NOT NULL AND blocking THEN RETURN jsonb_build_object('r', 'skipped', 'why', no); END IF;
   IF no IS NOT NULL THEN would := jsonb_build_object('would_skip', no); END IF;  -- recording only: sent, with a note
   content := public.push_render_content(cfg -> 'content', p_vars, tz, p_node ->> 'label');
-  IF p_test THEN RETURN jsonb_build_object('r', 'queued', 'devices', cardinality(devs), 'title', content ->> 'title', 'body', content ->> 'body', 'url', content ->> 'click_url') || would; END IF;
 
-  until_at := public.journey__quiet_until(p_settings, tz, now());
+  IF NOT p_test THEN until_at := public.journey__quiet_until(p_settings, tz, now()); END IF;
   IF until_at IS NOT NULL THEN RETURN jsonb_build_object('r', 'hold', 'until', until_at, 'why', 'Quiet hours'); END IF;
   IF cap ->> 'enabled' = 'true' THEN
     SELECT count(DISTINCT o.idempotency_key) INTO n FROM public.web_push_outbox o
     WHERE (o.customer_id = p_i.customer_id OR (p_i.customer_id IS NULL AND o.subscriber_id = p_i.subscriber_id)) AND o.tenant_id = p_i.tenant_id AND o.environment = p_i.environment
-      AND o.created_at > now() - make_interval(days => (cap ->> 'days')::int) AND o.status IN ('queued', 'sending', 'delivered');
+      AND o.created_at > at - make_interval(days => (cap ->> 'days')::int) AND o.status IN ('queued', 'sending', 'delivered');
     IF n >= (cap ->> 'count')::int THEN
       RETURN jsonb_build_object('r', 'skipped', 'why', format('Message limit reached (%s in %s days)', cap ->> 'count', cap ->> 'days'));
     END IF;
+  END IF;
+
+  IF p_test THEN
+    INSERT INTO public.web_push_outbox (tenant_id, environment, idempotency_key, subscriber_id, customer_id, content, journey_id, created_at)
+    VALUES (p_i.tenant_id, p_i.environment, ikey, devs[1], p_i.customer_id, '{}', p_i.journey_id, at) ON CONFLICT DO NOTHING;
+    PERFORM set_config('journey.checked', '', TRUE);
+    RETURN jsonb_build_object('r', 'queued', 'devices', cardinality(devs), 'title', content ->> 'title', 'body', content ->> 'body', 'url', content ->> 'click_url') || would;
   END IF;
 
   SELECT p.id INTO prov FROM public.channel_providers p WHERE p.tenant_id = p_i.tenant_id AND p.environment = p_i.environment AND p.channel = 'web_push'
@@ -1042,6 +1050,7 @@ DECLARE
   node JSONB; t TEXT; cfg JSONB; o TEXT; nxt TEXT; det JSONB; hops INT := 0; vars JSONB; due TIMESTAMPTZ; why TEXT; r JSONB; x JSONB; k TEXT; v TEXT;
   park TEXT; msg TEXT; since TIMESTAMPTZ; late TIMESTAMPTZ := p_i.next_run_at; b BOOLEAN; aud UUID; ended TEXT; reason TEXT;
   sub public.web_push_subscribers%ROWTYPE; dv JSONB := '{}'; was JSONB;
+  clock TIMESTAMPTZ := now();  -- moves over the waits in a test
 BEGIN
   IF i.subscriber_id IS NULL THEN
     SELECT * INTO c FROM public.customers WHERE id = i.customer_id;
@@ -1090,7 +1099,7 @@ BEGIN
             THEN public.journey__next_time(cfg ->> 'time', ARRAY(SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(cfg -> 'days') = 'array' THEN cfg -> 'days' ELSE '[]' END)::int), tz, i.step_entered_at)
             ELSE public.journey__local_ts(cfg ->> 'at', tz) END;
           IF due IS NULL THEN RAISE EXCEPTION 'The date of this wait is not valid'; END IF;
-          IF p_test THEN o := 'next'; det := jsonb_build_object('would_wait_until', greatest(due, now()));
+          IF p_test THEN o := 'next'; det := jsonb_build_object('would_wait_until', greatest(due, clock));
           ELSIF due <= now() THEN o := 'next'; ELSE park := 'wait'; END IF;
 
         WHEN 'wait_event' THEN
@@ -1232,7 +1241,10 @@ BEGIN
       RETURN hist;
     END IF;
 
-    -- On to the next step
+    -- On to the next step. A test does not wait: its clock moves to the end of the wait, so message limits count what they would count then.
+    IF p_test AND due > clock AND (t IN ('wait', 'wait_until') OR o = 'timeout') THEN
+      clock := due; PERFORM set_config('journey.test_at', clock::text, TRUE), set_config('journey.checked', '', TRUE);
+    END IF;
     IF i.context -> 'vars' IS DISTINCT FROM was THEN det := det || public.journey__added(was, i.context -> 'vars'); END IF;
     hist := hist || jsonb_build_object('n', i.current_node_id, 'e', 'passed', 'd', det || jsonb_build_object('out', o));
     nxt := coalesce(node -> 'out' ->> o, CASE WHEN o = 'holdout' THEN node -> 'out' ->> 'no_offer' END);
@@ -1243,7 +1255,7 @@ BEGIN
       ELSE ended := 'completed'; reason := 'Reached the end of the path'; END IF;
       EXIT;
     END IF;
-    i.current_node_id := nxt; i.step_state := 'new'; i.attempts := 0; i.step_entered_at := now();
+    i.current_node_id := nxt; i.step_state := 'new'; i.attempts := 0; i.step_entered_at := CASE WHEN p_test THEN clock ELSE now() END;
     IF p_g #>> ARRAY['nodes', nxt, 'type'] = 'wait_event' THEN
       i.context := jsonb_set(i.context, '{_since}', coalesce(i.context -> '_since', '{}') || jsonb_build_object(nxt, greatest(least(coalesce(late, now()), now()), now() - interval '15 minutes')));
     END IF;
@@ -2028,7 +2040,7 @@ END $$;
 -- Walk up to 10 profiles through the draft (web push journey: 10 subscribers). Nothing is sent, called or saved.
 CREATE OR REPLACE FUNCTION public.journey_test(p_journey_id UUID, p_customer_ids UUID[], p_choices JSONB DEFAULT '{}')
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-DECLARE j public.journeys := public.journey__allowed(p_journey_id, 'journeys.write'); c JSONB; g JSONB; i public.journey_instances; cu RECORD; res JSONB := '[]'; vars JSONB; dev BOOLEAN;
+DECLARE j public.journeys := public.journey__allowed(p_journey_id, 'journeys.write'); c JSONB; g JSONB; i public.journey_instances; cu RECORD; res JSONB := '[]'; vars JSONB; dev BOOLEAN; steps JSONB[];
 BEGIN
   IF coalesce(cardinality(p_customer_ids), 0) NOT BETWEEN 1 AND 10 THEN RAISE EXCEPTION 'Choose 1 to 10 profiles' USING ERRCODE = 'check_violation'; END IF;
   c := public.journey__compile(j.tenant_id, j.environment, (SELECT v.canvas_json FROM public.journey_versions v WHERE v.id = j.current_version_id AND v.journey_id = j.id));
@@ -2044,8 +2056,15 @@ BEGIN
             WHERE dev AND w.id = ANY (p_customer_ids) AND w.tenant_id = j.tenant_id AND w.environment = j.environment LOOP
     i := NULL; i.id := gen_random_uuid(); i.tenant_id := j.tenant_id; i.environment := j.environment; i.journey_id := j.id; i.customer_id := cu.cid; i.subscriber_id := cu.sid; i.status := 'active';
     i.current_node_id := g ->> 'start'; i.step_state := 'new'; i.entered_at := now(); i.step_entered_at := now(); i.next_run_at := now(); i.attempts := 0; i.context := jsonb_build_object('vars', vars);
+    -- Everything a test writes is undone here, always: the walk ends in an error on purpose. Only the list of steps is kept.
+    BEGIN
+      PERFORM set_config('journey.test_at', '', TRUE), set_config('journey.checked', '', TRUE), set_config('journey.batch', '', TRUE);
+      steps := public.journey__walk(i, g, TRUE, coalesce(p_choices, '{}'));
+      RAISE EXCEPTION USING ERRCODE = 'JT001', MESSAGE = 'end of the test';
+    EXCEPTION WHEN SQLSTATE 'JT001' THEN NULL;
+    END;
     res := res || jsonb_build_object('customer_id', cu.cid, 'id', coalesce(cu.sid, cu.cid), 'name', cu.name,
-      'steps', to_jsonb(ARRAY[jsonb_build_object('n', g ->> 'start', 'e', 'entered', 'd', '{}'::jsonb)] || public.journey__walk(i, g, TRUE, coalesce(p_choices, '{}'))));
+      'steps', to_jsonb(ARRAY[jsonb_build_object('n', g ->> 'start', 'e', 'entered', 'd', '{}'::jsonb)] || steps));
   END LOOP;
   RETURN jsonb_build_object('ok', TRUE, 'warnings', c -> 'warnings', 'people', res);
 END $$;

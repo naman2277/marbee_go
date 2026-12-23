@@ -56,6 +56,30 @@ const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].s
   ok(new Set((await pushes(j)).map((p) => p.content.title)).size === 2 && (await step(j, a, 'skipped'))?.why === 'Suppression rule: Two a week', 'a cap of 2: two messages (to two devices each) go out, the third in the same move is stopped', (await pushes(j)).map((p) => p.content.title));
   await db.query('DELETE FROM suppression_rules WHERE id = $1', [r]);
 }
+{ // a test run counts its own messages, moves its clock over waits, and keeps nothing
+  const [a, b] = await people(2);
+  const r = await rule('Two a week', 'frequency_cap', { max: 2, days: 7, scope: 'channel' });
+  const wait = (value, unit = 'days') => ['wait', { value, unit }];
+  const draft = async (nodes, wires, settings = {}) => T.journey(T.canvas({ in: ['entry', { audience_id: await audience([cust(a)]) }], ...nodes, x: ['exit'] }, wires, settings));
+  const run = async (j, who = [a]) => (await asOne(UA, 'SELECT journey_test($1, $2::uuid[])', [j, who.map(cust)])).people;
+  const ans = (p) => p.steps.filter((s) => ['queued', 'skipped', 'failed'].includes(s.e)).map((s) => (s.e === 'queued' ? 'sent' : s.d.why ?? s.d.error));
+  const kept = () => one('SELECT count(*) FROM web_push_outbox'); const before = await kept();
+  const three = await draft({ m1: push('1'), m2: push('2'), m3: push('3') }, ['in>m1', 'm1>m2', 'm2>m3', 'm3>x']);
+  let t = await run(three, [a, b]);
+  ok(t.length === 2 && t.every((p) => JSON.stringify(ans(p)) === JSON.stringify(['sent', 'sent', 'Suppression rule: Two a week'])), 'test run: the third message is stopped by a cap of 2, for each person on their own', t.map(ans));
+  ok(await kept() === before, 'test run: nothing stays in the outbox');
+  t = await run(await draft({ m1: push('1'), m2: push('2'), w: wait(8), m3: push('3') }, ['in>m1', 'm1>m2', 'm2>w', 'w>m3', 'm3>x']));
+  ok(ans(t[0]).every((v) => v === 'sent'), 'test run: after a wait longer than the window the message goes out', ans(t[0]));
+  t = await run(await draft({ m1: push('1'), m2: push('2'), w1: wait(2), w2: wait(2), m3: push('3') }, ['in>m1', 'm1>m2', 'm2>w1', 'w1>w2', 'w2>m3', 'm3>x']));
+  const due = t[0].steps.filter((s) => s.d.would_wait_until).map((s) => Date.parse(s.d.would_wait_until));
+  ok(ans(t[0])[2] === 'Suppression rule: Two a week' && Math.round((due[1] - due[0]) / 864e5) === 2, 'test run: short waits add up and do not reset the cap', [ans(t[0]), due]);
+  await mode('shadow');
+  t = await run(three);
+  ok(ans(t[0]).every((v) => v === 'sent') && t[0].steps.filter((s) => s.d.would_skip).length === 1, 'test run, recording only: all go out, the third with a note', t[0].steps);
+  await mode('enforce'); await db.query('DELETE FROM suppression_rules WHERE id = $1', [r]);
+  t = await run(await draft({ m1: push('1'), m2: push('2') }, ['in>m1', 'm1>m2', 'm2>x'], { frequency_cap: { enabled: true, count: 1, days: 7 } }));
+  ok(ans(t[0])[0] === 'sent' && /^Message limit reached/.test(ans(t[0])[1]), "test run: the journey's own message limit counts too", ans(t[0]));
+}
 { // one check per batch
   await db.exec(`CREATE SEQUENCE elig_calls; ALTER FUNCTION eligibility_check_internal(uuid,text,text,text,uuid,uuid[],timestamptz) RENAME TO elig_real;
     CREATE FUNCTION eligibility_check_internal(a uuid, b text, c text, d text, e uuid, f uuid[], g timestamptz DEFAULT NULL) RETURNS TABLE (customer_id UUID, eligible BOOLEAN, reason_code TEXT, layer TEXT, rule_id UUID, detail TEXT)
