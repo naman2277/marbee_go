@@ -355,6 +355,9 @@ export function syncDeliveryFlatFields(
       const c = content as EmailContent;
       next.subject = c.subject;
       next.preheader = c.preheader ?? '';
+      // The email that was edited here is the one to use, not the template it came from.
+      next.html_body = c.html_body ?? '';
+      next.text_body = c.plain_text || c.text_body || '';
       break;
     }
     case 'sms': {
@@ -389,6 +392,16 @@ export function populateDeliveryFromTemplate(
     content_template_id: template.id,
     content_template_name: template.name,
   });
+}
+
+/** A Web Push template's message, including what older templates keep in their settings. */
+export function webPushTemplateContent(template: Pick<MarbeeContentTemplate, 'content' | 'settings'>): WebPushContent {
+  const c = (template.content ?? {}) as WebPushContent;
+  return {
+    ...c,
+    badge_url: c.badge_url || template.settings?.badge || '',
+    actions: c.actions?.length ? c.actions : (template.settings?.actions ?? []),
+  };
 }
 
 /** Buttons live in the content (the studio) or, in older templates, in the settings. */

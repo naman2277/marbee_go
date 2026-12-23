@@ -95,6 +95,18 @@ const DEFAULT_SUPPRESSION_OPTIONS = [
   },
 ];
 
+/** The email itself, as this step stores it. Empty means empty: a cleared field stays cleared. */
+function emailFields(c: EmailContent) {
+  return {
+    subject: c.subject ?? '',
+    preheader: c.preheader ?? '',
+    html_body: c.html_body ?? '',
+    text_body: c.plain_text || c.text_body || '',
+    amp_html: c.amp_html ?? '',
+    builder_state: c.builder_state,
+  };
+}
+
 export function SendEmailActivityConfigurator({
   activityName,
   onActivityNameChange,
@@ -207,34 +219,19 @@ export function SendEmailActivityConfigurator({
   }, [templates, templateTab, templateSearch]);
 
   const handleSelectTemplate = (item: any) => {
-    let subject = config.subject || '';
-    let preheader = config.preheader || '';
-    let htmlBody = config.html_body || '';
-    let fromName = config.from_name || '';
-    let fromEmail = config.from_email || '';
-    let replyTo = config.reply_to || '';
-
-    if (item.itemRaw?.content) {
-      const emailContent = item.itemRaw.content as EmailContent;
-      if (emailContent.subject) subject = emailContent.subject;
-      if (emailContent.preheader) preheader = emailContent.preheader;
-      if (emailContent.html_body) htmlBody = emailContent.html_body;
-      if ((emailContent as any).from_name) fromName = (emailContent as any).from_name;
-      if ((emailContent as any).from_email) fromEmail = (emailContent as any).from_email;
-      if ((emailContent as any).reply_to) replyTo = (emailContent as any).reply_to;
-    }
+    // The whole email comes from the template: mixing it with the previous design would send neither.
+    const c = (item.itemRaw?.content ?? {}) as EmailContent;
 
     onChange({
       ...config,
       content_template_id: item.id,
       content_template_name: item.name,
       template_status: item.status,
-      subject,
-      preheader,
-      html_body: htmlBody,
-      from_name: fromName,
-      from_email: fromEmail,
-      reply_to: replyTo,
+      ...emailFields(c),
+      // The sender stays as set on this step unless the template has its own.
+      from_name: c.from_name || config.from_name || '',
+      from_email: c.from_email || config.from_email || '',
+      reply_to: c.reply_to || config.reply_to || '',
     });
     setTemplateExplorerOpen(false);
   };
@@ -256,27 +253,24 @@ export function SendEmailActivityConfigurator({
   };
 
   const currentEmailContent: EmailContent = useMemo(() => ({
-    subject: config.subject || 'Special Update',
+    subject: config.subject || '',
     preheader: config.preheader || '',
-    html_body: config.html_body || '<p>Hello {{customer.first_name}},</p><p>Thank you for being a valued customer.</p>',
+    html_body: config.html_body || '',
     text_body: config.text_body || '',
-    from_name: config.from_name || 'Marbee Marketing',
-    from_email: config.from_email || 'hello@marbee.io',
-    reply_to: config.reply_to || 'support@marbee.io',
-    builder_state: config.builder_state as any,
-  } as any), [config.subject, config.preheader, config.html_body, config.text_body, config.from_name, config.from_email, config.reply_to, config.builder_state]);
+    from_name: config.from_name || '',
+    from_email: config.from_email || '',
+    reply_to: config.reply_to || '',
+    amp_html: config.amp_html,
+    builder_state: config.builder_state,
+  } as EmailContent), [config.subject, config.preheader, config.html_body, config.text_body, config.amp_html, config.from_name, config.from_email, config.reply_to, config.builder_state]);
 
   const handleStudioSave = (updatedContent: EmailContent) => {
     onChange({
       ...config,
-      subject: updatedContent.subject || config.subject,
-      preheader: updatedContent.preheader || config.preheader,
-      html_body: updatedContent.html_body || config.html_body,
-      text_body: updatedContent.text_body || config.text_body,
-      from_name: (updatedContent as any).from_name || config.from_name,
-      from_email: (updatedContent as any).from_email || config.from_email,
-      reply_to: (updatedContent as any).reply_to || config.reply_to,
-      builder_state: updatedContent.builder_state || config.builder_state,
+      ...emailFields(updatedContent),
+      from_name: updatedContent.from_name ?? '',
+      from_email: updatedContent.from_email ?? '',
+      reply_to: updatedContent.reply_to ?? '',
     });
     setEmailStudioOpen(false);
   };
@@ -286,14 +280,14 @@ export function SendEmailActivityConfigurator({
   return (
     <div className="space-y-5">
       {/* ─── 1. ACTIVITY NAME ────────────────────────────────────────────── */}
-      <div className="rounded-2xl border border-slate-200/80 bg-slate-50/50 p-3.5 space-y-2 transition-all hover:border-slate-300">
+      <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-3.5 space-y-2 transition-all hover:border-slate-300">
         <label className="block">
           <div className="mb-1.5 flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
               <Zap className="h-4 w-4 text-amber-500 fill-amber-500/20" />
               Activity Name
             </span>
-            <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">Node Label</span>
+            <span className="text-[11px] font-semibold tracking-wider text-slate-400 uppercase">Node Label</span>
           </div>
           <input
             type="text"
@@ -301,35 +295,35 @@ export function SendEmailActivityConfigurator({
             disabled={readOnly}
             onChange={(e) => onActivityNameChange(e.target.value)}
             placeholder="e.g. Send Welcome Email"
-            className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 shadow-2xs outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+            className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 shadow-sm outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-100"
           />
         </label>
       </div>
 
       {/* ─── 2. EMAIL DESIGN & STUDIO LAUNCHER ──────────────────────────── */}
-      <div className="rounded-2xl border border-indigo-100 bg-gradient-to-b from-indigo-50/40 via-white to-purple-50/20 p-4 space-y-3.5 shadow-2xs">
+      <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3.5 shadow-sm">
         <div className="flex items-center justify-between">
           <span className="flex items-center gap-2 text-xs font-bold text-slate-900">
-            <Palette className="h-4 w-4 text-indigo-600" />
+            <Palette className="h-4 w-4 text-brand-600" />
             Email Content & Design
           </span>
           {selectedTemplate ? (
-            <span className="rounded-full bg-emerald-50 border border-emerald-200/80 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700 flex items-center gap-1.5 shadow-2xs">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+            <span className="rounded-full bg-emerald-50 border border-emerald-200/80 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 flex items-center gap-1.5 shadow-sm">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
               Template Linked
             </span>
           ) : (
-            <span className="rounded-full bg-indigo-50 border border-indigo-200/80 px-2.5 py-0.5 text-[10px] font-bold text-indigo-700 shadow-2xs">
+            <span className="rounded-full bg-brand-50 border border-brand-500 px-2.5 py-0.5 text-[11px] font-bold text-brand-700 shadow-sm">
               Inline Email Design
             </span>
           )}
         </div>
 
         {/* Email Overview Card */}
-        <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 shadow-2xs space-y-2">
+        <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 shadow-sm space-y-2">
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 text-white font-bold shadow-xs">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-600 text-white font-bold shadow-xs">
                 <Mail className="h-4.5 w-4.5" />
               </div>
               <div className="min-w-0">
@@ -356,7 +350,7 @@ export function SendEmailActivityConfigurator({
           {(config.from_name || config.from_email) && (
             <div className="border-t border-slate-100 pt-2 text-[11px] text-slate-500 flex items-center justify-between">
               <span>Sender: <strong className="text-slate-700 font-semibold">{config.from_name || 'Default'}</strong></span>
-              <span className="font-mono text-[10px] text-slate-400 bg-slate-50 px-1.5 py-0.5 rounded border border-slate-100">&lt;{config.from_email || 'hello@marbee.io'}&gt;</span>
+              <span className="font-mono text-[11px] text-slate-400 bg-slate-50 px-1.5 py-0.5 rounded border border-slate-100">{config.from_email ? `<${config.from_email}>` : 'No address yet'}</span>
             </div>
           )}
         </div>
@@ -367,7 +361,7 @@ export function SendEmailActivityConfigurator({
             <button
               type="button"
               onClick={() => setEmailStudioOpen(true)}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-600 px-4 py-3 text-xs font-bold text-white shadow-md shadow-indigo-600/20 transition hover:shadow-lg hover:shadow-indigo-600/30 active:scale-[0.99] cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 py-3 text-xs font-bold text-white shadow-sm transition hover:bg-brand-700 hover:shadow-lg hover:shadow-brand-600/30 active:scale-[0.99] cursor-pointer"
             >
               <Palette className="h-4 w-4" />
               Open Full Email Studio
@@ -376,7 +370,7 @@ export function SendEmailActivityConfigurator({
             <button
               type="button"
               onClick={() => setTemplateExplorerOpen(true)}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-700 shadow-2xs transition hover:bg-slate-50 hover:border-slate-300 active:scale-[0.99] cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-700 shadow-sm transition hover:bg-slate-50 hover:border-slate-300 active:scale-[0.99] cursor-pointer"
             >
               <Search className="h-3.5 w-3.5 text-slate-500" />
               {selectedTemplate ? 'Change Linked Template' : 'Select From Template Library'}
@@ -386,7 +380,7 @@ export function SendEmailActivityConfigurator({
       </div>
 
       {/* ─── 3. SUPPRESSION LISTS & EXCLUSIONS ───────────────────────────── */}
-      <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm space-y-3">
+      <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-sm space-y-3">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <div className="flex items-center gap-2">
             <Shield className="h-4 w-4 text-emerald-600" />
@@ -394,7 +388,7 @@ export function SendEmailActivityConfigurator({
               Recipient Exclusions & Suppression
             </span>
           </div>
-          <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700 border border-emerald-200/80">
+          <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 border border-emerald-200/80">
             {activeSuppressionCount} Active
           </span>
         </div>
@@ -434,7 +428,7 @@ export function SendEmailActivityConfigurator({
                     <div className="flex items-center gap-2">
                       <span className="text-xs font-bold text-slate-900">{opt.label}</span>
                       {opt.required && (
-                        <span className="rounded bg-emerald-100 px-1.5 py-0.2 text-[9px] font-bold text-emerald-800 uppercase tracking-wide">
+                        <span className="rounded bg-emerald-100 px-1.5 py-0.2 text-[11px] font-bold text-emerald-800 uppercase tracking-wide">
                           Opt-outs Excluded
                         </span>
                       )}
@@ -451,7 +445,7 @@ export function SendEmailActivityConfigurator({
       {/* ─── POPUP MODAL 1: TEMPLATE EXPLORER MODAL (PORTAL) ──────────────── */}
       {templateExplorerOpen && createPortal(
         <div
-          className="fixed inset-0 z-[999999] flex items-center justify-center bg-slate-900/80 backdrop-blur-md p-4 animate-in fade-in duration-200"
+          className="fixed inset-0 z-[999999] flex items-center justify-center bg-slate-900/40 p-4 animate-in fade-in duration-200"
           onMouseDown={(e) => e.stopPropagation()}
           onMouseUp={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
@@ -459,12 +453,12 @@ export function SendEmailActivityConfigurator({
           onKeyDown={(e) => e.stopPropagation()}
           onKeyUp={(e) => e.stopPropagation()}
         >
-          <div className="flex h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+          <div className="flex h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
             {/* Modal Header */}
             <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
               <div>
                 <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-                  <Layout className="h-5 w-5 text-indigo-600" />
+                  <Layout className="h-5 w-5 text-brand-600" />
                   Select Email Template
                 </h3>
                 <p className="text-xs text-slate-500">Browse published templates, active drafts, or prebuilt starters.</p>
@@ -488,7 +482,7 @@ export function SendEmailActivityConfigurator({
                     value={templateSearch}
                     onChange={(e) => setTemplateSearch(e.target.value)}
                     placeholder="Search templates by name, subject, or category…"
-                    className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-xs font-medium shadow-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                    className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-xs font-medium shadow-sm outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-100"
                   />
                 </div>
               </div>
@@ -507,7 +501,7 @@ export function SendEmailActivityConfigurator({
                     onClick={() => setTemplateTab(tab.id as any)}
                     className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
                       templateTab === tab.id
-                        ? 'bg-indigo-600 text-white shadow-sm'
+                        ? 'bg-brand-600 text-white shadow-sm'
                         : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
                     }`}
                   >
@@ -528,14 +522,14 @@ export function SendEmailActivityConfigurator({
                         key={t.id}
                         className={`group relative flex flex-col justify-between rounded-xl border p-4 transition-all ${
                           isCurrent
-                            ? 'border-indigo-500 bg-indigo-50/20 ring-2 ring-indigo-500/20 shadow-md'
-                            : 'border-slate-200 bg-white hover:border-indigo-300 hover:shadow-md'
+                            ? 'border-brand-500 bg-brand-50/20 ring-2 ring-brand-500/20 shadow-md'
+                            : 'border-slate-200 bg-white hover:border-brand-500 hover:shadow-md'
                         }`}
                       >
                         <div>
                           <div className="mb-2 flex items-center justify-between">
                             <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold border ${
+                              className={`rounded-full px-2 py-0.5 text-[11px] font-bold border ${
                                 t.status === 'published'
                                   ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                                   : 'bg-amber-50 text-amber-700 border-amber-200'
@@ -543,10 +537,10 @@ export function SendEmailActivityConfigurator({
                             >
                               {t.status === 'published' ? 'Published' : 'Draft'}
                             </span>
-                            <span className="text-[10px] font-medium text-slate-400">{t.category}</span>
+                            <span className="text-[11px] font-medium text-slate-400">{t.category}</span>
                           </div>
 
-                          <h4 className="text-sm font-bold text-slate-900 group-hover:text-indigo-600 transition">{t.name}</h4>
+                          <h4 className="text-sm font-bold text-slate-900 group-hover:text-brand-600 transition">{t.name}</h4>
                           <p className="mt-1 text-xs text-slate-600 line-clamp-2">{t.subject || 'No subject line'}</p>
                           <p className="mt-2 text-[11px] text-slate-400">{t.description}</p>
                         </div>
@@ -558,7 +552,7 @@ export function SendEmailActivityConfigurator({
                             className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
                               isCurrent
                                 ? 'bg-emerald-600 text-white'
-                                : 'bg-indigo-600 text-white hover:bg-indigo-700'
+                                : 'bg-brand-600 text-white hover:bg-brand-700'
                             }`}
                           >
                             {isCurrent ? (
@@ -614,18 +608,16 @@ export function SendEmailActivityConfigurator({
         >
           <EmailTemplateStudio
             templateName={activityName || 'Send Email Activity'}
+            onRename={onActivityNameChange}
+            readOnly={readOnly}
             content={currentEmailContent}
             onChange={(updated) => {
               onChange({
                 ...config,
-                subject: updated.subject || config.subject,
-                preheader: updated.preheader || config.preheader,
-                html_body: updated.html_body || config.html_body,
-                text_body: updated.text_body || config.text_body,
-                from_name: (updated as any).from_name || config.from_name,
-                from_email: (updated as any).from_email || config.from_email,
-                reply_to: (updated as any).reply_to || config.reply_to,
-                builder_state: updated.builder_state || config.builder_state,
+                ...emailFields(updated),
+                from_name: updated.from_name ?? '',
+                from_email: updated.from_email ?? '',
+                reply_to: updated.reply_to ?? '',
               });
             }}
             onSave={(updated) => {

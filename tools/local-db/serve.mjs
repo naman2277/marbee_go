@@ -76,7 +76,7 @@ createServer((req, res) => {
         const [x] = b.action === 'open' ? await run('SELECT store_open($1) r', [b.key]) : await run('SELECT store_redeem($1,$2,$3,$4) r', [b.key, b.code, b.order, b.amount ?? null]);
         return x.r ? send(200, x.r) : send(401, { error: 'This link does not work' });
       }
-      if (url.pathname === '/functions/v1/channel-send') { console.log('WOULD SEND', raw); return send(200, { ok: true, success: true, local_copy: true, sent: 1 }); }   // nothing is sent: the message is printed
+      if (url.pathname === '/functions/v1/channel-send') { console.log('WOULD SEND', raw); return send(200, { ok: true, success: true, local_copy: true, sent: 1, status: 'delivered', message_id: 'local' }); }   // nothing is sent: the message is printed
       const m = /^\/rest\/v1\/(rpc\/)?(\w+)/.exec(url.pathname); if (!m) return send(404, { message: 'not part of the local copy' });
       const body = raw ? JSON.parse(raw) : {};
       if (m[1]) { const r = await as(() => rpc(m[2], body), uid); return send(200, r); }

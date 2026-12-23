@@ -574,7 +574,7 @@ function SegControl<T extends string | number>({
           type="button"
           title={o.title}
           onClick={() => onChange(o.value)}
-          className={`flex h-8 cursor-pointer items-center justify-center gap-1 rounded-lg border text-xs font-bold transition ${
+          className={`flex h-8 cursor-pointer items-center justify-center gap-1 rounded-lg border px-1.5 text-xs font-bold transition ${
             value === o.value
               ? 'border-brand-600 bg-brand-600 text-white'
               : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
@@ -1691,7 +1691,7 @@ export function EmailTemplateStudio({
             <button
               type="button"
               onClick={addFallbackToLastTag}
-              className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-bold text-slate-500 transition hover:border-brand-500 hover:text-brand-700"
+              className="shrink-0 whitespace-nowrap rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-bold text-slate-500 transition hover:border-brand-500 hover:text-brand-700"
               title='Add a { | default: "…" } fallback to the last merge tag'
             >
               + Fallback
@@ -2160,7 +2160,7 @@ export function EmailTemplateStudio({
                   </FieldRow>
                   <FieldRow label="Weight">
                     <SegControl
-                      value={String(st.font_weight || (b.type === 'title' ? '800' : '400'))}
+                      value={String(st.font_weight || (b.type === 'title' ? '800' : '400')).replace('normal', '400').replace('bold', '700')}
                       options={[
                         { value: '400', label: 'Reg' },
                         { value: '600', label: 'Med' },
@@ -2928,9 +2928,9 @@ export function EmailTemplateStudio({
       )}
 
       {/* 1. TOP HEADER APP BAR WITH VERSION TABS */}
-      <div className="relative flex h-14 items-center justify-between border-b border-slate-200 bg-white px-4 shrink-0 z-50 shadow-sm">
+      <div className="relative flex h-14 items-center justify-between gap-3 whitespace-nowrap border-b border-slate-200 bg-white px-4 shrink-0 z-50 shadow-sm">
         {/* Left Side: Back + Title + Email Pill + Action Icons */}
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 items-center gap-2.5">
           <button
             type="button"
             onClick={() => void handleExplicitSaveAndExitOrBack()}
@@ -2969,7 +2969,7 @@ export function EmailTemplateStudio({
           )}
 
           {/* Studio name pill */}
-          <span className="flex items-center gap-1 rounded-md bg-brand-50 border border-brand-100/80 px-2 py-0.5 text-[11px] font-bold text-brand-700">
+          <span className="hidden min-[1400px]:flex items-center gap-1 rounded-md bg-brand-50 border border-brand-100/80 px-2 py-0.5 text-[11px] font-bold text-brand-700">
             <Mail className="h-3 w-3" />
             <span>Email Studio</span>
           </span>
@@ -2986,7 +2986,7 @@ export function EmailTemplateStudio({
               title="Undo last change (Ctrl+Z). Ctrl+Y brings it back."
             >
               <Undo2 className="h-3.5 w-3.5" />
-              <span>Undo</span>
+              <span className="hidden xl:inline">Undo</span>
             </button>
 
             <button
@@ -2997,7 +2997,7 @@ export function EmailTemplateStudio({
               title="Erase all containers and start clean"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              <span>Erase All</span>
+              <span className="hidden xl:inline">Erase All</span>
             </button>
 
             <button
@@ -3012,7 +3012,7 @@ export function EmailTemplateStudio({
               title="Toggle Modules Library"
             >
               <Layers className="h-3.5 w-3.5" />
-              <span>Modules</span>
+              <span className="hidden xl:inline">Modules</span>
             </button>
           </div>
         </div>
@@ -3022,26 +3022,28 @@ export function EmailTemplateStudio({
           <button
             type="button"
             disabled={readOnly}
+            title="Visual Studio"
             onClick={() => handleSwitchViewMode('visual')}
-            className={`flex items-center gap-1 px-3 py-1 rounded-lg transition ${
+            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg transition disabled:cursor-not-allowed disabled:opacity-50 ${
               viewMode === 'visual' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-900'
             }`}
           >
             <LayoutGrid className="h-3.5 w-3.5" />
-            <span>Visual Studio</span>
+            <span className="hidden lg:inline">Visual Studio</span>
           </button>
 
           {enabledVersions.includes('html') && (
             <button
               type="button"
               disabled={readOnly}
+              title="HTML Code view"
               onClick={() => handleSwitchViewMode('html')}
-              className={`flex items-center gap-1 px-3 py-1 rounded-lg transition ${
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-lg transition disabled:cursor-not-allowed disabled:opacity-50 ${
                 viewMode === 'html' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-900'
               }`}
             >
               <Code className="h-3.5 w-3.5" />
-              <span>HTML Code view</span>
+              <span className="hidden lg:inline">HTML Code view</span>
             </button>
           )}
 
@@ -3049,13 +3051,14 @@ export function EmailTemplateStudio({
             <button
               type="button"
               disabled={readOnly}
+              title="AMP"
               onClick={() => handleSwitchViewMode('amp')}
-              className={`flex items-center gap-1 px-3 py-1 rounded-lg transition ${
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-lg transition disabled:cursor-not-allowed disabled:opacity-50 ${
                 viewMode === 'amp' ? 'bg-white text-amber-700 shadow-sm' : 'text-slate-500 hover:text-slate-900'
               }`}
             >
               <Zap className="h-3.5 w-3.5 text-amber-500" />
-              <span>AMP</span>
+              <span className="hidden lg:inline">AMP</span>
             </button>
           )}
 
@@ -3063,25 +3066,27 @@ export function EmailTemplateStudio({
             <button
               type="button"
               disabled={readOnly}
+              title="Text Version"
               onClick={() => handleSwitchViewMode('text')}
-              className={`flex items-center gap-1 px-3 py-1 rounded-lg transition ${
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-lg transition disabled:cursor-not-allowed disabled:opacity-50 ${
                 viewMode === 'text' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-900'
               }`}
             >
               <FileText className="h-3.5 w-3.5" />
-              <span>Text Version</span>
+              <span className="hidden lg:inline">Text Version</span>
             </button>
           )}
 
           <button
             type="button"
+            title="Preview"
             onClick={() => handleSwitchViewMode('preview')}
-            className={`flex items-center gap-1 px-3 py-1 rounded-lg transition ${
+            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg transition disabled:cursor-not-allowed disabled:opacity-50 ${
               viewMode === 'preview' ? 'bg-white text-brand-700 shadow-sm' : 'text-slate-500 hover:text-slate-900'
             }`}
           >
             <Eye className="h-3.5 w-3.5" />
-            <span>Preview</span>
+            <span className="hidden lg:inline">Preview</span>
           </button>
         </div>
 
@@ -3220,7 +3225,7 @@ export function EmailTemplateStudio({
       {viewMode === 'html' ? (
         <div className="relative flex flex-1 flex-col bg-slate-950 text-white font-mono text-xs overflow-hidden">
           {/* Top Bar for HTML Tab */}
-          <div className="flex items-center justify-between px-5 py-3 border-b border-slate-800 shrink-0 gap-3 flex-wrap">
+          <div className="flex items-center justify-between px-5 py-3 border-b border-slate-800 shrink-0 gap-3 flex-wrap font-sans">
             <div className="flex items-center gap-2">
               <Code className="h-3.5 w-3.5 text-slate-400" />
               <span className="font-bold text-slate-300 text-xs">HTML Source Code</span>
@@ -3424,7 +3429,7 @@ export function EmailTemplateStudio({
       ) : viewMode === 'amp' ? (
         <div className="flex flex-1 flex-col p-6 bg-slate-950 text-white font-mono text-xs overflow-hidden">
           {/* Top Bar for AMP Tab */}
-          <div className="flex items-center justify-between pb-3 border-b border-slate-800 shrink-0">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-800 shrink-0 font-sans">
             <div className="flex items-center gap-2">
               <Zap className="h-4 w-4 text-amber-400" />
               <span className="font-bold text-amber-400 text-xs">AMP for Email ⚡ (Playground & Validator)</span>
@@ -4779,14 +4784,14 @@ export function EmailTemplateStudio({
 
                           {/* ALL OTHER SIMULATED EMAILS (SEEN / READ) */}
                           {[
-                            { from: 'Zomato Order', subj: 'Your Zomato order from BOX8 - Desi Meals', preview: "Hi, Thank you for ordering from BOX8 - Desi Meals ORDER ID: 8518781889 Delivered BOX8 - D...", time: '6:45 PM' },
-                            { from: 'Monika', subj: 'What Amazon Really Looks For in Data Analysts | Live Tonight 8:30 PM', preview: "Hi There, Most aspiring Data Analysts focus only on SQL questions. That's exa...", time: '5:30 PM' },
-                            { from: 'Simple', subj: 'Order update: Plan #5936ADP27', preview: 'Your subscription has been activated successfully with all enterprise features...', time: '4:20 PM' },
-                            { from: "Paul O'Mahony", subj: 'Missed the Revolution? Read This. 💡', preview: 'Invitation: 2-Day LIVE Online Workshop Starting Next Week — reserve your seat now...', time: '3:15 PM' },
-                            { from: 'Neil Patel', subj: 'This content earns the most AI citations', preview: "Social content isn't winning against organic citation density in modern search algorithms...", time: '2:30 PM' },
-                            { from: 'Sonny Sangha', subj: "Apple's New M5 Ultra", preview: "Apple's new M5 Ultra makes local AI genuinely serious for developers and creative teams...", time: '1:10 PM' },
-                            { from: 'Akshitha', subj: 'Your seat has been confirmed', preview: "Hi, Your seat has been confirmed for today's session. We're going live now. JOIN LIVE NOW 👉...", time: '11:00 AM' },
-                            { from: 'AWeber Team', subj: 'Convert Like Crazy starts at noon', preview: 'Today at 12 PM ET Hi, Today we build a sign-up form and landing page that actually convert...', time: '10:45 AM' },
+                            { from: 'Fresh Bowl Orders', subj: 'Your order is on its way', preview: 'Thank you for your order. It should arrive in about 30 minutes...', time: '6:45 PM' },
+                            { from: 'Data Skills Weekly', subj: 'What hiring teams look for in analysts', preview: 'Most people learn the tools first. Here is what to learn next...', time: '5:30 PM' },
+                            { from: 'Plan Updates', subj: 'Order update: your plan is active', preview: 'Your subscription has been activated with all features...', time: '4:20 PM' },
+                            { from: 'Workshop Team', subj: 'Two-day online workshop starts next week 💡', preview: 'Invitation: join live from anywhere and keep the recording...', time: '3:15 PM' },
+                            { from: 'Marketing Digest', subj: 'Five ideas for better content', preview: 'Short reads on search, email and landing pages...', time: '2:30 PM' },
+                            { from: 'Tech Roundup', subj: 'This week in new laptops', preview: 'What changed, what did not, and who should upgrade...', time: '1:10 PM' },
+                            { from: 'Events Desk', subj: 'Your seat has been confirmed', preview: 'Your seat for today’s session is confirmed. Join from the link inside...', time: '11:00 AM' },
+                            { from: 'Growth Class', subj: 'Today at noon: build a sign-up page', preview: 'We build a sign-up form and a landing page together, step by step...', time: '10:45 AM' },
                           ].map((mail, idx) => (
                             <div
                               key={idx}
@@ -5738,7 +5743,7 @@ export function EmailTemplateStudio({
                               },
                               {
                                 icon: '✉️',
-                                from: 'singtel-jobnotification',
+                                from: 'Job alerts',
                                 verified: false,
                                 subj: 'New job posted from your search query',
                                 snippet: 'Explore 12 new openings matching your software engineer profile...',
@@ -6883,7 +6888,7 @@ export function EmailTemplateStudio({
                                           wordBreak: 'break-word',
                                           outline: 'none',
                                         }}
-                                        className="rounded-md transition focus:ring-1 focus:ring-brand-500/50"
+                                        className="[&_a:not([style])]:text-blue-600 [&_a:not([style])]:underline rounded-md transition focus:ring-1 focus:ring-brand-500/50"
                                       />
                                     ) : (
                                       renderSlotEmptyState(b.id, idx, isSlotActive)
@@ -7044,7 +7049,7 @@ export function EmailTemplateStudio({
                                 cursor: (b as any).locked ? 'default' : 'text',
                                 outline: 'none',
                               }}
-                              className="rounded-md transition relative group/text focus:ring-1 focus:ring-brand-500/50"
+                              className="[&_a:not([style])]:text-blue-600 [&_a:not([style])]:underline rounded-md transition relative group/text focus:ring-1 focus:ring-brand-500/50"
                               title={(b as any).locked ? '🔒 Container is locked. Click unlock icon in top right to edit.' : 'Click or double-click to edit directly on canvas'}
                             />
                           )}
@@ -7105,7 +7110,7 @@ export function EmailTemplateStudio({
             {/* TAB 2: SETTINGS TAB */}
             {activeTab === 'settings' && (
               <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs [scrollbar-width:thin]">
-                <div className="space-y-1 border-b pb-3">
+                <div className="space-y-1 border-b border-slate-200 pb-3">
                   <h4 className="font-bold text-slate-900 text-xs">
                     Sender & Subject Details
                   </h4>
@@ -7172,7 +7177,7 @@ export function EmailTemplateStudio({
                   />
                 </div>
 
-                <div className="border-t pt-3 space-y-3">
+                <div className="border-t border-slate-200 pt-3 space-y-3">
                   <h5 className="font-bold text-slate-800 text-xs">Canvas Styles</h5>
                   <div className="flex items-center justify-between">
                     <label className="text-slate-600 font-medium">Content Width</label>

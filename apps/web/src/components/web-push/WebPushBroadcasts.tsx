@@ -12,7 +12,7 @@ import { JOURNEY_DRAG_MIME } from '@/lib/journey-folders';
 import { WebPushComposer } from '@/components/content-templates/channel-studio/WebPushComposer';
 import { WebPushPreview } from '@/components/content-templates/channel-studio/WebPushPreview';
 import type { WebPushContent } from '@/lib/content-templates';
-import { fetchContentTemplates } from '@/lib/content-templates';
+import { fetchContentTemplates, webPushTemplateContent } from '@/lib/content-templates';
 import { fetchAudiences } from '@/lib/audiences';
 import { fetchWebPushSubscribers, sendTestWebPushNotification } from '@/lib/web-analytics';
 import {
@@ -673,7 +673,7 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
                 <select className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" defaultValue=""
                   onChange={(e) => {
                     const t = pushTemplates.find((x) => x.id === e.target.value);
-                    if (t) setContent({ ...EMPTY, ...(t.content as WebPushContent) });
+                    if (t) setContent({ ...EMPTY, ...webPushTemplateContent(t) });
                   }}>
                   <option value="">— write it here —</option>
                   {pushTemplates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
