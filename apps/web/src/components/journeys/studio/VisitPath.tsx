@@ -1,8 +1,8 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Loader2, X } from 'lucide-react';
-import { describeEvent, fetchVisit, stepDef, when, type JourneyVisit, type PathEvent } from '@/lib/journey-engine';
+import { Braces, Check, Copy, Loader2, X } from 'lucide-react';
+import { describeEvent, fetchVisit, pathGroups, stepDef, stepJson, stepResult, visitJson, when, type JourneyVisit, type PathEvent, type PathGroup } from '@/lib/journey-engine';
 import { cn } from '@/lib/utils';
 
 const DOT = { ok: 'bg-emerald-500', wait: 'bg-amber-500', bad: 'bg-red-500', skip: 'bg-slate-400', plain: 'bg-slate-300' };
@@ -23,12 +23,8 @@ export function whereNow(v: { status: string; step: string | null; step_state: s
   return `${what} "${v.step ?? 'a step'}"${v.step_state === 'task' ? '' : until}${v.last_error ? `: ${v.last_error}` : ''}`;
 }
 
-export function PathTimeline({ history, messages = {} }: { history: PathEvent[]; messages?: Record<string, string> }) {
-  const groups: { node: string | null; label: string | null; type: string | null; events: PathEvent[] }[] = [];
-  for (const e of history) {
-    const last = groups[groups.length - 1];
-    if (last && last.node === e.node_id) last.events.push(e); else groups.push({ node: e.node_id, label: e.label, type: e.type, events: [e] });
-  }
+export function PathTimeline({ history, messages = {}, values }: { history: PathEvent[]; messages?: Record<string, string>; /** What the whole visit collected. */ values?: Record<string, unknown> }) {
+  const groups = pathGroups(history);
   if (!groups.length) return <p className="py-6 text-center text-xs text-slate-500">No steps recorded. Step details are kept for a limited time after a visit ends.</p>;
   return (
     <ol className="space-y-0">
@@ -54,6 +50,7 @@ export function PathTimeline({ history, messages = {} }: { history: PathEvent[];
                   );
                 })}
               </ul>
+              <StepData g={g} messages={messages} values={values} />
             </div>
           </li>
         );
@@ -62,10 +59,40 @@ export function PathTimeline({ history, messages = {} }: { history: PathEvent[];
   );
 }
 
+function CopyButton({ text, label }: { text: () => string; label: string }) {
+  const [done, setDone] = useState(false);
+  return <button type="button" onClick={() => void navigator.clipboard?.writeText(text()).then(() => { setDone(true); setTimeout(() => setDone(false), 1500); }, () => undefined)} className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800">{done ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}{done ? 'Copied' : label}</button>;
+}
+const asJson = (v: unknown) => JSON.stringify(v, null, 2);
+
+/** What a step made for this person, readable, and the whole step as JSON. */
+function StepData({ g, messages, values }: { g: PathGroup; messages: Record<string, string>; values?: Record<string, unknown> }) {
+  const [open, setOpen] = useState(false);
+  const made = ['ai_generate', 'ai_classify', 'best_offer'].includes(g.type ?? '') ? Object.entries(stepResult(g, values)).filter(([, v]) => v !== null && v !== '') : [];
+  const msg = g.events.find((e) => e.event === 'queued')?.details;
+  return (
+    <div className="mt-1.5 space-y-1.5">
+      {made.length > 0 && (
+        <dl aria-label={g.type === 'best_offer' ? 'Offer' : 'AI output'} className="space-y-1.5 rounded-lg border border-violet-100 bg-violet-50/60 p-2.5">
+          {made.map(([k, v]) => <div key={k}><dt className="font-mono text-[10px] text-violet-700">{k}</dt><dd className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-xs text-slate-800">{typeof v === 'object' ? asJson(v) : String(v)}</dd></div>)}
+        </dl>
+      )}
+      {msg?.body ? <p className="whitespace-pre-wrap break-words rounded-lg bg-slate-50 px-2.5 py-2 text-[11px] text-slate-600">{String(msg.body)}</p> : null}
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800"><Braces className="h-3 w-3" />{open ? 'Hide JSON' : 'JSON'}</button>
+      {open && (
+        <div className="overflow-hidden rounded-lg border border-slate-200">
+          <div className="flex justify-end border-b border-slate-200 bg-slate-50 px-1 py-0.5"><CopyButton label="Copy" text={() => asJson(stepJson(g, messages, values))} /></div>
+          <pre className="max-h-72 overflow-auto bg-white p-2.5 text-[10.5px] leading-relaxed text-slate-700">{asJson(stepJson(g, messages, values))}</pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function VisitSummary({ v }: { v: JourneyVisit }) {
   return (
     <div className="mb-4 space-y-1 rounded-xl border border-slate-200 bg-slate-50/60 p-3 text-xs text-slate-600">
-      <p className="flex items-center gap-2"><VisitBadge status={v.status} />{v.goal_reached_at && <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">Goal reached</span>}<span className="text-slate-500">Version {v.version_no}</span></p>
+      <p className="flex items-center gap-2"><VisitBadge status={v.status} />{v.goal_reached_at && <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">Goal reached</span>}<span className="text-slate-500">Version {v.version_no}</span><span className="ml-auto"><CopyButton label="Copy all as JSON" text={() => asJson(visitJson(v))} /></span></p>
       <p>{whereNow(v)}</p>
       <p className="text-slate-500">Entered {when(v.entered_at)}{v.completed_at ? `, ended ${when(v.completed_at)}` : ''}</p>
     </div>
@@ -84,13 +111,13 @@ export function VisitDrawer({ instanceId, name, onClose, onRemove }: { instanceI
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/30" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <aside role="dialog" aria-modal="true" aria-label={`Path of ${name}`} className="flex h-full w-full max-w-md flex-col bg-white shadow-2xl">
         <header className="flex items-center gap-3 border-b border-slate-100 px-5 py-4">
-          <div className="min-w-0 flex-1"><h2 className="truncate text-sm font-semibold text-slate-900">{name}</h2>{q.data && <Link to={`/customers/${q.data.customer_id}`} className="text-xs font-medium text-indigo-600 hover:underline">Open the customer's page</Link>}</div>
+          <div className="min-w-0 flex-1"><h2 className="truncate text-sm font-semibold text-slate-900">{name}</h2>{q.data?.device?.name ? <p className="truncate text-xs text-slate-500">{String(q.data.device.name)}{!q.data.customer_id && ', not a known customer yet'}</p> : null}{q.data?.customer_id && <Link to={`/customers/${q.data.customer_id}`} className="text-xs font-medium text-indigo-600 hover:underline">Open the customer's page</Link>}</div>
           <button type="button" autoFocus onClick={onClose} aria-label="Close" className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"><X className="h-4 w-4" /></button>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto p-5">
           {q.isLoading ? <p className="flex items-center gap-2 text-xs text-slate-500"><Loader2 className="h-4 w-4 animate-spin" /> Loading the path…</p>
             : q.error ? <p role="alert" className="text-xs text-red-700">{q.error.message}</p>
-            : q.data && <><VisitSummary v={q.data} /><PathTimeline history={q.data.history} messages={q.data.messages} /></>}
+            : q.data && <><VisitSummary v={q.data} /><PathTimeline history={q.data.history} messages={q.data.messages} values={q.data.values} /></>}
         </div>
         {onRemove && q.data && visitStatus(q.data.status) === VISIT_STATUS.inside && (
           <footer className="border-t border-slate-100 px-5 py-3"><button type="button" onClick={onRemove} className="text-xs font-medium text-red-600 hover:text-red-800">Take this person out of the journey</button></footer>

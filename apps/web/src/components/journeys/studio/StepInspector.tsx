@@ -5,7 +5,7 @@ import { SendPushActivityConfigurator } from '@/components/channels/SendPushActi
 import { AiStepConfig } from '@/components/data-jobs/AiStepConfig';
 import { Conditions } from '@/components/campaigns/broadcast/TargetingCard';
 import { fetchCustomerFields, newCondition, type ConditionGroup } from '@/lib/broadcast-targeting';
-import { entryRepeat, fetchAudiencesForJourney, fetchEventTypes, fetchLeadSources, flatKeys, keepsValues, list, saveAs, startKey, stepDef, stepOuts, txt, type JourneyEdge, type JourneyNode, type Problem, type SplitPath, type StepConfig } from '@/lib/journey-engine';
+import { entryRepeat, fetchAudiencesForJourney, fetchEventTypes, fetchLeadSources, flatKeys, forDevices, keepsValues, list, saveAs, startKey, stepDef, stepOuts, txt, type JourneyEdge, type JourneyNode, type Problem, type SplitPath, type StepConfig } from '@/lib/journey-engine';
 import { createEmptyList } from '@/lib/audience-list';
 import { PUSH_FIELDS } from '@/lib/push-audiences';
 import { DecisionPickerField } from '@/components/data-jobs/DecisionPickerField';
@@ -60,6 +60,29 @@ export function StepInspector(p: Props) {
   );
 }
 
+/** Who travels: known customers, or every push device by itself, anonymous ones included. */
+function Travellers({ tenantId, environment, c, set }: { tenantId: string; environment: string; c: StepConfig; set: (p: StepConfig) => void }) {
+  const q = useQuery({ queryKey: ['journey-audiences', tenantId, environment], queryFn: () => fetchAudiencesForJourney(tenantId, environment), ...STALE });
+  const now = c.people === 'devices' ? 'devices' : 'customers';
+  const choose = (people: string) => {
+    if (people === now) return;
+    const push = (q.data ?? []).filter((a) => a.push);
+    // A web push journey needs an audience of push devices: keep the chosen one if it is, take the only one there is, or ask.
+    set({ people, ...(people === 'devices' && !push.some((a) => a.id === c.audience_id) ? { audience_id: push.length === 1 ? push[0].id : '' } : {}) });
+  };
+  return (
+    <fieldset className="space-y-1.5">
+      <legend className="mb-1.5 text-[11px] font-medium text-gray-700">Who is this journey for?</legend>
+      {([['customers', 'Known customers', 'One path per customer. All steps work.'], ['devices', 'Web push subscribers', 'One path per browser, anonymous visitors included. For web push messages.']] as const).map(([k, title, text]) => (
+        <label key={k} className={`flex cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 ${now === k ? 'border-indigo-400 bg-indigo-50/60' : 'border-gray-200 hover:border-gray-300'}`}>
+          <input type="radio" name="journey-people" checked={now === k} onChange={() => choose(k)} className="mt-0.5" />
+          <span><span className="block text-xs font-medium text-gray-900">{title}</span><span className="block text-[10.5px] leading-snug text-gray-500">{text}</span></span>
+        </label>
+      ))}
+      {now === 'devices' && <p className="text-[10.5px] leading-snug text-gray-500">Anonymous subscribers skip steps that need a customer profile: Update profile, Add to or Remove from audience, and Best offer.</p>}
+    </fieldset>
+  );
+}
 /** Entering from an audience of devices: its rules also decide which devices get the messages. */
 function PushNote({ tenantId, environment, id }: { tenantId: string; environment: string; id: string }) {
   const q = useQuery({ queryKey: ['journey-audiences', tenantId, environment], queryFn: () => fetchAudiencesForJourney(tenantId, environment), ...STALE });
@@ -102,15 +125,15 @@ function NewList({ tenantId, environment, names, onCreated }: { tenantId: string
     </div>
   );
 }
-function AudiencePick({ tenantId, environment, value, onChange, fixedOnly, canCreate, label = 'Audience' }: { tenantId: string; environment: string; value: string; onChange: (v: string) => void; fixedOnly?: boolean; canCreate?: boolean; label?: string }) {
+function AudiencePick({ tenantId, environment, value, onChange, fixedOnly, canCreate, devices, label = 'Audience' }: { /** Web push journey: audiences of push devices only. */ devices?: boolean; tenantId: string; environment: string; value: string; onChange: (v: string) => void; fixedOnly?: boolean; canCreate?: boolean; label?: string }) {
   const q = useQuery({ queryKey: ['journey-audiences', tenantId, environment], queryFn: () => fetchAudiencesForJourney(tenantId, environment), ...STALE });
-  const rows = (q.data ?? []).filter((a) => !fixedOnly || a.fixed);
+  const rows = (q.data ?? []).filter((a) => (!fixedOnly || a.fixed) && (!devices || a.push));
   const push = rows.find((a) => a.id === value)?.push;
   const field = (
-    <Field label={label} hint={q.error ? `Could not load audiences: ${q.error.message}` : q.isLoading ? 'Loading audiences…' : !rows.length ? (fixedOnly ? 'There is no fixed-list audience yet.' : 'There is no audience yet. Create one under Audiences.') : fixedOnly ? 'Only fixed lists can be changed by a journey.'
-      : push?.error ? push.error : push ? `Web push subscribers: ${(push.devices ?? 0).toLocaleString()} devices, ${(push.customers ?? 0).toLocaleString()} known customers. Only known customers can be in a journey.` : undefined}>
+    <Field label={label} hint={q.error ? `Could not load audiences: ${q.error.message}` : q.isLoading ? 'Loading audiences…' : !rows.length ? (fixedOnly ? 'There is no fixed-list audience yet.' : devices ? 'There is no audience of web push subscribers yet. Create one under Audience with the Web Push Subscriber schema.' : 'There is no audience yet. Create one under Audiences.') : fixedOnly ? 'Only fixed lists can be changed by a journey.'
+      : push?.error ? push.error : push && devices ? `${(push.active ?? 0).toLocaleString()} of ${(push.devices ?? 0).toLocaleString()} devices can receive web push now. Known and anonymous subscribers all enter.` : push ? `Web push subscribers: ${(push.devices ?? 0).toLocaleString()} devices, ${(push.customers ?? 0).toLocaleString()} known customers. Only the known customers enter; ${(push.active ?? 0).toLocaleString()} of the devices can receive web push now.` : undefined}>
       {q.isLoading ? <span className={`${INPUT} flex items-center text-gray-400`}>Loading…</span>
-        : <Pick label={label} empty="Choose an audience" value={value} onChange={onChange} options={rows.map((a) => [a.id, `${a.name} (${a.members.toLocaleString()}${a.push ? ' known push subscribers' : ''})`] as [string, string])} />}
+        : <Pick label={label} empty="Choose an audience" value={value} onChange={onChange} options={rows.map((a) => [a.id, `${a.name} (${a.push && devices ? `${(a.push.active ?? 0).toLocaleString()} devices` : `${a.members.toLocaleString()}${a.push ? ' known push subscribers' : ''}`})`] as [string, string])} />}
     </Field>
   );
   if (!canCreate) return field;
@@ -182,8 +205,9 @@ function Settings(p: Props) {
             <><EventPick {...aud} label="Event" value={txt(c.event_type)} onChange={(event_type) => set({ event_type })} /><EventRules rules={rules} onChange={(r) => set({ rules: r })} /></>
           ) : (
             <>
-              <AudiencePick {...aud} value={txt(c.audience_id)} onChange={(audience_id) => set({ audience_id })} />
-              <PushNote tenantId={tenantId} environment={environment} id={txt(c.audience_id)} />
+              <AudiencePick {...aud} devices={forDevices(type, c)} value={txt(c.audience_id)} onChange={(audience_id) => set({ audience_id })} />
+              <Travellers {...aud} c={c} set={set} />
+              {!forDevices(type, c) && <PushNote tenantId={tenantId} environment={environment} id={txt(c.audience_id)} />}
               <Field label="People enter" hint={repeat === 'joins' ? 'Everybody in the audience enters at the start. After that, people who join it enter within 15 minutes.' : repeat === 'once' ? 'Everybody in it enters when the journey starts.' : 'Each time, people who are in the audience enter, following the re-entry rule below.'}>
                 <Pick label="People enter" value={repeat} onChange={(r) => set({ schedule: { ...s, repeat: r === 'joins' ? 'hourly' : r, joins: r === 'joins', ...(r === 'weekly' && !list<number>(s.days).length ? { days: [1] } : {}) }, ...(r === 'joins' && c.reentry === 'always' ? { reentry: 'never' } : {}) })} options={[['joins', 'as they join the audience'], ['once', 'once, at the start'], ['hourly', 'every hour'], ['daily', 'every day'], ['weekly', 'every week'], ['monthly', 'every month']]} />
               </Field>

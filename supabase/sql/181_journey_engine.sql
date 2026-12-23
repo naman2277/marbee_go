@@ -29,6 +29,8 @@
 --ROLLBACK DELETE FROM public.journey_instances WHERE published_version_id IS NOT NULL;
 --ROLLBACK DROP TABLE IF EXISTS public.journey_tasks, public.journey_event_inbox, public.journey_listeners, public.journey_step_stats,
 --ROLLBACK   public.journey_step_history, public.journey_audience_dirty, public.journey_engine_status, public.journey_runtime CASCADE;
+--ROLLBACK DELETE FROM public.journey_instances WHERE customer_id IS NULL;
+--ROLLBACK ALTER TABLE public.journey_instances DROP COLUMN IF EXISTS subscriber_id CASCADE, ALTER COLUMN customer_id SET NOT NULL;
 --ROLLBACK ALTER TABLE public.journey_instances DROP COLUMN IF EXISTS published_version_id CASCADE;
 --ROLLBACK DROP TABLE IF EXISTS public.journey_published_versions CASCADE;
 --ROLLBACK DO $r$ DECLARE f RECORD; BEGIN
@@ -93,9 +95,22 @@ ALTER TABLE public.journey_instances
   ADD COLUMN IF NOT EXISTS goal_reached_at TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS entry_event_id  UUID;
 
--- One active visit per person per journey (unless the journey allows more).
+-- Web push journeys (D-086): the traveller is one push device (subscriber_id). customer_id is then the customer it is known to belong to, if any.
+ALTER TABLE public.journey_instances ADD COLUMN IF NOT EXISTS subscriber_id UUID REFERENCES public.web_push_subscribers(id) ON DELETE CASCADE;
+ALTER TABLE public.journey_instances ALTER COLUMN customer_id DROP NOT NULL;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'journey_instances_traveller') THEN
+    ALTER TABLE public.journey_instances ADD CONSTRAINT journey_instances_traveller CHECK (customer_id IS NOT NULL OR subscriber_id IS NOT NULL);
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'uq_journey_active_visit' AND indexdef NOT LIKE '%subscriber_id%') THEN DROP INDEX public.uq_journey_active_visit; END IF;
+END $$;
+
+-- One active visit per person (or device) per journey, unless the journey allows more.
 CREATE UNIQUE INDEX IF NOT EXISTS uq_journey_active_visit ON public.journey_instances (journey_id, customer_id)
-  WHERE published_version_id IS NOT NULL AND exclusive AND status IN ('entered', 'active', 'waiting');
+  WHERE published_version_id IS NOT NULL AND exclusive AND subscriber_id IS NULL AND status IN ('entered', 'active', 'waiting');
+CREATE UNIQUE INDEX IF NOT EXISTS uq_journey_active_device ON public.journey_instances (journey_id, subscriber_id)
+  WHERE published_version_id IS NOT NULL AND exclusive AND subscriber_id IS NOT NULL AND status IN ('entered', 'active', 'waiting');
+CREATE INDEX IF NOT EXISTS idx_journey_by_device ON public.journey_instances (subscriber_id, journey_id) WHERE subscriber_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_journey_due ON public.journey_instances (journey_id, next_run_at)
   WHERE published_version_id IS NOT NULL AND status IN ('entered', 'active', 'waiting');
 CREATE INDEX IF NOT EXISTS idx_journey_at_step ON public.journey_instances (journey_id, current_node_id)
@@ -158,6 +173,9 @@ CREATE TABLE IF NOT EXISTS public.journey_event_inbox (
   todo        UUID[],          -- a second try: only the journeys that could not handle it
   UNIQUE (event_id)
 );
+-- What an anonymous subscriber did: no customer, but the browser's id or the device that got the message.
+ALTER TABLE public.journey_event_inbox ALTER COLUMN customer_id DROP NOT NULL;
+ALTER TABLE public.journey_event_inbox ADD COLUMN IF NOT EXISTS subscriber_id UUID, ADD COLUMN IF NOT EXISTS ecid TEXT;
 CREATE INDEX IF NOT EXISTS idx_journey_inbox_turn ON public.journey_event_inbox (tenant_id, id);
 
 CREATE TABLE IF NOT EXISTS public.journey_tasks (
@@ -201,6 +219,7 @@ INSERT INTO public.journey_engine_status DEFAULT VALUES ON CONFLICT DO NOTHING;
 
 -- Frequency caps look up one person's recent pushes.
 CREATE INDEX IF NOT EXISTS idx_web_push_outbox_customer ON public.web_push_outbox (customer_id, created_at DESC) WHERE customer_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_web_push_outbox_device ON public.web_push_outbox (subscriber_id, created_at DESC);
 
 -- ---------------------------------------------------------------------------
 -- 2. Row level security: members read, nobody writes directly
@@ -446,6 +465,66 @@ BEGIN
     || public.journey__rule(jsonb_build_object('audience_id', p_audience), p_tenant, p_env) || ')' INTO r USING p_tenant, p_env, p_customer;
   RETURN r;
 END $$;
+
+-- The same questions about a visit: of a customer, or of one push device (web push journey). A rule on the customer never matches an anonymous device.
+CREATE OR REPLACE FUNCTION public.journey__device_matches(p_i public.journey_instances, p_pred TEXT)
+RETURNS BOOLEAN LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
+DECLARE r BOOLEAN;
+BEGIN
+  EXECUTE 'SELECT EXISTS (SELECT 1 FROM public.web_push_subscribers s LEFT JOIN public.customers c ON c.id = s.customer_id AND c.tenant_id = $1 AND c.environment = $2 AND c.deleted_at IS NULL'
+    || ' WHERE s.id = $3 AND s.tenant_id = $1 AND s.environment = $2 AND (' || p_pred || '))' INTO r USING p_i.tenant_id, p_i.environment, p_i.subscriber_id;
+  RETURN r;
+END $$;
+CREATE OR REPLACE FUNCTION public.journey__visit_in(p_i public.journey_instances, p_audience UUID)
+RETURNS BOOLEAN LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
+BEGIN
+  IF p_i.subscriber_id IS NULL THEN RETURN public.journey__in_audience(p_i.tenant_id, p_i.environment, p_audience, p_i.customer_id); END IF;
+  IF public.journey__push_audience(p_i.tenant_id, p_i.environment, p_audience) THEN
+    RETURN public.journey__device_matches(p_i, public.push_audience_compile(jsonb_build_object('audience_id', p_audience), p_i.tenant_id, p_i.environment));
+  END IF;
+  -- also for nobody: an audience that was deleted is still reported
+  RETURN coalesce(public.journey__in_audience(p_i.tenant_id, p_i.environment, p_audience, p_i.customer_id), FALSE);
+END $$;
+-- What a push device adds to a person's values: {{push.browser}} and so on. Never its push token.
+CREATE OR REPLACE FUNCTION public.journey__device_vars(s public.web_push_subscribers)
+RETURNS JSONB LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
+  SELECT CASE WHEN s.id IS NULL THEN '{}'::jsonb ELSE jsonb_strip_nulls(jsonb_build_object('subscriber_id', s.id, 'push.browser', s.browser, 'push.os', s.os, 'push.device', s.device, 'push.site_id', s.site_id,
+    'push.created_at', s.created_at, 'push.last_seen', s.last_seen)) END;
+$$;
+CREATE OR REPLACE FUNCTION public.journey__device_name(p_browser TEXT, p_os TEXT, p_known BOOLEAN)
+RETURNS TEXT LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $$
+  SELECT CASE WHEN p_known THEN '' ELSE 'Anonymous: ' END || coalesce(nullif(concat_ws(' on ', nullif(p_browser, ''), nullif(p_os, '')), ''), 'web push subscriber');
+$$;
+-- The details of an event this person did (newest or oldest); NULL = none. An anonymous device is found by its browser id.
+CREATE OR REPLACE FUNCTION public.journey__did(p_i public.journey_instances, p_ecid TEXT, p_type TEXT, p_rules JSONB, p_from TIMESTAMPTZ, p_to TIMESTAMPTZ, p_newest BOOLEAN)
+RETURNS JSONB LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
+DECLARE x JSONB;
+BEGIN
+  IF p_i.customer_id IS NOT NULL THEN
+    SELECT e.properties INTO x FROM public.events e WHERE e.tenant_id = p_i.tenant_id AND e.environment = p_i.environment AND e.customer_id = p_i.customer_id
+      AND e.event_type = p_type AND e."timestamp" >= p_from AND e."timestamp" <= p_to AND (p_newest OR e.id IS DISTINCT FROM p_i.entry_event_id)
+      AND public.journey__event_matches(e.properties, p_rules) ORDER BY CASE WHEN p_newest THEN now() - e."timestamp" ELSE e."timestamp" - p_from END LIMIT 1;
+  ELSIF p_ecid IS NOT NULL THEN
+    SELECT e.properties INTO x FROM public.events e WHERE e.tenant_id = p_i.tenant_id AND e.environment = p_i.environment AND e.customer_id IS NULL AND (e.ecid = p_ecid OR e.anonymous_id = p_ecid)
+      AND e.event_type = p_type AND e."timestamp" >= p_from AND e."timestamp" <= p_to
+      AND public.journey__event_matches(e.properties, p_rules) ORDER BY CASE WHEN p_newest THEN now() - e."timestamp" ELSE e."timestamp" - p_from END LIMIT 1;
+  END IF;
+  RETURN CASE WHEN FOUND THEN coalesce(x, '{}') END;
+END $$;
+-- What a step added to a person's values, for their path in the app. Very large answers are not written down twice.
+CREATE OR REPLACE FUNCTION public.journey__added(p_before JSONB, p_after JSONB)
+RETURNS JSONB LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $$
+  SELECT CASE WHEN v IS NULL THEN '{}'::jsonb WHEN length(v::text) <= 20000 THEN jsonb_build_object('values', v) ELSE '{"values_too_large": true}' END
+  FROM (SELECT jsonb_object_agg(key, value) AS v FROM jsonb_each(coalesce(p_after, '{}')) WHERE coalesce(p_before, '{}') -> key IS DISTINCT FROM value) z;
+$$;
+-- Did anybody open / click the message this device got? By message, because an anonymous device has no customer.
+CREATE OR REPLACE FUNCTION public.journey__device_reacted(p_tenant UUID, p_context JSONB, p_node TEXT, p_reaction TEXT, p_until TIMESTAMPTZ DEFAULT 'infinity')
+RETURNS BOOLEAN LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
+  SELECT EXISTS (SELECT 1 FROM public.engagement_log g
+    WHERE g.tenant_id = p_tenant AND g."timestamp" <= p_until
+      AND g.message_id IN (SELECT jsonb_array_elements_text(coalesce(p_context #> ARRAY['_msgs', p_node], '[]')))
+      AND g.event = ANY (CASE WHEN p_reaction = 'clicked' THEN ARRAY['clicked'] ELSE ARRAY['opened', 'clicked'] END));
+$$;
 
 -- Did this person open / click the message a step sent them?
 CREATE OR REPLACE FUNCTION public.journey__reacted(p_customer UUID, p_context JSONB, p_node TEXT, p_reaction TEXT, p_until TIMESTAMPTZ DEFAULT 'infinity')
@@ -750,6 +829,9 @@ BEGIN
     ELSE
       BEGIN PERFORM public.journey__rule(jsonb_build_object('audience_id', ent ->> 'audience_id'), p_tenant, p_env);
       EXCEPTION WHEN others THEN err := err || jsonb_build_object('node_id', start_id, 'message', regexp_replace(split_part(SQLERRM, E'\n', 1), '^AUD_[A-Z_]+:\s*', '')); END;
+      IF coalesce(ent ->> 'people', 'customers') NOT IN ('customers', 'devices') THEN err := err || jsonb_build_object('node_id', start_id, 'message', 'Choose who the journey is for');
+      ELSIF ent ->> 'people' = 'devices' AND NOT public.journey__push_audience(p_tenant, p_env, (ent ->> 'audience_id')::uuid) THEN
+        err := err || jsonb_build_object('node_id', start_id, 'message', 'A web push journey needs an audience of web push subscribers. Choose one, or make it a journey for known customers'); END IF;
     END IF;
     IF coalesce(ent -> 'schedule' ->> 'repeat', 'once') NOT IN ('once', 'hourly', 'daily', 'weekly', 'monthly')
        OR (coalesce(ent -> 'schedule' ->> 'repeat', 'once') IN ('daily', 'weekly', 'monthly') AND coalesce(ent -> 'schedule' ->> 'time', '09:00') !~ '^([01]\d|2[0-3]):[0-5]\d$') THEN
@@ -782,6 +864,8 @@ BEGIN
     END IF;
     IF t = 'wait_event' AND coalesce(cfg ->> 'source', 'event') = 'event' AND coalesce(cfg ->> 'event_type', '') <> '' THEN ev := ev || to_jsonb(cfg ->> 'event_type'); END IF;
     IF t = 'send_web_push' THEN nodes := jsonb_set(nodes, ARRAY[nid, 'config', 'content'], public.journey__push_content(cfg)); END IF;
+    IF t IN ('update_profile', 'audience_add', 'audience_remove', 'best_offer') AND ent ->> 'people' = 'devices' AND coalesce(ent ->> 'kind', 'audience') <> 'event' THEN
+      warn := warn || jsonb_build_object('node_id', nid, 'message', format('"%s" works on a customer profile. Anonymous subscribers skip it', lbl)); END IF;
     outs := public.journey__outs(t, cfg);
     IF t = 'entry' AND nodes -> nid -> 'out' = '{}' THEN err := err || jsonb_build_object('node_id', nid, 'message', 'Connect the entry to the first step');
     ELSIF t <> 'entry' THEN
@@ -818,18 +902,18 @@ BEGIN
     RETURN '{"r":"skipped","why":"Opted out or on the exclusion list"}';
   END IF;
   SELECT array_agg(w.id) INTO devs FROM (SELECT w.id FROM public.web_push_subscribers w
-    WHERE w.tenant_id = p_i.tenant_id AND w.environment = p_i.environment AND w.customer_id = p_i.customer_id
+    WHERE w.tenant_id = p_i.tenant_id AND w.environment = p_i.environment AND ((p_i.subscriber_id IS NULL AND w.customer_id = p_i.customer_id) OR w.id = p_i.subscriber_id)
       AND (p_i.context -> '_devs' IS NULL OR p_i.context -> '_devs' ? w.id::text)  -- entered from an audience of devices
       AND w.subscription_status = 'active' AND coalesce(w.permission_status, 'granted') = 'granted' ORDER BY w.last_seen DESC NULLS LAST LIMIT 20) w;
-  IF devs IS NULL THEN RETURN jsonb_build_object('r', 'skipped', 'why', CASE WHEN p_i.context ? '_devs' THEN 'The device they entered with does not accept web push any more' ELSE 'No device that accepts web push' END); END IF;
+  IF devs IS NULL THEN RETURN jsonb_build_object('r', 'skipped', 'why', CASE WHEN p_i.subscriber_id IS NOT NULL OR p_i.context ? '_devs' THEN 'The device they entered with does not accept web push (unsubscribed, blocked or expired)' ELSE 'No device that accepts web push' END); END IF;
   content := public.push_render_content(cfg -> 'content', p_vars, tz, p_node ->> 'label');
-  IF p_test THEN RETURN jsonb_build_object('r', 'queued', 'devices', cardinality(devs), 'title', content ->> 'title', 'body', content ->> 'body'); END IF;
+  IF p_test THEN RETURN jsonb_build_object('r', 'queued', 'devices', cardinality(devs), 'title', content ->> 'title', 'body', content ->> 'body', 'url', content ->> 'click_url'); END IF;
 
   until_at := public.journey__quiet_until(p_settings, tz, now());
   IF until_at IS NOT NULL THEN RETURN jsonb_build_object('r', 'hold', 'until', until_at, 'why', 'Quiet hours'); END IF;
   IF cap ->> 'enabled' = 'true' THEN
     SELECT count(DISTINCT o.idempotency_key) INTO n FROM public.web_push_outbox o
-    WHERE o.customer_id = p_i.customer_id AND o.tenant_id = p_i.tenant_id AND o.environment = p_i.environment
+    WHERE (o.customer_id = p_i.customer_id OR (p_i.customer_id IS NULL AND o.subscriber_id = p_i.subscriber_id)) AND o.tenant_id = p_i.tenant_id AND o.environment = p_i.environment
       AND o.created_at > now() - make_interval(days => (cap ->> 'days')::int) AND o.status IN ('queued', 'sending', 'delivered');
     IF n >= (cap ->> 'count')::int THEN
       RETURN jsonb_build_object('r', 'skipped', 'why', format('Message limit reached (%s in %s days)', cap ->> 'count', cap ->> 'days'));
@@ -868,7 +952,7 @@ BEGIN
     SELECT array_agg(o.message_id::text) INTO msgs FROM public.web_push_outbox o
     WHERE o.tenant_id = p_i.tenant_id AND o.environment = p_i.environment AND o.idempotency_key = ikey;
   END IF;
-  RETURN jsonb_build_object('r', 'queued', 'devices', cardinality(msgs), 'title', content ->> 'title', 'body', content ->> 'body', 'msgs', to_jsonb(msgs));
+  RETURN jsonb_build_object('r', 'queued', 'devices', cardinality(msgs), 'title', content ->> 'title', 'body', content ->> 'body', 'url', content ->> 'click_url', 'msgs', to_jsonb(msgs));
 END $$;
 
 -- The messages after an offer carry it, as in campaigns (decision_message_sync, script 204): this is how the decision engine learns that the
@@ -924,9 +1008,23 @@ DECLARE
   i public.journey_instances := p_i; hist JSONB[] := '{}'; c public.customers%ROWTYPE; s JSONB := p_g -> 'settings'; tz TEXT := p_g -> 'settings' ->> 'timezone';
   node JSONB; t TEXT; cfg JSONB; o TEXT; nxt TEXT; det JSONB; hops INT := 0; vars JSONB; due TIMESTAMPTZ; why TEXT; r JSONB; x JSONB; k TEXT; v TEXT;
   park TEXT; msg TEXT; since TIMESTAMPTZ; late TIMESTAMPTZ := p_i.next_run_at; b BOOLEAN; aud UUID; ended TEXT; reason TEXT;
+  sub public.web_push_subscribers%ROWTYPE; dv JSONB := '{}'; was JSONB;
 BEGIN
-  SELECT * INTO c FROM public.customers WHERE id = i.customer_id;
-  IF NOT FOUND OR c.deleted_at IS NOT NULL OR c.status = 'merged' THEN ended := 'exited'; reason := 'Profile was deleted';
+  IF i.subscriber_id IS NULL THEN
+    SELECT * INTO c FROM public.customers WHERE id = i.customer_id;
+    IF NOT FOUND OR c.deleted_at IS NOT NULL OR c.status = 'merged' THEN ended := 'exited'; reason := 'Profile was deleted'; END IF;
+  ELSE  -- a push device: known or not, and that can change on the way
+    SELECT * INTO sub FROM public.web_push_subscribers WHERE id = i.subscriber_id AND tenant_id = i.tenant_id;
+    IF NOT FOUND THEN ended := 'exited'; reason := 'The web push subscriber was deleted'; END IF;
+    dv := public.journey__device_vars(sub);
+    SELECT * INTO c FROM public.customers WHERE id = sub.customer_id AND tenant_id = i.tenant_id AND environment = i.environment AND status <> 'merged';
+    IF c.deleted_at IS NOT NULL THEN ended := 'exited'; reason := 'Profile was deleted';
+    ELSIF i.customer_id IS DISTINCT FROM c.id THEN
+      i.customer_id := c.id;
+      IF NOT p_test THEN UPDATE public.journey_instances SET customer_id = c.id WHERE id = i.id; END IF;
+    END IF;
+  END IF;
+  IF ended IS NOT NULL THEN NULL;
   ELSIF i.timeout_at IS NOT NULL AND i.timeout_at <= now() AND NOT p_test THEN ended := 'exited'; reason := 'Reached the longest time allowed in the journey'; END IF;
 
   LOOP
@@ -934,13 +1032,13 @@ BEGIN
     hops := hops + 1;
     IF hops > 200 THEN RAISE EXCEPTION 'too many steps in one go'; END IF;
     node := p_g -> 'nodes' -> i.current_node_id;
-    o := NULL; park := NULL; due := NULL; det := '{}'; why := NULL;
+    o := NULL; park := NULL; due := NULL; det := '{}'; why := NULL; was := i.context -> 'vars';
 
     BEGIN
       IF node IS NULL THEN RAISE EXCEPTION 'This step is missing from the version the person entered on'; END IF;
       t := node ->> 'type'; cfg := node -> 'config';
       IF coalesce(s ->> 'exit_audience_id', '') <> '' AND t <> 'entry' AND i.step_state IN ('new', 'wait', 'hold') THEN
-        IF public.journey__in_audience(i.tenant_id, i.environment, (s ->> 'exit_audience_id')::uuid, i.customer_id) THEN ended := 'exited'; reason := 'Joined the audience in the exit rules'; END IF;
+        IF public.journey__visit_in(i, (s ->> 'exit_audience_id')::uuid) THEN ended := 'exited'; reason := 'Joined the audience in the exit rules'; END IF;
       END IF;
 
       IF ended IS NULL THEN
@@ -968,15 +1066,15 @@ BEGIN
             o := CASE WHEN p_choices ->> i.current_node_id = 'timeout' THEN 'timeout' ELSE 'happened' END;
             det := jsonb_build_object('assumed', TRUE, 'would_wait_until', due);
           ELSE
-            IF cfg ->> 'source' = 'message' THEN b := public.journey__reacted(i.customer_id, i.context, cfg ->> 'message_node_id', cfg ->> 'reaction', due);
+            IF cfg ->> 'source' = 'message' THEN
+              b := CASE WHEN i.subscriber_id IS NULL THEN public.journey__reacted(i.customer_id, i.context, cfg ->> 'message_node_id', cfg ->> 'reaction', due)
+                        ELSE public.journey__device_reacted(i.tenant_id, i.context, cfg ->> 'message_node_id', cfg ->> 'reaction', due) END;
             ELSE
               -- Events since the person arrived. "Arrived" goes back to when they were due (at most 15 minutes),
               -- so an event in the gap before the engine woke up is not missed.
               since := coalesce((i.context #>> ARRAY['_since', i.current_node_id])::timestamptz, i.step_entered_at);
-              SELECT e.properties INTO x FROM public.events e WHERE e.tenant_id = i.tenant_id AND e.environment = i.environment AND e.customer_id = i.customer_id
-                AND e.event_type = cfg ->> 'event_type' AND e."timestamp" >= since AND e."timestamp" <= due AND e.id IS DISTINCT FROM i.entry_event_id
-                AND public.journey__event_matches(e.properties, cfg -> 'rules') ORDER BY e."timestamp" LIMIT 1;
-              b := FOUND;
+              x := public.journey__did(i, sub.ecid, cfg ->> 'event_type', cfg -> 'rules', since, due, FALSE);
+              b := x IS NOT NULL;
               IF b THEN i.context := public.journey__keep(i.context, public.journey__flat(public.journey__save_as(t, cfg), x)); END IF;
             END IF;
             IF b THEN o := 'happened'; ELSIF due <= now() THEN o := 'timeout'; ELSE park := 'event'; END IF;
@@ -985,34 +1083,38 @@ BEGIN
         WHEN 'condition' THEN
           CASE coalesce(cfg ->> 'check', 'profile')
             WHEN 'profile' THEN
-              EXECUTE 'SELECT EXISTS (SELECT 1 FROM public.customers c WHERE c.id = $3 AND c.tenant_id = $1 AND c.environment = $2 AND '
-                || coalesce(node ->> 'pred', public.journey__rule(jsonb_build_object('schemaSlug', 'customer', 'root', cfg -> 'root'), i.tenant_id, i.environment)) || ')' INTO b USING i.tenant_id, i.environment, i.customer_id;
-            WHEN 'audience' THEN b := public.journey__in_audience(i.tenant_id, i.environment, (cfg ->> 'audience_id')::uuid, i.customer_id);
+              IF i.subscriber_id IS NOT NULL THEN
+                b := public.journey__device_matches(i, coalesce(node ->> 'pred', public.push_audience_compile(jsonb_build_object('root', cfg -> 'root'), i.tenant_id, i.environment)));
+              ELSE EXECUTE 'SELECT EXISTS (SELECT 1 FROM public.customers c WHERE c.id = $3 AND c.tenant_id = $1 AND c.environment = $2 AND '
+                || coalesce(node ->> 'pred', public.journey__rule(jsonb_build_object('schemaSlug', 'customer', 'root', cfg -> 'root'), i.tenant_id, i.environment)) || ')' INTO b USING i.tenant_id, i.environment, i.customer_id; END IF;
+            WHEN 'audience' THEN b := public.journey__visit_in(i, (cfg ->> 'audience_id')::uuid);
             WHEN 'reachable' THEN
-              EXECUTE 'SELECT EXISTS (SELECT 1 FROM public.customers c WHERE c.id = $3 AND ' || public.audience__reach('web_push') || ')' INTO b USING i.tenant_id, i.environment, i.customer_id;
+              IF i.subscriber_id IS NOT NULL THEN b := sub.subscription_status = 'active' AND coalesce(sub.permission_status, 'granted') = 'granted';
+              ELSE EXECUTE 'SELECT EXISTS (SELECT 1 FROM public.customers c WHERE c.id = $3 AND ' || public.audience__reach('web_push') || ')' INTO b USING i.tenant_id, i.environment, i.customer_id; END IF;
               b := b AND NOT EXISTS (SELECT 1 FROM public.exclusions e WHERE e.tenant_id = i.tenant_id AND e.environment = i.environment AND e.customer_id = i.customer_id
                 AND e.channel IS NULL AND e.start_date <= current_date AND (e.end_date IS NULL OR e.end_date >= current_date));
             WHEN 'event' THEN
               since := CASE WHEN cfg ->> 'since' = 'days' THEN now() - make_interval(days => (cfg ->> 'days')::int) ELSE i.entered_at END;
-              SELECT e.properties INTO x FROM public.events e WHERE e.tenant_id = i.tenant_id AND e.environment = i.environment AND e.customer_id = i.customer_id
-                AND e.event_type = cfg ->> 'event_type' AND e."timestamp" >= since AND public.journey__event_matches(e.properties, cfg -> 'rules') ORDER BY e."timestamp" DESC LIMIT 1;
-              b := FOUND;
+              x := public.journey__did(i, sub.ecid, cfg ->> 'event_type', cfg -> 'rules', since, 'infinity', TRUE);
+              b := x IS NOT NULL;
               IF b THEN i.context := public.journey__keep(i.context, public.journey__flat(public.journey__save_as(t, cfg), x)); END IF;
-            WHEN 'message' THEN b := public.journey__reacted(i.customer_id, i.context, cfg ->> 'message_node_id', cfg ->> 'reaction');
+            WHEN 'message' THEN
+              b := CASE WHEN i.subscriber_id IS NULL THEN public.journey__reacted(i.customer_id, i.context, cfg ->> 'message_node_id', cfg ->> 'reaction')
+                        ELSE public.journey__device_reacted(i.tenant_id, i.context, cfg ->> 'message_node_id', cfg ->> 'reaction') END;
             WHEN 'value' THEN
-              b := public.journey__compare(coalesce(i.context -> 'vars' ->> (cfg ->> 'field'), to_jsonb(c) ->> (cfg ->> 'field'), CASE WHEN cfg ->> 'field' = 'customer_id' THEN c.id::text END), cfg ->> 'operator', cfg ->> 'value');
+              b := public.journey__compare(coalesce(i.context -> 'vars' ->> (cfg ->> 'field'), to_jsonb(c) ->> (cfg ->> 'field'), dv ->> (cfg ->> 'field'), CASE WHEN cfg ->> 'field' = 'customer_id' THEN c.id::text END), cfg ->> 'operator', cfg ->> 'value');
             ELSE RAISE EXCEPTION 'This condition has no rule';
           END CASE;
           o := CASE WHEN b THEN 'yes' ELSE 'no' END;
           IF p_test AND p_choices ->> i.current_node_id IN ('yes', 'no') THEN o := p_choices ->> i.current_node_id; det := '{"assumed":true}'; END IF;
 
         WHEN 'split_ab', 'split_random' THEN
-          o := public.journey__pick_path(cfg, t, i.current_node_id, i.customer_id);
+          o := public.journey__pick_path(cfg, t, i.current_node_id, coalesce(i.subscriber_id, i.customer_id));
           det := jsonb_build_object('path', (SELECT x2 ->> 'label' FROM jsonb_array_elements(cfg -> 'paths') x2 WHERE x2 ->> 'id' = o));
           i.context := public.journey__keep(i.context, jsonb_build_object(public.journey__save_as(t, cfg) || '.path', coalesce(nullif(det ->> 'path', ''), o)));
 
         WHEN 'send_web_push' THEN
-          r := public.journey__push(i, i.current_node_id, node, s, to_jsonb(c) || jsonb_build_object('customer_id', c.id) || coalesce(i.context -> 'vars', '{}'), p_test);
+          r := public.journey__push(i, i.current_node_id, node, s, coalesce(to_jsonb(c), '{}') || jsonb_build_object('customer_id', c.id) || dv || coalesce(i.context -> 'vars', '{}'), p_test);
           IF r ->> 'r' = 'hold' THEN
             due := (r ->> 'until')::timestamptz; park := 'hold'; why := r ->> 'why';
           ELSE
@@ -1032,6 +1134,7 @@ BEGIN
             IF t = 'best_offer' THEN x := x || jsonb_build_object('voucher_expires', coalesce(to_char(timezone(tz, (x ->> 'voucher_expires_at')::timestamptz), 'FMDD Mon YYYY'), '')); END IF;
             i.context := public.journey__keep(i.context - '_result', x);
             IF r ->> 'error' IS NOT NULL THEN det := jsonb_build_object('error', r ->> 'error'); END IF;
+          ELSIF t = 'best_offer' AND i.customer_id IS NULL THEN o := 'no_offer'; det := '{"why":"Offers need a known customer"}';
           ELSE
             INSERT INTO public.journey_tasks (tenant_id, environment, journey_id, instance_id, node_id, kind, label, config)
             VALUES (i.tenant_id, i.environment, i.journey_id, i.id, i.current_node_id, t, node ->> 'label', cfg) ON CONFLICT (instance_id, node_id) DO NOTHING;
@@ -1039,7 +1142,10 @@ BEGIN
           END IF;
 
         WHEN 'update_profile' THEN
-          vars := to_jsonb(c) || jsonb_build_object('customer_id', c.id) || coalesce(i.context -> 'vars', '{}'); r := '{}';
+          IF i.customer_id IS NULL THEN
+            o := 'next'; det := '{"why":"Not a known customer, so there is no profile to change"}';
+          ELSE
+          vars := to_jsonb(c) || jsonb_build_object('customer_id', c.id) || dv || coalesce(i.context -> 'vars', '{}'); r := '{}';
           FOR x IN SELECT * FROM jsonb_array_elements(cfg -> 'fields') LOOP
             k := x ->> 'field';
             IF NOT k = ANY (public.journey__profile_fields()) THEN RAISE EXCEPTION 'The field "%" cannot be changed by a journey', k; END IF;
@@ -1050,11 +1156,13 @@ BEGIN
           END LOOP;
           IF p_test THEN c := jsonb_populate_record(c, r); ELSE SELECT * INTO c FROM public.customers WHERE id = i.customer_id; END IF;
           o := 'next'; det := jsonb_build_object('set', r);
+          END IF;
 
         WHEN 'audience_add', 'audience_remove' THEN
           aud := (cfg ->> 'audience_id')::uuid;
           IF public.journey__fixed_audience(i.tenant_id, i.environment, aud::text) <> 'static' THEN RAISE EXCEPTION 'The audience of this step is not a fixed list any more'; END IF;
-          IF NOT p_test THEN
+          IF i.customer_id IS NULL THEN det := '{"why":"Not a known customer, so the audience was not changed"}';
+          ELSIF NOT p_test THEN
             PERFORM public.journey__list_change(aud, i.customer_id, t = 'audience_add');
           END IF;
           o := 'next';
@@ -1092,6 +1200,7 @@ BEGIN
     END IF;
 
     -- On to the next step
+    IF i.context -> 'vars' IS DISTINCT FROM was THEN det := det || public.journey__added(was, i.context -> 'vars'); END IF;
     hist := hist || jsonb_build_object('n', i.current_node_id, 'e', 'passed', 'd', det || jsonb_build_object('out', o));
     nxt := coalesce(node -> 'out' ->> o, CASE WHEN o = 'holdout' THEN node -> 'out' ->> 'no_offer' END);
     IF nxt IS NULL THEN
@@ -1224,7 +1333,9 @@ BEGIN
 END $$;
 
 -- Let people in. The caller holds the journey row (FOR UPDATE), so the maximum is exact.
-CREATE OR REPLACE FUNCTION public.journey__enter(p_r public.journey_runtime, p_ids UUID[], p_vars JSONB DEFAULT '{}', p_event UUID DEFAULT NULL, p_at TIMESTAMPTZ DEFAULT now())
+-- p_devices: the ids are push devices (web push journey) instead of customers.
+DROP FUNCTION IF EXISTS public.journey__enter(public.journey_runtime, UUID[], JSONB, UUID, TIMESTAMPTZ);
+CREATE OR REPLACE FUNCTION public.journey__enter(p_r public.journey_runtime, p_ids UUID[], p_vars JSONB DEFAULT '{}', p_event UUID DEFAULT NULL, p_at TIMESTAMPTZ DEFAULT now(), p_devices BOOLEAN DEFAULT FALSE)
 RETURNS INT LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 DECLARE
   g JSONB; mode TEXT := coalesce(p_r.entry ->> 'reentry', 'never'); room BIGINT; n INT; days INT := coalesce(nullif(p_r.entry ->> 'reentry_days', '')::int, 1); st TEXT; tmo TIMESTAMPTZ;
@@ -1236,25 +1347,31 @@ BEGIN
   IF room <= 0 THEN RETURN 0; END IF;
   SELECT graph INTO g FROM public.journey_published_versions WHERE id = p_r.live_version_id;
   st := g ->> 'start'; tmo := now() + make_interval(days => nullif(g -> 'settings' ->> 'timeout_days', '')::int);
-  WITH cand AS (
-    SELECT c.id FROM unnest(p_ids) u(id) JOIN public.customers c ON c.id = u.id AND c.tenant_id = p_r.tenant_id AND c.environment = p_r.environment
-    WHERE c.deleted_at IS NULL AND c.status <> 'merged'
+  WITH cand AS (SELECT z.cid, z.sid FROM (
+    SELECT c.id AS cid, NULL::uuid AS sid FROM unnest(p_ids) u(id) JOIN public.customers c ON c.id = u.id AND c.tenant_id = p_r.tenant_id AND c.environment = p_r.environment
+    WHERE NOT p_devices AND c.deleted_at IS NULL AND c.status <> 'merged'
       AND CASE mode WHEN 'never' THEN NOT EXISTS (SELECT 1 FROM public.journey_instances v WHERE v.journey_id = p_r.journey_id AND v.customer_id = c.id AND v.published_version_id IS NOT NULL)
                     WHEN 'days' THEN NOT EXISTS (SELECT 1 FROM public.journey_instances v WHERE v.journey_id = p_r.journey_id AND v.customer_id = c.id AND v.published_version_id IS NOT NULL
                                                    AND v.entered_at > now() - make_interval(days => days))
                     ELSE TRUE END
       AND (many OR NOT EXISTS (SELECT 1 FROM public.journey_instances v WHERE v.journey_id = p_r.journey_id AND v.customer_id = c.id AND v.published_version_id IS NOT NULL
                                  AND v.exclusive AND v.status IN ('entered', 'active', 'waiting')))  -- people inside do not use up a place
+    UNION ALL
+    SELECT c.id, w.id FROM unnest(p_ids) u(id) JOIN public.web_push_subscribers w ON w.id = u.id AND w.tenant_id = p_r.tenant_id AND w.environment = p_r.environment
+    LEFT JOIN public.customers c ON c.id = w.customer_id AND c.tenant_id = p_r.tenant_id AND c.environment = p_r.environment AND c.deleted_at IS NULL AND c.status <> 'merged'
+    WHERE p_devices
+      AND NOT EXISTS (SELECT 1 FROM public.journey_instances v WHERE v.journey_id = p_r.journey_id AND v.subscriber_id = w.id AND v.published_version_id IS NOT NULL
+                        AND CASE mode WHEN 'never' THEN TRUE WHEN 'days' THEN v.entered_at > now() - make_interval(days => days) OR v.status IN ('entered', 'active', 'waiting') ELSE v.status IN ('entered', 'active', 'waiting') END)) z
     LIMIT room),
   ins AS (
-    INSERT INTO public.journey_instances (tenant_id, environment, journey_id, published_version_id, customer_id, status, current_node_id, step_state, step_entered_at, next_run_at,
+    INSERT INTO public.journey_instances (tenant_id, environment, journey_id, published_version_id, customer_id, subscriber_id, status, current_node_id, step_state, step_entered_at, next_run_at,
       timeout_at, exclusive, entry_event_id, context)
-    SELECT p_r.tenant_id, p_r.environment, p_r.journey_id, p_r.live_version_id, id, 'active', st, 'new', now(), least(p_at, now()), tmo, NOT many, p_event,
+    SELECT p_r.tenant_id, p_r.environment, p_r.journey_id, p_r.live_version_id, cid, sid, 'active', st, 'new', now(), least(p_at, now()), tmo, NOT many, p_event,
            CASE WHEN p_vars = '{}' THEN '{}' ELSE jsonb_build_object('vars', p_vars) END FROM cand
-    ON CONFLICT (journey_id, customer_id) WHERE published_version_id IS NOT NULL AND exclusive AND status IN ('entered', 'active', 'waiting') DO NOTHING
+    ON CONFLICT DO NOTHING
     RETURNING id),
   h AS (INSERT INTO public.journey_step_history (tenant_id, journey_id, instance_id, node_id, event, details)
-        SELECT p_r.tenant_id, p_r.journey_id, id, st, 'entered', jsonb_strip_nulls(jsonb_build_object('event', CASE WHEN p_event IS NOT NULL THEN p_r.entry ->> 'event_type' END, 'version', p_r.version_no)) FROM ins)
+        SELECT p_r.tenant_id, p_r.journey_id, id, st, 'entered', jsonb_strip_nulls(jsonb_build_object('event', CASE WHEN p_event IS NOT NULL THEN p_r.entry ->> 'event_type' END, 'version', p_r.version_no)) || CASE WHEN p_vars = '{}' THEN '{}' ELSE public.journey__added('{}', p_vars) END FROM ins)
   SELECT count(*) INTO n FROM ins;
   IF n > 0 THEN
     INSERT INTO public.journey_step_stats AS s (journey_id, node_id, tenant_id, entered) VALUES (p_r.journey_id, st, p_r.tenant_id, n)
@@ -1275,6 +1392,14 @@ BEGIN
   SELECT n.tenant_id, n.environment, n.customer_id, n.event_type, n.id, CASE WHEN length(n.properties::text) < 32000 THEN n.properties ELSE '{}' END, n."timestamp"
   FROM new_rows n
   WHERE n.customer_id IS NOT NULL AND n."timestamp" > now() - interval '24 hours'
+    AND EXISTS (SELECT 1 FROM public.journey_listeners l WHERE l.tenant_id = n.tenant_id AND l.environment = n.environment AND l.event_type = n.event_type)
+  ON CONFLICT (event_id) DO NOTHING;
+  -- Anonymous visitors count only while their browser's push device is inside a web push journey.
+  INSERT INTO public.journey_event_inbox (tenant_id, environment, ecid, event_type, event_id, properties, at)
+  SELECT n.tenant_id, n.environment, w.ecid, n.event_type, n.id, CASE WHEN length(n.properties::text) < 32000 THEN n.properties ELSE '{}' END, n."timestamp"
+  FROM new_rows n CROSS JOIN LATERAL (SELECT s.ecid FROM public.web_push_subscribers s WHERE s.tenant_id = n.tenant_id AND s.environment = n.environment AND s.ecid IN (n.ecid, n.anonymous_id)
+    AND EXISTS (SELECT 1 FROM public.journey_instances i WHERE i.subscriber_id = s.id AND i.status IN ('entered', 'active', 'waiting')) LIMIT 1) w
+  WHERE n.customer_id IS NULL AND n."timestamp" > now() - interval '24 hours'
     AND EXISTS (SELECT 1 FROM public.journey_listeners l WHERE l.tenant_id = n.tenant_id AND l.environment = n.environment AND l.event_type = n.event_type)
   ON CONFLICT (event_id) DO NOTHING;
   RETURN NULL;
@@ -1298,9 +1423,10 @@ END $$;
 CREATE OR REPLACE FUNCTION public.journey_capture_reactions()
 RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 BEGIN
-  INSERT INTO public.journey_event_inbox (tenant_id, environment, customer_id, event_type, journey_id, event_id, at)
-  SELECT n.tenant_id, n.environment, n.customer_id, 'message.' || n.event, n.journey_id, n.id, n."timestamp" FROM new_rows n
-  WHERE n.journey_id IS NOT NULL AND n.customer_id IS NOT NULL AND n.event IN ('opened', 'clicked')
+  INSERT INTO public.journey_event_inbox (tenant_id, environment, customer_id, subscriber_id, event_type, journey_id, event_id, at)
+  SELECT n.tenant_id, n.environment, n.customer_id, d.id, 'message.' || n.event, n.journey_id, n.id, n."timestamp" FROM new_rows n
+  CROSS JOIN LATERAL (SELECT CASE WHEN n.metadata ->> 'subscriber_id' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN (n.metadata ->> 'subscriber_id')::uuid END AS id) d
+  WHERE n.journey_id IS NOT NULL AND (n.customer_id IS NOT NULL OR d.id IS NOT NULL) AND n.event IN ('opened', 'clicked')
     AND EXISTS (SELECT 1 FROM public.journey_runtime r WHERE r.journey_id = n.journey_id AND r.tenant_id = n.tenant_id)
   ON CONFLICT (event_id) DO NOTHING;
   RETURN NULL;
@@ -1327,7 +1453,7 @@ SELECT public.journey__ensure_triggers();
 -- Handle up to p_limit waiting events, oldest first: leave, reach the goal, wake up, come in.
 CREATE OR REPLACE FUNCTION public.journey__run_events(p_limit INT DEFAULT 300)
 RETURNS INT LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-DECLARE picked BIGINT[]; e public.journey_event_inbox; evs public.journey_event_inbox[]; r public.journey_runtime; v RECORD; left_now BOOLEAN; js UUID[]; j UUID; s JSONB; n INT := 0; bad UUID[]; msg TEXT;
+DECLARE picked BIGINT[]; e public.journey_event_inbox; evs public.journey_event_inbox[]; r public.journey_runtime; v RECORD; left_now BOOLEAN; js UUID[]; j UUID; s JSONB; n INT := 0; bad UUID[]; msg TEXT; vis UUID[];
 BEGIN
   -- Workspaces take turns: the oldest events of each, so one busy workspace never holds up the others.
   WITH RECURSIVE w AS (
@@ -1346,6 +1472,8 @@ BEGIN
       IF e.journey_id IS NOT NULL THEN
         UPDATE public.journey_instances SET next_run_at = now() WHERE journey_id = e.journey_id AND customer_id = e.customer_id AND published_version_id IS NOT NULL
           AND status = 'waiting' AND step_state = 'event';
+        UPDATE public.journey_instances SET next_run_at = now() WHERE journey_id = e.journey_id AND subscriber_id = e.subscriber_id AND published_version_id IS NOT NULL
+          AND status = 'waiting' AND step_state = 'event';
         CONTINUE;
       END IF;
       CONTINUE WHEN NOT public.tenant_is_active(e.tenant_id);
@@ -1356,9 +1484,12 @@ BEGIN
         SELECT * INTO r FROM public.journey_runtime WHERE journey_id = j FOR UPDATE;
         CONTINUE WHEN NOT FOUND OR r.state IN ('stopped', 'finished');
         left_now := FALSE;
+        IF e.customer_id IS NOT NULL THEN vis := ARRAY(SELECT i.id FROM public.journey_instances i WHERE i.journey_id = j AND i.customer_id = e.customer_id AND i.status IN ('entered', 'active', 'waiting'));
+        ELSE vis := ARRAY(SELECT i.id FROM public.web_push_subscribers w JOIN public.journey_instances i ON i.subscriber_id = w.id AND i.journey_id = j AND i.status IN ('entered', 'active', 'waiting')
+                          WHERE w.tenant_id = e.tenant_id AND w.environment = e.environment AND w.ecid = e.ecid); END IF;
         FOR v IN SELECT i.id, i.status, i.step_state, i.goal_reached_at, i.tenant_id, i.current_node_id, i.entered_at, p.graph -> 'settings' AS s
                  FROM public.journey_instances i JOIN public.journey_published_versions p ON p.id = i.published_version_id
-                 WHERE i.journey_id = j AND i.customer_id = e.customer_id AND i.status IN ('entered', 'active', 'waiting') AND i.entry_event_id IS DISTINCT FROM e.event_id FOR UPDATE OF i LOOP
+                 WHERE i.id = ANY (vis) AND i.status IN ('entered', 'active', 'waiting') AND i.entry_event_id IS DISTINCT FROM e.event_id FOR UPDATE OF i LOOP
           CONTINUE WHEN e.at < v.entered_at - interval '15 minutes';
           s := v.s;
           IF s -> 'goal' ->> 'event_type' = e.event_type AND v.goal_reached_at IS NULL THEN
@@ -1371,7 +1502,7 @@ BEGIN
           END IF;
           IF v.step_state = 'event' THEN UPDATE public.journey_instances SET next_run_at = now() WHERE id = v.id; END IF;
         END LOOP;
-        IF NOT left_now AND r.state = 'live' AND r.entry ->> 'kind' = 'event' AND r.entry ->> 'event_type' = e.event_type
+        IF NOT left_now AND e.customer_id IS NOT NULL AND r.state = 'live' AND r.entry ->> 'kind' = 'event' AND r.entry ->> 'event_type' = e.event_type
            AND (r.starts_at IS NULL OR r.starts_at <= now()) AND (r.ends_at IS NULL OR r.ends_at > now())
            AND public.journey__event_matches(e.properties, r.entry -> 'rules') THEN
           PERFORM public.journey__enter(r, ARRAY[e.customer_id], public.journey__event_vars(e.event_type, e.properties), e.event_id, e.at);
@@ -1389,8 +1520,8 @@ BEGIN
     -- Again after 1, 5, 15 and 60 minutes, then every hour for a day.
     IF bad IS NULL OR cardinality(bad) > 0 THEN
       IF e.attempts < 27 THEN
-        INSERT INTO public.journey_event_inbox (tenant_id, environment, customer_id, event_type, journey_id, event_id, properties, at, attempts, run_after, todo)
-        VALUES (e.tenant_id, e.environment, e.customer_id, e.event_type, e.journey_id, e.event_id, e.properties, e.at, e.attempts + 1,
+        INSERT INTO public.journey_event_inbox (tenant_id, environment, customer_id, subscriber_id, ecid, event_type, journey_id, event_id, properties, at, attempts, run_after, todo)
+        VALUES (e.tenant_id, e.environment, e.customer_id, e.subscriber_id, e.ecid, e.event_type, e.journey_id, e.event_id, e.properties, e.at, e.attempts + 1,
                 now() + (ARRAY[1, 5, 15, 60])[least(e.attempts + 1, 4)] * interval '1 minute', bad) ON CONFLICT DO NOTHING;
       ELSE RAISE WARNING 'journey event % given up: %', e.event_id, msg; END IF;
     END IF;
@@ -1411,7 +1542,14 @@ BEGIN
   IF NOT FOUND THEN RETURN 0; END IF;
   BEGIN
     aud := (r.entry ->> 'audience_id')::uuid;
-    IF public.journey__push_audience(r.tenant_id, r.environment, aud) THEN
+    IF r.entry ->> 'people' = 'devices' THEN
+      -- Web push journey: every device of the audience that can receive, known or anonymous. Known customers on the general exclusion list stay out.
+      EXECUTE 'SELECT array_agg(z.id) FROM (SELECT s.id FROM public.web_push_subscribers s LEFT JOIN public.customers c ON c.id = s.customer_id AND c.tenant_id = $1 AND c.environment = $2'
+        || ' WHERE s.tenant_id = $1 AND s.environment = $2 AND s.subscription_status = ''active'' AND coalesce(s.permission_status, ''granted'') = ''granted'' AND c.deleted_at IS NULL'
+        || ' AND NOT EXISTS (SELECT 1 FROM public.exclusions x WHERE x.tenant_id = $1 AND x.environment = $2 AND x.customer_id = c.id AND x.channel IS NULL AND x.start_date <= current_date AND (x.end_date IS NULL OR x.end_date >= current_date))'
+        || ' AND (' || public.push_audience_compile(jsonb_build_object('audience_id', aud), r.tenant_id, r.environment) || ') LIMIT 1000000) z' INTO ids USING r.tenant_id, r.environment;
+      PERFORM public.journey__enter(r, coalesce(ids, '{}'), p_devices => TRUE);
+    ELSIF public.journey__push_audience(r.tenant_id, r.environment, aud) THEN
       -- The known customers of its devices, without those on the general exclusion list (as audience_members_for).
       EXECUTE 'SELECT array_agg(c.id) FROM public.customers c WHERE c.tenant_id = $1 AND c.environment = $2 AND c.deleted_at IS NULL AND c.status <> ''merged'''
         || ' AND NOT EXISTS (SELECT 1 FROM public.exclusions x WHERE x.tenant_id = $1 AND x.environment = $2 AND x.customer_id = c.id AND x.channel IS NULL AND x.start_date <= current_date AND (x.end_date IS NULL OR x.end_date >= current_date))'
@@ -1450,11 +1588,12 @@ $$;
 -- Works out the rules of the profile conditions once per batch instead of once per person.
 CREATE OR REPLACE FUNCTION public.journey__with_rules(p_g JSONB, p_tenant UUID, p_env TEXT)
 RETURNS JSONB LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
-DECLARE k TEXT; n JSONB;
+DECLARE k TEXT; n JSONB; dev BOOLEAN := p_g #>> ARRAY['nodes', p_g ->> 'start', 'config', 'people'] = 'devices' AND coalesce(p_g #>> ARRAY['nodes', p_g ->> 'start', 'config', 'kind'], 'audience') <> 'event';
 BEGIN
   FOR k, n IN SELECT key, value FROM jsonb_each(p_g -> 'nodes') WHERE value ->> 'type' = 'condition' AND coalesce(value -> 'config' ->> 'check', 'profile') = 'profile' LOOP
     BEGIN
-      p_g := jsonb_set(p_g, ARRAY['nodes', k, 'pred'], to_jsonb(public.journey__rule(jsonb_build_object('schemaSlug', 'customer', 'root', n -> 'config' -> 'root'), p_tenant, p_env)));
+      p_g := jsonb_set(p_g, ARRAY['nodes', k, 'pred'], to_jsonb(CASE WHEN dev THEN public.push_audience_compile(jsonb_build_object('root', n -> 'config' -> 'root'), p_tenant, p_env)
+        ELSE public.journey__rule(jsonb_build_object('schemaSlug', 'customer', 'root', n -> 'config' -> 'root'), p_tenant, p_env) END));
     EXCEPTION WHEN others THEN NULL;  -- the step itself reports it, per person
     END;
   END LOOP;
@@ -1641,8 +1780,8 @@ BEGIN
           FROM pick WHERE t.id = pick.id RETURNING t.*)
   SELECT jsonb_agg(jsonb_build_object('id', g.id, 'token', g.lease_token, 'tenant_id', g.tenant_id, 'environment', g.environment, 'journey_id', g.journey_id, 'instance_id', g.instance_id,
     'node_id', g.node_id, 'kind', g.kind, 'label', g.label, 'config', g.config, 'attempt', g.attempts,
-    'row', (to_jsonb(c) - 'location') || jsonb_build_object('customer_id', c.id) || coalesce(i.context -> 'vars', '{}'))) INTO res
-  FROM got g JOIN public.journey_instances i ON i.id = g.instance_id JOIN public.customers c ON c.id = i.customer_id;
+    'row', coalesce(to_jsonb(c) - 'location', '{}') || jsonb_build_object('customer_id', c.id) || public.journey__device_vars(w) || coalesce(i.context -> 'vars', '{}'))) INTO res
+  FROM got g JOIN public.journey_instances i ON i.id = g.instance_id LEFT JOIN public.customers c ON c.id = i.customer_id LEFT JOIN public.web_push_subscribers w ON w.id = i.subscriber_id;
   RETURN coalesce(res, '[]');
 END $$;
 
@@ -1669,9 +1808,9 @@ END $$;
 CREATE OR REPLACE FUNCTION public.journey_merge_guard()
 RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 BEGIN
-  IF NEW.published_version_id IS NOT NULL AND NEW.exclusive AND NEW.status IN ('entered', 'active', 'waiting') AND NEW.customer_id IS DISTINCT FROM OLD.customer_id
+  IF NEW.published_version_id IS NOT NULL AND NEW.subscriber_id IS NULL AND NEW.exclusive AND NEW.status IN ('entered', 'active', 'waiting') AND NEW.customer_id IS DISTINCT FROM OLD.customer_id
      AND EXISTS (SELECT 1 FROM public.journey_instances i WHERE i.journey_id = NEW.journey_id AND i.customer_id = NEW.customer_id AND i.id <> NEW.id
-                   AND i.published_version_id IS NOT NULL AND i.exclusive AND i.status IN ('entered', 'active', 'waiting')) THEN
+                   AND i.published_version_id IS NOT NULL AND i.subscriber_id IS NULL AND i.exclusive AND i.status IN ('entered', 'active', 'waiting')) THEN
     NEW.status := 'exited'; NEW.exit_reason := 'Merged with a profile that is already in this journey'; NEW.completed_at := now(); NEW.next_run_at := NULL;
     PERFORM public.journey__record(NEW.tenant_id, NEW.journey_id, ARRAY[jsonb_build_object('i', NEW.id, 'n', NEW.current_node_id, 'e', 'exited', 'd', jsonb_build_object('reason', NEW.exit_reason))]);
     UPDATE public.journey_tasks SET status = 'cancelled', finished_at = now() WHERE instance_id = NEW.id AND status IN ('queued', 'running');
@@ -1766,8 +1905,8 @@ BEGIN
   VALUES (j.id, j.tenant_id, j.environment, 'live', v, no, ent, tz, st, en, nxt, auth.uid())
   ON CONFLICT (journey_id) DO UPDATE SET state = 'live', resume_to = 'live', live_version_id = v, version_no = no, entry = ent, timezone = tz, starts_at = st, ends_at = en, next_entry_at = nxt,
     last_error = NULL, published_at = now(), state_changed_at = now(), state_changed_by = auth.uid(),
-    -- another audience: everybody in it may enter, also after an earlier one-time entry
-    last_entry_at = CASE WHEN journey_runtime.entry ->> 'audience_id' IS NOT DISTINCT FROM ent ->> 'audience_id' THEN journey_runtime.last_entry_at END;
+    -- another audience, or devices instead of customers: everybody in it may enter, also after an earlier one-time entry
+    last_entry_at = CASE WHEN journey_runtime.entry ->> 'audience_id' IS NOT DISTINCT FROM ent ->> 'audience_id' AND coalesce(journey_runtime.entry ->> 'people', 'customers') = coalesce(ent ->> 'people', 'customers') THEN journey_runtime.last_entry_at END;
   INSERT INTO public.journey_listeners (tenant_id, environment, event_type, journey_id, version_id)
   SELECT j.tenant_id, j.environment, x, j.id, v FROM jsonb_array_elements_text(g -> 'events') x ON CONFLICT DO NOTHING;
   UPDATE public.journeys SET status = 'published' WHERE id = j.id;
@@ -1829,12 +1968,12 @@ BEGIN
   SELECT * INTO r FROM public.journey_runtime WHERE journey_id = j.id FOR UPDATE;
   IF NOT FOUND OR r.state = 'stopped' THEN RAISE EXCEPTION 'The journey is not running, so nobody can be retried' USING ERRCODE = 'check_violation'; END IF;
   ids := ARRAY(SELECT z.id FROM (
-    SELECT DISTINCT ON (CASE WHEN i.exclusive THEN i.customer_id ELSE i.id END) i.id
-    FROM public.journey_instances i JOIN public.customers c ON c.id = i.customer_id AND c.deleted_at IS NULL AND c.status <> 'merged'
-    WHERE i.journey_id = j.id AND i.published_version_id IS NOT NULL AND i.status = 'failed' AND (p_instance_ids IS NULL OR i.id = ANY (p_instance_ids))
-      AND NOT EXISTS (SELECT 1 FROM public.journey_instances o WHERE o.journey_id = j.id AND o.customer_id = i.customer_id AND o.id <> i.id AND o.published_version_id IS NOT NULL AND i.exclusive
+    SELECT DISTINCT ON (CASE WHEN i.exclusive THEN coalesce(i.subscriber_id, i.customer_id) ELSE i.id END) i.id
+    FROM public.journey_instances i LEFT JOIN public.customers c ON c.id = i.customer_id
+    WHERE (i.customer_id IS NULL OR (c.deleted_at IS NULL AND c.status <> 'merged')) AND i.journey_id = j.id AND i.published_version_id IS NOT NULL AND i.status = 'failed' AND (p_instance_ids IS NULL OR i.id = ANY (p_instance_ids))
+      AND NOT EXISTS (SELECT 1 FROM public.journey_instances o WHERE o.journey_id = j.id AND ((i.subscriber_id IS NULL AND o.customer_id = i.customer_id AND o.subscriber_id IS NULL) OR o.subscriber_id = i.subscriber_id) AND o.id <> i.id AND o.published_version_id IS NOT NULL AND i.exclusive
                         AND (o.status IN ('entered', 'active', 'waiting') OR (p_instance_ids IS NULL AND o.entered_at > i.entered_at)))
-    ORDER BY CASE WHEN i.exclusive THEN i.customer_id ELSE i.id END, i.entered_at DESC LIMIT 50000) z);
+    ORDER BY CASE WHEN i.exclusive THEN coalesce(i.subscriber_id, i.customer_id) ELSE i.id END, i.entered_at DESC LIMIT 50000) z);
   IF cardinality(ids) = 0 THEN RETURN 0; END IF;
   -- The call that failed is made again; the ones that worked are kept.
   DELETE FROM public.journey_tasks k USING public.journey_instances i WHERE i.id = ANY (ids) AND k.instance_id = i.id AND k.node_id = i.current_node_id;
@@ -1852,21 +1991,26 @@ BEGIN
   RETURN cardinality(ids);
 END $$;
 
--- Walk up to 10 profiles through the draft. Nothing is sent, called or saved.
+-- Walk up to 10 profiles through the draft (web push journey: 10 subscribers). Nothing is sent, called or saved.
 CREATE OR REPLACE FUNCTION public.journey_test(p_journey_id UUID, p_customer_ids UUID[], p_choices JSONB DEFAULT '{}')
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-DECLARE j public.journeys := public.journey__allowed(p_journey_id, 'journeys.write'); c JSONB; g JSONB; i public.journey_instances; cu RECORD; res JSONB := '[]'; vars JSONB;
+DECLARE j public.journeys := public.journey__allowed(p_journey_id, 'journeys.write'); c JSONB; g JSONB; i public.journey_instances; cu RECORD; res JSONB := '[]'; vars JSONB; dev BOOLEAN;
 BEGIN
   IF coalesce(cardinality(p_customer_ids), 0) NOT BETWEEN 1 AND 10 THEN RAISE EXCEPTION 'Choose 1 to 10 profiles' USING ERRCODE = 'check_violation'; END IF;
   c := public.journey__compile(j.tenant_id, j.environment, (SELECT v.canvas_json FROM public.journey_versions v WHERE v.id = j.current_version_id AND v.journey_id = j.id));
   IF NOT (c ->> 'ok')::boolean THEN RETURN c - 'graph'; END IF;
   g := c -> 'graph';
   vars := public.journey__event_vars(coalesce(g #>> ARRAY['nodes', g ->> 'start', 'config', 'event_type'], 'test'), CASE WHEN jsonb_typeof(p_choices -> '_event') = 'object' THEN p_choices -> '_event' ELSE '{}' END);
-  FOR cu IN SELECT x.id, nullif(btrim(concat_ws(' ', x.first_name, x.last_name)), '') AS name, x.email FROM public.customers x
-            WHERE x.id = ANY (p_customer_ids) AND x.tenant_id = j.tenant_id AND x.environment = j.environment AND x.deleted_at IS NULL LOOP
-    i := NULL; i.id := gen_random_uuid(); i.tenant_id := j.tenant_id; i.environment := j.environment; i.journey_id := j.id; i.customer_id := cu.id; i.status := 'active';
+  dev := g #>> ARRAY['nodes', g ->> 'start', 'config', 'people'] = 'devices' AND coalesce(g #>> ARRAY['nodes', g ->> 'start', 'config', 'kind'], 'audience') <> 'event';
+  FOR cu IN SELECT x.id AS cid, NULL::uuid AS sid, coalesce(nullif(btrim(concat_ws(' ', x.first_name, x.last_name)), ''), x.email, 'Unnamed customer') AS name FROM public.customers x
+            WHERE NOT coalesce(dev, FALSE) AND x.id = ANY (p_customer_ids) AND x.tenant_id = j.tenant_id AND x.environment = j.environment AND x.deleted_at IS NULL
+            UNION ALL
+            SELECT x.id, w.id, coalesce(nullif(btrim(concat_ws(' ', x.first_name, x.last_name)), ''), x.email, public.journey__device_name(w.browser, w.os, x.id IS NOT NULL)) FROM public.web_push_subscribers w
+            LEFT JOIN public.customers x ON x.id = w.customer_id AND x.tenant_id = j.tenant_id AND x.environment = j.environment AND x.deleted_at IS NULL
+            WHERE dev AND w.id = ANY (p_customer_ids) AND w.tenant_id = j.tenant_id AND w.environment = j.environment LOOP
+    i := NULL; i.id := gen_random_uuid(); i.tenant_id := j.tenant_id; i.environment := j.environment; i.journey_id := j.id; i.customer_id := cu.cid; i.subscriber_id := cu.sid; i.status := 'active';
     i.current_node_id := g ->> 'start'; i.step_state := 'new'; i.entered_at := now(); i.step_entered_at := now(); i.next_run_at := now(); i.attempts := 0; i.context := jsonb_build_object('vars', vars);
-    res := res || jsonb_build_object('customer_id', cu.id, 'name', coalesce(cu.name, cu.email, 'Unnamed customer'),
+    res := res || jsonb_build_object('customer_id', cu.cid, 'id', coalesce(cu.sid, cu.cid), 'name', cu.name,
       'steps', to_jsonb(ARRAY[jsonb_build_object('n', g ->> 'start', 'e', 'entered', 'd', '{}'::jsonb)] || public.journey__walk(i, g, TRUE, coalesce(p_choices, '{}'))));
   END LOOP;
   RETURN jsonb_build_object('ok', TRUE, 'warnings', c -> 'warnings', 'people', res);
@@ -1901,9 +2045,9 @@ BEGIN
     FROM (SELECT * FROM public.journey_step_stats WHERE journey_id = j.id) s
     FULL JOIN (SELECT i.current_node_id AS node_id, count(*) AS n FROM public.journey_instances i WHERE i.journey_id = j.id AND i.published_version_id IS NOT NULL
                  AND i.status IN ('entered', 'active', 'waiting') GROUP BY 1) w ON w.node_id = s.node_id
-    FULL JOIN (SELECT substr(g.metadata ->> 'delivery_id', 40) AS node_id, count(DISTINCT g.customer_id) FILTER (WHERE g.event = 'delivered') AS delivered, count(DISTINCT g.customer_id) FILTER (WHERE g.event = 'failed') AS failed,
-                 count(DISTINCT g.customer_id) FILTER (WHERE g.event IN ('opened', 'clicked')) AS opened, count(DISTINCT g.customer_id) FILTER (WHERE g.event = 'clicked') AS clicked
-               FROM public.engagement_log g WHERE g.journey_id = j.id AND g.tenant_id = j.tenant_id AND g.metadata ->> 'delivery_id' LIKE 'j:' || j.id || ':%' GROUP BY 1) m ON m.node_id = public.journey__node_key(coalesce(s.node_id, w.node_id))) z
+    FULL JOIN (SELECT substr(g.metadata ->> 'delivery_id', 40) AS node_id, count(DISTINCT g.who) FILTER (WHERE g.event = 'delivered') AS delivered, count(DISTINCT g.who) FILTER (WHERE g.event = 'failed') AS failed,
+                 count(DISTINCT g.who) FILTER (WHERE g.event IN ('opened', 'clicked')) AS opened, count(DISTINCT g.who) FILTER (WHERE g.event = 'clicked') AS clicked
+               FROM (SELECT l.*, CASE WHEN r.entry ->> 'people' = 'devices' OR l.customer_id IS NULL THEN coalesce(l.metadata ->> 'subscriber_id', l.message_id) ELSE l.customer_id::text END AS who FROM public.engagement_log l) g WHERE g.journey_id = j.id AND g.tenant_id = j.tenant_id AND g.metadata ->> 'delivery_id' LIKE 'j:' || j.id || ':%' GROUP BY 1) m ON m.node_id = public.journey__node_key(coalesce(s.node_id, w.node_id))) z
   WHERE node_id IS NOT NULL;
   SELECT jsonb_build_object('entered', r.entered_count, 'inside', count(*) FILTER (WHERE i.status IN ('entered', 'active', 'waiting')), 'completed', count(*) FILTER (WHERE i.status = 'completed'),
     'exited', count(*) FILTER (WHERE i.status = 'exited'), 'failed', count(*) FILTER (WHERE i.status = 'failed'), 'goal', count(i.goal_reached_at),
@@ -1930,11 +2074,12 @@ BEGIN
   st := CASE p_status WHEN 'inside' THEN ARRAY['entered', 'active', 'waiting'] WHEN 'completed' THEN ARRAY['completed'] WHEN 'exited' THEN ARRAY['exited'] WHEN 'failed' THEN ARRAY['failed']
         ELSE ARRAY['entered', 'active', 'waiting', 'completed', 'exited', 'failed'] END;
   SELECT coalesce(jsonb_agg(to_jsonb(z) ORDER BY z.entered_at DESC, z.id), '[]') INTO rows FROM (
-    SELECT i.id, i.customer_id, coalesce(nullif(btrim(concat_ws(' ', c.first_name, c.last_name)), ''), c.email, c.mobile, 'Unnamed customer') AS name, c.email, i.status, i.entered_at, i.completed_at, i.next_run_at,
+    SELECT i.id, i.customer_id, coalesce(nullif(btrim(concat_ws(' ', c.first_name, c.last_name)), ''), c.email, c.mobile, CASE WHEN c.id IS NULL THEN public.journey__device_name(w.browser, w.os, FALSE) ELSE 'Unnamed customer' END) AS name,
+      c.email, CASE WHEN w.id IS NOT NULL THEN public.journey__device_name(w.browser, w.os, TRUE) END AS device, i.status, i.entered_at, i.completed_at, i.next_run_at,
       i.current_node_id AS node_id, v.graph #>> ARRAY['nodes', i.current_node_id, 'label'] AS step, i.step_state, i.exit_reason, i.last_error, i.attempts, i.goal_reached_at, v.version_no
-    FROM public.journey_instances i JOIN public.customers c ON c.id = i.customer_id JOIN public.journey_published_versions v ON v.id = i.published_version_id
+    FROM public.journey_instances i LEFT JOIN public.customers c ON c.id = i.customer_id LEFT JOIN public.web_push_subscribers w ON w.id = i.subscriber_id JOIN public.journey_published_versions v ON v.id = i.published_version_id
     WHERE i.journey_id = j.id AND i.status = ANY (st) AND (p_node_id IS NULL OR i.current_node_id = p_node_id)
-      AND (q = '%%' OR lower(concat_ws(' ', c.first_name, c.last_name, c.email, c.mobile)) LIKE q ESCAPE '\')
+      AND (q = '%%' OR lower(concat_ws(' ', c.first_name, c.last_name, c.email, c.mobile, CASE WHEN w.id IS NOT NULL THEN concat_ws(' ', CASE WHEN c.id IS NULL THEN 'anonymous' END, w.browser, 'on', w.os) END)) LIKE q ESCAPE '\')
     ORDER BY i.entered_at DESC, i.id LIMIT lim + 1 OFFSET greatest(coalesce(p_offset, 0), 0)) z;
   RETURN jsonb_build_object('rows', CASE WHEN jsonb_array_length(rows) > lim THEN rows - lim ELSE rows END, 'more', jsonb_array_length(rows) > lim);
 END $$;
@@ -1942,15 +2087,17 @@ END $$;
 CREATE OR REPLACE FUNCTION public.journey__path(p_instance UUID)
 RETURNS JSONB LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
   SELECT jsonb_build_object('id', i.id, 'journey_id', i.journey_id, 'journey', j.name, 'customer_id', i.customer_id, 'status', i.status, 'version_no', v.version_no, 'entered_at', i.entered_at,
+    'device', (SELECT jsonb_build_object('name', public.journey__device_name(w.browser, w.os, TRUE)) || public.journey__device_vars(w) FROM public.web_push_subscribers w WHERE w.id = i.subscriber_id), 'values', coalesce(i.context -> 'vars', '{}'),
     'completed_at', i.completed_at, 'next_run_at', i.next_run_at, 'step_state', i.step_state, 'exit_reason', i.exit_reason, 'last_error', i.last_error, 'goal_reached_at', i.goal_reached_at,
     'state', (SELECT r.state FROM public.journey_runtime r WHERE r.journey_id = i.journey_id),
     'node_id', i.current_node_id, 'step', v.graph #>> ARRAY['nodes', i.current_node_id, 'label'],
-    'history', (SELECT coalesce(jsonb_agg(jsonb_build_object('node_id', h.node_id, 'label', v.graph #>> ARRAY['nodes', h.node_id, 'label'], 'type', v.graph #>> ARRAY['nodes', h.node_id, 'type'],
+    'history', (SELECT coalesce(jsonb_agg(jsonb_build_object('node_id', h.node_id, 'label', v.graph #>> ARRAY['nodes', h.node_id, 'label'], 'type', v.graph #>> ARRAY['nodes', h.node_id, 'type'], 'config', CASE WHEN v.graph #>> ARRAY['nodes', h.node_id, 'type'] IN ('ai_generate', 'ai_classify', 'best_offer', 'webhook') THEN
+          (SELECT jsonb_object_agg(k, y) FROM jsonb_each(v.graph #> ARRAY['nodes', h.node_id, 'config']) t(k, y) WHERE k IN ('output_field', 'outputs', 'confidence_field', 'output_prefix', 'save_as')) END,
         'event', h.event, 'at', h.at, 'details', h.details) ORDER BY h.id), '[]') FROM (SELECT * FROM public.journey_step_history WHERE instance_id = i.id ORDER BY id DESC LIMIT 500) h),
     'messages', (SELECT coalesce(jsonb_object_agg(node_id, st), '{}') FROM (
         SELECT coalesce((SELECT k FROM jsonb_object_keys(v.graph -> 'nodes') k WHERE public.journey__node_key(k) = split_part(o.idempotency_key, ':', 3) LIMIT 1), split_part(o.idempotency_key, ':', 3)) AS node_id, CASE WHEN bool_or(o.status = 'delivered') THEN 'delivered' WHEN bool_or(o.status IN ('queued', 'sending')) THEN 'queued'
           WHEN bool_or(o.status = 'failed') THEN 'failed' ELSE 'cancelled' END AS st
-        FROM public.web_push_outbox o WHERE o.customer_id = i.customer_id AND o.idempotency_key LIKE 'j:' || i.id || ':%' GROUP BY 1) mm))
+        FROM public.web_push_outbox o WHERE ((i.subscriber_id IS NULL AND o.customer_id = i.customer_id) OR o.subscriber_id = i.subscriber_id) AND o.idempotency_key LIKE 'j:' || i.id || ':%' GROUP BY 1) mm))
   FROM public.journey_instances i JOIN public.journeys j ON j.id = i.journey_id JOIN public.journey_published_versions v ON v.id = i.published_version_id WHERE i.id = p_instance;
 $$;
 

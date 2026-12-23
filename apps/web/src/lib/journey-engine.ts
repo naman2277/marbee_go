@@ -113,7 +113,7 @@ export function stepSummary(type: string, c: StepConfig, names: Record<string, s
       case 'form': return c.source_name ? `"${txt(c.source_name)}" is submitted` : 'Choose the form';
       case 'chatbot': return c.source_name ? `Details given to "${txt(c.source_name)}"` : 'Choose the chatbot';
       case 'event': return c.event_type ? `When "${txt(c.event_type)}" happens` : 'Choose the event';
-      default: return aud ? `${aud}, ${ENTRY_REPEAT[entryRepeat(c)]}` : 'Choose the audience';
+      default: return aud ? `${aud}, ${ENTRY_REPEAT[entryRepeat(c)]}` : c.people === 'devices' ? 'Choose the push audience' : 'Choose the audience';
     }
     case 'send_web_push': return txt(c.title) || 'Write the message';
     case 'wait': return span(c.value, c.unit) || 'Choose how long';
@@ -146,6 +146,8 @@ const SAVE_AS: Record<string, string> = { wait_event: 'waited', condition: 'foun
 /** The name a step keeps its values under. Same rule as journey__save_as in SQL 181. */
 export const saveAs = (type: string, c: StepConfig) => txt(c.save_as).trim() || SAVE_AS[type] || '';
 export const keepsValues = (type: string, c: StepConfig) => (type === 'wait_event' ? c.source !== 'message' : type === 'condition' ? c.check === 'event' : type === 'webhook' ? c.save_response === true : type in SAVE_AS);
+/** A web push journey: every push device of the audience travels by itself, known or anonymous (D-086). */
+export const forDevices = (type: string, c: StepConfig) => type === 'entry' && c.kind !== 'event' && c.people === 'devices';
 export function stepValues(t: string, c: StepConfig): StepValues {
   const v: StepValues = { names: [], events: [], objects: [] };
   const fromEvent = (as: string) => {
@@ -154,6 +156,7 @@ export function stepValues(t: string, c: StepConfig): StepValues {
     v.objects.push(as);
   };
   const as = saveAs(t, c);
+  if (forDevices(t, c)) v.names.push('push.browser', 'push.os', 'push.device', 'push.site_id', 'subscriber_id');
   if (t === 'entry' && c.kind === 'event') { if (startKey(c) === 'event') v.names.push('event.name'); fromEvent('event'); }
   else if ((t === 'wait_event' || t === 'condition') && keepsValues(t, c)) fromEvent(as);
   else if (t === 'webhook' && keepsValues(t, c)) { v.names.push(...list<string>(c.details).map((d) => `${as}.${d}`), `${as}.http_status`); v.objects.push(as); }
@@ -301,16 +304,16 @@ export type JourneyStats = {
 };
 export type JourneyListStat = { journey_id: string; state: JourneyState; version_no: number; entered: number; inside: number; messages: number; failed: number; last_error: string | null; next_entry_at: string | null; published_at: string | null };
 export type JourneyVisitRow = {
-  id: string; customer_id: string; name: string; email: string | null; status: string; entered_at: string; completed_at: string | null; next_run_at: string | null; node_id: string; step: string | null; step_state: string;
+  id: string; /** Null: an anonymous push device. */ customer_id: string | null; /** Web push journeys: the browser. */ device?: string | null; name: string; email: string | null; status: string; entered_at: string; completed_at: string | null; next_run_at: string | null; node_id: string; step: string | null; step_state: string;
   exit_reason: string | null; last_error: string | null; attempts: number; goal_reached_at: string | null; version_no: number;
 };
-export type PathEvent = { node_id: string | null; label: string | null; type: string | null; event: string; at: string; details: Record<string, unknown> | null };
+export type PathEvent = { node_id: string | null; label: string | null; type: string | null; event: string; at: string; details: Record<string, unknown> | null; /** Names of what the step passes on (AI, webhook, offer). */ config?: StepConfig | null };
 export type JourneyVisit = {
-  id: string; journey_id: string; journey: string; customer_id: string; status: string; version_no: number; entered_at: string; completed_at: string | null; next_run_at: string | null; step_state: string;
+  id: string; journey_id: string; journey: string; customer_id: string | null; device?: Record<string, unknown> | null; /** Everything the visit collected. */ values?: Record<string, unknown>; status: string; version_no: number; entered_at: string; completed_at: string | null; next_run_at: string | null; step_state: string;
   exit_reason: string | null; last_error: string | null; goal_reached_at: string | null; state: JourneyState | null; node_id: string; step: string | null; history: PathEvent[]; messages: Record<string, string>;
 };
 export type TestStep = { n: string; e: string; d: Record<string, unknown> };
-export type TestResult = CheckResult & { people?: { customer_id: string; name: string; steps: TestStep[] }[] };
+export type TestResult = CheckResult & { people?: { id?: string; customer_id: string | null; name: string; steps: TestStep[] }[] };
 
 export class EngineMissingError extends Error {
   constructor() { super('The journey engine is not installed in this database yet. Run supabase/sql/181_journey_engine.sql and 183_journey_starts.sql once in the SQL editor.'); }
@@ -398,6 +401,19 @@ export async function fetchAudiencesForJourney(tenantId: string, environment: st
     return p ? [{ id: a.id, name: a.name, fixed: false, members: p.customers ?? 0, push: p }] : [];
   });
 }
+/** Push devices to test a web push journey with, known and anonymous, the ones seen last first. */
+export async function searchSubscribers(tenantId: string, environment: string, q: string): Promise<{ id: string; name: string; email: string | null }[]> {
+  let query = supabase.from('web_push_subscribers').select('id, browser, os, customer_id').eq('tenant_id', tenantId).eq('environment', environment).eq('subscription_status', 'active');
+  const term = q.replace(/[^\p{L}\p{N}._ -]/gu, '').trim();
+  if (term) query = query.or(['browser', 'os'].map((c) => `${c}.ilike."%${term}%"`).join(','));
+  const { data, error } = await query.order('last_seen', { ascending: false, nullsFirst: false }).limit(20);
+  if (error) throw new Error(error.message);
+  const ids = [...new Set((data ?? []).map((s) => s.customer_id).filter(Boolean))];
+  const known = ids.length ? await supabase.from('customers').select('id, first_name, last_name, email').in('id', ids) : { data: [], error: null };
+  if (known.error) throw new Error(known.error.message);
+  const who = new Map((known.data ?? []).map((c) => [c.id, [c.first_name, c.last_name].filter(Boolean).join(' ') || c.email || 'Unnamed customer']));
+  return (data ?? []).map((s) => { const on = [s.browser, s.os].filter(Boolean).join(' on ') || 'Web push subscriber'; const n = s.customer_id && who.get(s.customer_id); return n ? { id: s.id, name: n, email: on } : { id: s.id, name: 'Anonymous', email: on }; });
+}
 export async function searchProfiles(tenantId: string, environment: string, q: string): Promise<{ id: string; name: string; email: string | null }[]> {
   let query = supabase.from('customers').select('id, first_name, last_name, email, mobile').eq('tenant_id', tenantId).eq('environment', environment).is('deleted_at', null);
   const term = q.replace(/[^\p{L}\p{N}@._+ -]/gu, '').trim();
@@ -406,6 +422,54 @@ export async function searchProfiles(tenantId: string, environment: string, q: s
   if (error) throw new Error(error.message);
   return (data ?? []).map((c) => ({ id: c.id, name: [c.first_name, c.last_name].filter(Boolean).join(' ') || c.email || c.mobile || 'Unnamed customer', email: c.email }));
 }
+
+// ---------------------------------------------------------------------------
+// One person's path as JSON
+// ---------------------------------------------------------------------------
+export type PathGroup = { node: string | null; label: string | null; type: string | null; events: PathEvent[] };
+/** The history, step by step. */
+export function pathGroups(history: PathEvent[]): PathGroup[] {
+  const groups: PathGroup[] = [];
+  for (const e of history) {
+    const last = groups[groups.length - 1];
+    if (last && last.node === e.node_id) last.events.push(e); else groups.push({ node: e.node_id, label: e.label, type: e.type, events: [e] });
+  }
+  return groups;
+}
+const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object';
+/** Values without the copies: "webhook.code" is left out when "webhook" already holds it. */
+function tidy(values: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(values).filter(([k]) => {
+    const p = k.split('.');
+    return !p.slice(1).some((_, i) => { let at = values[p.slice(0, i + 1).join('.')]; for (const x of p.slice(i + 1)) at = isObj(at) ? at[x] : undefined; return at !== undefined; });
+  }));
+}
+/** What a step added. Visits from before D-086 did not write it down per step; there it is looked up in what the visit collected. */
+export function stepResult(g: PathGroup, all: Record<string, unknown> = {}): Record<string, unknown> {
+  const own = Object.assign({}, ...g.events.map((e) => (isObj(e.details?.values) ? e.details.values : {}))) as Record<string, unknown>;
+  if (Object.keys(own).length || !g.type || !g.events.some((e) => e.event === 'passed') || !['ai_generate', 'ai_classify', 'webhook', 'best_offer'].includes(g.type)) return tidy(own);
+  const c = g.events.find((e) => e.config)?.config ?? {};
+  const names = stepValues(g.type, c).names, as = g.type === 'webhook' ? saveAs(g.type, c) : '';
+  return tidy(Object.fromEntries(Object.entries(all).filter(([k]) => names.includes(k) || (as && (k === as || k.startsWith(`${as}.`))))));
+}
+/** One step of one person as JSON. */
+export function stepJson(g: PathGroup, messages: Record<string, string> = {}, all: Record<string, unknown> = {}): Record<string, unknown> {
+  const find = (...names: string[]) => [...g.events].reverse().find((e) => names.includes(e.event));
+  const end = find('passed', 'completed', 'exited', 'failed'), msg = find('queued', 'skipped'), wait = find('waiting', 'held'), d = end?.details ?? {};
+  const values = stepResult(g, all);
+  const out: Record<string, unknown> = {
+    step: g.label, type: g.type, id: g.node, status: end?.event ?? g.events[g.events.length - 1]?.event,
+    entered_at: g.events[0]?.at || undefined, left_at: end?.at || undefined, waited_until: wait?.details?.until,
+    exit: d.out && d.out !== 'next' ? d.out : undefined, path: d.path, reason: d.reason ?? d.why ?? d.error ?? (end ? undefined : find('retry')?.details?.error),
+    message: msg && { sent: msg.event === 'queued', status: (g.node && messages[g.node]) || undefined, title: msg.details?.title, body: msg.details?.body, url: msg.details?.url ?? undefined, devices: msg.details?.devices, not_sent_because: msg.details?.why },
+    changed: d.set, values: Object.keys(values).length ? values : undefined,
+  };
+  return JSON.parse(JSON.stringify(out)) as Record<string, unknown>;
+}
+export const visitJson = (v: JourneyVisit) => ({
+  journey: v.journey, version: v.version_no, visit_id: v.id, customer_id: v.customer_id, ...(v.device ? { device: v.device } : {}), status: v.status, entered_at: v.entered_at, ended_at: v.completed_at,
+  steps: pathGroups(v.history).map((g) => stepJson(g, v.messages, v.values)), values: tidy(v.values ?? {}),
+});
 
 // ---------------------------------------------------------------------------
 // Words

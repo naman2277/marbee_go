@@ -1347,3 +1347,12 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Add to audience can create the fixed list itself:** a name is enough. The list starts empty and is made by the existing `audience_list_create` (SQL 146), which asks for the permission to edit customers.
 - **Rejected:** anonymous devices in a journey. Waits, conditions, offers and history all belong to a customer; Broadcast reaches anonymous devices.
 - **Cost:** none. **Rollback:** revert the commit and run 181 and 183 of the version before. **Tests:** `181_journey_push_audience.test.mjs`.
+
+## D-086 · Web push journeys: anonymous subscribers travel too; every step shows its data (2026-12-23)
+
+- **Asked by the founder.** Supersedes the "Rejected: anonymous devices in a journey" line of D-085.
+- **Audience Entry asks who the journey is for.** *Known customers* (default, as before): one path per customer. *Web push subscribers*: one path per browser, known or anonymous, from an audience on the Web Push Subscriber schema. Only devices that can receive web push now enter. Event, form and chatbot starts stay for known customers.
+- **How:** a visit has a `subscriber_id` and an optional `customer_id`. When the visitor becomes known, the visit gets the customer and goes on. Messages go to that one device; frequency caps count per customer if known, else per device.
+- **For anonymous subscribers:** device conditions, waits, opens and clicks, AI, webhooks and tests work. Profile conditions go to No. Update profile, Add to / Remove from audience and Best offer are skipped with the reason. Events count only when the event carries the same browser id (ecid) as the subscriber.
+- **A person's path shows what AI wrote** (or the category, or the offer) and the message text. Each step has a JSON view with Copy, and the whole visit can be copied as JSON. Values over 20,000 characters are not stored a second time. History is deleted with the visit's other details after 90 days, as before. The push token is never shown.
+- **Cost:** none. **Rollback:** revert the commit and run 181 and 183 of the version before; first run the two `subscriber_id` rollback lines at the top of 181 (they delete the visits of anonymous subscribers). **Tests:** `181_journey_devices.test.mjs`.
