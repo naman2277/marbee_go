@@ -2,15 +2,19 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle, CalendarClock, History, Play } from 'lucide-react';
 import { PageHeader, Card } from '@/components/ui';
+import { fromHere, jobFactoryHref } from '@/lib/job-factory';
 import { useAuth } from '@/contexts/AuthContext';
 import { cn } from '@/lib/utils';
+import { PERMISSIONS } from '@/lib/permissions';
 import { cronDescribe } from '@/lib/cron';
 import { DataTable, type Column } from '@/components/data/DataTable';
 import { StatusPill } from '@/components/data/StatusPill';
 import { usePipelineSchedules, useToggleSchedule, useBackfillPipeline, type ScheduleRow } from '@/lib/schedules';
 
-export function SchedulesPage() {
-  const { tenantId, environment } = useAuth();
+export function SchedulesPage({ embedded = false }: { embedded?: boolean } = {}) {
+  const { tenantId, environment, hasPermission } = useAuth();
+  // A campaign's workflow is changed and run only by campaign editors (sql/182).
+  const canEditCampaigns = hasPermission(PERMISSIONS.JOURNEYS_WRITE);
   const { data, isLoading, isError, refetch } = usePipelineSchedules(tenantId, environment);
   const toggle = useToggleSchedule();
   const backfill = useBackfillPipeline();
@@ -23,7 +27,7 @@ export function SchedulesPage() {
         header: 'Pipeline',
         width: 220,
         render: (r) => (
-          <Link to={`/data/jobs/${r.id}`} className="font-medium text-slate-900 hover:text-brand-700">
+          <Link to={`/monitoring/jobs/${r.id}`} state={fromHere(jobFactoryHref('schedules'), 'Job Factory › Schedules')} className="font-medium text-slate-900 hover:text-brand-700">
             {r.name}
           </Link>
         ),
@@ -74,8 +78,10 @@ export function SchedulesPage() {
           <button
             type="button"
             onClick={() => toggle.mutate({ id: r.id, enabled: !r.schedule_enabled, cron: r.schedule_cron, tz: r.schedule_tz })}
+            disabled={Boolean(r.campaign_id) && !canEditCampaigns}
+            title={r.campaign_id && !canEditCampaigns ? 'Needs the "Edit journeys" permission: this workflow belongs to a campaign' : undefined}
             className={cn(
-              'relative inline-flex h-5 w-9 items-center rounded-full transition-colors',
+              'relative inline-flex h-5 w-9 items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50',
               r.schedule_enabled ? 'bg-brand-600' : 'bg-slate-300',
             )}
             aria-pressed={r.schedule_enabled}
@@ -93,7 +99,7 @@ export function SchedulesPage() {
         key: 'actions',
         header: '',
         width: 130,
-        render: (r) => (
+        render: (r) => (r.campaign_id && !canEditCampaigns ? null :
           <button
             type="button"
             onClick={() => setBackfillFor(r)}
@@ -105,24 +111,26 @@ export function SchedulesPage() {
         ),
       },
     ],
-    [toggle],
+    [toggle, canEditCampaigns],
   );
 
   return (
     <div>
-      <PageHeader
-        title="Schedules"
-        description="Every pipeline with a cron trigger — next run, last run, and backfill in one place."
-        action={
-          <Link
-            to="/data/runs"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50"
-          >
-            <Play className="h-4 w-4" />
-            Job Center
-          </Link>
-        }
-      />
+      {!embedded && (
+        <PageHeader
+          title="Schedules"
+          description="Every pipeline with a cron trigger — next run, last run, and backfill in one place."
+          action={
+            <Link
+              to={jobFactoryHref('runs')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50"
+            >
+              <Play className="h-4 w-4" />
+              All runs
+            </Link>
+          }
+        />
+      )}
 
       {isError ? (
         <Card className="flex items-center gap-3 p-6 text-sm text-red-700">

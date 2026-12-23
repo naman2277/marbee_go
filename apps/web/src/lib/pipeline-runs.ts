@@ -150,30 +150,43 @@ export type StartRunInput = {
  * so the run is pinned to an immutable graph. The Phase-B worker picks up rows
  * with status 'queued'.
  */
+/**
+ * Runs are pinned to a published version. Publish one when there is none yet, or when the saved workflow differs
+ * from the latest version (so Start always runs what you see in the builder). Trigger workflows (file, form…) start
+ * their runs on the server from the job's current version, so their Start / Restart calls this too.
+ */
+export async function ensurePublishedVersion(jobId: string, currentVersion: number, opts?: { keepActive?: boolean }): Promise<number> {
+  let versionNumber = currentVersion;
+  const [{ data: jobRow }, { data: latest }] = await Promise.all([
+    supabase.from('data_jobs').select('workflow_json').eq('id', jobId).maybeSingle(),
+    supabase.from('data_job_versions').select('version_number, snapshot').eq('job_id', jobId)
+      .order('version_number', { ascending: false }).limit(1).maybeSingle(),
+  ]);
+  if (latest?.version_number) versionNumber = latest.version_number as number;
+  const latestGraph = (latest?.snapshot as { graph?: unknown } | null | undefined)?.graph;
+  const changed = !latest || canonicalJson(latestGraph ?? null) !== canonicalJson(jobRow?.workflow_json ?? null);
+  if (versionNumber < 1 || changed) {
+    const { data, error } = await supabase.rpc('publish_data_job_version', {
+      p_job_id: jobId,
+      p_change_notes: versionNumber < 1 ? 'Auto-published on first run' : 'Auto-published on Start (workflow changed)',
+    });
+    if (error) throw error;
+    versionNumber = (data as { version?: number } | null)?.version ?? versionNumber + 1;
+  }
+  if (opts?.keepActive) {
+    // publish_data_job_version sets status 'published', but the server's file / form triggers only start runs for
+    // workflows with status 'active' (sql/119, 152). A trigger workflow must stay 'active' to keep picking up files.
+    const { error } = await supabase.from('data_jobs').update({ status: 'active' }).eq('id', jobId).neq('status', 'active');
+    if (error) throw error;
+  }
+  return versionNumber;
+}
+
 export function useStartPipelineRun() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (input: StartRunInput): Promise<PipelineRun> => {
-      let versionNumber = input.currentVersion;
-
-      // Runs are pinned to a published version. Publish one when there is none yet, or when the saved
-      // workflow differs from the latest version (so Start always runs what you see in the builder).
-      const [{ data: jobRow }, { data: latest }] = await Promise.all([
-        supabase.from('data_jobs').select('workflow_json').eq('id', input.jobId).maybeSingle(),
-        supabase.from('data_job_versions').select('version_number, snapshot').eq('job_id', input.jobId)
-          .order('version_number', { ascending: false }).limit(1).maybeSingle(),
-      ]);
-      if (latest?.version_number) versionNumber = latest.version_number as number;
-      const latestGraph = (latest?.snapshot as { graph?: unknown } | null | undefined)?.graph;
-      const changed = !latest || canonicalJson(latestGraph ?? null) !== canonicalJson(jobRow?.workflow_json ?? null);
-      if (versionNumber < 1 || changed) {
-        const { data, error } = await supabase.rpc('publish_data_job_version', {
-          p_job_id: input.jobId,
-          p_change_notes: versionNumber < 1 ? 'Auto-published on first run' : 'Auto-published on Start (workflow changed)',
-        });
-        if (error) throw error;
-        versionNumber = (data as { version?: number } | null)?.version ?? versionNumber + 1;
-      }
+      const versionNumber = await ensurePublishedVersion(input.jobId, input.currentVersion);
 
       const { data: version } = await supabase
         .from('data_job_versions')
@@ -182,9 +195,12 @@ export function useStartPipelineRun() {
         .eq('version_number', versionNumber)
         .maybeSingle();
 
+      // Who started it (shown in Monitoring › Jobs).
+      const { data: sess } = await supabase.auth.getSession();
       const { data: run, error: runErr } = await supabase
         .from('data_job_runs')
         .insert({
+          triggered_by: sess.session?.user.id ?? null,
           job_id: input.jobId,
           tenant_id: input.tenantId,
           environment: input.environment,
@@ -263,7 +279,8 @@ export function useCancelPipelineRun() {
 export const ACTIVE_RUN_STATUSES = ['queued', 'running', 'paused', 'waiting'] as const;
 
 /** The workflow's latest run (live: polled every 3 s while it is queued, running or paused). */
-export function useLatestPipelineRun(jobId: string | undefined) {
+/** idleMs: how often to check for a new run when none is going (a started trigger workflow checks more often). */
+export function useLatestPipelineRun(jobId: string | undefined, idleMs = 15000) {
   return useQuery({
     queryKey: ['pipeline-latest-run', jobId],
     enabled: Boolean(jobId),
@@ -280,7 +297,7 @@ export function useLatestPipelineRun(jobId: string | undefined) {
     },
     refetchInterval: (q) => {
       const st = (q.state.data as PipelineRun | null | undefined)?.status;
-      return st && (ACTIVE_RUN_STATUSES as readonly string[]).includes(st) ? 3000 : 15000;
+      return st && (ACTIVE_RUN_STATUSES as readonly string[]).includes(st) ? 3000 : idleMs;
     },
   });
 }

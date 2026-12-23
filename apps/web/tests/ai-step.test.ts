@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   AI_CHARGE_BATCH, aiModel, aiProvider, aiTask, buildMessages, parseAnswer, promptData, promptFields, runAiStep,
-  STEP_TIME_BUDGET_MS, type AiDeps,
+  STEP_TIME_BUDGET_MS, type AiDeps, aiOutputs, coerceAiValue, aiErrorReason, safeAiError, aiRetryAfterMs,
 } from '../../../supabase/functions/pipeline-run-worker/ai-step.ts';
 import { aiCreditBalance, AiAccessError, debitAiCredits } from '../../../supabase/functions/_shared/ai-access.ts';
 import { getExecutor } from '../../../supabase/functions/pipeline-run-worker/executors.ts';
@@ -108,7 +108,7 @@ const rows = (n: number) => Array.from({ length: n }, (_, i) => ({ id: i, first_
 test('Generate: answers saved per row, failures on "Failed", charged in batches for successful calls only', async () => {
   const db = creditsDb();
   const logs: string[] = [];
-  const d = deps((_u, i) => (i === 3 ? new Error('boom 500') : JSON.stringify({ text: `line ${i}` })));
+  const d = deps((_u, i) => (i === 3 ? new Error('boom') : JSON.stringify({ text: `line ${i}` })));
   const r = await runAiStep(ctxFor(db, 'full', logs), { id: 'n_ai', type: 'ai_generate', config: { prompt: 'Hi {{first_name}}', output_field: 'subject' } }, { rows: rows(30), truncated: false }, d);
   assert.equal(r.branches.done.rows.length, 29);
   assert.equal(r.branches.failed.rows.length, 1);
@@ -138,9 +138,11 @@ test('Test runs: AI for 5 rows only, the rest pass through, nothing charged', as
 
 test('Limits: too many rows, not enough credits (checked before any call), workspace key not charged', async () => {
   const d = deps(() => '{"text":"x"}');
-  await assert.rejects(runAiStep(ctxFor(creditsDb()), { id: 'n', type: 'ai_generate', config: { prompt: 'p', max_rows: 10 } }, { rows: rows(11), truncated: false }, d), /its limit is 10/);
+  const over = await runAiStep(ctxFor(creditsDb()), { id: 'n', type: 'ai_generate', config: { prompt: 'p {{first_name}}', max_rows: 10, output_fallback: 'fb' } }, { rows: rows(11), truncated: false }, d);
+  assert.equal(over.branches.done.rows.length, 10, 'rows within Max rows are answered');
+  assert.deepEqual(over.branches.failed.rows.map((x) => [x._ai_error, x.ai_text]), [['over_max_rows', 'fb']], 'the rest go to Failed, not sent');
   await assert.rejects(runAiStep(ctxFor(creditsDb({ rate: 2, balance: 5 })), { id: 'n', type: 'ai_generate', config: { prompt: 'p' } }, { rows: rows(3), truncated: false }, d), /not enough AI credits for 3 call\(s\) \(needs 6, has 5\)/);
-  assert.equal(d.calls.length, 0, 'refused before calling');
+  assert.equal(d.calls.length, 10, 'refused before calling (only the 10 calls of the first run)');
   const own = creditsDb({ balance: 0 });
   await runAiStep(ctxFor(own), { id: 'n', type: 'ai_generate', config: { prompt: 'p' } }, { rows: rows(30), truncated: false }, deps(() => '{"text":"x"}', false));
   assert.equal(own.debits.length, 0);
@@ -188,4 +190,84 @@ test('Codex review (PR #22): answers whose calls could not be charged are never 
   const mid = creditsDb({ failAfterCalls: AI_CHARGE_BATCH });
   const r2 = await runAiStep(ctxFor(mid), { id: 'n', type: 'ai_generate', config: { prompt: 'p' } }, { rows: rows(60), truncated: false }, deps(() => '{"text":"x"}'));
   assert.ok(r2.branches.done.rows.length <= mid.debits.reduce((n, d) => n + Number(d.p_quantity), 0));
+});
+
+test('Output columns: several typed columns filled per row; bad names dropped; values checked by type', async () => {
+  assert.deepEqual(aiOutputs({ outputs: [{ name: 'tone', type: 'text' }, { name: 'bad name', type: 'text' }, { name: 'score', type: 'number' }, { name: 'TONE', type: 'text' }] }).map((o) => o.name), ['tone', 'score']);
+  assert.equal(coerceAiValue('1,250', 'number'), 1250);
+  assert.equal(coerceAiValue('abc', 'number'), null);
+  assert.equal(coerceAiValue('Yes', 'boolean'), true);
+  assert.equal(coerceAiValue('2026-12-19T10:00:00Z', 'date'), '2026-12-19');
+  const db = creditsDb();
+  const d = deps((u) => (u.includes('P1') ? 'not json' : JSON.stringify({ Segment: 'VIP', score: '7', vip: 'no', next_visit: '2027-01-05' })));
+  const cfg = { prompt: 'Profile {{first_name}}', system_prompt: 'You score loyalty', outputs: [
+    { name: 'segment', type: 'text' }, { name: 'score', type: 'number' }, { name: 'vip', type: 'boolean' }, { name: 'next_visit', type: 'date' }] };
+  const r = await runAiStep(ctxFor(db), { id: 'n', type: 'ai_generate', config: cfg }, { rows: rows(3), truncated: false }, d);
+  assert.equal(r.branches.done.rows.length, 2);
+  assert.deepEqual(
+    { segment: r.branches.done.rows[0].segment, score: r.branches.done.rows[0].score, vip: r.branches.done.rows[0].vip, next_visit: r.branches.done.rows[0].next_visit },
+    { segment: 'VIP', score: 7, vip: false, next_visit: '2027-01-05' });
+  assert.equal(r.branches.failed.rows.length, 1, 'an answer in the wrong format leaves on Failed');
+  const m = buildMessages(aiTask('ai_generate', cfg), rows(1)[0]);
+  assert.ok(m.system.includes('You score loyalty') && m.system.includes('"score":"<number>"'));
+});
+
+test('Fallback: failed rows get the same columns with the fallback values (typed), and _ai_error', async () => {
+  const db = creditsDb();
+  const d = deps((_u, i) => (i === 1 ? new Error('boom') : JSON.stringify({ subject: 'Hi', score: 9 })));
+  const cfg = { prompt: 'For {{first_name}}', outputs: [
+    { name: 'subject', type: 'text', fallback: 'Hello there' }, { name: 'score', type: 'number', fallback: '5' }, { name: 'vip', type: 'boolean' }] };
+  const r = await runAiStep(ctxFor(db), { id: 'n', type: 'ai_generate', config: cfg }, { rows: rows(3), truncated: false }, d);
+  const f = r.branches.failed.rows[0];
+  assert.deepEqual({ subject: f.subject, score: f.score, vip: f.vip, err: f._ai_error }, { subject: 'Hello there', score: 5, vip: null, err: 'ai_error' });
+  const one = await runAiStep(ctxFor(creditsDb()), { id: 'n', type: 'ai_generate', config: { prompt: 'x {{first_name}}', output_field: 'line', output_fallback: 'Hi' } },
+    { rows: rows(1), truncated: false }, deps(() => new Error('boom')));
+  assert.equal(one.branches.failed.rows[0].line, 'Hi');
+});
+
+test('Busy provider: 429 / 5xx are retried with waits; a row still failing says rate_limited, and the log says why', async () => {
+  const logs: string[] = [];
+  const waits: number[] = [];
+  // Row 0: two 429s then an answer. Every call for "P2" keeps failing with 429.
+  let n0 = 0;
+  const d = { ...deps((u) => {
+    if (u.includes('P1')) return ++n0 <= 2 ? new Error('gemini error (429): RESOURCE_EXHAUSTED quota') : JSON.stringify({ text: 'ok' });
+    if (u.includes('P2')) return new Error('gemini error (429): RESOURCE_EXHAUSTED quota');
+    return JSON.stringify({ text: 'ok' });
+  }, false), sleep: async (ms: number) => { waits.push(ms); } };
+  const r = await runAiStep(ctxFor(creditsDb(), 'full', logs), { id: 'n', type: 'ai_generate', config: { prompt: 'Hi {{first_name}}', output_field: 'x' } }, { rows: rows(3), truncated: false }, d);
+  assert.equal(r.branches.done.rows.length, 2);
+  assert.equal(r.branches.failed.rows[0]._ai_error, 'rate_limited');
+  assert.ok(waits.includes(2000) && waits.includes(4000) && waits.includes(8000), `waits ${waits}`);
+  const all = logs.join('\n');
+  assert.match(all, /1 row\(s\) failed \(rate_limited\)/);
+  assert.match(all, /Provider said: gemini error \(429\)/);
+});
+
+test('Empty input is not sent; a missing model stops calling after the first error', async () => {
+  const d = deps(() => JSON.stringify({ label: 'Refund', confidence: 0.9 }), false);
+  const input = { rows: [{ id: 1, t: 'refund please' }, { id: 2, t: '' }, { id: 3, t: null }], truncated: false };
+  const r = await runAiStep(ctxFor(creditsDb()), { id: 'c', type: 'ai_classify', config: { categories: 'Refund\nOther', input_field: 't', output_fallback: 'Needs review' } }, input, d);
+  assert.equal(d.calls.length, 1);
+  assert.deepEqual(r.branches.failed.rows.map((x) => [x._ai_error, x.category]), [['empty_input', 'Needs review'], ['empty_input', 'Needs review']]);
+  const m = deps(() => new Error('gemini error (404): models/x is not found for API version v1beta'), false);
+  const r2 = await runAiStep(ctxFor(creditsDb()), { id: 'g', type: 'ai_generate', config: { prompt: 'Hi {{first_name}}' } }, { rows: rows(20), truncated: false }, m);
+  assert.ok(m.calls.length <= 8, `calls ${m.calls.length}`); // the parallel calls already in flight, no more
+  assert.ok(r2.branches.failed.rows.every((x) => x._ai_error === 'model_not_found'));
+});
+
+test('Error reasons and safe log text (no keys)', () => {
+  assert.equal(aiErrorReason('openai error (401): bad key'), 'key_rejected');
+  assert.equal(aiErrorReason('gemini error (503): overloaded'), 'provider_error');
+  assert.equal(aiErrorReason('The signal has been aborted'), 'timeout');
+  assert.equal(aiRetryAfterMs('gemini error (429): { "retryDelay": "37s" }'), 37000);
+  assert.equal(aiRetryAfterMs('Please retry in 12.5s.'), 12500);
+  assert.equal(aiRetryAfterMs('retryDelay: "300s"'), 40000, 'capped');
+  assert.equal(aiRetryAfterMs('boom'), 0);
+  const gen = aiTask('ai_generate', { prompt: 'p' });
+  assert.equal(parseAnswer(gen, '{"text": "Hi Priya, thank you \\"so\\" much for').text, 'Hi Priya, thank you "so" much for', 'cut-off JSON keeps the text');
+  assert.equal(parseAnswer(gen, 'plain answer').text, 'plain answer');
+  const s = safeAiError('error sending request for url (https://x.googleapis.com/v1/models/m:generateContent?key=AIzaSyABCDEFGHIJKLMNOP123)');
+  assert.equal(s.includes('AIzaSy'), false);
+  assert.match(s, /key=\*\*\*/);
 });

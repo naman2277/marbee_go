@@ -5,7 +5,7 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 
-// ---- _shared/rtm.ts ----------------------------------
+// ---- _shared/rtm.ts --------------------------------------------
 // Shared logic for the Real-Time Messages engine: payload validation, a
 // sandboxed template renderer (Handlebars subset), and filter evaluation.
 // Used by rtm-ingest (validation) and rtm-worker (render + filters).
@@ -266,7 +266,7 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-// ---- _shared/rtm-process.ts ------------------------------------------------------------------
+// ---- _shared/rtm-process.ts ------------------------------------
 // Real-Time Messages — the processing pipeline.
 // One entry point: processMessage(supabase, messageId). Runs match → resolve →
 // render → guardrails → send → track, writing the full trace back to rtm_messages.
@@ -561,7 +561,7 @@ async function bumpUsage(
   });
 }
 
-// ---- _shared/auth.ts ---------------------------------
+// ---- _shared/auth.ts -------------------------------------------
 // Shared caller authentication for edge functions (Phase 0, SEC-01).
 //
 // Rule (docs/cpo/09-security-baseline.md §2): a function derives tenant access
@@ -643,7 +643,7 @@ async function requirePermission(user: AuthedUser, tenantId: string, permission:
   if (data !== true) throw new AuthError(403, `You need the "${label ?? permission}" permission for this`);
 }
 
-// ---- _shared/webhook-sig.ts ------------------------------------------------------------------
+// ---- _shared/webhook-sig.ts ------------------------------------
 // Constant-time compare + HMAC signature verification (Phase 0 · SEC-18).
 // No imports, so it is easy to test and safe to share.
 
@@ -679,7 +679,7 @@ async function verifyHmacSignature(secret: string, body: string | Uint8Array, al
   return constantTimeEqual(value.toLowerCase(), hex) || constantTimeEqual(value, b64);
 }
 
-// ---- _shared/tenant-guard.ts -----------------------------------------------------------------
+// ---- _shared/tenant-guard.ts -----------------------------------
 // Workspace guards for edge functions that act with the service role
 // (Phase 0 · TD-12b, SEC-18).
 //
@@ -741,7 +741,7 @@ async function requireMemberWithPermission(
   throw new AuthError(403, 'You do not have permission for this in this workspace');
 }
 
-// ---- rtm-worker/index.ts ---------------------------------------------------------------------
+// ---- rtm-worker/index.ts ---------------------------------------
 // Real-Time Messages — worker / replay endpoint.
 //
 //   POST /functions/v1/rtm-worker  { "message_id": "msg_..." }

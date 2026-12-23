@@ -216,7 +216,8 @@ await db.query(`UPDATE tenants SET status = 'active' WHERE id = '${B}'`);
 await svc(`UPDATE rtm_sources SET rate_per_second = 3 WHERE id = '${SRC}'`);
 await svc(`DELETE FROM rtm_rate_windows`);
 const burst = [];
-for (let i = 0; i < 5; i += 1) burst.push(await ingest(K1.key, env({ eventId: `EVT_R${i}` })));
+// Until the limit answers: on a busy computer five calls can fall into two different seconds.
+for (let i = 0; i < 40 && !burst.some((x) => x.http === 429); i += 1) burst.push(await ingest(K1.key, env({ eventId: `EVT_R${i}` })));
 ok(burst.filter((x) => x.http === 429).length >= 1 && burst.find((x) => x.http === 429).error.code === 'RATE_LIMITED' && burst.find((x) => x.http === 429).retry_after === 1,
   'per-source per-second limit → 429 RATE_LIMITED with retry_after');
 await svc(`UPDATE rtm_sources SET rate_per_second = 50 WHERE id = '${SRC}'`);

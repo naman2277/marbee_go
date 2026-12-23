@@ -2,8 +2,9 @@ import type { Edge, Node } from 'reactflow';
 import type { WorkflowNodeData } from '@/lib/data-jobs';
 import { filterStepPaths, hasConditions } from '@/lib/filter-rules';
 import { scheduleToCron } from '@/lib/cron';
+import { dbWriteSettings } from '../../../../supabase/functions/pipeline-run-worker/db-write';
 import {
-  formatRows, mergeStreams, parseEligibilityRules, parseMetrics, parseScoreWeights, refusedUrlReason, splitRows,
+  engagementSettings, formatRows, joinPairs, mergeStreams, parseEligibilityRules, parseMetrics, parseScoreWeights, refusedUrlReason, splitRows, splitStreamOutputs,
 } from '@/lib/row-steps';
 import { MERGED_STEPS, MERGE_TARGET_LABELS, NOT_ON_SERVER_YET, REMOVED_STEPS, stepShowIn, type WorkflowKind } from '@/lib/workflow-catalog';
 
@@ -75,11 +76,18 @@ const CONFIG_CHECKS: Record<string, (cfg: Record<string, unknown>, inputs: numbe
   decision_eligibility: (c) => { parseEligibilityRules(c.rules); },
   decision_score: (c) => { parseScoreWeights(c.field_weights); },
   transform_aggregate: (c) => { parseMetrics(c); },
-  transform_split: (c) => { splitRows([], c); },
+  transform_split: (c) => { if (!splitStreamOutputs(c)) splitRows([], c); },
   transform_format: (c) => { formatRows([], c); },
-  merge_streams: (c) => { mergeStreams([], c); },
-  set_intersection: (_c, n) => { if (n < 2) throw new Error('Intersection needs at least 2 incoming links'); },
-  set_exclusion: (_c, n) => { if (n < 2) throw new Error('Exclusion needs at least 2 incoming links: the first is kept, the others are removed from it'); },
+  merge_streams: (c, n) => { mergeStreams([], c); if (n > 6) throw new Error(`Merge Streams takes up to 6 incoming links (it has ${n})`); },
+  decision_engagement: (c) => { engagementSettings(c); },
+  transform_join: (c, n) => {
+    if (n > 2) throw new Error(`Join takes 1 or 2 incoming links (it has ${n})`);
+    if (n < 2 && !String(c.right_schema ?? '').trim()) throw new Error('Join: connect a second link or pick a schema to join with');
+    if (!joinPairs(c).length) throw new Error('Join: pick the column(s) to match on');
+  },
+  set_union: (_c, n) => { if (n !== 2) throw new Error(`Union takes exactly 2 incoming links (it has ${n})`); },
+  set_intersection: (_c, n) => { if (n !== 2) throw new Error(`Intersection takes exactly 2 incoming links (it has ${n})`); },
+  set_exclusion: (_c, n) => { if (n !== 2) throw new Error(`Exclusion takes exactly 2 incoming links: the primary set and the exclusion set (it has ${n})`); },
   action_webhook: webhookCheck,
   action_http: webhookCheck,
   // Same rules as the worker's ai-step.ts (D-052).
@@ -95,16 +103,18 @@ const CONFIG_CHECKS: Record<string, (cfg: Record<string, unknown>, inputs: numbe
   },
   ai_translate: (c) => { aiCommon('AI Translate', c); if (!String(c.input_field ?? '').trim()) throw new Error('AI Translate: pick the column to translate'); },
   ai_personalize: (c) => { aiCommon('AI Personalize', c); if (!String(c.template ?? '').trim()) throw new Error('AI Personalize: write the instructions'); },
-  // Same rules as the worker's offer-decide.ts (D-050).
+  // Same rules as the worker's offer-decide.ts (D-075).
   decision_engine: (c) => {
-    if (!String(c.policy_slug ?? c.policy ?? '').trim()) throw new Error('Decision Engine: pick the offer decision policy (Offers → Decision policies)');
+    if (c.mode === 'fixed' ? !String(c.offer_id ?? '').trim() : !String(c.policy_slug ?? c.policy ?? '').trim()) throw new Error(c.mode === 'fixed' ? 'Decision Engine: choose the offer' : 'Decision Engine: choose the decision policy (Loyalty → Decision engine)');
   },
+  // Same rules as the worker's db-write.ts (D-058).
+  action_db_write: (c) => { dbWriteSettings(c); },
   // Same rules as the worker's file-step.ts (D-049).
   trigger_file: (c) => {
     if (!String(c.watch_folder ?? '').trim()) throw new Error('File Arrival: pick the folder to watch');
     const t = String(c.file_name_type || 'wildcard');
-    if (!['wildcard', 'static', 'dynamic'].includes(t)) throw new Error(`File Arrival: unknown name option "${t}"`);
-    if (t !== 'wildcard' && !String(c.file_name_pattern ?? '').trim()) throw new Error('File Arrival: set the file name');
+    if (!['wildcard', 'static', 'dynamic', 'template'].includes(t)) throw new Error(`File Arrival: unknown name option "${t}"`);
+    if ((t === 'static' || t === 'dynamic') && !String(c.file_name_pattern ?? '').trim()) throw new Error('File Arrival: set the file name');
   },
   source_file: (c) => {
     const mode = String(c.file_source || (String(c.path ?? '').trim() ? 'path' : 'trigger'));
@@ -152,7 +162,6 @@ const REQUIRED: Record<string, { key: string; label: string }[]> = {
   target: [{ key: 'schema', label: 'target schema' }],
   validate_schema: [{ key: 'schema', label: 'schema' }],
   transform_map: [{ key: 'target_schema', label: 'target schema' }, { key: 'mapping_text', label: 'field mappings' }],
-  transform_join: [{ key: 'right_schema', label: 'right schema' }],
   enrich_lookup: [{ key: 'lookup_schema', label: 'lookup schema' }],
   source_api: [{ key: 'url', label: 'API URL' }],
   source_query: [{ key: 'query', label: 'SQL query' }],
@@ -161,7 +170,6 @@ const REQUIRED: Record<string, { key: string; label: string }[]> = {
   source_storage: [{ key: 'bucket', label: 'bucket name' }],
   transform_expression: [{ key: 'field', label: 'source field' }, { key: 'expression', label: 'expression' }],
   transform_calculate: [{ key: 'output_field', label: 'output field' }, { key: 'expression', label: 'expression' }],
-  transform_split: [{ key: 'field', label: 'split field' }],
   branch_if: [{ key: 'field', label: 'condition field' }],
   decision_condition: [{ key: 'field', label: 'condition field' }],
   transform_lookup: [{ key: 'lookup_table', label: 'lookup schema' }, { key: 'local_key', label: 'local key' }, { key: 'return_field', label: 'return field' }],
@@ -170,7 +178,6 @@ const REQUIRED: Record<string, { key: string; label: string }[]> = {
   action_whatsapp: [{ key: 'to_field', label: 'phone field' }, { key: 'template_id', label: 'template' }],
   action_webhook: [{ key: 'url', label: 'endpoint URL' }],
   action_http: [{ key: 'url', label: 'API URL' }],
-  action_db_write: [{ key: 'schema', label: 'target schema' }],
   action_export: [{ key: 'format', label: 'export format' }],
   target_webhook: [{ key: 'url', label: 'endpoint URL' }],
   validate: [{ key: 'rules_text', label: 'at least one rule' }],
@@ -208,6 +215,9 @@ export function validatePipeline(
   const active = nodes.filter((n) => !n.data.disabled);
   const hasSource = active.some((n) => type(n).startsWith('source') || type(n).startsWith('trigger'));
   if (!hasSource) issues.push({ level: 'error', message: 'Add at least one enabled trigger or source node' });
+  // Same check as the server (pipeline-run-worker/graph.ts): a warning, the run still goes ahead.
+  if (hasSource && !active.some((n) => type(n).startsWith('target') || type(n).startsWith('action_')))
+    issues.push({ level: 'warn', message: 'No destination or Send step: rows are read and processed but not sent or saved anywhere' });
 
   // Removed / merged steps (D-032): an enabled one blocks Start, and the server refuses it too.
   for (const n of active) {

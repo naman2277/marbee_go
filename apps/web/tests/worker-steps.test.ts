@@ -24,7 +24,7 @@ function fakeDb(tables: Record<string, Record<string, unknown>[]>) {
     from(table: string) {
       let rows = [...(tables[table] ?? [])];
       const q: Record<string, unknown> = {};
-      for (const op of ['select', 'eq', 'gte', 'gt', 'neq', 'not', 'or', 'limit', 'order', 'range', 'update', 'insert', 'upsert']) {
+      for (const op of ['select', 'eq', 'gte', 'gt', 'lte', 'ilike', 'neq', 'not', 'or', 'limit', 'order', 'range', 'update', 'insert', 'upsert']) {
         q[op] = (...args: unknown[]) => { calls.push({ table, op, args }); return q; };
       }
       q.in = (col: string, vals: unknown[]) => {
@@ -65,7 +65,7 @@ test('every live step runs on the server or is listed as not on the server yet (
   const start = src.indexOf('export const NODE_PALETTE');
   const types = [...src.slice(start, src.indexOf('];', start)).matchAll(/n\('([a-z_]+)'/g)].map((m) => m[1]);
   const live = types.filter((t) => stepAllowedIn(t, 'campaign') || stepAllowedIn(t, 'journey'));
-  assert.equal(live.length, 44); // 45 minus HTTP Request action (hidden, D-045); Read Audience added (D-053)
+  assert.equal(live.length, 44); // Engagement added; 45 minus HTTP Request action (hidden, D-045) and Merge Streams (hidden: Union combines inputs); Read Audience added (D-053)
   const missing = live.filter((t) => !getExecutor(t) && !NOT_ON_SERVER_YET.includes(t));
   assert.deepEqual(missing, [], `live steps with no server code and not blocked: ${missing.join(', ')}`);
   const both = NOT_ON_SERVER_YET.filter((t) => getExecutor(t));
@@ -146,7 +146,7 @@ test('Exclusion removes first-input rows found in the others', () => {
   const r = excludeStreams([A, B], { key_fields: 'customer_id' });
   assert.deepEqual(r.kept.map((x) => x.customer_id), ['c1', 'c3']);
   assert.deepEqual(r.excluded.map((x) => x.customer_id), ['c2']);
-  assert.throws(() => excludeStreams([A], {}), /at least 2/);
+  assert.throws(() => excludeStreams([A], {}), /needs 2 incoming links/);
 });
 
 test('set executors use the separate input streams the worker passes', async () => {
@@ -159,7 +159,7 @@ test('set executors use the separate input streams the worker passes', async () 
   assert.deepEqual(inter.out.rows.map((r) => r.customer_id), ['c2']);
   const uni = await getExecutor('set_union')!(noDb(), node('set_union', { key_fields: 'customer_id', remove_duplicates: true }), input);
   assert.equal(uni.out.rows.length, 4);
-  await assert.rejects(getExecutor('set_exclusion')!(noDb(), node('set_exclusion'), ds(A, [A])), /at least 2/);
+  await assert.rejects(getExecutor('set_exclusion')!(noDb(), node('set_exclusion'), ds(A, [A])), /exactly 2 incoming links/);
 });
 
 /* ---------------- Eligibility ---------------- */
@@ -488,4 +488,279 @@ test('Read Schema: On query error — Continue with no records, or fail the step
   const res = await getExecutor('source')!(ctxWith(failing), node('source', { schema: 'customers', on_error: 'continue_empty' }), ds([]));
   assert.deepEqual(res.out.rows, []);
   await assert.rejects(getExecutor('source')!(ctxWith(failing), node('source', { schema: 'customers' }), ds([])), /permission denied/);
+});
+
+/* Split Stream copy mode: every row goes to every named stream (2-6). */
+import { splitStreamOutputs } from '../../../supabase/functions/pipeline-run-worker/row-steps.ts';
+
+test('Split Stream streams: defaults, names, limits and the older Match / Other split', () => {
+  assert.deepEqual(splitStreamOutputs({}), [{ id: 'stream_1', label: 'Stream 1' }, { id: 'stream_2', label: 'Stream 2' }]);
+  const named = splitStreamOutputs({ streams: [{ id: 'stream_1', name: 'Email' }, { id: 'stream_3', name: '  ' }, { id: 'stream_1', name: 'dup' }, { id: 'bad', name: 'x' }] });
+  assert.deepEqual(named, [{ id: 'stream_1', label: 'Email' }, { id: 'stream_3', label: 'Stream 3' }]);
+  const many = splitStreamOutputs({ streams: [1, 2, 3, 4, 5, 6].map((i) => ({ id: `stream_${i}`, name: `S${i}` })).concat([{ id: 'stream_7', name: 'S7' }]) });
+  assert.equal(many?.length, 6);
+  assert.deepEqual(splitStreamOutputs({ streams: [{ id: 'stream_2', name: 'Only' }] })?.map((s) => s.id), ['stream_2', 'stream_1']);
+  assert.equal(splitStreamOutputs({ field: 'country', operator: 'equals', value: 'IN' }), null);
+});
+
+test('Split Stream executor copies every row to each stream, as separate copies', async () => {
+  const rows = [{ id: 1, city: 'Pune' }, { id: 2, city: 'Delhi' }];
+  const res = await getExecutor('transform_split')!(noDb(), node('transform_split', { streams: [{ id: 'stream_1', name: 'Email' }, { id: 'stream_2', name: 'SMS' }, { id: 'stream_4', name: 'Push' }] }), ds(rows));
+  assert.deepEqual(Object.keys(res.branches ?? {}), ['stream_1', 'stream_2', 'stream_4']);
+  for (const b of Object.values(res.branches ?? {})) assert.deepEqual(b.rows, rows);
+  assert.equal(res.recordsOut, 2);
+  res.branches!.stream_1.rows[0].city = 'changed';
+  assert.equal(res.branches!.stream_2.rows[0].city, 'Pune');
+  const legacy = await getExecutor('transform_split')!(noDb(), node('transform_split', { field: 'city', value: 'pune' }), ds(rows));
+  assert.equal(legacy.branches?.match.rows.length, 1);
+  assert.equal(legacy.branches?.other.rows.length, 1);
+});
+
+test('Merge Streams takes up to 6 incoming streams and puts them out as one', () => {
+  const s = (n: number) => Array.from({ length: n }, (_, i) => [{ id: `${n}-${i}` }]);
+  assert.equal(mergeStreams(s(6), {}).rows.length, 6);
+  assert.throws(() => mergeStreams(s(7), {}), /up to 6 incoming links/);
+});
+
+/* Union / Intersection input checks: identity column, names, value types, strict / flexible columns. */
+import { alignColumns, checkSetInputs, fillFromOthers, valueKind } from '../../../supabase/functions/pipeline-run-worker/row-steps.ts';
+
+test('value kinds: numeric text is a number, "$50" is text', () => {
+  assert.equal(valueKind(50), 'number');
+  assert.equal(valueKind('50'), 'number');
+  assert.equal(valueKind('$50'), 'text');
+  assert.equal(valueKind('2026-12-20'), 'date');
+  assert.equal(valueKind('true'), 'boolean');
+  assert.equal(valueKind(''), null);
+});
+
+test('Union / Intersection check the inputs line up', () => {
+  const a = [{ customer_id: 'c1', first_name: 'Asha', cart_value: 50 }];
+  const b = [{ customer_id: 'c2', firstName: 'Ravi', cart_value: '$40', webinar: 'AI' }];
+  const flex = checkSetInputs([a, b], { key_fields: 'customer_id' }, 'Intersection', ['Web', 'Email']);
+  assert.deepEqual(flex.keys, ['customer_id']);
+  assert.ok(flex.issues.every((i) => i.level === 'error')); // both steps need the same structure
+  assert.ok(flex.issues.some((i) => /"first_name" and "firstName"/.test(i.message)));
+  assert.ok(flex.issues.some((i) => /"cart_value" holds different kinds/.test(i.message) && /"Web"/.test(i.message)));
+  const strict = checkSetInputs([a, b], { key_fields: 'customer_id' }, 'Union', ['Web', 'Email']); // Union is always strict
+  assert.ok(strict.issues.some((i) => i.level === 'error' && /"Web" is missing/.test(i.message)));
+  // Identity column missing in one input is always an error.
+  const noKey = checkSetInputs([a, [{ email: 'x@y.in' }]], { key_fields: 'customer_id' }, 'Union');
+  assert.ok(noKey.issues.some((i) => i.level === 'error' && /input 2 has no "customer_id"/.test(i.message)));
+  // Union without any identity keeps all rows with a warning; Intersection needs one.
+  assert.equal(checkSetInputs([[{ x: 1 }], [{ x: 2 }]], {}, 'Union').issues[0].level, 'warn');
+  assert.throws(() => checkSetInputs([[{ x: 1 }], [{ x: 2 }]], {}, 'Intersection'), /Pick the key fields/);
+  // Empty inputs are not checked.
+  assert.equal(checkSetInputs([a, []], { key_fields: 'customer_id', column_mode: 'strict' }, 'Union').issues.length, 0);
+});
+
+test('flexible columns: every row gets every column; Intersection fills from the other inputs', () => {
+  assert.deepEqual(alignColumns([{ id: 1 }], ['id', 'webinar']), [{ id: 1, webinar: null }]);
+  const rows = fillFromOthers([{ id: 'c1', phone: '' }], [[{ id: 'c1', phone: '' }], [{ id: 'C1', phone: '98', city: 'Pune' }]], ['id']);
+  assert.deepEqual(rows, [{ id: 'c1', phone: '98', city: 'Pune' }]);
+});
+
+test('Union executor stops on a missing identity column and dedupes by the found key', async () => {
+  const ok = await getExecutor('set_union')!(noDb(), node('set_union', { remove_duplicates: true }), ds([], [[{ customer_id: 'c1', a: 1 }], [{ customer_id: 'c1', a: 2 }, { customer_id: 'c2', a: 3 }]]));
+  assert.equal(ok.out.rows.length, 2);
+  assert.deepEqual(ok.out.rows.map((r) => r.a), [1, 3]);
+  await assert.rejects(getExecutor('set_union')!(noDb(), node('set_union', { key_fields: 'customer_id' }), ds([], [[{ customer_id: 'c1' }], [{ email: 'x@y.in' }]])), /inputs do not line up/);
+});
+
+test('Union: exactly 2 inputs, same structure, primary row wins, several identity columns', async () => {
+  const run = (cfg: Record<string, unknown>, streams: Record<string, unknown>[][], sources = ['a:', 'b:']) =>
+    getExecutor('set_union')!(noDb(), node('set_union', cfg), { rows: streams.flat(), truncated: false, streams, streamSources: sources });
+  const A = [{ customer_id: 'c1', city: 'Pune' }, { customer_id: 'c2', city: 'Delhi' }];
+  const B = [{ customer_id: 'c1', city: 'Mumbai' }, { customer_id: 'c3', city: 'Goa' }];
+  await assert.rejects(run({}, [A, B, B], ['a:', 'b:', 'c:']), /exactly 2 incoming links/);
+  const first = await run({ key_fields: 'customer_id' }, [A, B]);
+  assert.deepEqual(first.out.rows.map((r) => `${r.customer_id}:${r.city}`), ['c1:Pune', 'c2:Delhi', 'c3:Goa']);
+  const swapped = await run({ key_fields: 'customer_id', primary_source: 'b:' }, [A, B]);
+  assert.deepEqual(swapped.out.rows.map((r) => `${r.customer_id}:${r.city}`), ['c1:Mumbai', 'c3:Goa', 'c2:Delhi']);
+  // Same structure is required for Union (no Flexible).
+  await assert.rejects(run({ key_fields: 'customer_id', column_mode: 'flexible' }, [A, [{ customer_id: 'c9' }]]), /missing "city".*same columns in both inputs/);
+  // Several identity columns: same person only when all match.
+  const multi = await run({ key_fields: 'customer_id, city' }, [A, B]);
+  assert.equal(multi.out.rows.length, 4);
+});
+
+test('Intersection: exactly 2 inputs, same structure, only people in both, primary rows go ahead', async () => {
+  const run = (cfg: Record<string, unknown>, streams: Record<string, unknown>[][], sources = ['a:', 'b:']) =>
+    getExecutor('set_intersection')!(noDb(), node('set_intersection', cfg), { rows: streams.flat(), truncated: false, streams, streamSources: sources });
+  const A = [{ customer_id: 'c1', city: 'Pune' }, { customer_id: 'c2', city: 'Delhi' }];
+  const B = [{ customer_id: 'c1', city: 'Mumbai' }, { customer_id: 'c3', city: 'Goa' }];
+  await assert.rejects(run({}, [A, B, B], ['a:', 'b:', 'c:']), /exactly 2 incoming links/);
+  assert.deepEqual((await run({ key_fields: 'customer_id' }, [A, B])).out.rows, [{ customer_id: 'c1', city: 'Pune' }]);
+  assert.deepEqual((await run({ key_fields: 'customer_id', primary_source: 'b:' }, [A, B])).out.rows, [{ customer_id: 'c1', city: 'Mumbai' }]);
+  assert.equal((await run({ key_fields: 'customer_id, city' }, [A, B])).out.rows.length, 0);
+  await assert.rejects(run({ key_fields: 'customer_id' }, [A, [{ customer_id: 'c1' }]]), /Intersection needs the same columns in both inputs/);
+});
+
+test('Exclusion: exactly 2 inputs, primary minus exclusion set by identity columns', async () => {
+  const run = (cfg: Record<string, unknown>, streams: Record<string, unknown>[][], sources = ['a:', 'b:']) =>
+    getExecutor('set_exclusion')!(noDb(), node('set_exclusion', cfg), { rows: streams.flat(), truncated: false, streams, streamSources: sources });
+  const A = [{ customer_id: 'c1', email: 'a@x.in', city: 'Pune' }, { customer_id: 'c2', email: 'b@x.in', city: 'Delhi' }, { customer_id: 'c3', email: 'c@x.in', city: 'Goa' }];
+  const X = [{ customer_id: 'c2', email: 'b@x.in' }]; // exclusion set: only identity columns is fine
+  await assert.rejects(run({}, [A, X, X], ['a:', 'b:', 'c:']), /exactly 2 incoming links/);
+  const res = await run({ key_fields: 'customer_id' }, [A, X]);
+  assert.deepEqual(res.out.rows.map((r) => r.customer_id), ['c1', 'c3']);
+  assert.deepEqual(res.out.rows[0], A[0]); // primary rows unchanged
+  assert.deepEqual(res.branches?.excluded.rows.map((r) => r.customer_id), ['c2']);
+  // Primary switched: the exclusion set becomes the input that is kept.
+  const swapped = await run({ key_fields: 'customer_id', primary_source: 'b:' }, [A, X]);
+  assert.equal(swapped.out.rows.length, 0);
+  // Several identity columns: removed only when all match.
+  const multi = await run({ key_fields: 'customer_id, email' }, [A, [{ customer_id: 'c2', email: 'other@x.in' }]]);
+  assert.equal(multi.out.rows.length, 3);
+  // The identity column must be in both inputs.
+  await assert.rejects(run({ key_fields: 'customer_id' }, [A, [{ email: 'b@x.in' }]]), /Exclusion inputs do not line up: .*has no "customer_id"/);
+});
+
+test('joinRows: four join types, several match columns, right columns and name clashes', async () => {
+  const { joinRows, joinPairs, joinKeysSetting } = await import('../src/lib/row-steps.ts');
+  const L = [{ id: 'c1', email: 'A@x.in', city: 'Pune' }, { id: 'c2', email: 'b@x.in', city: 'Delhi' }];
+  const R = [{ customer_id: 'c1', email: ' a@x.in', total: 5, city: 'Mumbai' }, { customer_id: 'c3', email: 'c@x.in', total: 9, city: 'Goa' }];
+  const base = { join_keys: 'id=customer_id' };
+  assert.deepEqual(joinPairs({ join_keys: 'id=customer_id, email' }), [{ left: 'id', right: 'customer_id' }, { left: 'email', right: 'email' }]);
+  assert.deepEqual(joinPairs({ left_key: 'id', right_key: 'customer_id' }), [{ left: 'id', right: 'customer_id' }]); // older steps
+  assert.equal(joinKeysSetting([{ left: 'id', right: 'customer_id' }, { left: 'email', right: 'email' }]), 'id=customer_id, email');
+  const inner = joinRows(L, R, { ...base, join_type: 'inner' });
+  assert.equal(inner.rows.length, 1);
+  assert.deepEqual(inner.rows[0], { id: 'c1', email: 'A@x.in', city: 'Pune', customer_id: 'c1', right_email: ' a@x.in', total: 5, right_city: 'Mumbai' });
+  assert.equal(joinRows(L, R, { ...base, join_type: 'left' }).rows.length, 2);
+  const right = joinRows(L, R, { ...base, join_type: 'right' });
+  assert.deepEqual(right.rows.map((r) => r.id), ['c1', 'c3']); // right-only row carries the match value on the left column
+  const full = joinRows(L, R, { ...base, join_type: 'full' });
+  assert.deepEqual([full.matched, full.leftOnly, full.rightOnly, full.rows.length], [1, 1, 1, 3]);
+  // Several match columns, case and spaces ignored; same-named right match column is not repeated.
+  const multi = joinRows(L, R, { join_keys: 'id=customer_id, email', join_type: 'inner' });
+  assert.equal(multi.rows.length, 1);
+  assert.ok(!('right_email' in multi.rows[0]));
+  // Clash options and picked right columns.
+  assert.equal(joinRows(L, R, { ...base, join_type: 'inner', on_clash: 'left' }).rows[0].city, 'Pune');
+  assert.equal(joinRows(L, R, { ...base, join_type: 'inner', on_clash: 'right' }).rows[0].city, 'Mumbai');
+  assert.deepEqual(Object.keys(joinRows(L, R, { ...base, join_type: 'inner', right_fields: 'total' }).rows[0]), ['id', 'email', 'city', 'total']);
+  assert.throws(() => joinRows(L, R, {}), /pick the column/);
+});
+
+test('Join step joins two incoming streams; the primary link is the left side', async () => {
+  const run = (cfg: Record<string, unknown>, streams: Record<string, unknown>[][], sources = ['a:', 'b:']) =>
+    getExecutor('transform_join')!(noDb(), node('transform_join', cfg), { rows: streams.flat(), truncated: false, streams, streamSources: sources });
+  const A = [{ id: 'c1', name: 'Asha' }, { id: 'c2', name: 'Ravi' }];
+  const B = [{ id: 'c1', points: 50 }];
+  const res = await run({ join_keys: 'id', join_type: 'left' }, [A, B]);
+  assert.deepEqual(res.out.rows, [{ id: 'c1', name: 'Asha', points: 50 }, { id: 'c2', name: 'Ravi' }]);
+  const swapped = await run({ join_keys: 'id', join_type: 'left', primary_source: 'b:' }, [A, B]);
+  assert.deepEqual(swapped.out.rows, [{ id: 'c1', points: 50, name: 'Asha' }]);
+  await assert.rejects(run({ join_keys: 'id' }, [A, B, B], ['a:', 'b:', 'c:']), /1 or 2 incoming links/);
+});
+
+test('joinRows across differently shaped tables (customer schema x imported file)', async () => {
+  const { joinRows } = await import('../src/lib/row-steps.ts');
+  const customers = [
+    { id: 'u-1', email: 'Priya.Iyer@Gmail.com ', first_name: 'Priya', loyalty_points: 120 },
+    { id: 'u-2', email: 'rohan@outlook.com', first_name: 'Rohan', loyalty_points: 0 },
+    { id: 'u-3', email: '', first_name: 'NoEmail', loyalty_points: 5 },
+  ];
+  const file = [
+    { customer_id: 'C002', email: 'priya.iyer@gmail.com', first_name: 'Priya I', city: 'Chennai' },
+    { customer_id: 'C009', email: 'new@x.in', first_name: 'New', city: 'Pune' },
+    { customer_id: 'C010', email: '', first_name: 'Blank', city: 'Goa' },
+  ];
+  const inner = joinRows(customers, file, { join_keys: 'email', join_type: 'inner' });
+  assert.equal(inner.rows.length, 1); // case / spaces ignored; empty emails never match
+  assert.deepEqual(inner.rows[0], { id: 'u-1', email: 'Priya.Iyer@Gmail.com ', first_name: 'Priya', loyalty_points: 120, customer_id: 'C002', right_first_name: 'Priya I', city: 'Chennai' });
+  const full = joinRows(customers, file, { join_keys: 'email', join_type: 'full' });
+  assert.deepEqual([full.matched, full.leftOnly, full.rightOnly, full.rows.length], [1, 2, 2, 5]);
+  // Numbers and numeric text match.
+  assert.equal(joinRows([{ n: 5 }], [{ n: '5', x: 1 }], { join_keys: 'n', join_type: 'inner' }).rows.length, 1);
+  // A match column one side lacks stops with a clear message.
+  assert.throws(() => joinRows(customers, file, { join_keys: 'id=customer_ref', join_type: 'inner' }), /right side has no "customer_ref"/);
+  assert.throws(() => joinRows(customers, file, { join_keys: 'cust=customer_id', join_type: 'inner' }), /left side has no "cust"/);
+});
+
+test('Engagement: settings, dates in India time, description', async () => {
+  const { engagementSettings, describeEngagement } = await import('../src/lib/row-steps.ts');
+  const now = Date.parse('2026-12-21T06:00:00Z');
+  const s = engagementSettings({ action: 'clicked', within: 24, unit: 'hours', channels: ['email'] }, now);
+  assert.equal(s.action, 'clicked');
+  assert.equal(s.from, '2026-12-20T06:00:00.000Z');
+  const b = engagementSettings({ date_mode: 'between', date_from: '2026-12-01', date_to: '2026-12-07' }, now);
+  assert.equal(b.from, '2026-11-30T18:30:00.000Z');
+  assert.equal(b.to, '2026-12-07T18:29:59.999Z');
+  assert.throws(() => engagementSettings({ date_mode: 'between', date_from: '2026-12-08', date_to: '2026-12-07' }, now), /start date is after/);
+  assert.throws(() => engagementSettings({ date_mode: 'between' }, now), /pick a start and an end date/);
+  assert.throws(() => engagementSettings({ within: 6, unit: 'years' }, now), /at most 5 years/);
+  assert.throws(() => engagementSettings({ campaign_ids: ['x'] }, now), /not a campaign id/);
+  assert.throws(() => engagementSettings({ save_as: 'bad name' }, now), /not a valid column name/);
+  assert.equal(describeEngagement({ action: 'received', within: 7, unit: 'days', channels: ['email', 'sms'], campaign_text: 'sale' }),
+    'Received a email or SMS message from campaigns named "sale" in the last 7 days');
+  assert.equal(describeEngagement({ action: 'clicked', min_count: 2, date_mode: 'between', date_from: '2026-12-01', date_to: '2026-12-07' }),
+    'Clicked at least 2 messages between 2026-12-01 and 2026-12-07');
+});
+
+test('Engagement step: Engaged / Not engaged (complement), campaign by name text, saved count', async () => {
+  const A = '11111111-1111-1111-1111-111111111111';
+  const B = '22222222-2222-2222-2222-222222222222';
+  const K1 = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const db = fakeDb({
+    journeys: [{ id: K1, settings: { journey_type: 'campaign' } }, { id: 'j2', settings: { journey_type: 'journey' } }],
+    customer_delivery_log: [
+      { customer_id: A, channel: 'email', status: 'clicked', campaign_id: K1 },
+      { customer_id: A, channel: 'email', status: 'delivered', campaign_id: K1 },
+      { customer_id: B, channel: 'email', status: 'delivered', campaign_id: K1 },
+    ],
+  });
+  const rows = [{ customer_id: A, name: 'Asha' }, { customer_id: B, name: 'Ravi' }, { customer_id: '', name: 'Unknown' }];
+  const res = await getExecutor('decision_engagement')!(ctxWith(db), node('decision_engagement', { action: 'clicked', campaign_text: 'Sale_1', channels: ['email'], save_as: 'clicks' }), ds(rows));
+  assert.deepEqual(res.out.rows, [{ customer_id: A, name: 'Asha', clicks: 1 }]);
+  assert.deepEqual(res.branches?.not_engaged.rows.map((r) => r.name), ['Ravi', 'Unknown']);
+  const like = db.calls.find((c) => c.table === 'journeys' && c.op === 'ilike')!;
+  assert.equal(like.args[1], '%Sale\\_1%');
+  const log = db.calls.filter((c) => c.table === 'customer_delivery_log');
+  assert.ok(log.some((c) => c.op === 'in' && c.args[0] === 'campaign_id' && (c.args[1] as string[]).includes(K1) && !(c.args[1] as string[]).includes('j2')));
+  assert.ok(log.some((c) => c.op === 'eq' && c.args[0] === 'tenant_id' && c.args[1] === 't1'));
+  // Received, at least 2: only Asha has two messages.
+  const rec = await getExecutor('decision_engagement')!(ctxWith(db), node('decision_engagement', { action: 'received', min_count: 2 }), ds(rows));
+  assert.deepEqual(rec.out.rows.map((r) => r.name), ['Asha']);
+  // A name that matches no campaign: nobody is engaged, history is not read.
+  const none = fakeDb({ journeys: [], customer_delivery_log: [{ customer_id: A, channel: 'email', status: 'clicked' }] });
+  const r3 = await getExecutor('decision_engagement')!(ctxWith(none), node('decision_engagement', { campaign_text: 'nothing' }), ds(rows));
+  assert.equal(r3.out.rows.length, 0);
+  assert.equal(r3.branches?.not_engaged.rows.length, 3);
+  assert.ok(!none.calls.some((c) => c.table === 'customer_delivery_log'));
+});
+
+test('Engagement: from X ago to Y ago, and delivery name text inside the picked campaigns', async () => {
+  const { engagementSettings, describeEngagement } = await import('../src/lib/row-steps.ts');
+  const now = Date.parse('2026-12-21T06:00:00Z');
+  const r = engagementSettings({ date_mode: 'relative', rel_from: 30, rel_to: 7, rel_unit: 'days' }, now);
+  assert.equal(r.from, new Date(now - 30 * 86_400_000).toISOString());
+  assert.equal(r.to, new Date(now - 7 * 86_400_000).toISOString());
+  assert.equal(engagementSettings({ date_mode: 'relative', rel_from: 3, rel_to: 0, rel_unit: 'hours' }, now).to, null);
+  assert.throws(() => engagementSettings({ date_mode: 'relative', rel_from: 7, rel_to: 30 }, now), /must be further back/);
+  assert.equal(describeEngagement({ date_mode: 'relative', rel_from: 30, rel_to: 7, rel_unit: 'days' }), 'Received a message from 30 days ago to 7 days ago');
+  assert.equal(describeEngagement({ campaign_text: 'sale', delivery_text: 'Day 2', within: 7 }), 'Received a message from campaigns named "sale" (deliveries named "Day 2") in the last 7 days');
+
+  const A = '11111111-1111-1111-1111-111111111111';
+  const B = '22222222-2222-2222-2222-222222222222';
+  const K1 = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const D1 = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+  const D2 = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';
+  const db = fakeDb({
+    deliveries: [{ id: D1, campaign_id: K1 }],
+    customer_delivery_log: [{ customer_id: A, status: 'sent', campaign_id: K1, delivery_id: D1 }, { customer_id: B, status: 'sent', campaign_id: K1, delivery_id: D2 }],
+  });
+  const res = await getExecutor('decision_engagement')!(ctxWith(db), node('decision_engagement', { campaign_ids: [K1], delivery_text: '50%_off', date_mode: 'relative', rel_from: 30, rel_to: 7 }), ds([{ customer_id: A }, { customer_id: B }]));
+  assert.deepEqual(res.out.rows, [{ customer_id: A }]);
+  const dcalls = db.calls.filter((c) => c.table === 'deliveries');
+  assert.equal(dcalls.find((c) => c.op === 'ilike')?.args[1], '%50\\%\\_off%');
+  assert.ok(dcalls.some((c) => c.op === 'in' && c.args[0] === 'campaign_id'));
+  assert.ok(dcalls.some((c) => c.op === 'eq' && c.args[0] === 'tenant_id' && c.args[1] === 't1'));
+  assert.ok(db.calls.some((c) => c.table === 'customer_delivery_log' && c.op === 'lte'));
+  // No delivery matches the text: nobody engaged, history not read.
+  const none = fakeDb({ deliveries: [], customer_delivery_log: [{ customer_id: A, status: 'sent' }] });
+  const r2 = await getExecutor('decision_engagement')!(ctxWith(none), node('decision_engagement', { campaign_ids: [K1], delivery_text: 'x' }), ds([{ customer_id: A }]));
+  assert.equal(r2.out.rows.length, 0);
+  assert.ok(!none.calls.some((c) => c.table === 'customer_delivery_log'));
 });

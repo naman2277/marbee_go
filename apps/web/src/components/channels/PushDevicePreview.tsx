@@ -43,12 +43,15 @@ export function PushDevicePreview({
   tz,
   rows = [],
   compact = false,
+  journey = false,
 }: {
   content: PushPreviewContent;
   tz: string;
   /** Rows reaching the Send step (people the push goes to). */
   rows?: Record<string, unknown>[];
   compact?: boolean;
+  /** In a journey there is no last run: say so. */
+  journey?: boolean;
 }) {
   const [device, setDevice] = useState<Device>('windows');
   // Filled in for the first person of the last run (the send fills it in for each person).
@@ -106,7 +109,7 @@ export function PushDevicePreview({
       <p className="text-[10px] leading-snug text-slate-400">
         {row
           ? 'Filled in for the first person of the last run; each person gets their own values. '
-          : 'Run the workflow to preview with real people; until then a column shows as ‹column›. '}
+          : journey ? 'Use Test to see it filled in for a real person. ' : 'Run the workflow to preview with real people; until then a column shows as ‹column›. '}
         {content.require_interaction ? 'Stays on screen until closed (Windows, macOS). ' : ''}
         The device decides exact line breaks and cropping.
       </p>

@@ -10,17 +10,21 @@ import { ProjectsPage } from '@/pages/ProjectsPage';
 import { CommandCenterPage } from '@/pages/CommandCenterPage';
 import { LoyaltyPage } from '@/pages/LoyaltyPage';
 import { OffersPage } from '@/pages/OffersPage';
-import { CouponsPage } from '@/pages/CouponsPage';
-import { DecisionStudioPage } from '@/pages/DecisionStudioPage';
+import { VouchersPage } from '@/pages/VouchersPage';
+import { DecisionsPage } from '@/pages/DecisionsPage';
 import { InsightsPage } from '@/pages/InsightsPage';
 import { AiAssistantPage } from '@/pages/AiAssistantPage';
 import { CustomersPage } from '@/pages/CustomersPage';
 import { CustomerDetailPage } from '@/pages/CustomerDetailPage';
 import { AudiencePage } from '@/pages/AudiencePage';
 import { AudienceDetailPage } from '@/pages/AudienceDetailPage';
-import { JourneysPage, JourneyEditorPage } from '@/pages/JourneysPage';
+import { LegacyCampaignCanvasPage } from '@/pages/campaigns/LegacyCampaignCanvasPage';
+import { JourneysListPage } from '@/pages/journeys/JourneysListPage';
+import { JourneyDashboardPage } from '@/pages/journeys/JourneyDashboardPage';
+import { JourneyCanvasPage } from '@/pages/journeys/JourneyCanvasPage';
+import { RequirePermission } from '@/components/auth/RequirePermission';
 import { CampaignsPage } from '@/pages/CampaignsPage';
-import { WebPushCampaignsPage, WebPushCampaignReportPage } from '@/pages/campaigns/WebPushCampaignsPage';
+import { BroadcastPage, WebPushCampaignReportPage, WebPushReportRedirect } from '@/pages/campaigns/WebPushCampaignsPage';
 import { CampaignWizardPage } from '@/pages/campaigns/CampaignWizardPage';
 import { CampaignDashboardPage } from '@/pages/campaigns/CampaignDashboardPage';
 import { CampaignDeliveryPage } from '@/pages/campaigns/CampaignDeliveryPage';
@@ -40,6 +44,7 @@ import { MemberAccountPage } from '@/pages/settings/MemberAccountPage';
 import { ApiSettingsPage } from '@/pages/settings/ApiSettingsPage';
 import { SocialStudioPage } from '@/pages/content/SocialStudioPage';
 import { AcceptInvitePage } from '@/pages/AcceptInvitePage';
+import { StoreRedeemPage } from '@/pages/StoreRedeemPage';
 import { SetupPasswordPage } from '@/pages/SetupPasswordPage';
 import { AssetLibraryPage } from '@/pages/content/AssetLibraryPage';
 import { FilesPage } from '@/pages/content/FilesPage';
@@ -60,9 +65,9 @@ import { PlaceholderPage } from '@/pages/PlaceholderPage';
 import { SubscriptionsPage } from '@/pages/SubscriptionsPage';
 import { SubscriptionDetailPage } from '@/pages/SubscriptionDetailPage';
 import { DataOverviewPage } from '@/pages/DataOverviewPage';
-import { JobCenterPage } from '@/pages/JobCenterPage';
+import { MonitoringJobDetailPage } from '@/pages/MonitoringJobDetailPage';
+import { JobFactoryPage, JobFactoryRedirect, RunDetailRedirect } from '@/pages/JobFactoryPage';
 import { RunDetailPage } from '@/pages/RunDetailPage';
-import { SchedulesPage } from '@/pages/SchedulesPage';
 import { LineagePage } from '@/pages/LineagePage';
 import { SyncMonitorPage } from '@/pages/SyncMonitorPage';
 import { ConnectorsPage } from '@/pages/ConnectorsPage';
@@ -84,7 +89,6 @@ import { DevLandingStudioPage } from '@/pages/dev/DevLandingStudioPage';
 import { DevCohortStudioPage } from '@/pages/dev/DevCohortStudioPage';
 import { DevFilesPage } from '@/pages/dev/DevFilesPage';
 import { DevPipelinesPage } from '@/pages/dev/DevPipelinesPage';
-import { DevDecisionStudioPage } from '@/pages/dev/DevDecisionStudioPage';
 import { DevEmailDomainsPage } from '@/pages/dev/DevEmailDomainsPage';
 import { DevCampaignDashboardPage } from '@/pages/dev/DevCampaignDashboardPage';
 import { DevDeliveryLifecyclePage } from '@/pages/dev/DevDeliveryLifecyclePage';
@@ -127,6 +131,7 @@ function AppRoutes() {
       <Route path="/b/:slug" element={<PublicChatBotPage />} />
       <Route path="/embed/:slug" element={<PublicChatBotPage embed />} />
       <Route path="/push/open" element={<PushOpenPage />} />
+      <Route path="/store" element={<StoreRedeemPage />} />
       {import.meta.env.DEV && (
         <Route path="/dev/campaign-dashboard" element={<DevCampaignDashboardPage />} />
       )}
@@ -175,14 +180,11 @@ function AppRoutes() {
       {import.meta.env.DEV && (
         <Route path="/dev/pipelines" element={<DevPipelinesPage />} />
       )}
-      {import.meta.env.DEV && (
-        <Route path="/dev/decision-studio" element={<DevDecisionStudioPage />} />
-      )}
       <Route path="/" element={<LandingPage />} />
       <Route path="/loyalty" element={<ProtectedRoute><LoyaltyPage /></ProtectedRoute>} />
       <Route path="/loyalty/offers" element={<ProtectedRoute><OffersPage /></ProtectedRoute>} />
-      <Route path="/loyalty/coupons" element={<ProtectedRoute><CouponsPage /></ProtectedRoute>} />
-      <Route path="/loyalty/decision-engine" element={<ProtectedRoute><DecisionStudioPage /></ProtectedRoute>} />
+      <Route path="/loyalty/coupons" element={<ProtectedRoute><VouchersPage /></ProtectedRoute>} />
+      <Route path="/loyalty/decision-engine" element={<ProtectedRoute><DecisionsPage /></ProtectedRoute>} />
       <Route path="/dashboard" element={<ProtectedRoute><CommandCenterPage /></ProtectedRoute>} />
       <Route path="/projects" element={<ProtectedRoute><ProjectsPage /></ProtectedRoute>} />
       <Route path="/insights" element={<ProtectedRoute><InsightsPage /></ProtectedRoute>} />
@@ -195,18 +197,21 @@ function AppRoutes() {
       <Route path="/subscriptions" element={<ProtectedRoute><SubscriptionsPage /></ProtectedRoute>} />
       <Route path="/subscriptions/:id" element={<ProtectedRoute><SubscriptionDetailPage /></ProtectedRoute>} />
       <Route path="/campaigns" element={<ProtectedRoute><CampaignsPage /></ProtectedRoute>} />
-      <Route path="/campaigns/new" element={<ProtectedRoute><CampaignWizardPage /></ProtectedRoute>} />
-      <Route path="/campaigns/web-push" element={<ProtectedRoute><WebPushCampaignsPage /></ProtectedRoute>} />
-      <Route path="/campaigns/web-push/:id" element={<ProtectedRoute><WebPushCampaignReportPage /></ProtectedRoute>} />
+      <Route path="/campaigns/new" element={<ProtectedRoute><RequirePermission permission="journeys.write"><CampaignWizardPage /></RequirePermission></ProtectedRoute>} />
+      <Route path="/campaigns/broadcast" element={<ProtectedRoute><BroadcastPage /></ProtectedRoute>} />
+      <Route path="/campaigns/broadcast/:id" element={<ProtectedRoute><WebPushCampaignReportPage /></ProtectedRoute>} />
+      <Route path="/campaigns/web-push" element={<Navigate to="/campaigns/broadcast" replace />} />
+      <Route path="/campaigns/web-push/:id" element={<WebPushReportRedirect />} />
       <Route path="/campaigns/:id" element={<ProtectedRoute><CampaignDashboardPage /></ProtectedRoute>} />
       <Route path="/campaigns/:id/deliveries/:deliveryId" element={<ProtectedRoute><CampaignDeliveryPage /></ProtectedRoute>} />
-      <Route path="/campaigns/:id/legacy" element={<ProtectedRoute><JourneyEditorPage /></ProtectedRoute>} />
-      <Route path="/journeys" element={<ProtectedRoute><JourneysPage /></ProtectedRoute>} />
-      <Route path="/journeys/:id" element={<ProtectedRoute><JourneyEditorPage /></ProtectedRoute>} />
+      <Route path="/campaigns/:id/legacy" element={<ProtectedRoute><RequirePermission permission="journeys.write"><LegacyCampaignCanvasPage /></RequirePermission></ProtectedRoute>} />
+      <Route path="/journeys" element={<ProtectedRoute><JourneysListPage /></ProtectedRoute>} />
+      <Route path="/journeys/:id" element={<ProtectedRoute><JourneyDashboardPage /></ProtectedRoute>} />
+      <Route path="/journeys/:id/canvas" element={<ProtectedRoute><JourneyCanvasPage /></ProtectedRoute>} />
       <Route path="/real-time" element={<ProtectedRoute><RealTimePage /></ProtectedRoute>} />
       <Route path="/real-time/:tab" element={<ProtectedRoute><RealTimePage /></ProtectedRoute>} />
       <Route path="/triggers" element={<Navigate to="/real-time/mappings" replace />} />
-      <Route path="/journey-analytics" element={<ProtectedRoute><PlaceholderPage title="Journey Analytics" /></ProtectedRoute>} />
+      <Route path="/journey-analytics" element={<Navigate to="/journeys" replace />} />
       <Route path="/content/assets" element={<ProtectedRoute><AssetLibraryPage /></ProtectedRoute>} />
       <Route path="/content/files" element={<ProtectedRoute><FilesPage /></ProtectedRoute>} />
       <Route path="/content/forms" element={<ProtectedRoute><FormsPage /></ProtectedRoute>} />
@@ -229,13 +234,18 @@ function AppRoutes() {
       <Route path="/data/connectors/new" element={<ProtectedRoute><AddConnectorWizardPage /></ProtectedRoute>} />
       <Route path="/data/connectors/:id" element={<ProtectedRoute><ConnectorDetailPage /></ProtectedRoute>} />
       <Route path="/data/connectors/:id/monitor" element={<ProtectedRoute><SyncMonitorPage /></ProtectedRoute>} />
-      <Route path="/data/runs" element={<ProtectedRoute><JobCenterPage /></ProtectedRoute>} />
-      <Route path="/data/runs/:runId" element={<ProtectedRoute><RunDetailPage /></ProtectedRoute>} />
+      {/* Monitoring › Job Factory: workflows, runs and schedules in one module. Old addresses forward. */}
+      <Route path="/monitoring" element={<ProtectedRoute><JobFactoryPage /></ProtectedRoute>} />
+      <Route path="/monitoring/jobs" element={<JobFactoryRedirect tab="jobs" />} />
+      <Route path="/monitoring/jobs/:id" element={<ProtectedRoute><MonitoringJobDetailPage /></ProtectedRoute>} />
+      <Route path="/monitoring/runs/:runId" element={<ProtectedRoute><RunDetailPage /></ProtectedRoute>} />
+      <Route path="/data/runs" element={<JobFactoryRedirect tab="runs" />} />
+      <Route path="/data/runs/:runId" element={<RunDetailRedirect />} />
       <Route path="/data/jobs" element={<ProtectedRoute><DataJobsPage /></ProtectedRoute>} />
       <Route path="/data/jobs/:id" element={<ProtectedRoute><DataJobDetailPage /></ProtectedRoute>} />
       <Route path="/data/automations" element={<ProtectedRoute><AutomationsPage /></ProtectedRoute>} />
       <Route path="/data/automations/:id" element={<ProtectedRoute><AutomationEditorPage /></ProtectedRoute>} />
-      <Route path="/data/schedules" element={<ProtectedRoute><SchedulesPage /></ProtectedRoute>} />
+      <Route path="/data/schedules" element={<JobFactoryRedirect tab="schedules" />} />
       <Route path="/data/lineage" element={<ProtectedRoute><LineagePage /></ProtectedRoute>} />
       <Route path="/data/quality" element={<ProtectedRoute><DataQualityPage /></ProtectedRoute>} />
       <Route path="/data/*" element={<ProtectedRoute><PlaceholderPage title="Data Platform" /></ProtectedRoute>} />

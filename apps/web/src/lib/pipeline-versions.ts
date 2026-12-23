@@ -90,11 +90,13 @@ export function useRestorePipelineVersion(jobId: string | undefined) {
       const graph = (version.snapshot as { graph?: unknown } | undefined)?.graph ?? null;
       if (!graph) throw new Error('That version has no stored graph');
 
-      const { error: upErr } = await supabase
+      const { data: changed, error: upErr } = await supabase
         .from('data_jobs')
         .update({ workflow_json: graph, updated_at: new Date().toISOString() })
-        .eq('id', jobId as string);
+        .eq('id', jobId as string)
+        .select('id');
       if (upErr) throw upErr;
+      if (!changed?.length) throw new Error('The version was not restored: you do not have permission.');
 
       const { data, error } = await supabase.rpc('publish_data_job_version', {
         p_job_id: jobId,

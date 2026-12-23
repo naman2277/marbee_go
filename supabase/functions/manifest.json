@@ -15,6 +15,7 @@
     "form-submit":                { "verifyJwt": false, "why": "public form submissions" },
     "global-variables":           { "verifyJwt": true,  "why": "signed-in users only" },
     "jev-ai":                     { "verifyJwt": true,  "why": "signed-in users only" },
+    "journey-worker":             { "verifyJwt": false, "why": "journey steps that call the internet: pg_cron/pg_net call it with the service key (checked in code)" },
     "landing-ai":                 { "verifyJwt": true,  "why": "signed-in users only" },
     "pipeline-run-worker":        { "verifyJwt": false, "why": "pg_net sweep calls it with a key; users checked in code" },
     "platform-admin":             { "verifyJwt": true,  "why": "signed-in platform admins only (console)" },
@@ -27,6 +28,7 @@
     "rtm-worker":                 { "verifyJwt": false, "why": "engine calls with the service key; users checked in code" },
     "schema-records":             { "verifyJwt": true,  "why": "signed-in users only" },
     "social-publish":             { "verifyJwt": true,  "why": "signed-in users only" },
+    "store-redeem":               { "verifyJwt": false, "why": "web app at a store counter: the secret key of the store link is checked in the database (D-079)" },
     "tenant-api":                 { "verifyJwt": false, "why": "public API with API keys" },
     "web-analytics-ingest":       { "verifyJwt": false, "why": "website tracking snippet" },
     "webhook-trigger":            { "verifyJwt": false, "why": "external webhooks (HMAC / API key / path secret)" }

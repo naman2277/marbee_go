@@ -1,0 +1,80 @@
+// The real app against the real SQL scripts, on this computer only: PGlite behind a very small copy of the Supabase web API.
+// For looking at screens and testing them by hand before a script goes to dev. Made-up customers; nothing leaves the computer.
+// Starts the API on <port + 1> and the web app on <port>. Any email and password signs in as the admin of "Test shop".
+// Run: node tools/local-db/serve.mjs 5191
+import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { setup, A, UA } from '../../supabase/tests/sql/_loyalty_harness.mjs';
+import { seed, history } from './seed.mjs';
+
+const PORT = Number(process.argv[2] ?? 5191), API = PORT + 1;
+const ctx = await setup({ twice: false }); const { db, q } = ctx;
+// a stand-in for Supabase Vault, so store links can be shown again (made-up data: not encrypted here)
+await db.exec(`CREATE SCHEMA IF NOT EXISTS vault; CREATE TABLE vault.secrets (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text UNIQUE, description text, secret text); CREATE VIEW vault.decrypted_secrets AS SELECT *, secret AS decrypted_secret FROM vault.secrets;
+  CREATE FUNCTION vault.create_secret(new_secret text, new_name text, new_description text) RETURNS uuid LANGUAGE sql AS 'INSERT INTO vault.secrets (secret, name, description) VALUES ($1,$2,$3) RETURNING id';`);
+try { await seed(ctx, A); if (!process.argv.includes('--empty')) await history(ctx, A); } catch (e) { console.log('seed failed:', e.message, e.where ?? ''); process.exit(1); }
+const fns = {}; for (const f of await q(`SELECT p.proname, p.proretset, p.proargnames AS names, p.proargmodes AS modes, (SELECT array_agg(format_type(t, NULL) ORDER BY o) FROM unnest(p.proargtypes) WITH ORDINALITY u(t, o)) AS types, t.typtype, format_type(p.prorettype, NULL) AS ret
+  FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace JOIN pg_type t ON t.oid = p.prorettype WHERE s.nspname = 'public'`)) (fns[f.proname] ??= []).push(f);
+const cols = {}; for (const c of await q(`SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'`)) (cols[c.table_name] ??= new Set()).add(c.column_name);
+let chain = Promise.resolve();
+const as = (fn) => (chain = chain.then(async () => { await db.exec(`SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '${UA}', false);`); try { return await fn(); } finally { await db.exec('RESET ROLE'); } }, () => fn()));
+const id = (s) => `"${s.replace(/"/g, '')}"`; const arr = (v) => `{${v.map((x) => (x === null ? 'NULL' : JSON.stringify(typeof x === 'string' ? x : String(x)))).join(',')}}`;
+
+async function rpc(name, body) {
+  const keys = Object.keys(body); const f = (fns[name] ?? []).find((x) => { const inn = (x.names ?? []).filter((_, i) => !x.modes || 'ib'.includes(x.modes[i])); return keys.every((k) => inn.includes(k)); });
+  if (!f) throw Object.assign(new Error(`Could not find the function public.${name} in the schema cache`), { code: 'PGRST202' });
+  const args = keys.map((k, i) => `${k} => $${i + 1}::${f.types[f.names.indexOf(k)]}`);
+  const vals = keys.map((k) => { const t = f.types[f.names.indexOf(k)]; const v = body[k]; return v === null ? null : t.endsWith('[]') ? arr(v) : /^jsonb?$/.test(t) ? JSON.stringify(v) : typeof v === 'object' ? JSON.stringify(v) : typeof v === 'boolean' ? v : String(v); });
+  const sql = `SELECT ${f.proretset || f.typtype === 'c' ? 'to_jsonb(x)' : 'to_jsonb(x.x)'} AS r FROM (SELECT * FROM public.${name}(${args.join(', ')}) ${f.proretset || f.typtype === 'c' ? '' : 'AS x'}) x`;
+  const rows = (await db.query(sql, vals)).rows.map((r) => r.r); return f.proretset ? rows : rows[0] ?? null;
+}
+function where(table, p) {
+  const out = []; const vals = [];
+  const one = (c, expr) => {
+    const m = /^(not\.)?(eq|neq|gt|gte|lt|lte|is|in|ilike|like)\.([\s\S]*)$/.exec(expr); if (!m || !cols[table].has(c)) return null; const [, not, op, v] = m; const col = `t.${id(c)}`; let s;
+    if (op === 'is') s = `${col} IS ${/^(null|true|false)$/.test(v) ? v : 'NULL'}`; else if (op === 'in') { vals.push(`{${v.slice(1, -1)}}`); s = `${col}::text = ANY ($${vals.length}::text[])`; }
+    else { vals.push(v === 'true' ? true : v === 'false' ? false : op.endsWith('like') ? v.replace(/^"|"$/g, '').replace(/\*/g, '%') : v); s = `${col}${op.endsWith('like') ? '::text' : ''} ${{ eq: '=', neq: '<>', gt: '>', gte: '>=', lt: '<', lte: '<=', ilike: 'ILIKE', like: 'LIKE' }[op]} $${vals.length}`; } return not ? `NOT (${s})` : s; };
+  for (const [k, v] of p) { if (['select', 'order', 'limit', 'offset', 'on_conflict', 'columns'].includes(k)) continue; if (k === 'or') { const parts = v.slice(1, -1).split(/,(?=\w+\.)/).map((x) => one(x.slice(0, x.indexOf('.')), x.slice(x.indexOf('.') + 1))).filter(Boolean); if (parts.length) out.push(`(${parts.join(' OR ')})`); } else { const s = one(k, v); if (s) out.push(s); } }
+  return { sql: out.length ? `WHERE ${out.join(' AND ')}` : '', vals };
+}
+async function table(name, req, url, body) {
+  if (!cols[name]) throw Object.assign(new Error(`relation "${name}" does not exist`), { code: '42P01' }); const p = [...url.searchParams]; const w = where(name, p); const g = (k) => url.searchParams.get(k);
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    const order = (g('order') ?? '').split(',').map((o) => o.split('.')).filter(([c]) => cols[name].has(c)).map(([c, d]) => `t.${id(c)} ${d === 'desc' ? 'DESC NULLS LAST' : 'ASC'}`).join(', '); const range = /^(\d+)-(\d+)/.exec(req.headers.range ?? '');
+    const limit = Number(g('limit') ?? (range ? range[2] - range[1] + 1 : 1000)), offset = Number(g('offset') ?? range?.[1] ?? 0);
+    const embeds = [...(g('select') ?? '').matchAll(/(\w+)(?:!\w+)?\(/g)].map((m) => m[1]).filter((e) => cols[e]); const sub = embeds.map((e) => { const s = e.replace(/s$/, ''); return cols[name].has(`${s}_id`) ? `, ${e === e ? `'${e}'` : ''}, (SELECT to_jsonb(e) FROM ${id(e)} e WHERE e.id = t.${id(`${s}_id`)})` : cols[e].has(`${name.replace(/s$/, '')}_id`) ? `, '${e}', (SELECT coalesce(jsonb_agg(to_jsonb(e)), '[]') FROM ${id(e)} e WHERE e.${id(`${name.replace(/s$/, '')}_id`)} = t.id)` : ''; }).join('').slice(2);
+    const rows = req.method === 'HEAD' ? [] : (await db.query(`SELECT to_jsonb(t)${sub ? ` || jsonb_build_object(${sub})` : ''} AS r FROM public.${id(name)} t ${w.sql} ${order ? `ORDER BY ${order}` : ''} LIMIT ${limit} OFFSET ${offset}`, w.vals)).rows.map((r) => r.r);
+    const total = /count=/.test(req.headers.prefer ?? '') ? Number((await db.query(`SELECT count(*) c FROM public.${id(name)} t ${w.sql}`, w.vals)).rows[0].c) : null; return { rows, total };
+  }
+  if (req.method === 'PATCH') { const k = Object.keys(body); const r = await db.query(`UPDATE public.${id(name)} t SET ${k.map((c, i) => `${id(c)} = $${w.vals.length + i + 1}`).join(', ')} ${w.sql} RETURNING to_jsonb(t) AS r`, [...w.vals, ...k.map((c) => body[c])]); return { rows: r.rows.map((x) => x.r) }; }
+  if (req.method === 'DELETE') { if (!w.sql) throw new Error('DELETE requires a WHERE clause'); const r = await db.query(`DELETE FROM public.${id(name)} t ${w.sql} RETURNING to_jsonb(t) AS r`, w.vals); return { rows: r.rows.map((x) => x.r) }; }
+  throw new Error('not supported by the local copy');
+}
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url'); const exp = () => Math.floor(Date.now() / 1000) + 86400;
+const user = { id: UA, aud: 'authenticated', role: 'authenticated', email: 'admin@test.example', user_metadata: { name: 'Test Admin' }, app_metadata: {}, created_at: new Date().toISOString() };
+createServer((req, res) => {
+  const h = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*', 'access-control-expose-headers': '*', 'content-type': 'application/json' };
+  if (req.method === 'OPTIONS') { res.writeHead(200, h); return res.end(); }
+  let raw = ''; req.on('data', (c) => (raw += c)); req.on('end', async () => {
+    const url = new URL(req.url, 'http://x'); const send = (s, o, extra = {}) => { res.writeHead(s, { ...h, ...extra }); res.end(o === undefined ? '' : JSON.stringify(o)); };
+    try {
+      if (url.pathname.startsWith('/auth/v1/token')) return send(200, { access_token: `${b64({ alg: 'none' })}.${b64({ sub: UA, role: 'authenticated', exp: exp() })}.x`, token_type: 'bearer', expires_in: 86400, expires_at: exp(), refresh_token: 'local', user });
+      if (url.pathname.startsWith('/auth/v1')) return send(200, url.pathname.endsWith('/user') ? user : {});
+      if (url.pathname === '/functions/v1/store-redeem') {      // the same two calls as the edge function
+        const b = JSON.parse(raw || '{}'); const run = (sql, v) => (chain = chain.then(() => q(sql, v), () => q(sql, v)));
+        const [x] = b.action === 'open' ? await run('SELECT store_open($1) r', [b.key]) : await run('SELECT store_redeem($1,$2,$3,$4) r', [b.key, b.code, b.order, b.amount ?? null]);
+        return x.r ? send(200, x.r) : send(401, { error: 'This link does not work' });
+      }
+      const m = /^\/rest\/v1\/(rpc\/)?(\w+)/.exec(url.pathname); if (!m) return send(404, { message: 'not part of the local copy' });
+      const body = raw ? JSON.parse(raw) : {};
+      if (m[1]) { const r = await as(() => rpc(m[2], body)); return send(200, r); }
+      const { rows, total } = await as(() => table(m[2], req, url, body)); const single = /vnd\.pgrst\.object/.test(req.headers.accept ?? '');
+      if (single && rows.length !== 1) return send(406, { code: 'PGRST116', message: 'no single row', details: `The result contains ${rows.length} rows` });
+      send(200, single ? rows[0] : rows, { 'content-range': `0-${Math.max(rows.length - 1, 0)}/${total ?? '*'}` });
+    } catch (e) { if (!/audit|touch_last|notification/.test(url.pathname)) console.log(`${req.method} ${url.pathname}: ${e.message}`); send(400, { message: e.message, code: e.code ?? 'P0001', details: null, hint: null }); }
+  });
+}).listen(API, '127.0.0.1', () => console.log(`local database API on http://127.0.0.1:${API}`));
+const web = spawn(process.execPath, [join(dirname(createRequire(join(process.cwd(), 'apps/web/x.js')).resolve('vite/package.json')), 'bin/vite.js'), '--port', String(PORT), '--strictPort'], { cwd: 'apps/web', stdio: 'inherit', env: { ...process.env, VITE_SUPABASE_URL: `http://127.0.0.1:${API}`, VITE_SUPABASE_ANON_KEY: 'local' } });
+web.on('exit', () => process.exit()); process.on('exit', () => web.kill());

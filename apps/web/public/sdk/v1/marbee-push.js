@@ -13,6 +13,8 @@
  *
  * API: MarbeePush.subscribe() → Promise<boolean> · MarbeePush.unsubscribe() → Promise
  *      MarbeePush.isSubscribed() → boolean · MarbeePush.permission() → 'default'|'granted'|'denied'|'unsupported'
+ *      MarbeePush.browserId() → string|null   Send it to YOUR server at login; your server calls Marbee `identify`
+ *      with a secret API key, and this browser's pushes and visits join that customer's profile.
  */
 (function (w, d) {
   'use strict';
@@ -34,9 +36,21 @@
   function store(k, v) { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { /* private mode */ } }
   function read(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
 
+  // The browser id Marbee links to a customer (same key as the analytics SDK, whichever loads first).
+  function browserId() {
+    var k = '_mb_aid_' + SITE_ID;
+    if (!SITE_ID || !w.crypto) return null;
+    if (!read(k)) {
+      var hex = [].map.call(w.crypto.getRandomValues(new Uint8Array(16)), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+      store(k, 'mb_' + hex);
+    }
+    return read(k); // null when the browser blocks storage: an id that changes every page is useless
+  }
+
   var supported = 'serviceWorker' in navigator && 'PushManager' in w && 'Notification' in w && w.isSecureContext;
   var api = {
     __v: 1,
+    browserId: browserId,
     permission: function () { return supported ? Notification.permission : 'unsupported'; },
     isSubscribed: function () { return supported && Notification.permission === 'granted' && !!read(TOKEN_KEY); },
     subscribe: function () { return Promise.resolve(false); },
@@ -115,7 +129,7 @@
         return call('POST', {
           fcm_token: token,
           old_token: old && old !== token ? old : undefined,
-          ecid: read('_mb_aid_' + SITE_ID) || undefined,
+          ecid: browserId() || undefined,
           browser: info.browser, os: info.os, device: info.device,
           permission_status: Notification.permission,
         }).then(function () { store(TOKEN_KEY, token); return true; });

@@ -23,12 +23,12 @@ test('44 live steps: 7 triggers split by kind, every other live step in both', (
   const start = src.indexOf('export const NODE_PALETTE');
   const end = src.indexOf('];', start);
   const types = [...src.slice(start, end).matchAll(/n\('([a-z_]+)'/g)].map((m) => m[1]);
-  assert.equal(types.length, 80, `parsed ${types.length} palette types`);
+  assert.equal(types.length, 81, `parsed ${types.length} palette types`);
   // Every retired type is a real palette type (catches typos in the catalog).
   for (const t of [...REMOVED_STEPS, ...Object.keys(MERGED_STEPS)]) assert.ok(types.includes(t), `unknown retired type ${t}`);
   for (const t of Object.values(MERGED_STEPS)) assert.ok(stepAllowedIn(t, 'campaign') && stepAllowedIn(t, 'journey'), `merge target ${t} must be live`);
   const live = types.filter((t) => stepAllowedIn(t, 'campaign') || stepAllowedIn(t, 'journey'));
-  assert.equal(live.length, 44); // HTTP Request action hidden (D-045); Read Audience added (D-053)
+  assert.equal(live.length, 44); // HTTP Request action and Merge Streams hidden; Read Audience added (D-053); Engagement added
   const campaign = types.filter((t) => stepAllowedIn(t, 'campaign'));
   const journey = types.filter((t) => stepAllowedIn(t, 'journey'));
   assert.ok(campaign.includes('trigger_schedule') && campaign.includes('trigger_manual'));

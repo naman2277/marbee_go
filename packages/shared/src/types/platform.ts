@@ -50,27 +50,21 @@ export const NAV_SECTIONS = [
     ],
   },
   {
+    title: 'Campaigns',
+    items: [
+      { label: 'Campaigns', path: '/campaigns', icon: 'BellRing' },
+      { label: 'Broadcast', path: '/campaigns/broadcast', icon: 'Megaphone' },
+      { label: 'Journeys', path: '/journeys', icon: 'GitBranch' },
+      { label: 'Real-Time Messaging', path: '/real-time', icon: 'Zap' },
+    ],
+  },
+  {
     title: 'Loyalty & Decisioning',
     items: [
       { label: 'Loyalty', path: '/loyalty', icon: 'Award' },
       { label: 'Offers', path: '/loyalty/offers', icon: 'Gift' },
       { label: 'Coupons', path: '/loyalty/coupons', icon: 'Tag' },
       { label: 'Decision Engine', path: '/loyalty/decision-engine', icon: 'Brain' },
-    ],
-  },
-  {
-    title: 'Campaigns',
-    items: [
-      { label: 'Campaigns', path: '/campaigns', icon: 'Megaphone' },
-      { label: 'Web Push Campaigns', path: '/campaigns/web-push', icon: 'BellRing' },
-      { label: 'Real-Time Messaging', path: '/real-time', icon: 'Zap' },
-    ],
-  },
-  {
-    title: 'Journeys',
-    items: [
-      { label: 'Journeys', path: '/journeys', icon: 'GitBranch' },
-      { label: 'Journey Analytics', path: '/journey-analytics', icon: 'BarChart3' },
     ],
   },
   {
@@ -95,9 +89,6 @@ export const NAV_SECTIONS = [
       { label: 'Marketplace', path: '/data/connectors/marketplace', icon: 'LayoutGrid' },
       { label: 'Pipelines', path: '/data/jobs', icon: 'Workflow' },
       { label: 'Automations', path: '/data/automations', icon: 'Cpu' },
-      { subheader: 'Execute' },
-      { label: 'Job Center', path: '/data/runs', icon: 'Activity' },
-      { label: 'Schedules', path: '/data/schedules', icon: 'Clock' },
     ],
   },
   {
@@ -108,6 +99,12 @@ export const NAV_SECTIONS = [
       { label: 'Channel Performance', path: '/reporting/channels', icon: 'Megaphone' },
       { label: 'Customer Analytics', path: '/reporting/customers', icon: 'PieChart' },
       { label: 'Revenue Attribution', path: '/reporting/revenue', icon: 'IndianRupee' },
+    ],
+  },
+  {
+    title: 'Monitoring',
+    items: [
+      { label: 'Job Factory', path: '/monitoring', icon: 'Activity' },
     ],
   },
   {

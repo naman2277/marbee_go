@@ -104,6 +104,7 @@ export function SendPushActivityConfigurator({
   sources = [],
   sampleRows = [],
   showConfigureButton = true,
+  journeyTz,
 }: {
   activityName: string;
   onActivityNameChange: (label: string) => void;
@@ -119,6 +120,8 @@ export function SendPushActivityConfigurator({
   sampleRows?: Record<string, unknown>[];
   /** The "Configure message" popup button (off where this editor already is the popup). */
   showConfigureButton?: boolean;
+  /** In a journey: dates use the journey's time zone, so none is chosen here. */
+  journeyTz?: string;
 }) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const sourceColumnsQ = useQuery({
@@ -335,7 +338,7 @@ export function SendPushActivityConfigurator({
       {/* Preview */}
       <section className="space-y-2">
         <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Preview</p>
-        <PushDevicePreview content={d} tz={d.personalization_tz} rows={sampleRows} compact />
+        <PushDevicePreview content={d} tz={journeyTz ?? d.personalization_tz} rows={sampleRows} compact journey={Boolean(journeyTz)} />
       </section>
 
       {dialogOpen && createPortal(
@@ -343,6 +346,7 @@ export function SendPushActivityConfigurator({
           config={config}
           columns={columns}
           sampleRows={sampleRows}
+          journeyTz={journeyTz}
           onClose={() => setDialogOpen(false)}
           onApply={(next) => {
             patch(next);
@@ -429,12 +433,14 @@ function PushMessageDialog({
   config,
   columns,
   sampleRows,
+  journeyTz,
   onClose,
   onApply,
 }: {
   config: Config;
   columns: string[];
   sampleRows: Record<string, unknown>[];
+  journeyTz?: string;
   onClose: () => void;
   onApply: (next: Config) => void;
 }) {
@@ -455,14 +461,14 @@ function PushMessageDialog({
         <div className="grid flex-1 gap-6 overflow-y-auto px-6 py-5 md:grid-cols-[minmax(0,1fr)_400px]">
           <div className="min-w-0 space-y-3">
             <MessageFields d={d} onChange={(p) => setD((prev) => ({ ...prev, ...p }))} columns={columns} large />
-            <label className="block">
+            {!journeyTz && <label className="block">
               <span className={labelCls}>Time zone for dates and time</span>
               <select value={d.personalization_tz} onChange={(e) => setD((p) => ({ ...p, personalization_tz: e.target.value }))} className={inputCls}>
                 {(zones.includes(d.personalization_tz) ? zones : [d.personalization_tz, ...zones]).map((z) => (
                   <option key={z} value={z}>{z}</option>
                 ))}
               </select>
-            </label>
+            </label>}
             {problems.length > 0 && (
               <ul className="space-y-1 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
                 {problems.map((p) => (
@@ -473,7 +479,7 @@ function PushMessageDialog({
           </div>
           <div className="md:sticky md:top-0 md:self-start">
             <p className="mb-2 text-xs font-semibold text-slate-700">Preview</p>
-            <PushDevicePreview content={d} tz={d.personalization_tz} rows={sampleRows} />
+            <PushDevicePreview content={d} tz={journeyTz ?? d.personalization_tz} rows={sampleRows} journey={Boolean(journeyTz)} />
           </div>
         </div>
         <div className="flex items-center justify-end gap-2 border-t border-slate-100 px-6 py-3">

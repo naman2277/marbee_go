@@ -455,7 +455,7 @@ export function ActivitiesAndJobs({ journeyId, exec }: { journeyId: string; exec
                 return (
                   <tr key={r.id} className="hover:bg-slate-50">
                     <td className="py-2.5 pl-5 pr-3">
-                      <Link to={`/data/runs/${r.id}`} className="font-mono font-medium text-indigo-700 hover:underline">
+                      <Link to={`/monitoring/runs/${r.id}`} className="font-mono font-medium text-indigo-700 hover:underline">
                         RUN-{r.id.replace(/-/g, '').slice(0, 6).toUpperCase()}
                       </Link>
                     </td>
@@ -494,6 +494,7 @@ export function CampaignDetailsAside({
   journey,
   audit,
   auditLoading,
+  canEdit = true,
   docBusy,
   onViewActivity,
   onUploadDocument,
@@ -503,6 +504,8 @@ export function CampaignDetailsAside({
   journey: JourneyRow;
   audit: AuditLog[];
   auditLoading?: boolean;
+  /** Member may edit campaigns (journeys.write). */
+  canEdit?: boolean;
   docBusy: boolean;
   onViewActivity: () => void;
   onUploadDocument: (file: File) => void;
@@ -566,7 +569,7 @@ export function CampaignDetailsAside({
 
       <Panel
         title="Documents"
-        action={
+        action={canEdit &&
           <button
             onClick={() => fileRef.current?.click()}
             disabled={docBusy}
@@ -597,14 +600,14 @@ export function CampaignDetailsAside({
                   <button onClick={() => onOpenDocument(d)} className="min-w-0 flex-1 truncate text-left text-xs text-slate-700 hover:text-indigo-600">
                     {d.name}
                   </button>
-                  <button
+                  {canEdit && <button
                     onClick={() => onRemoveDocument(d)}
                     className="rounded p-0.5 text-slate-300 opacity-0 hover:text-red-600 focus:opacity-100 group-hover:opacity-100"
                     title="Remove from campaign (file stays in Assets)"
                     aria-label={`Remove ${d.name} from campaign`}
                   >
                     <X className="h-3.5 w-3.5" />
-                  </button>
+                  </button>}
                 </li>
               );
             })}

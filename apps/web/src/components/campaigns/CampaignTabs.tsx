@@ -79,7 +79,7 @@ export function pipelineHref(pipelineId: string, campaignId: string) {
 }
 
 function deliveryOpenHref(d: CampaignDelivery, campaignId: string) {
-  return d.lastRunId ? `/data/runs/${d.lastRunId}` : pipelineHref(d.jobId, campaignId);
+  return d.lastRunId ? `/monitoring/runs/${d.lastRunId}` : pipelineHref(d.jobId, campaignId);
 }
 
 function EmptyNote({ icon: Icon = GitBranch, title, hint, action }: { icon?: typeof GitBranch; title: string; hint: string; action?: React.ReactNode }) {
@@ -273,6 +273,7 @@ export function WorkflowsTab({
   exec,
   linkMissing,
   busyId,
+  canEdit = true,
   onCreate,
   onAttach,
   onToggleSchedule,
@@ -284,6 +285,8 @@ export function WorkflowsTab({
   exec: CampaignExecution;
   linkMissing: boolean;
   busyId: string | null;
+  /** Member may edit campaigns (journeys.write). */
+  canEdit?: boolean;
   onCreate: () => void;
   onAttach: () => void;
   onToggleSchedule: (w: CampaignWorkflow, enabled: boolean) => void;
@@ -303,7 +306,7 @@ export function WorkflowsTab({
     }
   };
   if (linkMissing) return <LinkMissingNote />;
-  const actions = (
+  const actions = canEdit && (
     <>
       <Button variant="secondary" onClick={onAttach} className="text-xs">
         <Link2 className="mr-1.5 h-3.5 w-3.5" /> Attach existing
@@ -314,7 +317,7 @@ export function WorkflowsTab({
     </>
   );
   if (!exec.workflows.length) {
-    return <EmptyNote title="No workflows yet" hint="Workflows are Pipelines. Create one from a campaign template, or attach pipelines you already built." action={actions} />;
+    return <EmptyNote title="No workflows yet" hint={canEdit ? 'Workflows are Pipelines. Create one from a campaign template, or attach pipelines you already built.' : 'The workflows of this campaign appear here.'} action={actions} />;
   }
   const n = exec.workflows.length;
   return (
@@ -380,7 +383,7 @@ export function WorkflowsTab({
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-b-2xl border-t border-slate-100 bg-slate-50/60 px-4 py-2 text-xs">
                   <WorkflowLinks w={w} campaignId={campaignId} />
-                  <WorkflowButtons w={w} busy={busyId === p.id} onToggleSchedule={onToggleSchedule} onDetach={onDetach} onDelete={onDelete} />
+                  {canEdit && <WorkflowButtons w={w} busy={busyId === p.id} onToggleSchedule={onToggleSchedule} onDetach={onDetach} onDelete={onDelete} />}
                 </div>
               </div>
             );
@@ -442,7 +445,7 @@ export function WorkflowsTab({
                         <Link to={pipelineHref(p.id, campaignId)} className="inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold text-indigo-600 hover:bg-indigo-50" title="Open in the Pipeline builder">
                           <ExternalLink className="h-3.5 w-3.5" /> Open
                         </Link>
-                        <WorkflowButtons w={w} busy={busyId === p.id} onToggleSchedule={onToggleSchedule} onDetach={onDetach} onDelete={onDelete} />
+                        {canEdit && <WorkflowButtons w={w} busy={busyId === p.id} onToggleSchedule={onToggleSchedule} onDetach={onDetach} onDelete={onDelete} />}
                       </div>
                     </td>
                   </tr>
@@ -479,7 +482,7 @@ function WorkflowLinks({ w, campaignId }: { w: CampaignWorkflow; campaignId: str
         <ExternalLink className="h-3.5 w-3.5" /> Open
       </Link>
       {w.lastRun && (
-        <Link to={`/data/runs/${w.lastRun.id}`} className="font-semibold text-slate-600 hover:text-slate-900">
+        <Link to={`/monitoring/runs/${w.lastRun.id}`} className="font-semibold text-slate-600 hover:text-slate-900">
           View execution
         </Link>
       )}

@@ -194,8 +194,8 @@ export function InsightsPage() {
           <div className="border-t border-slate-100 px-6 py-4">
             <p className="text-xs text-slate-500">
               Deeper reporting available under{' '}
-              <Link to="/journey-analytics" className="font-medium text-brand-600 hover:underline">
-                Journey Analytics
+              <Link to="/journeys" className="font-medium text-brand-600 hover:underline">
+                Journeys
               </Link>{' '}
               and{' '}
               <Link to="/reporting/channels" className="font-medium text-brand-600 hover:underline">

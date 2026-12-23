@@ -20,11 +20,12 @@ import { fileTriggerRow, runFileSource } from './file-step.ts';
 import { runDecisionStep } from './offer-decide.ts';
 import { runAiStep } from './ai-step.ts';
 import { runReadAudience } from './read-audience.ts';
+import { runDatabaseWrite } from './db-write.ts';
 import {
   filterStepPaths, hasConditions, matchesFilter, pickFields, routeFilterRow, safeColumn, safeSchemaKey, schemaReadable, type FilterGroup,
 } from './read-schema.ts';
 import {
-  aggregateRows, batchRows, dedupeRows, excludeStreams, formatRows, mergeStreams, refusedUrlReason, splitRows, intersectStreams, loadSuppressionFacts, scoreRows, selectFields, splitEligible, suppressRows,
+  aggregateRows, batchRows, dedupeRows, excludeStreams, formatRows, joinPairs, joinRows, engagementSettings, engagementChannelValues, describeEngagement, ENGAGEMENT_STATUSES, mergeStreams, refusedUrlReason, splitRows, splitStreamOutputs, alignColumns, checkSetInputs, intersectStreams, loadSuppressionFacts, scoreRows, selectFields, splitEligible, suppressRows,
   unionStreams, type LookupClient,
 } from './row-steps.ts';
 
@@ -35,7 +36,8 @@ const SOURCE_SCAN_CAP = 250_000;
 
 export type Row = Record<string, unknown>;
 /** `streams`: one batch per incoming link, in link order (set steps need them apart). `rows` is all of them together. */
-export type Dataset = { rows: Row[]; truncated: boolean; streams?: Row[][] };
+/** streamSources: the link each stream came from ("<source step id>:<output id>"), in the order of `streams`. */
+export type Dataset = { rows: Row[]; truncated: boolean; streams?: Row[][]; streamSources?: string[] };
 
 export type ExecContext = {
   supabase: SupabaseClient;
@@ -151,6 +153,26 @@ async function resolveTable(ctx: ExecContext, ref: unknown, mode: 'read' | 'writ
   return def.table_name;
 }
 
+/** Fields and primary key fields of a schema of this workspace (Database Write). Empty = unknown / none. */
+async function schemaFieldInfo(ctx: ExecContext, ref: unknown): Promise<{ columns: string[]; primaryKeys: string[] }> {
+  const none = { columns: [], primaryKeys: [] };
+  const key = safeSchemaKey(str(ref).trim());
+  if (!key) return none;
+  const { data: defs } = await ctx.supabase
+    .from('schema_definitions')
+    .select('id, slug, table_name')
+    .eq('tenant_id', ctx.tenantId)
+    .eq('environment', ctx.environment)
+    .or(`slug.eq."${key}",name.eq."${key}",table_name.eq."${key}"`)
+    .limit(5);
+  const list = (defs ?? []) as Array<{ id: string; slug: string; table_name: string | null }>;
+  const def = list.find((d) => d.slug === key) ?? list.find((d) => d.table_name === key) ?? list[0];
+  if (!def) return none;
+  const { data: fields } = await ctx.supabase.from('schema_fields').select('name, is_primary_key').eq('schema_id', def.id).order('sort_order');
+  const list2 = ((fields ?? []) as Array<{ name: string; is_primary_key: boolean | null }>).filter((f) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name));
+  return { columns: list2.map((f) => f.name), primaryKeys: list2.filter((f) => f.is_primary_key).map((f) => f.name) };
+}
+
 function compare(op: string, left: unknown, right: string): boolean {
   const l = str(left);
   switch (op) {
@@ -220,7 +242,7 @@ export function exportText(rows: Row[], format: string): { text: string; columns
   return { text: rows.length ? `${head}\n${body}` : head, columns, contentType: 'text/csv' };
 }
 
-async function gzip(text: string): Promise<Uint8Array> {
+export async function gzip(text: string): Promise<Uint8Array> {
   const stream = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
@@ -267,12 +289,12 @@ const WEBHOOK_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE', 'GET'];
 
 /**
  * Fill {{field}} / {{row.field}} (plus now, today, run.id) for a webhook, escaped for where it lands:
- * 'json' → JSON string content (write "{{name}}" inside quotes), 'path' → URL-encoded, 'text' → no line breaks
+ * 'json' → JSON string content (write "{{name}}" inside quotes; an object or list outside quotes goes in as JSON, D-084), 'path' → URL-encoded, 'text' → no line breaks
  * (headers, query values; URLSearchParams encodes those).
  */
 export function fillWebhookTemplate(tpl: string, row: Row, run: { runId: string; startedAt: string }, mode: 'json' | 'path' | 'text', vars?: StepVars): string {
   if (!tpl.includes('{{')) return tpl;
-  return tpl.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_m, raw) => {
+  return tpl.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_m, raw, at) => {
     const key = String(raw).trim();
     let v: unknown;
     if (key === 'now') v = new Date().toISOString();
@@ -282,7 +304,10 @@ export function fillWebhookTemplate(tpl: string, row: Row, run: { runId: string;
     else if (key.startsWith('vars.')) v = vars?.get(key.slice(5))?.value ?? '';
     else v = row[key.startsWith('row.') ? key.slice(4) : key];
     const text = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
-    if (mode === 'json') return JSON.stringify(text).slice(1, -1);
+    if (mode === 'json') {
+      const inQuotes = (tpl.slice(0, Number(at)).replace(/\\./g, '').split('"').length - 1) % 2 === 1;
+      return v !== null && typeof v === 'object' && !inQuotes ? text : JSON.stringify(text).slice(1, -1);
+    }
     if (mode === 'path') return encodeURIComponent(text);
     return text.replace(/[\r\n]+/g, ' ');
   });
@@ -298,10 +323,35 @@ function jsonObjectSetting(raw: unknown, label: string): Record<string, string> 
   return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, str(x)]));
 }
 
+/** The JSON a service answered with (at most 64 KB), or null. Never throws: the call itself already succeeded or failed. */
+const MAX_ANSWER_BYTES = 65_536;
+async function readJsonAnswer(res: Response): Promise<unknown> {
+  try {
+    const reader = res.body?.getReader();
+    if (!reader) return null;
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_ANSWER_BYTES) { await reader.cancel(); return null; }
+      parts.push(value);
+    }
+    const all = new Uint8Array(size);
+    let at = 0;
+    for (const p of parts) { all.set(p, at); at += p.byteLength; }
+    return JSON.parse(new TextDecoder().decode(all));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * One call per row to a public URL. URL, query params, header values and the body may use {{field}}.
  * Retries network errors, 429 and 5xx with backoff; a 2xx is success, anything else fails the row.
  * Rows that succeed leave on the default output, failed rows on "failed" with the reason in `_webhook_error`.
+ * save_response (journeys, D-084): the status and JSON answer go on the row as `_webhook_response`.
  * Used by Webhook (action_webhook), the older HTTP Request action (action_http) and target_webhook.
  */
 async function callWebhook(ctx: ExecContext, node: GNode, input: Dataset): Promise<ExecResult> {
@@ -326,6 +376,8 @@ async function callWebhook(ctx: ExecContext, node: GNode, input: Dataset): Promi
     signingKey: signingKey || undefined,
   });
 
+  const keepAnswer = c.save_response === true;
+  const answers = new Map<number, { status: number; body: unknown }>();
   const sendOne = async (row: Row, index: number): Promise<string | null> => {
     let target: URL;
     try {
@@ -348,7 +400,8 @@ async function callWebhook(ctx: ExecContext, node: GNode, input: Dataset): Promi
       if (attempt) await new Promise((r) => setTimeout(r, 250 * 2 ** (attempt - 1)));
       try {
         const res = await fetch(target, { method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
-        await res.body?.cancel();
+        if (keepAnswer) answers.set(index, { status: res.status, body: await readJsonAnswer(res) });
+        else await res.body?.cancel();
         if (res.status >= 200 && res.status < 300) return null;
         last = res.status >= 300 && res.status < 400 ? `HTTP ${res.status} redirect (redirects are not followed)` : `HTTP ${res.status}`;
         if (res.status !== 429 && res.status < 500) return last; // a 4xx won't change on retry
@@ -367,8 +420,9 @@ async function callWebhook(ctx: ExecContext, node: GNode, input: Dataset): Promi
     const batch = input.rows.slice(i, i + concurrency);
     const results = await Promise.all(batch.map((row, k) => sendOne(row, i + k)));
     results.forEach((err, k) => {
-      if (err === null) { sent.push(batch[k]); return; }
-      failed.push({ ...batch[k], _webhook_error: err });
+      const row = answers.has(i + k) ? { ...batch[k], _webhook_response: answers.get(i + k) } : batch[k];
+      if (err === null) { sent.push(row); return; }
+      failed.push({ ...row, _webhook_error: err });
       reasons.set(err, (reasons.get(err) ?? 0) + 1);
     });
   }
@@ -450,6 +504,40 @@ const CUSTOMER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 /** Delivery-log statuses that mean a message really went out (pending/failed/cancelled do not count). */
 const SENT_STATUSES = ['queued', 'sent', 'delivered', 'opened', 'clicked'];
 
+/** Checks a Union / Intersection's inputs: errors stop the step (all listed), warnings go to the log. */
+async function checkedSetInputs(ctx: ExecContext, node: GNode, streams: Dataset['rows'][], step: 'Union' | 'Intersection' | 'Exclusion', sources: string[] = []) {
+  const labels = sources.map((src) => ctx.graph?.nodes.find((n) => n.id === src.split(':')[0])?.label ?? '');
+  const res = checkSetInputs(streams, node.config, step, labels);
+  const errors = res.issues.filter((i) => i.level === 'error');
+  for (const w of res.issues.filter((i) => i.level === 'warn')) await ctx.log('warn', `${step}: ${w.message}`, node.id);
+  if (errors.length) throw new Error(`${step} inputs do not line up: ${errors.map((e) => e.message).join(' ')}`);
+  return res;
+}
+
+/** Each row's customer id (customers.id) for the Engagement step, or null. The match column holds a customer id,
+ *  an email or a mobile number; empty = customer_id, then id, then email. Emails / mobiles are looked up in this
+ *  workspace's customers. */
+async function engagementCustomerIds(ctx: ExecContext, rows: Row[], column: string): Promise<Array<string | null>> {
+  const has = (k: string) => rows.slice(0, 50).some((r) => str(r[k]).trim() !== '');
+  const col = column || (has('customer_id') ? 'customer_id' : has('id') ? 'id' : has('email') ? 'email' : '');
+  if (!col) throw new Error('Engagement: no customer_id, id or email column to find each person. Pick the column in Configure.');
+  const vals = rows.map((r) => str(r[col]).trim());
+  const sample = vals.filter(Boolean).slice(0, 50);
+  const kind = sample.every((v) => CUSTOMER_ID_RE.test(v.toLowerCase())) ? 'id' : sample.some((v) => v.includes('@')) ? 'email' : 'mobile';
+  if (kind === 'id') return vals.map((v) => (CUSTOMER_ID_RE.test(v.toLowerCase()) ? v.toLowerCase() : null));
+  const field = kind === 'email' ? 'email' : 'mobile';
+  const norm = (v: string) => (kind === 'email' ? v.toLowerCase() : v);
+  const wanted = Array.from(new Set(vals.filter(Boolean).map(norm)));
+  const map = new Map<string, string>();
+  for (let i = 0; i < wanted.length; i += 200) {
+    const { data, error } = await ctx.supabase.from('customers').select(`id, ${field}`)
+      .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment).in(field, wanted.slice(i, i + 200)).limit(5000);
+    if (error) throw new Error(`Engagement could not look up customers by ${field}: ${error.message}`);
+    for (const r of (data ?? []) as Row[]) { const k = norm(str(r[field]).trim()); if (k && !map.has(k)) map.set(k, str(r.id).toLowerCase()); }
+  }
+  return vals.map((v) => (v ? map.get(norm(v)) ?? null : null));
+}
+
 const EXECUTORS: Record<string, Executor> = {
   trigger_schedule: async (_c, _n, input) => passthrough(input),
   // Start (D-032): the first step of a campaign; Start or the schedule begins here. Nothing to compute.
@@ -461,11 +549,23 @@ const EXECUTORS: Record<string, Executor> = {
     }
     return passthrough(input);
   },
-  // File Arrival (D-049): one row describing the file that arrived; started by hand it passes through.
-  trigger_file: async (ctx, _n, input) => {
-    const row = fileTriggerRow(ctx.triggerPayload);
-    if (row) return { out: { rows: [row], truncated: false }, recordsIn: 1, recordsOut: 1, recordsFailed: 0 };
-    return passthrough(input);
+  // File Arrival (D-049, D-057): the rows of the file that arrived (CSV / JSON / JSONL, same reader and caps as
+  // the File step). output: 'file_info' keeps the old single row describing the file instead.
+  // Started by hand: the newest matching file in the watch folder, or the input passes through if there is none.
+  trigger_file: async (ctx, node, input) => {
+    const info = fileTriggerRow(ctx.triggerPayload);
+    if (str(node.config.output) === 'file_info') {
+      if (info) return { out: { rows: [info], truncated: false }, recordsIn: 1, recordsOut: 1, recordsFailed: 0 };
+      return passthrough(input);
+    }
+    try {
+      const r = await runFileSource(ctx, { id: node.id, config: { ...node.config, file_source: 'trigger', path: '' } });
+      return { out: { rows: r.rows, truncated: r.truncated }, recordsIn: r.rows.length, recordsOut: r.rows.length, recordsFailed: 0 };
+    } catch (e) {
+      if (info) throw e; // a file started this run: reading it must work
+      await ctx.log('warn', `File Arrival: ${(e as Error).message}; the step passed its input on`, node.id);
+      return passthrough(input);
+    }
   },
   // File (D-049): rows of a CSV / JSON / JSONL file from Files (this workspace only).
   source_file: async (ctx, node) => {
@@ -772,40 +872,34 @@ const EXECUTORS: Record<string, Executor> = {
     return { out: { rows: out, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: out.length, recordsFailed: 0 };
   },
 
+  // Join: the left input with a second incoming link (two links; primary_source picks the left one) or, with one
+  // link, with a schema of this workspace. Match on one or more column pairs; inner / left / right / full.
   transform_join: async (ctx, node, input) => {
-    const table = await resolveTable(ctx, node.config.right_schema);
-    const leftKey = str(node.config.left_key) || 'id';
-    const rightKey = str(node.config.right_key) || 'id';
-    const joinType = str(node.config.join_type) || 'left';
-    const { data } = await ctx.supabase
-      .from(table)
-      .select('*')
-      .eq('tenant_id', ctx.tenantId)
-      .eq('environment', ctx.environment)
-      .limit(ctx.rowCap);
-    const rightIndex = new Map<string, Row[]>();
-    for (const r of (data ?? []) as Row[]) {
-      const k = str(r[rightKey]);
-      (rightIndex.get(k) ?? rightIndex.set(k, []).get(k)!).push(r);
+    let streams = input.streams ?? [input.rows];
+    let sources = input.streamSources ?? [];
+    if (streams.length > 2) throw new Error(`Join takes 1 or 2 incoming links (it has ${streams.length})`);
+    let right: Row[];
+    let rightName: string;
+    let truncated = input.truncated;
+    if (streams.length === 2) {
+      const primary = str(node.config.primary_source);
+      if (primary && sources[1] === primary) { streams = [streams[1], streams[0]]; sources = [sources[1], sources[0]]; }
+      right = streams[1];
+      rightName = ctx.graph?.nodes.find((n) => n.id === sources[1]?.split(':')[0])?.label ?? 'the second input';
+    } else {
+      const table = await resolveTable(ctx, node.config.right_schema);
+      const { data, error } = await ctx.supabase.from(table).select('*')
+        .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment).limit(ctx.rowCap);
+      if (error) throw new Error(`Join: could not read ${str(node.config.right_schema)}: ${error.message}`);
+      right = (data ?? []) as Row[];
+      rightName = str(node.config.right_schema);
+      truncated = truncated || right.length >= ctx.rowCap;
     }
-    const out: Row[] = [];
-    const usedRight = new Set<string>();
-    for (const l of input.rows) {
-      const matches = rightIndex.get(str(l[leftKey])) ?? [];
-      if (matches.length) {
-        for (const r of matches) {
-          usedRight.add(str(r[rightKey]));
-          out.push({ ...r, ...l });
-        }
-      } else if (joinType !== 'inner') {
-        out.push({ ...l });
-      }
-    }
-    if (joinType === 'right') {
-      for (const [k, rows] of rightIndex) if (!usedRight.has(k)) out.push(...rows);
-    }
-    await ctx.log('info', `${joinType} join on ${leftKey}=${rightKey} → ${out.length} rows`, node.id);
-    return { out: { rows: out, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: out.length, recordsFailed: 0 };
+    const left = streams[0];
+    const res = joinRows(left, right, node.config);
+    const on = joinPairs(node.config).map((p) => (p.left === p.right ? p.left : `${p.left}=${p.right}`)).join(' + ');
+    await ctx.log('info', `${str(node.config.join_type) || 'left'} join with ${rightName} on ${on}: ${res.matched} matched, ${res.leftOnly} left only, ${res.rightOnly} right only → ${res.rows.length} rows`, node.id);
+    return { out: { rows: res.rows, truncated }, recordsIn: left.length, recordsOut: res.rows.length, recordsFailed: 0, checkpoint: { matched: res.matched, left_only: res.leftOnly, right_only: res.rightOnly } };
   },
 
   enrich_lookup: async (ctx, node, input) => {
@@ -986,73 +1080,13 @@ const EXECUTORS: Record<string, Executor> = {
     return { out: { rows: input.rows, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: written, recordsFailed: 0 };
   },
 
-  // Database Write (D-032: replaces the removed Write Schema step). Tenant-safe by construction:
-  // existing rows are found by match key inside this tenant only, then updated by their own id;
-  // new rows are plain inserts (a clash errors, it never overwrites). tenant_id/environment come from the run.
-  action_db_write: async (ctx, node, input) => {
-    const table = await resolveTable(ctx, node.config.schema, 'write');
-    const matchKey = safeColumn(node.config.match_key) ?? 'id';
-    const mode = str(node.config.mode) || 'upsert';
-    if (!['upsert', 'merge', 'insert', 'update'].includes(mode)) throw new Error(`Unknown write mode '${mode}'`);
-    const batchSize = Math.min(1000, Math.max(1, Number(node.config.batch_size) || 500));
-    const LOOKUP = 200; // keys per lookup request (keeps the URL short)
-    let inserted = 0, updated = 0, skipped = 0;
-
-    for (let i = 0; i < input.rows.length; i += batchSize) {
-      const batch = input.rows.slice(i, i + batchSize).map((r) => {
-        const row: Row = { ...r, tenant_id: ctx.tenantId, environment: ctx.environment };
-        if (matchKey !== 'id') delete row.id; // an id from an upstream table must not address this one
-        return row;
-      });
-      const keyOf = (r: Row) => {
-        const v = r[matchKey];
-        return v === null || v === undefined || v === '' ? null : String(v);
-      };
-      const keys = [...new Set(batch.map(keyOf).filter((k): k is string => k !== null))];
-      const existing = new Map<string, string>(); // match key -> id of this tenant's row
-      for (let k = 0; k < keys.length; k += LOOKUP) {
-        const { data, error } = await ctx.supabase
-          .from(table)
-          .select(matchKey === 'id' ? 'id' : `id, ${matchKey}`)
-          .eq('tenant_id', ctx.tenantId)
-          .in(matchKey, keys.slice(k, k + LOOKUP));
-        if (error) throw new Error(`Look up ${table}.${matchKey} failed: ${error.message}`);
-        for (const r of (data ?? []) as Row[]) existing.set(String(r[matchKey]), String(r.id));
-      }
-
-      // The same key twice in one batch: the last row wins, the earlier ones are skipped.
-      const lastIndex = new Map<string, number>();
-      batch.forEach((r, idx) => { const k = keyOf(r); if (k !== null) lastIndex.set(k, idx); });
-      const toUpdate: Row[] = [];
-      const toInsert: Row[] = [];
-      for (const [idx, r] of batch.entries()) {
-        const key = keyOf(r);
-        if (key !== null && lastIndex.get(key) !== idx) { skipped++; continue; }
-        const id = key === null ? undefined : existing.get(key);
-        if (id) {
-          if (mode === 'insert') skipped++;
-          else toUpdate.push({ ...r, id });
-        } else if (mode === 'update') {
-          skipped++;
-        } else {
-          toInsert.push(r);
-        }
-      }
-      if (toUpdate.length) {
-        const { error } = await ctx.supabase.from(table).upsert(toUpdate, { onConflict: 'id', ignoreDuplicates: false, defaultToNull: false });
-        if (error) throw new Error(`Update ${table} failed: ${error.message}`);
-        updated += toUpdate.length;
-      }
-      if (toInsert.length) {
-        const { error } = await ctx.supabase.from(table).insert(toInsert, { defaultToNull: false });
-        if (error) throw new Error(`Insert into ${table} failed: ${error.message}`);
-        inserted += toInsert.length;
-      }
-      await ctx.log('debug', `${table}: ${inserted} inserted, ${updated} updated, ${skipped} skipped so far`, node.id);
-    }
-    await ctx.log('info', `Database Write → ${table} (${mode} on ${matchKey}): ${inserted} inserted, ${updated} updated, ${skipped} skipped`, node.id);
-    return { out: { rows: input.rows, truncated: input.truncated }, recordsIn: input.rows.length, recordsOut: inserted + updated, recordsFailed: 0 };
-  },
+  // Database Write (D-032; Configure popup D-058): db-write.ts. Inbound data or a table of this workspace;
+  // insert / update / insert or update / delete, reconcile keys with case option, mapped columns with transforms.
+  action_db_write: (ctx, node, input) => runDatabaseWrite(ctx, node, input, async (schema) => {
+    const table = await resolveTable(ctx, schema, 'write');
+    const info = await schemaFieldInfo(ctx, schema).catch(() => ({ columns: [] as string[], primaryKeys: [] as string[] }));
+    return { table, ...info };
+  }),
 
   target_export: (ctx, node, input) => exportFile(ctx, node, input),
   action_export: (ctx, node, input) => exportFile(ctx, node, input),
@@ -1081,6 +1115,18 @@ const EXECUTORS: Record<string, Executor> = {
   },
 
   transform_split: async (ctx, node, input) => {
+    const streams = splitStreamOutputs(node.config);
+    if (streams) {
+      // Every row goes to every stream; each stream gets its own copies so one branch never changes another's rows.
+      await ctx.log('info', `Copied ${input.rows.length} row(s) to ${streams.length} streams: ${streams.map((s) => s.label).join(', ')}`, node.id);
+      return {
+        out: { rows: input.rows, truncated: input.truncated },
+        branches: Object.fromEntries(streams.map((s) => [s.id, { rows: input.rows.map((r) => ({ ...r })), truncated: input.truncated }])),
+        recordsIn: input.rows.length,
+        recordsOut: input.rows.length,
+        recordsFailed: 0,
+      };
+    }
     const { match, other } = splitRows(input.rows, node.config);
     await ctx.log('info', `Split on "${str(node.config.field)}": ${match.length} match, ${other.length} other`, node.id);
     return {
@@ -1104,22 +1150,44 @@ const EXECUTORS: Record<string, Executor> = {
     await ctx.log('info', `Formatted "${str(node.config.field)}" (${str(node.config.operation) || 'lowercase'}) on ${rows.length} row(s)`, node.id);
     return rowsResult(input, rows);
   },
+  // Union / Intersection: inputs are checked first (identity column, field names, value types, strict columns).
+  // Union: exactly two inputs with the same structure; the primary input's row wins when a person is in both.
   set_union: async (ctx, node, input) => {
-    const streams = input.streams ?? [input.rows];
-    const { rows, duplicates } = unionStreams(streams, node.config);
-    await ctx.log('info', `Union of ${streams.length} input(s): ${rows.length} row(s)${duplicates ? `, ${duplicates} duplicate(s) removed` : ''}`, node.id);
+    let streams = input.streams ?? [input.rows];
+    let sources = input.streamSources ?? [];
+    if (streams.length !== 2) throw new Error(`Union takes exactly 2 incoming links (it has ${streams.length})`);
+    const primary = str(node.config.primary_source);
+    if (primary && sources[1] === primary) { streams = [streams[1], streams[0]]; sources = [sources[1], sources[0]]; }
+    const { keys, issues, columns } = await checkedSetInputs(ctx, node, streams, 'Union', sources);
+    const res = unionStreams(streams, { ...node.config, key_fields: keys });
+    const rows = alignColumns(res.rows, columns);
+    await ctx.log('info', `Union of ${streams.length} input(s)${keys.length ? ` by ${keys.join(', ')}` : ''}: ${rows.length} row(s)${res.duplicates ? `, ${res.duplicates} duplicate(s) removed` : ''}${issues.length ? ` · ${issues.length} warning(s)` : ''}`, node.id);
     return rowsResult(input, rows);
   },
+  // Intersection: exactly two inputs with the same structure; only the people found in both go ahead, with the
+  // primary input's row.
   set_intersection: async (ctx, node, input) => {
-    const streams = input.streams ?? [input.rows];
-    const rows = intersectStreams(streams, node.config);
-    await ctx.log('info', `Intersection of ${streams.length} inputs: ${rows.length} of ${streams[0].length} row(s) are in all of them`, node.id);
+    let streams = input.streams ?? [input.rows];
+    let sources = input.streamSources ?? [];
+    if (streams.length !== 2) throw new Error(`Intersection takes exactly 2 incoming links (it has ${streams.length})`);
+    const primary = str(node.config.primary_source);
+    if (primary && sources[1] === primary) { streams = [streams[1], streams[0]]; sources = [sources[1], sources[0]]; }
+    const { keys, issues, columns } = await checkedSetInputs(ctx, node, streams, 'Intersection', sources);
+    const rows = alignColumns(intersectStreams(streams, { ...node.config, key_fields: keys }), columns);
+    await ctx.log('info', `Intersection of ${streams.length} inputs by ${keys.join(', ')}: ${rows.length} of ${streams[0].length} row(s) are in all of them${issues.length ? ` · ${issues.length} warning(s)` : ''}`, node.id);
     return rowsResult(input, rows);
   },
+  // Exclusion: exactly two inputs; the primary set minus anyone found in the exclusion set (same identity columns).
+  // Removed people go to the "excluded" output.
   set_exclusion: async (ctx, node, input) => {
-    const streams = input.streams ?? [input.rows];
-    const { kept, excluded } = excludeStreams(streams, node.config);
-    await ctx.log('info', `Exclusion: kept ${kept.length}, removed ${excluded.length} found in the other input(s)`, node.id);
+    let streams = input.streams ?? [input.rows];
+    let sources = input.streamSources ?? [];
+    if (streams.length !== 2) throw new Error(`Exclusion takes exactly 2 incoming links: the primary set and the exclusion set (it has ${streams.length})`);
+    const primary = str(node.config.primary_source);
+    if (primary && sources[1] === primary) { streams = [streams[1], streams[0]]; sources = [sources[1], sources[0]]; }
+    const { keys } = await checkedSetInputs(ctx, node, streams, 'Exclusion', sources);
+    const { kept, excluded } = excludeStreams(streams, { ...node.config, key_fields: keys });
+    await ctx.log('info', `Exclusion by ${keys.join(' + ')}: kept ${kept.length}, removed ${excluded.length} found in the exclusion set`, node.id);
     return {
       out: { rows: kept, truncated: input.truncated },
       branches: { excluded: { rows: excluded, truncated: input.truncated } },
@@ -1204,6 +1272,70 @@ const EXECUTORS: Record<string, Executor> = {
       recordsOut: pass.length,
       recordsFailed: 0,
       checkpoint: { suppressed: suppressed.length, by_reason: byReason },
+    };
+  },
+
+  // Engagement: people who received / clicked messages (customer_delivery_log) in a time window, by campaign and
+  // channel. Engaged → first output; everyone else → Not engaged (the complement).
+  decision_engagement: async (ctx, node, input) => {
+    const set = engagementSettings(node.config);
+    const ids = await engagementCustomerIds(ctx, input.rows, set.matchColumn);
+    const known = Array.from(new Set(ids.filter((x): x is string => Boolean(x))));
+    // Campaigns: picked ones plus those whose name contains the typed text.
+    let campaigns = [...set.campaignIds];
+    let textMatched = 0;
+    if (set.campaignText) {
+      const like = `%${set.campaignText.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      const { data, error } = await ctx.supabase.from('journeys').select('id, settings')
+        .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment).ilike('name', like).limit(500);
+      if (error) throw new Error(`Engagement could not look up campaigns: ${error.message}`);
+      const found = ((data ?? []) as Row[]).filter((j) => str((j.settings as Row | null)?.journey_type) === 'campaign').map((j) => str(j.id));
+      textMatched = found.length;
+      campaigns = Array.from(new Set([...campaigns, ...found]));
+    }
+    const campaignFilter = set.campaignIds.length > 0 || set.campaignText !== '';
+    // Delivery name text: only deliveries whose name contains it (inside the campaigns above, if any).
+    let deliveries: string[] = [];
+    if (set.deliveryText && !(campaignFilter && campaigns.length === 0)) {
+      const like = `%${set.deliveryText.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      let dq = ctx.supabase.from('deliveries').select('id')
+        .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment).ilike('name', like).limit(2000);
+      if (campaigns.length) dq = dq.in('campaign_id', campaigns);
+      const { data, error } = await dq;
+      if (error) throw new Error(`Engagement could not look up deliveries: ${error.message}`);
+      deliveries = ((data ?? []) as Row[]).map((d) => str(d.id));
+    }
+    const noCampaign = (campaignFilter && campaigns.length === 0) || (set.deliveryText !== '' && deliveries.length === 0);
+    const counts = new Map<string, number>();
+    if (!noCampaign) {
+      for (let i = 0; i < known.length; i += 200) {
+        let q = ctx.supabase.from('customer_delivery_log').select('customer_id')
+          .eq('tenant_id', ctx.tenantId).eq('environment', ctx.environment)
+          .in('customer_id', known.slice(i, i + 200)).in('status', ENGAGEMENT_STATUSES[set.action])
+          .gte('timestamp', set.from).limit(100_000);
+        if (set.to) q = q.lte('timestamp', set.to);
+        if (set.channels.length) q = q.in('channel', engagementChannelValues(set.channels));
+        if (deliveries.length) q = q.in('delivery_id', deliveries);
+        else if (campaigns.length) q = q.in('campaign_id', campaigns);
+        const { data, error } = await q;
+        if (error) throw new Error(`Engagement could not read message history: ${error.message}`);
+        for (const r of (data ?? []) as Row[]) { const id = str(r.customer_id).toLowerCase(); counts.set(id, (counts.get(id) ?? 0) + 1); }
+      }
+    }
+    const engaged: Row[] = [];
+    const notEngaged: Row[] = [];
+    input.rows.forEach((row, i) => {
+      const n = ids[i] ? counts.get(ids[i] as string) ?? 0 : 0;
+      const out: Row = set.saveAs ? { ...row, [set.saveAs]: n } : row;
+      (n >= set.minCount ? engaged : notEngaged).push(out);
+    });
+    const unknown = ids.filter((x) => !x).length;
+    await ctx.log('info', `Engagement: ${describeEngagement(node.config)} → ${engaged.length} engaged, ${notEngaged.length} not engaged${set.campaignText ? ` (${textMatched} campaign(s) named "${set.campaignText}")` : ''}${set.deliveryText ? ` (${deliveries.length} deliveries named "${set.deliveryText}")` : ''}${unknown ? `, ${unknown} row(s) not linked to a customer` : ''}`, node.id);
+    return {
+      out: { rows: engaged, truncated: input.truncated },
+      branches: { engaged: { rows: engaged, truncated: input.truncated }, not_engaged: { rows: notEngaged, truncated: input.truncated } },
+      recordsIn: input.rows.length, recordsOut: engaged.length, recordsFailed: 0,
+      checkpoint: { engaged: engaged.length, not_engaged: notEngaged.length, unknown },
     };
   },
 

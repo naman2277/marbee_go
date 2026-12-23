@@ -53,6 +53,26 @@ export const LINKED_FIELDS: MemberField[] = [
 
 export const DEFAULT_MEMBER_COLUMNS = ['name', 'email', 'mobile', 'city', 'country', 'updated_at'];
 
+const PUSH = 'Web Push subscriber';
+/** Members of a Web Push Subscriber audience are devices: their own columns, then the known customer's (sql/177). */
+export const PUSH_MEMBER_FIELDS: MemberField[] = [
+  { key: 'push.browser', label: 'Browser', type: 'text', group: PUSH },
+  { key: 'push.os', label: 'Operating system', type: 'text', group: PUSH },
+  { key: 'push.device', label: 'Device type', type: 'text', group: PUSH },
+  { key: 'push.site', label: 'Website', type: 'text', group: PUSH },
+  { key: 'push.can_receive', label: 'Can receive', type: 'bool', group: PUSH },
+  { key: 'push.known', label: 'Known customer', type: 'bool', group: PUSH },
+  { key: 'push.subscription_status', label: 'Subscription status', type: 'text', group: PUSH },
+  { key: 'push.permission_status', label: 'Browser permission', type: 'text', group: PUSH },
+  { key: 'push.created_at', label: 'Subscribed on', type: 'date', group: PUSH },
+  { key: 'push.last_seen', label: 'Last active', type: 'date', group: PUSH },
+  { key: 'push.token_invalidated_at', label: 'Stopped working on', type: 'date', group: PUSH },
+  { key: 'push.ecid', label: 'Browser ID', type: 'text', group: PUSH },
+  { key: 'push.token_end', label: 'Push token (end)', type: 'text', group: PUSH },
+  ...MEMBER_FIELDS.map((f) => ({ ...f, group: f.group === 'Profile' ? 'Customer profile' : f.group })),
+];
+export const DEFAULT_PUSH_COLUMNS = ['name', 'push.browser', 'push.os', 'push.device', 'push.can_receive', 'push.created_at', 'push.last_seen'];
+
 export type MemberFilterOp = 'contains' | 'equals' | 'is_empty' | 'not_empty' | 'is_true' | 'is_false' | 'after' | 'before' | 'gte' | 'lte';
 export type MemberFilter = { field: string; op: MemberFilterOp; value?: string };
 export type MemberSort = { field: string; dir: 'asc' | 'desc' };
@@ -87,11 +107,13 @@ export function safeSearch(q: string): string {
 }
 
 const FIELD_KEYS = new Set(MEMBER_FIELDS.map((f) => f.key));
+// Same labels and types as MEMBER_FIELDS, plus the push.* ones.
+const ANY_FIELD = PUSH_MEMBER_FIELDS;
 
 /** Keep only known fields and valid operators (column prefs and filters come from localStorage / the UI). */
-export function cleanFilters(filters: MemberFilter[]): MemberFilter[] {
+export function cleanFilters(filters: MemberFilter[], fields = MEMBER_FIELDS): MemberFilter[] {
   return filters.filter((f) => {
-    const field = MEMBER_FIELDS.find((x) => x.key === f.field);
+    const field = fields.find((x) => x.key === f.field);
     if (!field) return false;
     const op = opsFor(field.type).find((o) => o.key === f.op);
     if (!op) return false;
@@ -102,22 +124,22 @@ export function cleanFilters(filters: MemberFilter[]): MemberFilter[] {
   });
 }
 
-export function cleanColumns(cols: unknown, kept: string[] = []): string[] {
-  const ok = new Set(['name', ...FIELD_KEYS, ...LINKED_FIELDS.map((f) => `m:${f.key}`), ...kept.map((k) => `sheet:${k}`)]);
+export function cleanColumns(cols: unknown, kept: string[] = [], fields = MEMBER_FIELDS, defaults = DEFAULT_MEMBER_COLUMNS): string[] {
+  const ok = new Set(['name', ...fields.map((f) => f.key), ...LINKED_FIELDS.map((f) => `m:${f.key}`), ...kept.map((k) => `sheet:${k}`)]);
   const list = Array.isArray(cols) ? cols.filter((c): c is string => typeof c === 'string' && ok.has(c)) : [];
-  return list.length ? [...new Set(list)] : DEFAULT_MEMBER_COLUMNS;
+  return list.length ? [...new Set(list)] : defaults;
 }
 
 export function columnLabel(col: string): string {
   if (col === 'name') return 'Name';
   if (col.startsWith('sheet:')) return col.slice(6);
   if (col.startsWith('m:')) return LINKED_FIELDS.find((f) => `m:${f.key}` === col)?.label ?? col.slice(2);
-  return MEMBER_FIELDS.find((f) => f.key === col)?.label ?? col;
+  return ANY_FIELD.find((f) => f.key === col)?.label ?? col;
 }
 
 export function formatCell(col: string, v: unknown): string {
   if (v === null || v === undefined || v === '') return '—';
-  const type = (col.startsWith('m:') ? LINKED_FIELDS.find((f) => `m:${f.key}` === col) : MEMBER_FIELDS.find((f) => f.key === col))?.type;
+  const type = (col.startsWith('m:') ? LINKED_FIELDS.find((f) => `m:${f.key}` === col) : ANY_FIELD.find((f) => f.key === col))?.type;
   if (type === 'number') return Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
   if (type === 'bool') return v ? 'Yes' : 'No';
   if (type === 'date') {
@@ -131,7 +153,38 @@ export function formatCell(col: string, v: unknown): string {
 // Query
 // ---------------------------------------------------------------------------
 
-export type MemberRow = Record<string, unknown> & { id: string; sheet?: Record<string, string> | null; metrics?: Record<string, unknown> | null };
+export type MemberRow = Record<string, unknown> & { id: string; customer_id?: string | null; sheet?: Record<string, string> | null; metrics?: Record<string, unknown> | null };
+
+/** One page of the devices in a Web Push Subscriber audience (sql/177). */
+export async function fetchPushMemberPage(opts: {
+  tenantId: string;
+  environment: string;
+  audienceId: string;
+  search: string;
+  filters: MemberFilter[];
+  sort: MemberSort;
+  page: number;
+  pageSize: number;
+}): Promise<{ rows: MemberRow[]; total: number }> {
+  const { supabase } = await import('./supabase');
+  const { data, error } = await supabase.rpc('push_audience_members', {
+    p_tenant_id: opts.tenantId,
+    p_environment: opts.environment,
+    p_audience_id: opts.audienceId,
+    p_search: opts.search,
+    p_filters: cleanFilters(opts.filters, PUSH_MEMBER_FIELDS),
+    p_sort: opts.sort.field,
+    p_dir: opts.sort.dir,
+    p_limit: opts.pageSize,
+    p_offset: Math.max(0, opts.page) * opts.pageSize,
+  });
+  if (error?.code === 'PGRST202' || error?.code === '42883') throw new Error('Run SQL 177 first (supabase/sql/177_push_audience_members.sql)');
+  if (error) throw new Error(error.message.replace(/^AUD_\w+: /, ''));
+  return data as { rows: MemberRow[]; total: number };
+}
+
+/** Browser-evaluated members sent to the table at most (keeps the request URL small). */
+export const MAX_BROWSER_MEMBERS = 200;
 
 export async function fetchAudienceMemberPage(opts: {
   audienceId: string;
@@ -141,17 +194,24 @@ export async function fetchAudienceMemberPage(opts: {
   sort: MemberSort;
   page: number;
   pageSize: number;
+  /** Members worked out in the browser (audiences the server can't run yet); otherwise the server's list. */
+  memberIds?: string[];
 }): Promise<{ rows: MemberRow[]; total: number }> {
   const { supabase } = await import('./supabase');
   const cols = ['id', ...MEMBER_FIELDS.map((f) => f.key)].join(', ');
   const embed =
     `, customer_metrics(${LINKED_FIELDS.map((f) => f.key).join(', ')})` +
     (opts.isList ? ', audience_list_members(attrs, audience_id)' : '');
-  // Members = the server's member list (inner join); RLS keeps it to the caller's workspace.
-  let q = supabase
-    .from('customers')
-    .select(`${cols}, cohort_members!inner(cohort_id)${embed}`, { count: 'exact' })
-    .eq('cohort_members.cohort_id', opts.audienceId);
+  // Members = the server's member list (inner join), or the browser-evaluated ids; RLS keeps both to the
+  // caller's workspace.
+  const ids = opts.memberIds?.filter((v) => /^[0-9a-f-]{36}$/i.test(v)).slice(0, MAX_BROWSER_MEMBERS);
+  if (opts.memberIds && !ids?.length) return { rows: [], total: 0 };
+  let q = ids
+    ? supabase.from('customers').select(`${cols}${embed}`, { count: 'exact' }).in('id', ids)
+    : supabase
+        .from('customers')
+        .select(`${cols}, cohort_members!inner(cohort_id)${embed}`, { count: 'exact' })
+        .eq('cohort_members.cohort_id', opts.audienceId);
   if (opts.isList) q = q.eq('audience_list_members.audience_id', opts.audienceId);
 
   const s = safeSearch(opts.search);

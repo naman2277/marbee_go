@@ -18,13 +18,15 @@ export type ScheduleRow = {
   last_run_at: string | null;
   current_version: number;
   status: string;
+  /** Set when the workflow belongs to a campaign: changing it needs journeys.write (sql/182). */
+  campaign_id: string | null;
   lastRunStatus: string | null;
 };
 
 async function fetchSchedules(tenantId: string, environment: string): Promise<ScheduleRow[]> {
   const { data: jobs } = await supabase
     .from('data_jobs')
-    .select('id, name, schedule_cron, schedule_enabled, schedule_tz, next_run_at, last_run_at, current_version, status')
+    .select('id, name, schedule_cron, schedule_enabled, schedule_tz, next_run_at, last_run_at, current_version, status, campaign_id')
     .eq('tenant_id', tenantId)
     .eq('environment', environment)
     .not('schedule_cron', 'is', null)
@@ -79,11 +81,13 @@ export function useToggleSchedule() {
   return useMutation({
     mutationFn: async ({ id, enabled, cron, tz }: { id: string; enabled: boolean; cron: string; tz?: string }) => {
       const next = enabled ? cronNext(cron, new Date(), tz || 'UTC')?.toISOString() ?? null : null;
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from('data_jobs')
         .update({ schedule_enabled: enabled, next_run_at: next })
-        .eq('id', id);
+        .eq('id', id)
+        .select('id');
       if (error) throw error;
+      if (!data?.length) throw new Error('The schedule was not changed: you do not have permission.');
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['pipeline-schedules'] }),
   });

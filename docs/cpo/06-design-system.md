@@ -19,6 +19,8 @@
 7. **Progressive disclosure:** advanced settings collapsed; defaults that work.
 8. Accessible: WCAG AA contrast, keyboard reachable, visible focus, labels on icon buttons.
 9. Responsive: desktop-first app (marketers work on laptops); lists and dashboards usable at tablet width; public pages (forms, landing, preference centre) mobile-first.
+10. **Section banner** (loyalty and decisions, D-077): one dark indigo banner with icon, title, main action and the areas of the section. Forms open full screen (D-078),
+    cross at the top right, with a live preview beside them. Shared pieces: `components/loyalty/kit.tsx` and `visuals.tsx`. Reuse them; do not copy them.
 
 ## 3. Tokens (to adopt)
 

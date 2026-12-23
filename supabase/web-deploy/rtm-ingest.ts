@@ -5,7 +5,7 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 
-// ---- _shared/rtm.ts ----------------------------------
+// ---- _shared/rtm.ts --------------------------------------------
 // Shared logic for the Real-Time Messages engine: payload validation, a
 // sandboxed template renderer (Handlebars subset), and filter evaluation.
 // Used by rtm-ingest (validation) and rtm-worker (render + filters).
@@ -266,7 +266,7 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-// ---- _shared/rtm-process.ts ------------------------------------------------------------------
+// ---- _shared/rtm-process.ts ------------------------------------
 // Real-Time Messages — the processing pipeline.
 // One entry point: processMessage(supabase, messageId). Runs match → resolve →
 // render → guardrails → send → track, writing the full trace back to rtm_messages.
@@ -561,7 +561,7 @@ async function bumpUsage(
   });
 }
 
-// ---- rtm-ingest/index.ts ---------------------------------------------------------------------
+// ---- rtm-ingest/index.ts ---------------------------------------
 // Real-Time Messages — public ingest endpoint.
 //
 //   POST /functions/v1/rtm-ingest        → the "POST /v1/messages" surface

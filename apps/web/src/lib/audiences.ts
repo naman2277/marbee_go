@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { fetchSchemasWithFields, type SchemaWithFields } from './fetch-schemas';
+import { fetchPushAudiences, isPushSchema } from './push-audiences';
 import { fetchSchemaRows } from './schema-records';
 import { SCHEMA_TABLE_CONFIG, listAvailableDataFields } from './schema-data';
 import {
@@ -702,6 +703,7 @@ export async function updateAudience(
     auto_refresh: boolean;
     refresh_cron: string | null;
     last_refreshed_at: string;
+    refresh_error: null;
   }>,
 ) {
   const prev = await fetchAudience(id);
@@ -714,7 +716,7 @@ export async function updateAudience(
   if (error) throw error;
   const updated = normalizeAudience(data);
   const auditKeys = Object.keys(patch).filter(
-    (k) => !['member_count', 'last_refreshed_at'].includes(k),
+    (k) => !['member_count', 'last_refreshed_at', 'refresh_error'].includes(k),
   );
   if (prev && auditKeys.length) {
     void logAudit({
@@ -867,7 +869,10 @@ export async function refreshAudience(
   const schemas = await fetchSchemasWithFields(tenantId, environment);
   const schema = schemas.find((s) => s.slug === audience.schema_slug);
   if (!schema) return audience.member_count;
-  const total = (
+  // Push devices are counted on the server too (sql/176); the browser count is the fallback.
+  const push = isPushSchema(audience.schema_slug) ? (await fetchPushAudiences(tenantId, environment, audience.id).catch(() => null))?.[0] : null;
+  if (push?.error) throw new Error(push.error);
+  const total = push?.devices ?? (
     await evaluateAudienceMembers({
       tenantId,
       environment,
@@ -881,6 +886,7 @@ export async function refreshAudience(
   await updateAudience(audience.id, {
     member_count: total,
     last_refreshed_at: now,
+    ...(push && !push.error ? { refresh_error: null } : {}),
   });
 
   try {

@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, ArrowDown, ArrowUp, FileSpreadsheet, Pencil, RefreshCw, SlidersHorizontal, Sparkles, Target, Trash2, Zap } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowUp, FileSpreadsheet, MonitorSmartphone, Pencil, RefreshCw, SlidersHorizontal, Sparkles, Target, Trash2, Users, Zap } from 'lucide-react';
 import { DeleteConfirmModal } from '@/components/journeys/DeleteConfirmModal';
 import { SelectCheckbox } from '@/components/bulk/SelectCheckbox';
 import { cronLabel, formatRelativeTime, type Audience } from '@/lib/audiences';
+import { isPushSchema, pushAudienceText, type PushAudience } from '@/lib/push-audiences';
 import { cn } from '@/lib/utils';
 import { AudienceSizeSparkline } from './AudienceSizeSparkline';
 
@@ -23,6 +24,7 @@ const iconBtn =
 export function AudienceTable({
   audiences,
   trends,
+  pushStats,
   isSelected,
   onToggle,
   onToggleAll,
@@ -34,6 +36,8 @@ export function AudienceTable({
 }: {
   audiences: Audience[];
   trends?: Record<string, number[]>;
+  /** Live numbers of audiences made of push devices, by audience id. */
+  pushStats?: Record<string, PushAudience>;
   isSelected: (id: string) => boolean;
   onToggle?: (id: string) => void;
   onToggleAll?: () => void;
@@ -83,6 +87,7 @@ export function AudienceTable({
               )}
               {head('name', 'Audience')}
               <th className="px-4 py-2.5 font-medium">Type</th>
+              <th className="px-4 py-2.5 font-medium">Linked to</th>
               {head('members', 'Members', 'text-right')}
               <th className="px-4 py-2.5 font-medium">Trend · 30d</th>
               <th className="px-4 py-2.5 font-medium">Refresh</th>
@@ -94,6 +99,8 @@ export function AudienceTable({
             {rows.map((a) => {
               const t = typeOf(a);
               const Icon = t.icon;
+              const push = isPushSchema(a.schema_slug);
+              const stat = push ? pushStats?.[a.id] : undefined;
               const detail = `/customers/audiences/${a.id}`;
               return (
                 <tr key={a.id} className={cn('border-b border-slate-50 transition hover:bg-slate-50/60', isSelected(a.id) && 'bg-brand-50/40')}>
@@ -112,12 +119,20 @@ export function AudienceTable({
                       {t.label}
                     </span>
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-right text-base font-bold tabular-nums text-slate-900">
-                    {(a.member_count ?? 0).toLocaleString()}
+                  <td className="whitespace-nowrap px-4 py-3 text-xs font-medium text-slate-600">
+                    <span className="inline-flex items-center gap-1.5">
+                      {push ? <MonitorSmartphone className="h-3.5 w-3.5 text-slate-400" /> : <Users className="h-3.5 w-3.5 text-slate-400" />}
+                      {push ? 'Web Push Subscriber' : ['customer', 'customers'].includes(a.schema_slug || 'customer') ? 'Customer' : a.schema_slug.replace(/_/g, ' ')}
+                    </span>
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-900">
+                    <span className="text-base font-bold">{(stat?.devices ?? a.member_count ?? 0).toLocaleString()}</span>
+                    {push && <span className="ml-1 text-xs text-slate-500">devices</span>}
+                    {stat && <p className={cn('text-[11px]', stat.error ? 'text-rose-700' : 'text-slate-500')}>{stat.error ?? pushAudienceText(stat)}</p>}
                   </td>
                   <td className="px-4 py-3"><AudienceSizeSparkline points={trends?.[a.id]} /></td>
                   <td className="whitespace-nowrap px-4 py-3">
-                    {a.refresh_error ? (
+                    {a.refresh_error && !(stat && !stat.error) ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-700" title={a.refresh_error}>
                         <AlertTriangle className="h-3 w-3" /> Failed
                       </span>
@@ -130,7 +145,7 @@ export function AudienceTable({
                     )}
                   </td>
                   <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-500">
-                    {a.last_refreshed_at ? formatRelativeTime(a.last_refreshed_at) : 'Not counted yet'}
+                    {stat && !stat.error ? 'Live' : a.last_refreshed_at ? formatRelativeTime(a.last_refreshed_at) : 'Not counted yet'}
                   </td>
                   <td className="whitespace-nowrap px-4 py-3">
                     <div className="flex items-center justify-end">

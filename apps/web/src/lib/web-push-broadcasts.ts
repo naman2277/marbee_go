@@ -1,10 +1,8 @@
 // Web Push broadcasts (D-026): thin client over the SQL 97 functions. All targeting, caps,
-// exclusions and sending happen on the server; the browser only resolves a Marbee audience to
-// customer ids (today's audience engine runs in the browser over at most API_ROW_CAP customers).
+// exclusions and sending happen on the server, audiences included (SQL 176).
 import { supabase } from './supabase';
 import type { WebPushContent } from './content-templates';
-import { evaluateAudienceMembers, fetchServerAudienceMemberIds, type Audience } from './audiences';
-import { fetchSchemasWithFields } from './fetch-schemas';
+import type { ConditionGroup, Exclusion } from './broadcast-targeting';
 
 export type BroadcastFilter = {
   browsers?: string[];
@@ -15,12 +13,19 @@ export type BroadcastFilter = {
   subscribed_within_days?: number;
   active_within_days?: number;
   linked?: 'any' | 'linked' | 'anonymous';
+  /** An audience on the Web Push Subscriber schema (SQL 176); worked out again on the server for the count and the send. */
+  audience_id?: string;
+  /** Subscriber (push.*) and customer rules, nested AND / OR; customer rules match known devices only. */
+  conditions?: ConditionGroup;
+  /** Devices to leave out (SQL 173); applied by the server in both the count and the send. */
+  exclusions?: Pick<Exclusion, 'kind' | 'channels' | 'window'>[];
 };
 
 export type AudienceChoice =
   | { kind: 'all' }
   | { kind: 'filter'; filter: BroadcastFilter }
-  | { kind: 'audience'; audienceId: string; audienceName: string };
+  | { kind: 'audience'; audienceId: string; audienceName: string }
+  | { kind: 'custom'; conditions: ConditionGroup };
 
 export type AudienceCount = {
   devices: number;
@@ -29,6 +34,11 @@ export type AudienceCount = {
   excluded: number;
   daily_cap: number;
   cap_remaining: number;
+  /** SQL 173: devices removed by each exclusion, in order, and distinct known customers left. Missing before it is run. */
+  removed?: number[];
+  /** SQL 176: this database applies subscriber audiences and custom conditions on the subscriber schema. */
+  push_schema?: boolean;
+  customers?: number;
 };
 
 export type BroadcastRow = {
@@ -39,7 +49,7 @@ export type BroadcastRow = {
   scheduled_at: string | null;
   created_at: string;
   cancelled_at: string | null;
-  result: { queued?: number; devices?: number; excluded?: number; capped?: number };
+  result: { queued?: number; devices?: number; excluded?: number; capped?: number; preparing?: boolean; problem?: string; with_offer?: number; without_offer?: number; control?: number };
   status: 'scheduled' | 'sending' | 'sent' | 'cancelled';
   folder_path: string;
   created_by: string | null;
@@ -66,17 +76,36 @@ export function toPushPayload(c: WebPushContent): Record<string, unknown> {
 }
 
 export function filterFor(choice: AudienceChoice): BroadcastFilter {
+  if (choice.kind === 'audience') return { audience_id: choice.audienceId };
+  if (choice.kind === 'custom') return { conditions: choice.conditions };
   return choice.kind === 'filter' ? choice.filter : {};
 }
 
 export function describeAudience(a: Record<string, unknown>): string {
   const siteNames = Array.isArray(a.siteNames) ? (a.siteNames as string[]) : [];
-  const base = describeWho(a);
+  const left = Array.isArray(a.exclusions) ? a.exclusions.length : 0;
+  const base = `${describeWho(a)}${left ? ` · ${left} exclusion${left === 1 ? '' : 's'}` : ''}`;
   return siteNames.length ? `${base} · on ${siteNames.join(', ')}` : base;
+}
+
+/** The "Filtered" choice in words: values of one filter are OR, different filters are AND. */
+export function describePushFilter(f: BroadcastFilter): string {
+  const parts = [
+    f.browsers?.length && `Browser is ${f.browsers.join(' OR ')}`,
+    f.devices?.length && `Device is ${f.devices.join(' OR ')}`,
+    f.os?.length && `Operating system is ${f.os.join(' OR ')}`,
+    f.subscribed_within_days && `Subscribed in the last ${f.subscribed_within_days} days`,
+    f.active_within_days && `Active in the last ${f.active_within_days} days`,
+    f.linked === 'linked' && 'Known customer',
+    f.linked === 'anonymous' && 'Anonymous visitor',
+  ].filter(Boolean) as string[];
+  if (!parts.length) return 'Everyone who subscribed to web push';
+  return `Subscribers where ${parts.map((p) => (parts.length > 1 && p.includes(' OR ') ? `(${p})` : p)).join(' AND ')}`;
 }
 
 function describeWho(a: Record<string, unknown>): string {
   if (a.kind === 'audience') return `Audience: ${String(a.audienceName ?? 'audience')}`;
+  if (a.kind === 'custom') return 'Custom conditions';
   if (a.kind === 'filter') {
     const f = (a.filter ?? {}) as BroadcastFilter;
     const parts: string[] = [];
@@ -91,8 +120,6 @@ function describeWho(a: Record<string, unknown>): string {
   return 'All subscribers';
 }
 
-/** The Supabase API returns at most this many rows per request (supabase/config.toml max_rows). */
-export const API_ROW_CAP = 1000;
 
 /** Personalisation tokens can't be rendered: one message goes to every device, many anonymous.
  *  Checks everything that is sent — title, body, button labels and all URLs. */
@@ -100,62 +127,30 @@ export function hasTokens(payload: Record<string, unknown>): boolean {
   return /\{\{/.test(JSON.stringify(payload));
 }
 
-/**
- * Customer ids of a Marbee audience (customer-schema audiences only), from the server engine's
- * kept member list (up to 100,000). Without the engine, the browser evaluation is used and
- * `truncated` = it could not read every customer, so the composer refuses to send (TD-31).
- */
-export async function resolveAudienceCustomerIds(
-  tenantId: string,
-  environment: string,
-  audience: Audience,
-): Promise<{ ids: string[]; truncated: boolean }> {
-  const schemas = await fetchSchemasWithFields(tenantId, environment);
-  const schema = schemas.find((s) => s.slug === audience.schema_slug);
-  const isCustomers = Boolean(schema?.table_name) && (['customer', 'customers'].includes(schema!.slug) || schema!.table_name === 'customers');
-  if (!schema || !isCustomers) {
-    throw new Error('Only customer audiences can receive web push.');
-  }
-  // The server engine: every member, any rule kind (sql/142). The browser evaluation below is
-  // the fallback when the engine isn't installed.
-  const server = await fetchServerAudienceMemberIds(audience.id);
-  if (server) return { ids: server.ids, truncated: server.total > server.ids.length };
-
-  const { members, total } = await evaluateAudienceMembers({
-    tenantId,
-    environment,
-    schema,
-    filterRoot: audience.filter_json,
-    quickSearch: audience.quick_search ?? '',
-    limit: 5000,
-  });
-  const ids = members.map((m) => String(m.id)).filter(Boolean);
-  const { count, error } = await supabase
-    .from(schema.table_name!)
-    .select('id', { count: 'exact', head: true })
-    .eq('tenant_id', tenantId)
-    .eq('environment', environment);
-  if (error) throw new Error(error.message);
-  const scanned = Math.min(count ?? 0, API_ROW_CAP);
-  return { ids, truncated: (count ?? 0) > scanned || total > ids.length };
-}
-
 export async function countAudience(
   tenantId: string,
   environment: string,
   filter: BroadcastFilter,
-  customerIds: string[] | null,
   sendAt: string | null = null,
 ): Promise<AudienceCount> {
   const { data, error } = await supabase.rpc('web_push_audience_count', {
     p_tenant_id: tenantId,
     p_environment: environment,
     p_filter: filter,
-    p_customer_ids: customerIds,
+    p_customer_ids: null,
     p_send_at: sendAt,
   });
-  if (error) throw new Error(error.message);
+  if (error) throw new Error(error.message.replace(/^AUD_\w+: /, ''));
   return data as AudienceCount;
+}
+
+/** An offer per customer (SQL 204). */
+export type BroadcastOfferChoice = { mode: 'engine' | 'fixed'; policy_slug: string; offer_id: string; without_offer: 'skip' | 'plain'; plain: { title: string; body: string } };
+export type OfferCheck = { problem?: string; checked: number; with_offer: number; control: number; empty_token?: number; offers: Array<{ name: string; n: number }>; reasons: Array<{ text: string; n: number }>; examples: Array<{ title: string; body?: string }> };
+export async function previewOffer(tenantId: string, environment: string, content: Record<string, unknown>, offer: BroadcastOfferChoice, filter: BroadcastFilter): Promise<OfferCheck> {
+  const { data, error } = await supabase.rpc('web_push_offer_preview', { p_tenant_id: tenantId, p_environment: environment, p_content: content, p_offer: offer, p_filter: filter });
+  if (error) throw error;
+  return data as OfferCheck;
 }
 
 export async function sendBroadcast(input: {
@@ -167,11 +162,11 @@ export async function sendBroadcast(input: {
   /** What the marketer chose, stored for display (choice + website names). */
   audience: Record<string, unknown>;
   filter: BroadcastFilter;
-  customerIds: string[] | null;
   scheduledAt: string | null;
   folderPath: string;
-}): Promise<{ broadcast_id: string; queued: number; devices: number; excluded: number; capped: number; already_sent: boolean }> {
-  const { data, error } = await supabase.rpc('web_push_broadcast_send', {
+  offer?: BroadcastOfferChoice | null;
+}): Promise<{ broadcast_id: string; queued: number; devices: number; excluded: number; capped: number; already_sent: boolean; preparing?: boolean; with_offer?: number }> {
+  const { data, error } = await supabase.rpc(input.offer ? 'web_push_offer_broadcast_send' : 'web_push_broadcast_send', {
     p_tenant_id: input.tenantId,
     p_environment: input.environment,
     p_client_key: input.clientKey,
@@ -179,12 +174,12 @@ export async function sendBroadcast(input: {
     p_content: input.content,
     p_audience: input.audience,
     p_filter: input.filter,
-    p_customer_ids: input.customerIds,
+    ...(input.offer ? { p_offer: input.offer } : { p_customer_ids: null }),
     p_scheduled_at: input.scheduledAt,
     p_folder_path: input.folderPath,
   });
   if (error) throw new Error(error.message);
-  return data as { broadcast_id: string; queued: number; devices: number; excluded: number; capped: number; already_sent: boolean };
+  return data;
 }
 
 export async function cancelBroadcast(id: string): Promise<number> {
@@ -221,7 +216,7 @@ export type BroadcastReport = {
     scheduled_at: string | null;
     created_at: string;
     cancelled_at: string | null;
-    result: { queued?: number; devices?: number; excluded?: number; capped?: number };
+    result: { queued?: number; devices?: number; excluded?: number; capped?: number; preparing?: boolean; problem?: string; with_offer?: number; without_offer?: number; control?: number };
     status: BroadcastRow['status'];
   };
   summary: {
@@ -317,10 +312,19 @@ export async function fetchCampaignFolders(tenantId: string, environment: string
 }
 
 /** create: path = parent folder, name = new name · rename: path = folder, name = new name · delete: path = folder */
+export type FolderContents = { campaigns: number; subfolders: number; unsent: number };
+
+/** Deletes the folder with every campaign inside it (SQL 172). `dryRun` only counts them. */
+export async function deleteCampaignFolder(tenantId: string, environment: string, path: string, dryRun: boolean): Promise<FolderContents & { path?: string }> {
+  const { data, error } = await supabase.rpc('broadcast_folder_delete', { p_tenant_id: tenantId, p_environment: environment, p_path: path, p_dry_run: dryRun });
+  if (error) throw new Error(error.code === 'PGRST202' ? 'Deleting folders is not switched on for this database yet. Run SQL 172 first.' : error.message);
+  return data as FolderContents & { path?: string };
+}
+
 export async function saveCampaignFolder(
   tenantId: string,
   environment: string,
-  op: 'create' | 'rename' | 'delete',
+  op: 'create' | 'rename',
   path: string,
   name?: string,
 ): Promise<string> {

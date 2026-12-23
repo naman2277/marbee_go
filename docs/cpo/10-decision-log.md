@@ -1039,3 +1039,325 @@ cleaner UI with a strong backend."
 - **Phases:** 1 core + hub + rules (P1) · 2 subscribe activities for journeys / workflow v2 (with the Campaign dashboard session) / forms / chatbot / API, quiet hours (P1) · 3 hosted preference page + RFC 8058 one-click, when SES send ships · 4 SES feedback, CPaaS opt-out adapter, inbound STOP, per provider as it goes live; DND/DLT P2.
 - **Cost:** ₹0 infra (estimate). **Effort:** ≈ 5–6 d (P1), 4–5 d (P2), 3 d (P3), 1–2 d per provider (P4) — estimates.
 - **Verdict (CTO):** APPROVE WITH CONDITIONS — phased; shadow mode before enforcing; frozen Web Push worker untouched; legal wording (DPDP, TRAI, Gmail/Yahoo) is our reading of public sources, founder to confirm.
+
+## D-057 · File Arrival: built file names, files already in the folder, repeats (2026-12-19)
+
+> D-055 and D-056 are taken on open branches (subscriptions, worker load check); this entry uses D-057.
+
+**Idea (founder):** a file already in the watched folder was never picked up; let the customer build any file
+name (mostly a date in any format), choose how often the same file name is processed, and configure the step in
+a large popup like the Filter. Also asked: a short JavaScript snippet for dynamic names, and polling schedules
+(every minute / day, fixed times and days, a date range).
+
+**Verdict: APPROVE WITH CONDITIONS.**
+- Built now (sql/152, `_shared/file-name-template.ts`, `FileArrivalConfig`): a name builder (text + dates such as
+  today, yesterday, N days ago or ahead, month start / end, last month, in any format, India time by default, plus
+  `*`); "pick up files already in the folder on Start" (up to 200, oldest first); "same file name": once / up to N
+  times / every upload (failed or stopped runs don't count; one Files entry never starts a workflow twice).
+  The editor preview, the worker and the SQL trigger share one rule set, tested with the same cases.
+- **JavaScript for names: REJECTED for now.** Running customer code on the server needs a separate sandbox
+  (cost, and a way for one workspace's code to reach shared resources). Date patterns cover the stated need
+  (dated daily / monthly files). Revisit only with a real customer case that patterns cannot express.
+- **Polling schedules (part B): DEFERRED to the next increment.** Upload and Start already cover Marbee Files;
+  schedules matter once files arrive from outside (SFTP / S3) or must wait for a time window.
+- Cost: none (database triggers, no new service). Rollback: the bottom of sql/152.
+
+## D-058 · Database Write: Configure popup with actions, reconcile keys and column transforms (2026-12-19)
+
+**Idea (founder):** configure Database Write in a popup like Adobe Campaign's "Update data": what to do
+(Insert / Update / Delete), which table (the inbound data or a picked table), reconcile columns (inbound = table
+column, with a case-sensitivity option) and a column mapping where each source can be transformed (case, date
+formats, add / subtract days, substring and the other standard data transforms).
+
+**Verdict: APPROVE.** Extends a working step; no new service.
+- Built: `DatabaseWriteConfig` (summary + popup), `pipeline-run-worker/db-write.ts`, and
+  `_shared/transform-expr.ts`. The transforms are a small parser with a fixed list of functions (text, date,
+  number, other), no eval and no customer code. The browser preview and the run use the same file, so the
+  preview shows what the run writes.
+- Actions: Insert, Update, Insert or update, Delete. "Inbound data" changes the rows in the stream (set, fill
+  where empty, or remove columns) and writes nothing to a table.
+- Tenant safety unchanged and tightened: rows are found inside the run's tenant **and environment**, then
+  changed or deleted by their own id. `id`, `tenant_id` and `environment` cannot be mapped. Delete removes only
+  matched rows of this workspace. The editor shows a warning when Delete is picked.
+- Older settings (`mode` + `match_key`) still run as before, apart from the environment rule.
+- Cost: none. Rollback: revert the commit and redeploy pipeline-run-worker; old step settings keep working.
+
+**Addendum (2026-12-19, founder review):** the table is always required (the "Inbound data" option is gone from
+the popup; steps saved with it still run). Rows are found either **on the table's own key** (the inbound rows
+were read from that same table: matched on its primary key fields, else `id`, no setup) or **on reconcile
+columns** (inbound = table column pairs, each case sensitive or not). With no reconcile columns the step uses the
+table's own key. The popup is laid out as numbered steps: table, what to do, how to find rows, columns.
+
+**Addendum to D-052 (2026-12-19, founder request): AI step Configure popup and output columns.** The four AI steps
+(Generate, Classify, Translate, Personalize) get one Configure popup: AI provider (only this workspace's connected
+providers, green tick; none → Marbee AI on credits), "What should the AI do for you?" (context, sent as the system
+prompt), a prompt with inbound columns inserted as {{column}} and previewed on the first inbound row, and the new
+columns it fills. Generate / Personalize can fill up to 20 columns at once, each with a name and a data type
+(text, number, yes/no, date): the model answers one JSON object, values are checked by type (unreadable → empty),
+an answer in the wrong format sends the row to Failed. Engine, keys, credits, limits and data/prompt separation are
+unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
+
+## D-061 · Broadcast: one quick-campaign screen for every channel (2026-12-22)
+
+- **Verdict:** APPROVE WITH CONDITIONS (founder request). "Web Push Campaigns" becomes **Broadcast**
+  (`/campaigns/broadcast`; old addresses forward). Name chosen by the founder; first built as "1-Click Campaign".
+- **Flow:** New campaign opens a popup for the channel and the folder, then the composer: template, quick
+  edit, audience, send now or schedule.
+- **Web Push:** composer, sending, folders and reports are unchanged (D-026).
+- **Email, WhatsApp, SMS, RCS:** same layout, reusing the template studio's editors and previews. They save
+  **drafts only** (`broadcast_drafts`, SQL 170) and show no Send button, because the server has no
+  bulk sending for them yet. A planned time is a note on the draft; nothing sends from it.
+- **Email editor:** three tabs (Preview, HTML Version, Text Version). Preview text has no field; it lives in
+  the HTML, and a template's preview text is written into the HTML when the template is picked.
+- **App Push, In-App:** shown as "Coming soon"; they need the mobile SDK.
+- **Condition for unlocking a channel:** server-side sending with consent/suppression checks, caps and a report.
+- **Cost:** none. **Rollback:** revert the merge; SQL 170 is additive (drop the table and its three functions).
+
+## D-065 · Broadcast targeting: customer-linked only, exclusions and a waterfall (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). Email, WhatsApp, SMS and RCS campaigns; Web Push is unchanged.
+- **Customer-linked only:** billing works on customer profiles, so the picker lists only audiences made of
+  customers (customer schema, or an imported list matched to customers). The server refuses any other.
+- **Who:** everyone opted in, a Marbee audience, or custom conditions on customer fields.
+- **Exclusions:** received a message, clicked, or opted out of another channel; any or selected channels; last
+  X hours to years, between dates, since, before, or any time. Do-not-contact, missing contact details and
+  opt-out of the campaign's own channel are always removed and cannot be switched off.
+- **Waterfall:** each customer is counted once, at the first step that removes them. Rules are compiled by the
+  audience engine (SQL 140/146), so numbers agree with the Audience page. Above 300,000 profiles it is an
+  estimate from a sample and says so.
+- **RCS** has no consent field: it uses the SMS consent.
+- **Condition:** when a channel gets sending, the send must apply these same rules on the server at send time.
+- **Cost:** none. **Rollback:** revert the merge; SQL 171 is additive (header lists what to drop).
+
+## D-066 · Broadcast: deleting a folder deletes its campaigns (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). Supersedes "campaigns move up a level" (SQL 97/170) for Broadcast.
+- **How:** SQL 172 deletes the folder, subfolders, campaigns and drafts in one step, and stops unsent pushes. The
+  popup first shows how many campaigns will go. Customer click and delivery history is kept.
+- **"All"** is the default folder: it cannot be renamed or deleted, on screen or on the server.
+- **Risk:** a deleted campaign and its report cannot be restored. **Cost:** none.
+- **List:** the Campaign column shows the name only; the path line above the page title is removed.
+
+## D-067 · Web Push campaigns: exclusions, waterfall and a plain-English summary (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). Reopens the frozen Web Push composer for targeting only.
+- **Exclusions** are the ones of D-065. SQL 173 applies them where devices are picked, which both the count and
+  the send use, so what is counted is what is sent. Anonymous browsers are matched by device.
+- **Units:** Web Push counts devices, not customers: one customer can have several, and some are anonymous.
+- **Safety:** a bad exclusion stops the send. If SQL 173 is missing, the app refuses to send with exclusions.
+- **Scheduled sends:** the audience and exclusions are fixed when the campaign is scheduled, not at send time.
+- **Summary box** in "Who" on every channel: who is targeted, who is left out, final targetable audience.
+- **Cost:** none. **Rollback:** revert the merge and run the two functions of SQL 97 again.
+- **Nested AND / OR (same day):** custom conditions can hold groups inside groups, five levels deep and 60 rules and
+  groups (the engine's limits). The summary spells out every AND / OR with brackets, also for a saved audience's
+  own rules, following the server's joining order.
+
+## D-068 · Web Push campaigns: custom conditions with nested AND / OR (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). Same builder, limits and wording as the other channels.
+- **How:** SQL 174 applies the conditions where devices are picked, so the count and the send match. Only subscribers
+  linked to a customer can match; anonymous browsers never do. Empty or bad conditions stop the send.
+- **Safety:** without SQL 174 the app refuses to send with custom conditions.
+- **Bug fixed on the way:** SQL 173 as first merged broke the count and send for every browser, device, system or
+  website filter ("column reference x is ambiguous"). It failed closed: nothing wrong was sent. 174 contains the fix,
+  173 is corrected too, and its test now covers every filter.
+- **Cost:** none. **Rollback:** run the corrected 173 again and revert the merge.
+
+## D-069 · Identity resolution, and audiences on the Web Push Subscriber schema (2026-12-23)
+
+- **Verdict:** APPROVE (founder request; a selling point, owned by the CTO). Roadmap priority P1.
+- **Found:** `customer_identities` was read by push, campaigns and the 360 view, but nothing ever wrote to it (0 rows on
+  dev). Joining duplicate profiles ran in the browser and deleted the duplicate's opt-outs.
+- **Links need proof.** Only the brand's own server (secret API key, new `identify` function) can say which customer a
+  browser belongs to. A public website key or a typed email never links: that browser would receive the customer's
+  messages. A customer id sent by the website SDK with an event is now ignored. This is the first part of SEC-13.
+- **Matching:** Marbee id → the brand's own id → email → mobile. Exactly one match is required. Unclear or conflicting
+  matches go to `identity_reviews`; nothing is merged or created automatically.
+- **Stitching (SQL 175):** a link moves the browser's push devices, events and website visits to the customer; triggers do
+  the same for everything after it. Shared browser: the device follows the last sign-in, old activity stays.
+- **Merging (SQL 175, `customer_merge`):** one transaction, every table that points at a customer, opt-outs kept, consent
+  never switched on, copy kept in `customer_merges`. It stops if both profiles have, for example, a loyalty balance.
+- **Push audiences (SQL 176)** are sets of devices, with the known customers behind them. Web Push lists only audiences on
+  that schema (changes D-065 for this channel) and custom conditions use subscriber fields first, then the known
+  customer's fields (changes D-068). The count and the send work the audience out on the server.
+- **Members table (SQL 177):** a push audience shows the same table as a customer audience (search, filters, sort,
+  columns, paging), one row per device, with the known customer's profile, consent, loyalty and purchase columns.
+- **Found in the live check:** only the analytics script created the browser id, so none of dev's 49 push devices had one
+  and none could be linked. The push script now creates it too (`MarbeePush.browserId()`); existing subscribers get it
+  on their next visit.
+- **Not built yet:** linking from a Marbee form, signed browser tokens, a screen for reviews, app push devices, an undo
+  button for merges.
+- **Known limit:** any member of a workspace can still write to `customer_identities` directly (older access rule). Tighten
+  it once the data imports that may use it are checked.
+- **Cost:** none. **Risk:** each website event does one more indexed lookup; include it in the load test (gate G3).
+- **Rollback:** SQL headers of 175 and 176.
+
+## D-070 · A screen for possible duplicate customers (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). Second part of identity resolution (D-069). Priority P1.
+- **Where:** Customer Profiles → Possible duplicates. Two profiles side by side: Merge, or Not the same person.
+- **Finding pairs (SQL 179, `identity_scan`):** a person starts it. Same email, same mobile (with or without the country
+  code), or same full name with the same date of birth. A value shared by more than 50 customers is left out. Unclear
+  logins (D-069) appear in the same list.
+- **Nothing merges by itself.** "Not the same person" is remembered, so a pair is never suggested again.
+- **Merging** uses `customer_merge` (D-069). The screen shows beforehand which values are filled and which are not kept.
+- **Who:** viewing needs `customers.read`; looking for duplicates and deciding need `customers.write`.
+- **Known limits:** no undo button (a copy of the removed profile is kept in `customer_merges`).
+- **Cost:** none. **Rollback:** SQL header of 179.
+
+## D-071 · A merged profile's old contact details still find the person (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). Closes the gap left in D-070. Priority P1.
+- **Logins (SQL 180):** when no customer has the id, email or mobile, `identity_link` looks at merged profiles and follows
+  them to the kept one, through several merges. A customer who has the value today always wins.
+- **Forms, imports, API:** these still create a new customer for the old email; that pair now goes to Possible duplicates
+  by itself. We do not redirect the write: an import row silently landing on another profile is harder to notice and undo.
+- **Privacy:** `customer_merges` keeps the removed profile's details. Deleting a person on request must delete those rows too
+  (to add to the erasure flow).
+- **Cost:** none; one indexed lookup per import statement or unmatched login. **Rollback:** SQL header of 180.
+
+## D-072 · Journeys: every customer on their own path (2026-12-23)
+
+- **Verdict:** APPROVE WITH CONDITIONS (founder request). Priority P1. Spec: `specs/2026-12-journey-engine.md`.
+- **One journey builder.** Journeys stay on `journeys` / `journey_versions` with one new canvas that looks like the campaign
+  canvas. Campaign workflows (`data_jobs`) stay as they are: their steps work on lists, not on one person. This replaces the
+  part of D-032 that made "Journey" a kind of workflow. The old journey builder and its browser engine are removed (D-005).
+- **The engine is in Postgres**, started every minute by pg_cron, so moving a person and queuing their push is one
+  transaction. One new edge function (`journey-worker`) only for webhook, AI and Best offer. No new service, no new cost.
+- **Conditions:** consent, opt-out, quiet hours and caps are checked when sending; published versions are frozen; only Web Push
+  can be published, every other channel says "Not connected yet"; steps are tested one by one before it is called done.
+- **Limits accepted:** no loops, no journeys inside journeys, one engine run at a time, step history kept 90 days, webhooks
+  rely on the receiver honouring our idempotency key after a crash.
+- **Rollback:** SQL header of 181.
+
+## D-073 · Only campaign editors can change campaigns (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). Closes the campaign half of SEC-27. Priority P0. Running it on dev needs the founder's yes (RLS).
+- **Rule (SQL 182):** creating, editing and deleting campaigns, journeys, their canvases and folders needs `journeys.write`
+  ("Edit journeys"). Everybody still sees them. Sending and approving keep `journeys.publish`.
+- **Effect:** Tenant Admin and Marketing Manager notice nothing. Data Engineer and Analyst can no longer edit campaigns. A
+  custom role that may publish but not edit can still approve and send, but not pause or activate a campaign.
+- **App:** without the permission the campaign screens are read-only and say so. A blocked edit changes nothing without an
+  error message, so the buttons must not be there.
+- **Workflows (added the same day, founder request):** a workflow that belongs to a campaign, and its saved versions, follow the
+  same rule; linking one to a campaign or taking it out counts as changing it. Starting or cancelling its runs directly needs
+  `journeys.write` or `journeys.publish`. A Data Engineer keeps full use of pipelines without a campaign, can open a campaign's
+  workflow but not change it, and can still pause or stop its runs through the server functions of 106 (not from the read-only page).
+- **Not covered:** pipelines without a campaign can still be changed by every member; see SEC-27. **Cost:** none. **Rollback:** SQL header of 182.
+
+## D-075 · Loyalty, offers, vouchers and one decision engine (2026-12-23)
+
+(072 to 074 are left free for the journeys work running at the same time.)
+
+- **Verdict:** APPROVE (founder request). Priority P1. **Supersedes the part of D-004** that froze Loyalty/Coupons and
+  Decisioning/Offers, and D-050's "ranking runs in the worker". The other modules of D-004 stay frozen.
+- **Why now:** the founder asked for it. The audit found vouchers that exist only in a browser, no points ledger, and two security faults.
+- **One engine:** a database function decides for one customer or a batch. The v2, v3, `decide_best_offer` and browser engines are
+  retired. Existing offer policies keep their names, so workflows keep working.
+- **"Do nothing" is a real answer.** An offer must be expected to earn more than it costs, compared with leaving the customer alone.
+- **Hard rules come before any model:** consent, limits, budget, stock, margin floor. Unknown means unknown: no value is ever made up.
+- **Honest levels:** starting assumptions → early data → trained model, shown on every decision. No paid service, no new database.
+- **Fairness:** gender and age are never used, also not in an offer's own rules: such an offer is not given and the reason says so.
+- **Points ledger:** a balance is always the sum of its entries. Refunds may take a balance below zero. Merging two members adds
+  their points (spec §8).
+- **Budgets are strict:** each open offer holds its cost until used or expired.
+- **Not built:** product recommendations (no catalogue), creating codes inside a shop (codes are uploaded or exported), redeeming from a till by API.
+- **Cost:** none. **Rollback:** headers of SQL 200 to 204. **Spec:** `specs/2026-12-decision-engine.md`.
+
+## D-076 · Decision engine: stricter after two independent checks (2026-12-23)
+
+- **Verdict:** APPROVE. Adds to D-075; where they differ, this entry counts.
+- **Why:** a data-science review and an independent tester, neither of whom wrote the code, found 10 and 13 faults. All 23 were handled.
+- **Budgets:** D-075 said a budget is strict. Precisely: Marbee never *promises* more than the budget, and refuses a code entered in Marbee that no
+  longer fits. A discount the brand's own shop already gave is recorded, even if it passes the budget.
+- **"It works" needs stronger proof** (2.8 standard errors), because results are looked at many times. Without clear evidence the engine does nothing.
+- **Goal "profit" needs a margin.** Older policies without one become "sales value", which is what they really counted.
+- **A failed order amount is "unknown"**, never a reason for a job to stop for all workspaces.
+- **Cost:** none. **Rollback:** as in D-075. **Evidence:** `specs/2026-12-decision-test-report.md`.
+
+## D-077 · Loyalty and decision screens: the rich look is back (2026-12-23)
+
+- **Verdict:** APPROVE. Changes only how the screens of D-075 look; the engine and the SQL stay the same.
+- **Why:** the founder found the new screens too basic next to the old ones, and was right: plain tables had replaced the banner, cards and pictures.
+- **What:** one dark banner with the four areas; offers as picture cards (a list is one click away); vouchers as tickets with their codes beside them; a
+  tier ladder and member card; a live preview beside every form; the best next action and the results as large panels.
+- **Kept:** brand indigo for the main action, text of 12px or more, and no number on a screen that does not come from the database.
+- **Cost:** none. **Rollback:** revert the commit; no SQL or function is involved.
+
+## D-078 · Loyalty settings open full screen (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). Replaces the right-hand panel of D-077 for offers, vouchers, policies and members. The cross is at the top right.
+- **Also:** offers show a separate start date and end date, on cards, in the list and in the form.
+- **Cost:** none. **Rollback:** revert the commit.
+
+## D-079 · Vouchers in a store: codes, "mark as used" and the store app (2026-12-23)
+
+- **Verdict:** APPROVE WITH CONDITIONS (founder request). Conditions: SQL 205 and the function `store-redeem` are installed, and store links are made from Marbee's public https address.
+- **Add codes:** every voucher with personal codes takes codes that are typed, pasted, uploaded or made by Marbee. "I give these codes out myself" is for printed codes: they work at once and the decision engine leaves them alone.
+- **Mark as used / Undo:** on each code. The order number is optional for a personal code and needed for a shared one.
+- **Store app (`/store#key`):** staff enter the order number, scan or type the code, and optionally the amount. Works only for vouchers with "Allow use in store". A code is always needed: an order number alone does not say which voucher was used.
+- **Security:** no sign-in, because counter staff have no accounts. The link holds a 244-bit key after the "#", so it is not sent in addresses or logs. Only its hash is stored, so it is shown once.
+  A key can read the store's name and use vouchers, nothing else; the answer never holds customer details. 30 unknown codes in 15 minutes pause the link. It can be turned off or replaced at once.
+  Accepted risk: whoever has the link can use codes they also hold. The rule "no secrets in URLs" is met in its purpose, not to the letter.
+- **New packages:** `jsqr` (Apache-2.0, loaded only when an iPhone or other browser has no scanner of its own; QR codes only) and `qrcode-generator` (MIT). Codes and links are never sent to an outside picture service.
+- **Cost:** none. **Rollback:** revert the commit; SQL steps are in the header of 205; delete the function. **Tests:** `208_store_redemption.test.mjs`, `207_independent.test.mjs`, `voucher-qr.test.ts`.
+
+## D-080 · Store links can be shown again, stores can be edited, codes can be marked as given (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). Supersedes one point of D-079: "only its hash is stored, so it is shown once". Condition: SQL 206 is run after 205.
+- **Why:** a store needed a new link each time someone wanted to see it, and each new link stopped the old one for the staff.
+- **Edit store:** name, and on or off. The link stays the same. "Replace link" is only for a link that reached the wrong person.
+- **Show link:** the key is also kept encrypted in Supabase Vault. Only people with `loyalty.publish` can read it, one store at a time, and it is written to the audit log. The table still holds only the hash, and the store app checks only that.
+  Trade-off: somebody who takes over a publisher's account can now read a link instead of only replacing it. Accepted: that person could already make a new link.
+- **Stores from before 206** need one new link, because only their hash exists.
+- **Mark as given:** one code, or all codes in stock of a voucher. Before this, a code added without "I give these codes out myself" could never be used in a store.
+- **Cost:** none (Vault is part of Supabase). **Rollback:** header of 206. **Tests:** `209_store_links.test.mjs`, `207_independent.test.mjs`.
+
+## D-081 · Vouchers show how many uses are taken, and warn before too many codes go out (2026-12-23)
+
+- **Verdict:** APPROVE (founder request). A store refused a good code because "Uses in total" was reached, and nothing in Marbee had said so.
+- **What:** "3 of 3 uses taken" on each voucher with a limit, the reason and where to change it above the codes, and a warning in Add codes, Mark as given and Edit voucher.
+  Both limits count: the voucher's own and its offer's, where uses promised to customers are taken too. The one reached first is shown.
+- **A warning, not a block:** handing out more codes than uses ("first 100 customers") can be on purpose.
+- **Cost:** none, no SQL. **Rollback:** revert the commit. **Tests:** `voucher-limits.test.ts`.
+
+## D-082 · The decision engine failed on Supabase with "UPDATE requires a WHERE clause" (2026-12-23)
+
+- **What happened:** "Try a customer" stopped with this message. Supabase loads the extension `safeupdate` for every call from the app and refuses an UPDATE or DELETE without WHERE, also on a temporary table inside a function. Two statements had none: one in `decision__run` (every decision), one in `voucher__issue` (vouchers with one shared code).
+- **Why the tests missed it:** the test database (PGlite) does not have that extension. Earlier test results of the engine stand for its choices, not for this rule.
+- **Fix:** `WHERE TRUE` in both; the result is the same. SQL 207 repairs a database that already has 201 and 202; the two scripts are corrected for new installs.
+- **So it does not return:** `210_updates_have_where.test.mjs` reads every function of the database and fails on such a statement.
+- **Cost:** none. **Rollback:** not needed; the change does not alter any result.
+
+## D-083 · A journey starts in one of four ways: Audience Entry, Event Trigger, Form Lead, Chatbot Lead (2026-12-23)
+
+- **Status:** Approved (founder request) · **Validation:** tested on this computer, not yet on dev
+- **Problem:** one "Entry" step hid who enters behind a drop-down, and forms and chatbots could not start a journey.
+- **Decision:** four separate items under "Start" in the steps list. A journey still has exactly one start; choosing another one changes it. "Wait" and "Wait until" are one step in the list. The canvas opens with everything on screen, at 95% when it fits.
+- **How:** a form or chatbot is an event of its own (`marbee.form:<id>`, `marbee.chatbot:<id>`), so the engine of 181 is reused. SQL 183 writes it down when a live form is submitted or a chat with details ends. No function to deploy.
+- **As people join an audience:** the audience is read every 15 minutes. Reading it continuously was rejected for cost.
+- **Security:** script 14 lets the public key add rows to `form_submissions` with any customer id. Those rows never start a journey; only submissions accepted by `form-submit` do.
+- **Limits:** only people known as customers can enter. Opening a form without submitting it starts nothing, because the person is not known yet.
+- **Rollback:** top of `supabase/sql/183_journey_starts.sql`.
+
+## D-084 · Every journey activity hands its details to the next ones, and has the same settings as in campaigns (2026-12-23)
+
+- **Status:** Approved (founder request) · **Validation:** tested on this computer, not yet on dev
+- **Problem:** the answer of a webhook was thrown away, the details of "Wait for event" were offered but never saved, nested event details were dropped, voucher codes were not offered, and an offer sent by a journey was never counted as shown or clicked. Webhook and Best offer had fewer settings than in campaigns; Email, SMS and WhatsApp had none.
+- **Decision:** a step keeps its values under a name the user can change: single values (`{{webhook.coupon.code}}`) and the whole JSON object (`{{webhook}}`). The canvas offers only values of earlier steps and shows what each step passes on.
+- **Limits:** 100 values, 5 levels, 10 items of a list and 4 KB per object for each step; 300 KB per visit; a webhook answer up to 64 KB, JSON only. What does not fit is left out.
+- **Best offer:** the message after it carries the decision, so shown and clicked reach the decision engine. Offers nobody was told about are given back when the visit ends, unless a webhook was called in it.
+- **Email, SMS, WhatsApp:** the campaign settings, as a draft. Marbee cannot send them yet, so publishing stays blocked.
+- **Also for campaigns:** in a webhook body, an object outside quotes is sent as JSON. Before, it gave a broken body.
+- **Cost:** none. **Rollback:** revert the commit, run 181 and 183 of the version before, paste its `journey-worker`.
+- **Tests:** `181_journey_values.test.mjs`, `181_journey_offers.test.mjs`, `journey-worker.test.mjs`.
+
+## D-085 · Journey canvas is edited like a campaign; push subscriber audiences can enter (2026-12-23)
+
+- **Status:** Approved (founder request) · **Validation:** tested on this computer, not yet on dev
+- **Canvas:** start and end are solid. Delete and Backspace remove the selected steps with their links, the start included. Shift/Ctrl-click, Ctrl+A, copy, cut and paste work. Dragging the dot of a linked step takes the link off: drop it on another step to move it, on empty canvas to remove it. Deleting a step no longer joins its neighbours, the same as in campaigns.
+- **A/B test stays, Random split and Merge leave the steps list.** Each person follows their own path, but an A/B test decides which path that is, so two messages can be compared. Random split did almost the same. Merge did nothing: several links can end at any step. The engine still runs both in journeys that already use them.
+- **Audiences on the Web Push Subscriber schema** can start a journey, be checked in a condition and end a visit. Only devices linked to a known customer count, because a journey follows a customer. Web push then goes only to the devices that matched when the person entered. Conditions can use subscriber fields (browser, operating system ...) next to profile fields.
+- **Add to audience can create the fixed list itself:** a name is enough. The list starts empty and is made by the existing `audience_list_create` (SQL 146), which asks for the permission to edit customers.
+- **Rejected:** anonymous devices in a journey. Waits, conditions, offers and history all belong to a customer; Broadcast reaches anonymous devices.
+- **Cost:** none. **Rollback:** revert the commit and run 181 and 183 of the version before. **Tests:** `181_journey_push_audience.test.mjs`.

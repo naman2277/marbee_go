@@ -8,6 +8,7 @@
 // Caps: 20 MB per file, 50,000 rows. Larger files are refused, never cut short silently.
 
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { fileNameMatchesTemplate, FILE_NAME_DEFAULT_TZ } from '../_shared/file-name-template.ts';
 
 type Row = Record<string, unknown>;
 type GraphLike = { nodes: Array<{ id: string; type: string; config: Record<string, unknown>; disabled?: boolean }> };
@@ -62,7 +63,9 @@ const stem = (name: string) => name.replace(/\.[^.]+$/, '');
  * the extension; wildcard uses * for any characters. An empty pattern matches every file in the folder.
  * Mirrors public.file_name_matches() in supabase/sql/119_file_workflows.sql.
  */
-export function fileNameMatches(name: string, type: unknown, pattern: unknown, now = new Date()): boolean {
+export function fileNameMatches(name: string, type: unknown, pattern: unknown, now = new Date(), tz: unknown = FILE_NAME_DEFAULT_TZ): boolean {
+  // Built names (sql/152): text + date pieces in any format + *.
+  if (fTxt(type) === 'template') return fileNameMatchesTemplate(fTxt(name), fTxt(pattern), now, fTxt(tz) || FILE_NAME_DEFAULT_TZ);
   const n = fTxt(name).toLowerCase();
   let p = fTxt(pattern).toLowerCase();
   if (!p) return true;
@@ -221,7 +224,7 @@ async function findEntry(ctx: Ctx, c: Row): Promise<{ entry: FileEntry; how: str
     if (!watch) throw new Error('File: no file started this run. Add a File Arrival trigger, or read a file by path');
     const folder = normFolder(watch.config.watch_folder);
     const { data } = await scoped().eq('folder', folder).order('uploaded_at', { ascending: false }).limit(200);
-    const hit = ((data ?? []) as FileEntry[]).find((e) => fileNameMatches(e.name, watch.config.file_name_type, watch.config.file_name_pattern));
+    const hit = ((data ?? []) as FileEntry[]).find((e) => fileNameMatches(e.name, watch.config.file_name_type, watch.config.file_name_pattern, new Date(), watch.config.name_tz));
     if (!hit) throw new Error(`File: no matching file in ${folder} to test with. Upload one in Files`);
     return { entry: hit, how: `the newest matching file in ${folder} (no file started this run)` };
   }

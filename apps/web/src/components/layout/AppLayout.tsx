@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react';
 import { NavLink, Link, useLocation } from 'react-router-dom';
+import { useBreadcrumbOverride } from '@/lib/breadcrumb-override';
+import { JOB_FACTORY_TAB_LABEL, backTarget, jobFactoryHref, jobFactoryTab } from '@/lib/job-factory';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   LayoutDashboard, TrendingUp, Sparkles, Users, Activity, Bell, Target,
@@ -49,6 +51,11 @@ export function Sidebar() {
     } catch {}
     return {};
   });
+
+  // The one menu item for this page: the longest matching path.
+  const activePath = NAV_SECTIONS.flatMap((sec) => sec.items.flatMap((item) => ('path' in item ? [item.path as string] : [])))
+    .filter((p) => location.pathname === p || (p !== '/dashboard' && p !== '/loyalty' && location.pathname.startsWith(`${p}/`)))
+    .sort((x, y) => y.length - x.length)[0];
 
   // Auto-expand section containing current active path
   useEffect(() => {
@@ -168,7 +175,8 @@ export function Sidebar() {
                       <li key={item.path}>
                         <NavLink
                           to={item.path}
-                          end={item.path === '/dashboard' || item.path === '/loyalty'}
+                          // Only the most specific item lights up: /campaigns/broadcast must not also select /campaigns.
+                          end={item.path !== activePath}
                           className={({ isActive }) =>
                             cn(
                               'flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
@@ -197,25 +205,44 @@ export function Sidebar() {
 function useBreadcrumbs() {
   const location = useLocation();
   const path = location.pathname;
+  const override = useBreadcrumbOverride();
   const crumbs: { label: string; path?: string }[] = [];
+  if (override && override.path === path) return override.crumbs;
 
+  // Monitoring › Job Factory › Jobs | Runs | Schedules (› one job / one run). Every crumb stays inside the module.
+  if (path === '/monitoring' || path.startsWith('/monitoring/')) {
+    const factory = [{ label: 'Monitoring', path: jobFactoryHref('jobs') }, { label: 'Job Factory', path: jobFactoryHref('jobs') }];
+    if (path.startsWith('/monitoring/jobs/')) {
+      const viaSchedules = backTarget(location.state)?.to === jobFactoryHref('schedules');
+      return [...factory, viaSchedules ? { label: 'Schedules', path: jobFactoryHref('schedules') } : { label: 'Jobs', path: jobFactoryHref('jobs') }, { label: 'Job history' }];
+    }
+    if (path.startsWith('/monitoring/runs/')) {
+      // Opened from a job's history (or straight from a link): show the Jobs path; from the Runs tab: the Runs path.
+      const from = backTarget(location.state)?.to;
+      if (from === jobFactoryHref('runs')) return [...factory, { label: 'Runs', path: jobFactoryHref('runs') }, { label: 'Run' }];
+      return [...factory, { label: 'Jobs', path: jobFactoryHref('jobs') }, ...(from ? [{ label: 'Job history', path: from }] : []), { label: 'Run' }];
+    }
+    const tab = jobFactoryTab(new URLSearchParams(location.search).get('tab'));
+    return [...factory, { label: JOB_FACTORY_TAB_LABEL[tab] }];
+  }
+
+  // The most specific nav item wins (e.g. /customers/audiences over /customers).
+  let best: { section: string; label: string; path: string } | null = null;
   for (const section of NAV_SECTIONS) {
     for (const item of section.items) {
       if (!('path' in item) || !item.path) continue;
-      if (path === item.path || (item.path !== '/dashboard' && item.path !== '/loyalty' && path.startsWith(item.path))) {
-        crumbs.push({ label: section.title, path: item.path });
-        crumbs.push({ label: item.label, path: item.path });
-        // If current path is deeper than the nav item (e.g. /data/jobs/:id), add the tail as a crumb
-        if (path !== item.path) {
-          const tail = path.slice(item.path.length).replace(/^\//, '');
-          if (tail && !tail.includes('/')) {
-            crumbs.push({ label: tail });
-          }
-        }
-        return crumbs;
-      }
+      const hit =
+        path === item.path ||
+        (item.path !== '/dashboard' && item.path !== '/loyalty' && path.startsWith(`${item.path}/`));
+      if (hit && (!best || item.path.length > best.path.length)) best = { section: section.title, label: item.label, path: item.path };
     }
   }
+  if (!best) return crumbs;
+  crumbs.push({ label: best.section, path: best.path });
+  crumbs.push({ label: best.label, path: best.path });
+  // If current path is deeper than the nav item (e.g. /data/jobs/:id), add the tail as a crumb
+  const tail = path.slice(best.path.length).replace(/^\//, '');
+  if (tail && !tail.includes('/')) crumbs.push({ label: tail });
   return crumbs;
 }
 
@@ -379,8 +406,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   }
 
   const isAiAssistant = location.pathname === '/ai-assistant';
-  // The workflow builder (/data/jobs/:id) fills the page edge to edge, under the top bar, with its own scrolling.
-  const isWorkflowBuilder = /^\/data\/jobs\/[^/]+\/?$/.test(location.pathname);
+  // The workflow and journey builders (/data/jobs/:id, /journeys/:id/canvas) fill the page edge to edge, under the top bar, with its own scrolling.
+  const isWorkflowBuilder = /^\/(data\/jobs\/[^/]+|journeys\/[^/]+\/canvas)\/?$/.test(location.pathname);
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-slate-50">

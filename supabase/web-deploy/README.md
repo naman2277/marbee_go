@@ -37,6 +37,8 @@ Without this function, **Create user** shows "Failed to fetch". **Invite link** 
 
 **Edit roles & permissions:** run **`supabase/sql/44_role_management.sql`** to create, update, and delete custom roles from Access management.
 
+**Identity resolution:** deploy **`identify`** (paste `supabase/web-deploy/identify.ts`, JWT verification OFF) after running `supabase/sql/175_identity_resolution.sql`.
+
 Verify (should NOT be 404):
 
 ```
@@ -54,6 +56,8 @@ Emails the member a one-time password-reset link; needs secret **`APP_URL`** and
 3. Paste the entire contents of: **`supabase/web-deploy/reset-tenant-user-password.ts`**
 4. Deploy
 5. Open function **Settings** → turn **OFF** "Enforce JWT Verification"
+
+**Identity resolution:** deploy **`identify`** (paste `supabase/web-deploy/identify.ts`, JWT verification OFF) after running `supabase/sql/175_identity_resolution.sql`.
 
 Verify (should NOT be 404):
 

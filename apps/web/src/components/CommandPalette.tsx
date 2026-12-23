@@ -69,7 +69,7 @@ export function CommandPalette() {
           id: `r${r.id}`,
           label: `${jn ?? 'Run'} — ${r.status}`,
           sub: `Run · ${new Date(r.started_at as string).toLocaleString()}`,
-          route: `/data/runs/${r.id}`,
+          route: `/monitoring/runs/${r.id}`,
           icon: Activity,
           group: 'Recent runs',
         });

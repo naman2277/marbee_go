@@ -13,7 +13,8 @@ export type AuditAction =
   | 'release'
   | 'archive'
   | 'restore'
-  | 'export';
+  | 'export'
+  | 'view';
 
 export type AuditResourceType =
   | 'audience'
@@ -46,7 +47,7 @@ export type AuditResourceType =
   | 'social_post'
   | 'chatbot'
   | 'ai_engine_providers'
-  | 'coupon_campaign'
+  | 'coupon_campaign' | 'voucher_store'
   | 'custom_api_endpoint'
   | 'decision_policies'
   | 'nbe_policies'

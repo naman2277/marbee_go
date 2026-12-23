@@ -74,6 +74,15 @@ export async function requestFcmToken(vapidPublicKey: string): Promise<string> {
   return token;
 }
 
+/** Same names as the website SDK (public/sdk/v1/marbee-push.js): the Web Push filters match on them. */
+function deviceInfo(ua: string) {
+  return {
+    browser: /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Safari/.test(ua) && !/Chrome/.test(ua) ? 'Safari' : /Chrome\//.test(ua) ? 'Chrome' : 'Other',
+    os: /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : /iPhone|iPad|iPod/.test(ua) ? 'iOS' : /Mac OS X/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : 'Other',
+    device: /iPad|Tablet/.test(ua) ? 'tablet' : /Mobile|Android|iPhone/.test(ua) ? 'mobile' : 'desktop',
+  };
+}
+
 /** Register FCM token directly in database (works without Edge Functions) */
 export async function registerPushSubscription(
   fcmToken: string,
@@ -87,9 +96,7 @@ export async function registerPushSubscription(
         tenant_id: tenantId,
         environment,
         fcm_token: fcmToken,
-        browser: navigator.userAgent.includes('Chrome') ? 'Chrome' : 'Other',
-        os: navigator.platform,
-        device: 'desktop',
+        ...deviceInfo(navigator.userAgent),
         permission_status: Notification.permission,
         subscription_status: 'active',
         last_seen: new Date().toISOString(),

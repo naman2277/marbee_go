@@ -1,7 +1,10 @@
 import { useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useLocation, useParams } from 'react-router-dom';
+import { backTarget, jobFactoryHref } from '@/lib/job-factory';
+import { runFailureReasons } from '@/lib/error-log';
+import { ExecutionLogTable } from '@/components/data-jobs/ExecutionLogTable';
 import { useQuery } from '@tanstack/react-query';
-import { AlertCircle, ArrowLeft, Download, Radio } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Download, Radio, XCircle } from 'lucide-react';
 import { Card } from '@/components/ui';
 import { supabase } from '@/lib/supabase';
 import { cn, formatNumber } from '@/lib/utils';
@@ -13,6 +16,7 @@ import { DataTable, type Column } from '@/components/data/DataTable';
 import { usePipelineRunLive } from '@/lib/pipeline-run-live';
 
 export function RunDetailPage() {
+  const location = useLocation();
   const { runId } = useParams<{ runId: string }>();
   const { data, isLoading, isError } = usePipelineRunLive(runId);
   const run = data?.run ?? null;
@@ -79,8 +83,8 @@ export function RunDetailPage() {
       <Card className="m-1 flex items-center gap-3 p-6 text-sm text-red-700">
         <AlertCircle className="h-5 w-5 shrink-0" />
         <span>Couldn&apos;t load this run.</span>
-        <Link to="/data/runs" className="underline">
-          Back to Job Center
+        <Link to="/monitoring?tab=runs" className="underline">
+          Back to Job Factory
         </Link>
       </Card>
     );
@@ -96,6 +100,12 @@ export function RunDetailPage() {
     );
   }
 
+    // Back never leaves Job Factory: to the list it was opened from, else this run's job history, else Runs.
+  const back = backTarget(location.state)
+    ?? (run.job_id
+      ? { to: `/monitoring/jobs/${run.job_id}`, title: 'Back to Job Factory › Jobs' }
+      : { to: jobFactoryHref('runs'), title: 'Back to Job Factory › Runs' });
+  const failureReasons = runFailureReasons(run.error_log, 5);
   const errorEntries = Array.isArray(run.error_log) ? (run.error_log as Array<Record<string, unknown>>) : [];
   const stats = (run.stats ?? {}) as { duration_ms?: number; nodes?: number };
 
@@ -104,8 +114,8 @@ export function RunDetailPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <Link
-            to={ctx.data?.campaign ? `/campaigns/${ctx.data.campaign.id}` : '/data/runs'}
-            title={ctx.data?.campaign ? `Back to ${ctx.data.campaign.name}` : 'Back to Job Center'}
+            to={back.to}
+            title={back.title}
             className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
           >
             <ArrowLeft className="h-5 w-5" />
@@ -151,6 +161,22 @@ export function RunDetailPage() {
         )}
       </div>
 
+      {run.status === 'failed' && (
+        <div role="alert" className="flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          <XCircle className="mt-0.5 h-4 w-4 flex-shrink-0" />
+          <div>
+            <p className="font-semibold">Why this run failed</p>
+            {failureReasons.length ? (
+              <ul className="mt-0.5 list-disc space-y-0.5 pl-4">
+                {failureReasons.map((r) => <li key={r}>{r}</li>)}
+              </ul>
+            ) : (
+              <p className="mt-0.5 text-red-700">No reason was recorded for the run. The step logs below show where it stopped.</p>
+            )}
+          </div>
+        </div>
+      )}
+
       {ctx.data?.graph ? (
         <RunCanvas
           workflowJson={ctx.data.graph}
@@ -162,48 +188,34 @@ export function RunDetailPage() {
         <Card className="p-6 text-sm text-slate-500">This run has no stored graph snapshot.</Card>
       )}
 
-      {/* node summary */}
-      {(data?.nodeRuns.length ?? 0) > 0 && (
-        <Card className="overflow-hidden p-0">
-          <div className="border-b border-slate-100 px-4 py-2.5">
-            <h3 className="text-sm font-semibold text-slate-900">Nodes</h3>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="bg-slate-50 text-left text-[11px] uppercase tracking-wide text-slate-400">
-                <tr>
-                  <th className="px-4 py-2 font-medium">Node</th>
-                  <th className="px-4 py-2 font-medium">State</th>
-                  <th className="px-4 py-2 text-right font-medium">In → Out</th>
-                  <th className="px-4 py-2 text-right font-medium">Failed</th>
-                  <th className="px-4 py-2 text-right font-medium">Attempt</th>
-                </tr>
-              </thead>
-              <tbody>
-                {[...(data?.nodeRuns ?? [])]
-                  .sort((a, b) => (a.started_at ?? '').localeCompare(b.started_at ?? ''))
-                  .map((n) => (
-                    <tr
-                      key={n.id}
-                      onClick={() => setFocusNode(n.node_id)}
-                      className={cn('cursor-pointer border-t border-slate-50 hover:bg-slate-50', focusNode === n.node_id && 'bg-brand-50')}
-                    >
-                      <td className="px-4 py-2 font-medium text-slate-800">{n.node_label ?? n.node_id}</td>
-                      <td className="px-4 py-2"><StatusPill status={n.state} /></td>
-                      <td className="px-4 py-2 text-right font-mono text-xs tabular-nums text-slate-600">
-                        {formatNumber(n.records_in)} → {formatNumber(n.records_out)}
-                      </td>
-                      <td className="px-4 py-2 text-right font-mono text-xs tabular-nums">
-                        {n.records_failed > 0 ? <span className="text-red-600">{formatNumber(n.records_failed)}</span> : '—'}
-                      </td>
-                      <td className="px-4 py-2 text-right font-mono text-xs tabular-nums text-slate-500">{n.attempt}</td>
-                    </tr>
-                  ))}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-      )}
+      {/* execution log (same table as the workflow editor's Execution Log) */}
+      <Card className="overflow-hidden p-0">
+        <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5">
+          <h3 className="text-sm font-semibold text-slate-900">Execution Log</h3>
+          <span className="text-[11px] text-slate-500">{data?.nodeRuns.length ?? 0} steps</span>
+        </div>
+        <div className="overflow-x-auto">
+          <ExecutionLogTable
+            notices={run.status === 'failed' ? (failureReasons.length ? failureReasons : ['No reason was recorded for this run']).map((m) => ({ tone: 'error' as const, label: 'Run', message: m })) : []}
+            rows={[...(data?.nodeRuns ?? [])]
+              .sort((x, y) => (x.started_at ?? '').localeCompare(y.started_at ?? ''))
+              .map((n) => ({
+                key: n.id,
+                nodeId: n.node_id,
+                title: n.node_label ?? n.node_id,
+                status: n.state,
+                ms: n.started_at && n.completed_at ? new Date(n.completed_at).getTime() - new Date(n.started_at).getTime() : null,
+                rowsIn: n.records_in,
+                rowsOut: n.records_out,
+                rowsError: n.records_failed,
+                summary: n.error ? (typeof n.error === 'string' ? n.error : String((n.error as { message?: unknown }).message ?? JSON.stringify(n.error))) : n.attempt > 1 ? `Attempt ${n.attempt}` : '',
+              }))}
+            onRowClick={(r) => setFocusNode(r.nodeId ?? null)}
+            activeNodeId={focusNode}
+            emptyText="No steps ran in this run."
+          />
+        </div>
+      </Card>
 
       {/* preview sample (D8) */}
       {artifacts.data

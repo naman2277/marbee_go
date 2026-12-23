@@ -310,22 +310,26 @@ function missingColumn(error: { message?: string } | null): string | null {
 
 /**
  * Update data_jobs rows, dropping any patch column the database doesn't have
- * (e.g. schedule_enabled / pipeline_status before scripts 60/69 are run).
+ * (e.g. schedule_enabled / pipeline_status before scripts 60/69 are run). Returns how many rows changed:
+ * row security (sql/182) skips workflows the member may not edit without an error.
  */
 async function updateDataJobs(
   patch: Record<string, unknown>,
   scope: (q: any) => any, // eslint-disable-line @typescript-eslint/no-explicit-any
-): Promise<void> {
+): Promise<number> {
   let row = { ...patch };
   for (let i = 0; i < 5 && Object.keys(row).length; i++) {
-    const { error } = await scope(supabase.from('data_jobs').update(row));
-    if (!error) return;
+    const { data, error } = await scope(supabase.from('data_jobs').update(row)).select('id');
+    if (!error) return (data ?? []).length;
     const col = missingColumn(error);
     if (!col || !(col in row)) throw wrapLinkError(error);
     const { [col]: _dropped, ...rest } = row;
     row = rest;
   }
+  return 0;
 }
+
+const NOT_CHANGED = 'Nothing was changed: you need the "Edit journeys" permission for this, or the workflow no longer exists.';
 
 export class CampaignLinkMissingError extends Error {
   constructor() {
@@ -802,8 +806,9 @@ export async function activateCampaign(journey: JourneyRow, tenantId: string, en
 
 export async function attachPipelines(campaign: JourneyRow, jobIds: string[], tenantId: string, environment: string) {
   if (!jobIds.length) return;
-  const { error } = await supabase.from('data_jobs').update({ campaign_id: campaign.id }).in('id', jobIds);
+  const { data, error } = await supabase.from('data_jobs').update({ campaign_id: campaign.id }).in('id', jobIds).select('id');
   if (error) throw wrapLinkError(error);
+  if (!data?.length) throw new Error(NOT_CHANGED);
   void logAudit({
     tenantId,
     environment,
@@ -817,8 +822,9 @@ export async function attachPipelines(campaign: JourneyRow, jobIds: string[], te
 }
 
 export async function detachPipeline(campaign: JourneyRow, pipeline: PipelineRow, tenantId: string, environment: string) {
-  const { error } = await supabase.from('data_jobs').update({ campaign_id: null }).eq('id', pipeline.id);
+  const { data, error } = await supabase.from('data_jobs').update({ campaign_id: null }).eq('id', pipeline.id).select('id');
   if (error) throw wrapLinkError(error);
+  if (!data?.length) throw new Error(NOT_CHANGED);
   void logAudit({
     tenantId,
     environment,
@@ -831,7 +837,7 @@ export async function detachPipeline(campaign: JourneyRow, pipeline: PipelineRow
 }
 
 export async function setPipelineScheduleEnabled(pipeline: PipelineRow, enabled: boolean) {
-  await updateDataJobs({ schedule_enabled: enabled, pipeline_status: enabled ? 'started' : 'paused' }, (q) => q.eq('id', pipeline.id));
+  if (!await updateDataJobs({ schedule_enabled: enabled, pipeline_status: enabled ? 'started' : 'paused' }, (q) => q.eq('id', pipeline.id))) throw new Error(NOT_CHANGED);
 }
 
 // ─── Delivery lifecycle (Adobe-style: approve content & targeting, then send) ──
@@ -1084,7 +1090,9 @@ async function cancelActiveRuns(jobIds: string[]): Promise<number> {
 /** Stop a delivery: cancel its workflow's active run and switch the workflow schedule off. */
 export async function stopDelivery(input: { journey: JourneyRow; delivery: CampaignDelivery; tenantId: string; environment: string }) {
   const canceled = await cancelActiveRuns([input.delivery.jobId]);
-  await updateDataJobs({ schedule_enabled: false, pipeline_status: 'paused' }, (q) => q.eq('id', input.delivery.jobId));
+  if (!await updateDataJobs({ schedule_enabled: false, pipeline_status: 'paused' }, (q) => q.eq('id', input.delivery.jobId))) {
+    throw new Error(`${canceled ? 'The run was stopped, but the' : 'The'} workflow's schedule was not switched off: that needs the "Edit journeys" permission.`);
+  }
   void logAudit({
     tenantId: input.tenantId,
     environment: input.environment,
@@ -1103,7 +1111,7 @@ export async function cancelCampaign(journey: JourneyRow, tenantId: string, envi
   const pipelines = await fetchCampaignPipelines(journey.id).catch(() => [] as PipelineRow[]);
   await cancelActiveRuns(pipelines.map((p) => p.id));
   if (pipelines.length) {
-    await updateDataJobs({ schedule_enabled: false, pipeline_status: 'finished' }, (q) => q.eq('campaign_id', journey.id));
+    if (!await updateDataJobs({ schedule_enabled: false, pipeline_status: 'finished' }, (q) => q.eq('campaign_id', journey.id))) throw new Error(NOT_CHANGED);
   }
   const { error } = await supabase
     .from('journeys')

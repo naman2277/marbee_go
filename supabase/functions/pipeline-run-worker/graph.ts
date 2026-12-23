@@ -82,11 +82,14 @@ export type Plan = {
   bySource: Map<string, GEdge[]>;
   byTarget: Map<string, GEdge[]>;
   errors: string[];
+  /** Checks that are worth telling the user but do not stop the run (logged as warnings). */
+  warnings: string[];
 };
 
 /** Topological plan + the validation checks that block a run. */
 export function buildPlan(g: Graph): Plan {
   const errors: string[] = [];
+  const warnings: string[] = [];
   const byId = new Map(g.nodes.map((n) => [n.id, n]));
   const indeg = new Map<string, number>();
   const bySource = new Map<string, GEdge[]>();
@@ -117,13 +120,15 @@ export function buildPlan(g: Graph): Plan {
   if (g.nodes.length && !g.nodes.some((n) => n.type.startsWith('source') || n.type.startsWith('trigger')))
     errors.push('Add at least one trigger or source node');
   if (g.nodes.length && !g.nodes.some((n) => n.type.startsWith('target') || n.type.startsWith('action_')))
-    errors.push('Add at least one destination or Send step');
+    // A workflow without a Send / destination step still runs (e.g. reading and filtering to check counts);
+    // its rows just go nowhere, so it is a warning, not a reason to refuse the run.
+    warnings.push('No destination or Send step: rows are read and processed but not sent or saved anywhere');
   // D-032: removed and merged steps have no engine code any more; refuse them instead of skipping them.
   errors.push(...retiredStepErrors(g.nodes));
   // D-041: steps with no server code yet are refused too, never silently passed through.
   errors.push(...notOnServerErrors(g.nodes));
 
-  return { order, bySource, byTarget, errors };
+  return { order, bySource, byTarget, errors, warnings };
 }
 
 /**
@@ -150,4 +155,25 @@ export function unreachedNodes(graph: Graph, order: string[], ended: ReadonlyMap
     }
   }
   return out;
+}
+
+/**
+ * Pause on a step holds only its own path. `held`: steps set to pause (and not released by Resume) that the run
+ * reaches; `waiting`: those steps plus every step after them (a step with any input from a waiting step waits too,
+ * so a merge waits for all its inputs). Every other step runs; the run parks before `held` once they are done.
+ * `skip`: steps the run does not reach (disabled / cut off); they never hold or wait.
+ */
+export function heldPaths(graph: Graph, order: string[], released: ReadonlySet<string>, skip: ReadonlyMap<string, string> = new Map()): { held: string[]; waiting: Set<string> } {
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const incoming = new Map<string, string[]>();
+  for (const e of graph.edges) push(incoming, e.target, e.source);
+  const held: string[] = [];
+  const waiting = new Set<string>();
+  for (const id of order) {
+    const n = byId.get(id);
+    if (!n || skip.has(id)) continue;
+    if ((incoming.get(id) ?? []).some((p) => waiting.has(p))) { waiting.add(id); continue; }
+    if (n.pauseBefore && !released.has(id)) { held.push(id); waiting.add(id); }
+  }
+  return { held, waiting };
 }

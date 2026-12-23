@@ -1,3 +1,4 @@
+import { isPushSchema } from '@/lib/push-audiences';
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Code, Save, Users } from 'lucide-react';
@@ -237,13 +238,17 @@ export function AudienceDiyBuilder({
             </span>
           </div>
           <p className="mt-1 text-xs text-violet-700">Members matching rules on {schema?.name ?? schemaSlug}</p>
-          {!previewLoading && <AudienceServerSummary server={preview?.server} />}
+          {!previewLoading && (isPushSchema(schemaSlug)
+            ? <p className="mt-1 text-[11px] text-slate-600">This preview looks at up to 5,000 devices. The saved audience is counted on all of them.</p>
+            : <AudienceServerSummary server={preview?.server} />)}
 
           <ul className="mt-4 max-h-[420px] space-y-2 overflow-y-auto">
             {(preview?.members ?? []).slice(0, 20).map((row) => (
               <li key={String(row.id)} className="rounded-lg bg-white/80 px-3 py-2 text-xs shadow-sm">
                 <p className="font-medium text-slate-800">
-                  {String(row.email ?? row.first_name ?? row.id ?? 'Record')}
+                  {isPushSchema(schemaSlug)
+                    ? [row.browser, row.os, row.device].filter(Boolean).join(' · ') || 'Device'
+                    : String(row.email ?? row.first_name ?? row.id ?? 'Record')}
                 </p>
                 <p className="text-slate-500">{String(row.status ?? row.country ?? '')}</p>
               </li>

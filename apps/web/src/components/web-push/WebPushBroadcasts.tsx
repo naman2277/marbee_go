@@ -20,21 +20,37 @@ import {
   cancelBroadcast,
   countAudience,
   deleteBroadcast,
-  describeAudience,
+  deleteCampaignFolder,
+  describePushFilter,
   fetchCampaignFolders,
   fetchPushSites,
   filterFor,
   hasTokens,
   listBroadcasts,
   moveBroadcast,
-  resolveAudienceCustomerIds,
   saveCampaignFolder,
   sendBroadcast,
   toPushPayload,
   type AudienceChoice,
   type BroadcastFilter,
+  type BroadcastOfferChoice,
   type BroadcastRow,
+  type FolderContents,
 } from '@/lib/web-push-broadcasts';
+import { BroadcastOffer, offerProblem } from './BroadcastOffer';
+import { ChannelDraftComposer } from '@/components/campaigns/broadcast/ChannelDraftComposer';
+import { Conditions } from '@/components/campaigns/broadcast/TargetingCard';
+import { ExclusionEditor, Note, PlainSummary, WaterfallTable } from '@/components/campaigns/broadcast/TargetingParts';
+import { describeConditions, describeExclusion, excludedPeople, newCondition, fetchCustomerFields, targetingProblems, type ConditionGroup, type Exclusion } from '@/lib/broadcast-targeting';
+import { PUSH_FIELDS, fetchPushAudiences, pushAudienceText } from '@/lib/push-audiences';
+import { describeAudienceRules } from '@/lib/audience-rules-text';
+import { ChannelBadge } from '@/components/campaigns/broadcast/ChannelBadge';
+import { NewCampaignDialog } from '@/components/campaigns/broadcast/NewCampaignDialog';
+import { deleteDraft, draftSummary, listDrafts, moveDraft, type DraftChannel, type DraftRow } from '@/lib/broadcast-drafts';
+import { channelLabel } from '@/lib/content-templates';
+
+/** Marks a dragged draft, so the drop knows which table to move it in. */
+const DRAFT_DRAG = 'draft:';
 
 const BROWSERS = ['Chrome', 'Edge', 'Firefox', 'Safari', 'Other'];
 const DEVICES = ['desktop', 'mobile', 'tablet'];
@@ -73,16 +89,42 @@ function Chips({ options, value, onChange, labels }: { options: string[]; value:
 }
 
 export function WebPushBroadcasts({ tenantId, environment }: { tenantId: string; environment: string }) {
-  const [mode, setMode] = useState<'list' | 'compose'>('list');
+  const [mode, setMode] = useState<
+    | { view: 'list' }
+    | { view: 'web_push' }
+    | { view: 'draft'; channel: DraftChannel; draft: DraftRow | null }
+  >({ view: 'list' });
   const [folder, setFolder] = useState('/');
-  return mode === 'list'
-    ? <CampaignExplorer tenantId={tenantId} environment={environment} folder={folder} onFolder={setFolder} onNew={() => setMode('compose')} />
-    : <BroadcastComposer tenantId={tenantId} environment={environment} folderPath={folder} onDone={() => setMode('list')} />;
+  const [choosing, setChoosing] = useState(false);
+  const back = () => setMode({ view: 'list' });
+
+  if (mode.view === 'web_push') return <BroadcastComposer tenantId={tenantId} environment={environment} folderPath={folder} onDone={back} />;
+  if (mode.view === 'draft') {
+    return (
+      <ChannelDraftComposer tenantId={tenantId} environment={environment} channel={mode.channel} draft={mode.draft}
+        folderPath={mode.draft?.folder_path ?? folder} onDone={back} />
+    );
+  }
+  return (
+    <>
+      <CampaignExplorer tenantId={tenantId} environment={environment} folder={folder} onFolder={setFolder}
+        onNew={() => setChoosing(true)} onOpenDraft={(d) => setMode({ view: 'draft', channel: d.channel, draft: d })} />
+      {choosing && (
+        <NewCampaignDialog tenantId={tenantId} environment={environment} initialFolder={folder} onClose={() => setChoosing(false)}
+          onCreate={(channel, path) => {
+            setChoosing(false);
+            setFolder(path);
+            setMode(channel === 'web_push' ? { view: 'web_push' } : { view: 'draft', channel, draft: null });
+          }} />
+      )}
+    </>
+  );
 }
 
 // ---------------------------------------------------------------- explorer (folders + list)
-function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
+function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew, onOpenDraft }: {
   tenantId: string; environment: string; folder: string; onFolder: (p: string) => void; onNew: () => void;
+  onOpenDraft: (d: DraftRow) => void;
 }) {
   const qc = useQueryClient();
   const listKey = ['web-push-broadcasts', tenantId, environment];
@@ -96,10 +138,14 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
     refetchInterval: 10_000,
   });
   const folders = useQuery({ queryKey: foldersKey, queryFn: () => fetchCampaignFolders(tenantId, environment), enabled: Boolean(tenantId) });
-  const tree = useMemo(() => buildCampaignFolderTree(folders.data ?? [], data), [folders.data, data]);
+  const draftsKey = ['broadcast-drafts', tenantId, environment];
+  const draftList = useQuery({ queryKey: draftsKey, queryFn: () => listDrafts(tenantId, environment), enabled: Boolean(tenantId) });
+  const drafts = useMemo(() => draftList.data ?? [], [draftList.data]);
+  const tree = useMemo(() => buildCampaignFolderTree(folders.data ?? [], [...data, ...drafts]), [folders.data, data, drafts]);
 
   const [search, setSearch] = useState('');
-  const [status, setStatus] = useState<'' | BroadcastRow['status']>('');
+  const [status, setStatus] = useState<'' | 'draft' | BroadcastRow['status']>('');
+  const [channel, setChannel] = useState<'' | 'web_push' | DraftChannel>('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [folderInput, setFolderInput] = useState<{ op: 'create' | 'rename'; value: string } | null>(null);
@@ -109,23 +155,27 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
   const [confirm, setConfirm] = useState<
     | { kind: 'delete'; id: string; name: string; unsent: boolean }
     | { kind: 'cancel'; id: string; name: string }
-    | { kind: 'folder'; name: string }
+    | { kind: 'draft'; id: string; name: string }
+    | { kind: 'folder'; path: string; name: string; inside: FolderContents }
     | null
   >(null);
 
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: listKey });
     void qc.invalidateQueries({ queryKey: foldersKey });
+    void qc.invalidateQueries({ queryKey: draftsKey });
   };
   const cancel = useMutation({ mutationFn: cancelBroadcast, onSuccess: refresh });
   const remove = useMutation({ mutationFn: deleteBroadcast, onSuccess: refresh, onError: (e) => setMsg((e as Error).message) });
+  const removeDraft = useMutation({ mutationFn: deleteDraft, onSuccess: refresh, onError: (e) => setMsg((e as Error).message) });
   const move = useMutation({
-    mutationFn: ({ id, path }: { id: string; path: string }) => moveBroadcast(id, path),
+    mutationFn: ({ id, path }: { id: string; path: string }) =>
+      (id.startsWith(DRAFT_DRAG) ? moveDraft(id.slice(DRAFT_DRAG.length), path) : moveBroadcast(id, path)),
     onSuccess: refresh,
     onError: (e) => setMsg((e as Error).message),
   });
   const folderOp = useMutation({
-    mutationFn: ({ op, name }: { op: 'create' | 'rename' | 'delete'; name?: string }) => saveCampaignFolder(tenantId, environment, op, folder, name),
+    mutationFn: ({ op, name }: { op: 'create' | 'rename'; name?: string }) => saveCampaignFolder(tenantId, environment, op, folder, name),
     onSuccess: (path, v) => {
       setFolderInput(null);
       setMsg(null);
@@ -135,25 +185,41 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
     onError: (e) => setMsg((e as Error).message),
   });
 
+  // Ask the server what is inside first, so the popup states exactly what will be deleted.
+  const checkFolder = useMutation({
+    mutationFn: (path: string) => deleteCampaignFolder(tenantId, environment, path, true),
+    onSuccess: (inside, path) => { setMsg(null); setConfirm({ kind: 'folder', path, name: folderLabel(path), inside }); },
+    onError: (e) => setMsg((e as Error).message),
+  });
+  const removeFolder = useMutation({
+    mutationFn: (path: string) => deleteCampaignFolder(tenantId, environment, path, false),
+    onSuccess: (done) => { onFolder(done.path ?? '/'); setMsg(null); },
+    onError: (e) => setMsg((e as Error).message),
+    onSettled: refresh,
+  });
+
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
     const fromT = from ? new Date(`${from}T00:00:00`).getTime() : null;
     const toT = to ? new Date(`${to}T23:59:59`).getTime() : null;
-    return data.filter((b) => {
+    const inView = (r: { id: string; name: string; folder_path: string; created_at: string }, text: string) => {
       // Search spans every folder; otherwise show the open folder only.
       if (q) {
-        const hay = `${b.name} ${b.id} ${String(b.content.title ?? '')} ${String(b.content.body ?? '')}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      } else if (folder !== '/' && (b.folder_path || '/') !== folder) {
+        if (!`${r.name} ${r.id} ${text}`.toLowerCase().includes(q)) return false;
+      } else if (folder !== '/' && (r.folder_path || '/') !== folder) {
         return false; // "All" shows every campaign; a folder shows its own
       }
-      if (status && b.status !== status) return false;
-      const t = new Date(b.created_at).getTime();
-      if (fromT && t < fromT) return false;
-      if (toT && t > toT) return false;
-      return true;
-    });
-  }, [data, search, status, from, to, folder]);
+      const t = new Date(r.created_at).getTime();
+      return !(fromT && t < fromT) && !(toT && t > toT);
+    };
+    const sent = status === 'draft' || (channel && channel !== 'web_push') ? [] : data
+      .filter((b) => (!status || b.status === status) && inView(b, `${String(b.content.title ?? '')} ${String(b.content.body ?? '')}`))
+      .map((b) => ({ kind: 'push' as const, at: b.created_at, b }));
+    const saved = (status && status !== 'draft') || channel === 'web_push' ? [] : drafts
+      .filter((d) => (!channel || d.channel === channel) && inView(d, draftSummary(d.channel, d.content)))
+      .map((d) => ({ kind: 'draft' as const, at: d.created_at, d }));
+    return [...sent, ...saved].sort((a, b) => b.at.localeCompare(a.at));
+  }, [data, drafts, search, status, channel, from, to, folder]);
 
   const subfolders = findNode(tree, folder)?.children ?? [];
 
@@ -185,8 +251,8 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
                   <Button variant="ghost" size="sm" onClick={() => setFolderInput({ op: 'rename', value: folderLabel(folder) })}>
                     <Pencil className="mr-1 h-3.5 w-3.5" /> Rename
                   </Button>
-                  <Button variant="ghost" size="sm" disabled={folderOp.isPending}
-                    onClick={() => setConfirm({ kind: 'folder', name: folderLabel(folder) })}>
+                  <Button variant="ghost" size="sm" disabled={checkFolder.isPending || removeFolder.isPending}
+                    onClick={() => checkFolder.mutate(folder)}>
                     <Trash2 className="mr-1 h-3.5 w-3.5" /> Delete
                   </Button>
                 </>
@@ -227,10 +293,15 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
               </div>
               <select value={status} onChange={(e) => setStatus(e.target.value as typeof status)} className="rounded-lg border border-slate-200 px-3 py-2 text-sm">
                 <option value="">All statuses</option>
+                <option value="draft">Draft</option>
                 <option value="scheduled">Scheduled</option>
                 <option value="sending">Sending</option>
                 <option value="sent">Sent</option>
                 <option value="cancelled">Cancelled</option>
+              </select>
+              <select value={channel} onChange={(e) => setChannel(e.target.value as typeof channel)} aria-label="Channel" className="rounded-lg border border-slate-200 px-3 py-2 text-sm">
+                <option value="">All channels</option>
+                {(['web_push', 'email', 'whatsapp', 'sms', 'rcs'] as const).map((c) => <option key={c} value={c}>{channelLabel(c)}</option>)}
               </select>
               <label className="flex items-center gap-1 rounded-lg border border-slate-200 px-2 text-xs text-slate-500">
                 Created
@@ -242,6 +313,7 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
 
             {msg && <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{msg}</p>}
             {error && <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{(error as Error).message}</p>}
+            {draftList.error && <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">Drafts could not load: {(draftList.error as Error).message}</p>}
 
             {!search && subfolders.length > 0 && (
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
@@ -264,8 +336,8 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
             ) : rows.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center">
                 <Megaphone className="mx-auto h-6 w-6 text-slate-400" />
-                <p className="mt-2 text-sm font-semibold text-slate-800">{search || status || from || to ? 'No campaigns match' : 'No campaigns in this folder'}</p>
-                <p className="text-xs text-slate-500">Create one with “New campaign” — it will be saved in this folder.</p>
+                <p className="mt-2 text-sm font-semibold text-slate-800">{search || status || channel || from || to ? 'No campaigns match' : 'No campaigns in this folder'}</p>
+                <p className="text-xs text-slate-500">Create one with “New campaign”.</p>
               </div>
             ) : (
               <div className="overflow-x-auto rounded-xl border border-slate-200">
@@ -273,6 +345,7 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
                   <thead className="bg-slate-50 text-slate-500">
                     <tr>
                       <th className="px-3 py-2 font-semibold">Campaign</th>
+                      <th className="px-3 py-2 font-semibold">Channel</th>
                       <th className="px-3 py-2 font-semibold">Status</th>
                       <th className="px-3 py-2 font-semibold">When</th>
                       <th className="px-3 py-2 text-right font-semibold">Queued</th>
@@ -284,7 +357,35 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {rows.map((b) => {
+                    {rows.map((row) => {
+                      if (row.kind === 'draft') {
+                        const d = row.d;
+                        return (
+                          <tr key={d.id} className="align-top" draggable
+                            onDragStart={(e) => { e.dataTransfer.setData(JOURNEY_DRAG_MIME, DRAFT_DRAG + d.id); e.dataTransfer.effectAllowed = 'move'; setDragging(true); }}
+                            onDragEnd={() => { setDragging(false); setDropTarget(null); }}>
+                            <td className="px-3 py-2">
+                              <button type="button" onClick={() => onOpenDraft(d)} className="text-left font-semibold text-slate-900 hover:text-brand-700 hover:underline">{d.name}</button>
+                            </td>
+                            <td className="px-3 py-2"><ChannelBadge channel={d.channel} /></td>
+                            <td className="px-3 py-2"><span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-600">draft</span></td>
+                            <td className="px-3 py-2 text-slate-600">{d.planned_at ? `Planned ${new Date(d.planned_at).toLocaleString()}` : 'Not set'}</td>
+                            {[0, 1, 2, 3, 4].map((i) => <td key={i} className="px-3 py-2 text-right text-slate-400">—</td>)}
+                            <td className="whitespace-nowrap px-3 py-2 text-right">
+                              <button type="button" onClick={() => onOpenDraft(d)} aria-label={`Edit ${d.name}`}
+                                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-50">
+                                <Pencil className="h-3.5 w-3.5" /> Edit
+                              </button>
+                              <button type="button" title="Delete draft" aria-label={`Delete ${d.name}`} disabled={removeDraft.isPending}
+                                onClick={() => setConfirm({ kind: 'draft', id: d.id, name: d.name })}
+                                className="ml-0.5 inline-flex items-center rounded-lg p-1.5 align-middle text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-50">
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      }
+                      const b = row.b;
                       const ctr = b.delivered ? `${((b.clicked / b.delivered) * 100).toFixed(1)}%` : '—';
                       const when = b.scheduled_at ?? b.created_at;
                       return (
@@ -292,13 +393,13 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
                           onDragStart={(e) => { e.dataTransfer.setData(JOURNEY_DRAG_MIME, b.id); e.dataTransfer.effectAllowed = 'move'; setDragging(true); }}
                           onDragEnd={() => { setDragging(false); setDropTarget(null); }}>
                           <td className="px-3 py-2">
-                            <Link to={`/campaigns/web-push/${b.id}`} className="font-semibold text-slate-900 hover:text-brand-700 hover:underline">{b.name}</Link>
-                            <p className="text-slate-500">{String(b.content.title ?? '')}</p>
-                            <p className="text-[11px] text-slate-400">{describeAudience(b.audience)}</p>
-                            {(search || folder === '/') && (b.folder_path || '/') !== '/' && <p className="text-[11px] text-slate-400">📁 {b.folder_path.slice(1)}</p>}
+                            <Link to={`/campaigns/broadcast/${b.id}`} className="font-semibold text-slate-900 hover:text-brand-700 hover:underline">{b.name}</Link>
                           </td>
+                          <td className="px-3 py-2"><ChannelBadge channel="web_push" /></td>
                           <td className="px-3 py-2">
-                            <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${statusStyle[b.status]}`}>{b.status}</span>
+                            <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${statusStyle[b.status]}`}>{b.result.preparing && b.status === 'sent' ? 'preparing' : b.status}</span>
+                            {b.result.problem && <p className="mt-1 max-w-56 text-[11px] text-red-700">{b.result.problem}</p>}
+                            {b.result.with_offer !== undefined && <p className="mt-1 text-[11px] text-slate-600">{b.result.with_offer} with an offer, {b.result.without_offer} without</p>}
                             {(b.result.capped ?? 0) > 0 && <p className="mt-1 text-[11px] text-amber-700">{b.result.capped} held by daily cap</p>}
                           </td>
                           <td className="px-3 py-2 text-slate-600">{new Date(when).toLocaleString()}</td>
@@ -309,7 +410,7 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
                           <td className="px-3 py-2 text-right tabular-nums">{ctr}</td>
                           <td className="whitespace-nowrap px-3 py-2 text-right">
                             <Link
-                              to={`/campaigns/web-push/${b.id}`}
+                              to={`/campaigns/broadcast/${b.id}`}
                               title="Open report"
                               aria-label={`Open report for ${b.name}`}
                               className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-50"
@@ -352,31 +453,34 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
                 <p className="mt-1 text-[11px] text-slate-400">Showing the newest {data.length.toLocaleString()} campaigns; folder counts and search cover these.</p>
               </div>
             )}
-            <p className="text-[11px] text-slate-400">Tip: drag a campaign onto a folder to move it. Deleting a folder never deletes campaigns.</p>
+            <p className="text-[11px] text-slate-400">Tip: drag a campaign onto a folder to move it. Deleting a folder also deletes the campaigns inside it. “All” is Marbee’s default folder and can’t be deleted.</p>
             <ConfirmDialog
               open={confirm !== null}
               title={
-                confirm?.kind === 'delete' ? `Delete “${confirm.name}”?`
+                confirm?.kind === 'delete' || confirm?.kind === 'draft' ? `Delete “${confirm.name}”?`
                   : confirm?.kind === 'cancel' ? `Cancel “${confirm.name}”?`
                     : `Delete folder “${confirm?.name ?? ''}”?`
               }
               message={
                 confirm?.kind === 'delete'
                   ? `This can't be undone.${confirm.unsent ? ' Pushes not yet sent will not go out.' : ''} Its report will be removed; customer click history is kept.`
+                  : confirm?.kind === 'draft'
+                    ? "This can't be undone. The draft was never sent."
                   : confirm?.kind === 'cancel'
                     ? 'Pushes not yet sent will not go out. Pushes already delivered stay delivered.'
-                    : 'Campaigns inside move up one level — no campaign is deleted.'
+                    : confirm?.kind === 'folder' ? folderWarning(confirm.inside) : ''
               }
-              confirmLabel={confirm?.kind === 'cancel' ? 'Cancel campaign' : confirm?.kind === 'folder' ? 'Delete folder' : 'Delete campaign'}
+              confirmLabel={confirm?.kind === 'cancel' ? 'Cancel campaign' : confirm?.kind === 'folder' ? (confirm.inside.campaigns ? 'Delete folder and campaigns' : 'Delete folder') : confirm?.kind === 'draft' ? 'Delete draft' : 'Delete campaign'}
               loadingLabel={confirm?.kind === 'cancel' ? 'Cancelling…' : 'Deleting…'}
-              loading={remove.isPending || cancel.isPending || folderOp.isPending}
+              loading={remove.isPending || removeDraft.isPending || cancel.isPending || removeFolder.isPending}
               onCancel={() => setConfirm(null)}
               onConfirm={() => {
                 if (!confirm) return;
                 const done = { onSettled: () => setConfirm(null) };
                 if (confirm.kind === 'delete') remove.mutate(confirm.id, done);
+                else if (confirm.kind === 'draft') removeDraft.mutate(confirm.id, done);
                 else if (confirm.kind === 'cancel') cancel.mutate(confirm.id, done);
-                else folderOp.mutate({ op: 'delete' }, done);
+                else removeFolder.mutate(confirm.path, done);
               }}
             />
           </div>
@@ -384,6 +488,13 @@ function CampaignExplorer({ tenantId, environment, folder, onFolder, onNew }: {
       </div>
     </Card>
   );
+}
+
+function folderWarning({ campaigns, subfolders, unsent }: FolderContents): string {
+  const sub = subfolders ? ` and ${subfolders} subfolder${subfolders === 1 ? '' : 's'}` : '';
+  if (!campaigns) return subfolders ? `This folder${sub} will be deleted. There are no campaigns inside.` : 'This folder is empty.';
+  return `${campaigns} campaign${campaigns === 1 ? '' : 's'}${sub} inside will be deleted too, with ${campaigns === 1 ? 'its report' : 'their reports'}. This can't be undone.`
+    + `${unsent ? ' Pushes not yet sent will not go out.' : ''} Customer click history is kept.`;
 }
 
 function findNode(n: ReturnType<typeof buildCampaignFolderTree>, path: string): ReturnType<typeof buildCampaignFolderTree> | null {
@@ -401,10 +512,13 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
   const [clientKey] = useState(() => crypto.randomUUID());
   const [name, setName] = useState('');
   const [content, setContent] = useState<WebPushContent>(EMPTY);
+  const [offer, setOffer] = useState<BroadcastOfferChoice | null>(null);
   const [kind, setKind] = useState<AudienceChoice['kind']>('all');
   const [filter, setFilter] = useState<BroadcastFilter>({ linked: 'any' });
   const [audienceId, setAudienceId] = useState('');
   const [siteIds, setSiteIds] = useState<string[]>([]);
+  const [exclusions, setExclusions] = useState<Exclusion[]>([]);
+  const [conditions, setConditions] = useState<ConditionGroup>(() => ({ kind: 'group', operator: 'and', children: [newCondition()] }));
   const [when, setWhen] = useState<'now' | 'later'>('now');
   const [at, setAt] = useState('');
   const [confirming, setConfirming] = useState(false);
@@ -422,6 +536,19 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
     queryFn: () => fetchAudiences(tenantId, environment),
     enabled: Boolean(tenantId) && kind === 'audience',
   });
+  // Only audiences linked to the Web Push Subscriber schema (D-069).
+  const linkedAudiences = useQuery({
+    queryKey: ['push-audiences', tenantId, environment],
+    queryFn: () => fetchPushAudiences(tenantId, environment),
+    enabled: Boolean(tenantId) && kind === 'audience',
+  });
+  const audienceFields = useQuery({
+    queryKey: ['broadcast-customer-fields', tenantId, environment],
+    queryFn: () => fetchCustomerFields(tenantId, environment),
+    enabled: Boolean(tenantId) && (kind === 'audience' || kind === 'custom'),
+    staleTime: 5 * 60_000,
+  });
+
   const subscribers = useQuery({
     queryKey: ['web-push-subscribers', tenantId, environment, 'broadcast-test'],
     queryFn: () => fetchWebPushSubscribers(tenantId, environment),
@@ -441,60 +568,69 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
   };
 
   const selectedAudience = (audiences.data ?? []).find((a) => a.id === audienceId);
-  const audienceIds = useQuery({
-    queryKey: ['broadcast-audience-ids', tenantId, environment, audienceId],
-    queryFn: () => resolveAudienceCustomerIds(tenantId, environment, selectedAudience!),
-    enabled: kind === 'audience' && Boolean(selectedAudience),
-    staleTime: 60_000,
-  });
+  const pushAudience = linkedAudiences.data?.find((a) => a.id === audienceId);
 
   const choice: AudienceChoice = useMemo(
-    () => (kind === 'all' ? { kind } : kind === 'filter' ? { kind, filter } : { kind, audienceId, audienceName: selectedAudience?.name ?? '' }),
-    [kind, filter, audienceId, selectedAudience?.name],
+    () => (kind === 'all' ? { kind } : kind === 'filter' ? { kind, filter } : kind === 'custom' ? { kind, conditions } : { kind, audienceId, audienceName: selectedAudience?.name ?? '' }),
+    [kind, filter, conditions, audienceId, selectedAudience?.name],
   );
-  const customerIds = kind === 'audience' ? audienceIds.data?.ids ?? null : null;
   const effectiveFilter: BroadcastFilter = useMemo(
-    () => ({ ...filterFor(choice), ...(siteIds.length ? { sites: siteIds } : {}) }),
-    [choice, siteIds],
+    () => ({
+      ...filterFor(choice),
+      ...(siteIds.length ? { sites: siteIds } : {}),
+      ...(exclusions.length ? { exclusions: exclusions.map((x) => ({ kind: x.kind, channels: x.channels, window: x.window })) } : {}),
+    }),
+    [choice, siteIds, exclusions],
   );
-  const countReady = kind !== 'audience' || Boolean(audienceIds.data);
+  const exclusionProblems = targetingProblems(kind === 'custom' ? { kind, conditions, exclusions } : { kind: 'all', exclusions });
+  const countReady = (kind !== 'audience' || (Boolean(pushAudience) && !pushAudience?.error)) && exclusionProblems.length === 0;
 
   const scheduledAt = when === 'later' && at && !Number.isNaN(new Date(at).getTime()) ? new Date(at).toISOString() : null;
   const capDay = scheduledAt ? scheduledAt.slice(0, 10) : null;
 
   // Debounced live count (cap room is for the day the push goes out).
+  const currentKey = JSON.stringify([effectiveFilter, capDay]);
   const [countKey, setCountKey] = useState('');
   useEffect(() => {
-    const t = setTimeout(() => setCountKey(JSON.stringify([effectiveFilter, customerIds?.length ?? null, audienceId, capDay])), 350);
+    const t = setTimeout(() => setCountKey(currentKey), 350);
     return () => clearTimeout(t);
-  }, [effectiveFilter, customerIds, audienceId, capDay]);
+  }, [currentKey]);
   const count = useQuery({
     queryKey: ['broadcast-count', tenantId, environment, countKey],
-    queryFn: () => countAudience(tenantId, environment, effectiveFilter, customerIds, scheduledAt),
+    queryFn: () => countAudience(tenantId, environment, effectiveFilter, scheduledAt),
     enabled: Boolean(tenantId) && countReady && countKey !== '',
   });
 
   const payload = toPushPayload(content);
+  // An older database ignores exclusions and conditions: never send as if they had been applied.
+  const missingSql = (kind === 'custom' || kind === 'audience') && !count.data?.push_schema ? 'Subscriber audiences and conditions are not switched on for this database yet. Run SQL 176 first'
+    : exclusions.length && count.data?.removed?.length !== exclusions.length ? 'Exclusions are not switched on for this database yet. Run SQL 173 first' : '';
+  const counted = countReady && countKey === currentKey && !count.isFetching && count.data && !missingSql ? count.data : null;
+  const removed = (counted?.removed ?? []).reduce((a, b) => a + b, 0);
   const reach = count.data ? Math.min(count.data.devices - count.data.excluded, count.data.cap_remaining) : 0;
   const problems = [
     !name.trim() && 'Give the campaign a name',
     !payload.title && 'Add a title',
     when === 'later' && (!at || new Date(at).getTime() <= Date.now()) && 'Pick a future date and time',
     kind === 'audience' && !audienceId && 'Pick an audience',
-    kind === 'audience' && audienceIds.data?.truncated && 'This audience is too large for audience targeting today — use All subscribers or filters',
-    hasTokens(payload) && 'Remove personalisation like {{first_name}} (title, text, buttons and links) — one message goes to every subscriber, including anonymous ones',
+    kind === 'audience' && pushAudience?.error,
+    ...exclusionProblems,
+    count.data && countKey === currentKey && missingSql,
+    offerProblem(offer, payload),
+    !offer && hasTokens(payload) && 'Remove personalisation like {{first_name}} (title, text, buttons and links) — one message goes to every subscriber, including anonymous ones. To use names or codes, choose an offer',
     count.data && count.data.devices === 0 && 'Nobody matches this audience yet',
+    counted && counted.devices > 0 && reach === 0 && 'Nobody is left to send to after opt-outs, exclusions and the daily limit',
   ].filter(Boolean) as string[];
 
   const send = useMutation({
     mutationFn: () => sendBroadcast({
       tenantId, environment, clientKey, name: name.trim(), content: payload,
-      audience: { ...choice, ...(siteIds.length ? { sites: siteIds, siteNames: siteIds.map((id) => knownSites.find((x) => x.site_id === id)?.name || id) } : {}) },
-      filter: effectiveFilter, customerIds, scheduledAt, folderPath,
+      audience: { ...choice, ...(exclusions.length ? { exclusions: effectiveFilter.exclusions } : {}), ...(siteIds.length ? { sites: siteIds, siteNames: siteIds.map((id) => knownSites.find((x) => x.site_id === id)?.name || id) } : {}) },
+      filter: effectiveFilter, scheduledAt, folderPath, offer,
     }),
     onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: ['web-push-broadcasts', tenantId, environment] });
-      setNotice(r.already_sent ? 'This campaign was already sent.' : `${scheduledAt ? 'Scheduled' : 'Sending'}: ${r.queued} push${r.queued === 1 ? '' : 'es'} queued${r.capped ? `, ${r.capped} held by the daily cap` : ''}.`);
+      setNotice(r.already_sent ? 'This campaign was already sent.' : r.preparing ? (scheduledAt ? 'Scheduled. The offers are chosen 20 minutes before.' : 'Choosing the offers. Sending starts within a minute.') : `${scheduledAt ? 'Scheduled' : 'Sending'}: ${r.queued} push${r.queued === 1 ? '' : 'es'} queued${r.capped ? `, ${r.capped} held by the daily cap` : ''}.`);
       setTimeout(onDone, 1200);
     },
     onError: (e) => { setConfirming(false); setNotice((e as Error).message); },
@@ -547,6 +683,9 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
             <WebPushComposer content={content} onChange={setContent} />
           </Card>
 
+          <BroadcastOffer tenantId={tenantId} environment={environment} value={offer} onChange={setOffer} payload={payload} filter={effectiveFilter}
+            onToken={(t) => setContent((c) => ({ ...c, body: `${c.body ?? ''}${c.body && !/\s$/.test(c.body) ? ' ' : ''}${t}` }))} />
+
           <Card className="space-y-3 p-4">
             <div className="space-y-1.5">
               <p className="flex items-center gap-1.5 text-xs font-bold text-slate-900"><Globe className="h-3.5 w-3.5" /> Website</p>
@@ -570,13 +709,19 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
             </div>
             <p className="flex items-center gap-1.5 text-xs font-bold text-slate-900"><Users className="h-3.5 w-3.5" /> Who</p>
             <div className="flex flex-wrap gap-2">
-              {([['all', 'All subscribers'], ['filter', 'Filtered'], ['audience', 'Marbee audience']] as const).map(([k, label]) => (
+              {([['all', 'All subscribers'], ['filter', 'Filtered'], ['audience', 'Marbee audience'], ['custom', 'Custom condition']] as const).map(([k, label]) => (
                 <button key={k} type="button" onClick={() => setKind(k)}
                   className={`rounded-lg border px-3 py-1.5 text-xs font-semibold ${kind === k ? 'border-brand-600 bg-brand-50 text-brand-700' : 'border-slate-200 text-slate-600'}`}>
                   {label}
                 </button>
               ))}
             </div>
+            {kind === 'custom' && (
+              <>
+                <Conditions tenantId={tenantId} environment={environment} group={conditions} onChange={setConditions} extraFields={PUSH_FIELDS} who="Subscribers" />
+                <p className="text-[11px] text-slate-500">Web Push subscriber fields work for every device. Customer fields match only devices we know belong to a customer.</p>
+              </>
+            )}
             {kind === 'filter' && (
               <div className="space-y-3 rounded-lg bg-slate-50 p-3">
                 <div><p className="mb-1 text-[11px] font-semibold text-slate-500">Browser</p>
@@ -606,30 +751,41 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
               <div className="space-y-2 rounded-lg bg-slate-50 p-3">
                 <select value={audienceId} onChange={(e) => setAudienceId(e.target.value)} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">
                   <option value="">Pick an audience…</option>
-                  {(audiences.data ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                  {(linkedAudiences.data ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}{a.error ? ' (needs fixing)' : ` (${pushAudienceText(a)})`}</option>)}
                 </select>
-                {audienceIds.isFetching && <p className="text-[11px] text-slate-500">Working out who is in this audience…</p>}
-                {audienceIds.error && <p className="text-[11px] text-red-700">{(audienceIds.error as Error).message}</p>}
-                {audienceIds.data?.truncated && (
-                  <p className="text-[11px] text-amber-700">This workspace has more customers than audience targeting can check today (1,000), so it would only reach part of the audience. Use “All subscribers” or filters instead.</p>
-                )}
-                <p className="text-[11px] text-slate-500">Only subscribers linked to a customer can be reached this way. A scheduled send uses the audience as it is now.</p>
+                {linkedAudiences.error && <p className="text-[11px] text-red-700">{(linkedAudiences.error as Error).message}</p>}
+                {linkedAudiences.data === null && <p className="text-[11px] text-amber-700">Subscriber audiences are not switched on for this database yet. Run SQL 176 first.</p>}
+                {linkedAudiences.data?.length === 0 && <p className="text-[11px] text-slate-600">No audience is linked to the Web Push Subscriber schema yet. Create one under Audience and pick that schema.</p>}
+                {pushAudience?.error && <p className="text-[11px] text-red-700">{pushAudience.error}. Edit this audience's rules to use it.</p>}
+                <p className="text-[11px] text-slate-500">Only audiences linked to the Web Push Subscriber schema are listed. A scheduled send uses the audience as it is now.</p>
               </div>
             )}
-            <div className="rounded-lg border border-slate-200 px-3 py-2 text-xs" aria-live="polite">
-              {count.isFetching || !count.data ? (
-                <span className="text-slate-500">Counting…</span>
-              ) : (
-                <span className="text-slate-700">
-                  Will reach <strong className="text-slate-900">{reach.toLocaleString()}</strong> device{reach === 1 ? '' : 's'}
-                  {' '}({count.data.linked.toLocaleString()} known customers, {count.data.anonymous.toLocaleString()} anonymous
-                  {count.data.excluded ? `, ${count.data.excluded} excluded` : ''}).
-                  {count.data.devices - count.data.excluded > count.data.cap_remaining && (
-                    <span className="text-amber-700"> Daily cap: {count.data.cap_remaining.toLocaleString()} left {scheduledAt ? 'on that day' : 'today'} — the rest will be held.</span>
-                  )}
-                </span>
+            <ExclusionEditor value={exclusions} onChange={setExclusions}
+              always="Customers who opted out of Web push, or are on the do-not-contact list, are always removed." />
+            {exclusionProblems.length > 0 ? <Note>{exclusionProblems[0]} to see how many devices you can reach.</Note>
+              : kind === 'audience' && !audienceId ? <Note>Pick an audience to see how many devices you can reach.</Note>
+              : count.error ? <Note error>{(count.error as Error).message}</Note>
+              : !counted ? <Note>{!missingSql || countKey !== currentKey || count.isFetching ? 'Counting…' : `${missingSql}.`}</Note>
+              : (
+                <WaterfallTable total={counted.devices + removed} unit="Devices left" finalLabel="Targetable devices"
+                  start={kind === 'audience' ? 'Subscribed devices in this audience' : kind === 'filter' ? 'Subscribed devices matching your filters' : kind === 'custom' ? 'Subscribed devices matching your conditions' : 'All subscribed devices'}
+                  steps={[
+                    { label: 'Opted out of Web push, or on the do-not-contact list', removed: counted.excluded },
+                    ...exclusions.map((x, i) => ({ label: describeExclusion(x, channelLabel), removed: counted.removed?.[i] ?? 0 })),
+                    ...(counted.devices - counted.excluded > counted.cap_remaining
+                      ? [{ label: `Over the daily limit (${counted.cap_remaining.toLocaleString('en-IN')} left ${scheduledAt ? 'on that day' : 'today'})`, removed: counted.devices - counted.excluded - counted.cap_remaining }] : []),
+                  ]}
+                  note={`${(counted.linked - counted.excluded).toLocaleString('en-IN')} of these devices belong to known customers and ${counted.anonymous.toLocaleString('en-IN')} are anonymous. Each device is counted at the first step that removes it.`} />
               )}
-            </div>
+            <PlainSummary
+              targeting={`${kind === 'all' ? 'Everyone who subscribed to web push'
+                : kind === 'audience' ? (selectedAudience ? `Subscribers in the audience “${selectedAudience.name}”` : 'No audience picked yet')
+                : kind === 'custom' ? describeConditions(conditions, [...PUSH_FIELDS, ...(audienceFields.data ?? [])]).replace(/^Customers where/, 'Subscribers where').replace(/\.$/, '')
+                : describePushFilter(filter)}${siteIds.length ? `, on the website ${siteIds.map((id) => knownSites.find((x) => x.site_id === id)?.name || id).join(' OR ')}` : ''}.${kind === 'audience' && selectedAudience && !audienceFields.isLoading ? ` Its rules: ${describeAudienceRules(selectedAudience, audienceFields.data ?? [])}.` : ''}`}
+              excluding={['Customers who opted out of Web push, or are on the do-not-contact list', ...exclusions.map((x) => excludedPeople(x, channelLabel))]}
+              final={exclusionProblems.length ? `${exclusionProblems[0]} to see the number.` : kind === 'audience' && !audienceId ? 'Pick an audience to see the number.'
+                : counted ? `${reach.toLocaleString('en-IN')} device${reach === 1 ? '' : 's'} out of ${(counted.devices + removed).toLocaleString('en-IN')}.${scheduledAt && exclusions.length ? ' Exclusions are applied when you schedule, not again at the send time.' : ''}`
+                : count.error || (missingSql && countKey === currentKey && !count.isFetching) ? 'Not available.' : 'Counting…'} />
           </Card>
 
           <Card className="space-y-3 p-4">
@@ -664,7 +820,7 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
           {notice && <p className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700" role="status">{notice}</p>}
           {problems.length > 0 && <ul className="list-disc pl-5 text-[11px] text-slate-500">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
           {!confirming ? (
-            <Button className="w-full" disabled={problems.length > 0 || !count.data} onClick={() => setConfirming(true)}>
+            <Button className="w-full" disabled={problems.length > 0 || !counted || reach === 0} onClick={() => setConfirming(true)}>
               <Megaphone className="mr-1.5 h-4 w-4" /> {when === 'later' ? 'Schedule campaign' : 'Send campaign'}
             </Button>
           ) : (
@@ -672,9 +828,10 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
               <p className="text-xs text-slate-800">
                 {when === 'later' ? 'Schedule' : 'Send'} <strong>{payload.title as string}</strong> to <strong>{reach.toLocaleString()}</strong> device{reach === 1 ? '' : 's'}
                 {scheduledAt ? ` on ${new Date(scheduledAt).toLocaleString()}` : ' now'}?
+                {offer && (offer.without_offer === 'skip' ? ' Only customers who get an offer receive it, so the number will be lower.' : ' Customers without an offer get the other message.')}
               </p>
               <div className="flex gap-2">
-                <Button size="sm" className="flex-1" disabled={send.isPending} onClick={() => send.mutate()}>{send.isPending ? 'Sending…' : 'Yes, send'}</Button>
+                <Button size="sm" className="flex-1" disabled={send.isPending || problems.length > 0 || !counted || reach === 0} onClick={() => send.mutate()}>{send.isPending ? 'Sending…' : 'Yes, send'}</Button>
                 <Button size="sm" variant="secondary" onClick={() => setConfirming(false)}>Back</Button>
               </div>
             </Card>

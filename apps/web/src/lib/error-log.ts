@@ -45,3 +45,13 @@ export function groupErrorCauses(entries: ErrorEntry[], max = 6): ErrorCause[] {
 function str(v: unknown): string | null {
   return typeof v === 'string' && v.trim() ? v : null;
 }
+
+/** Plain-language reasons a run failed (deduplicated, at most `max`), for banners and tooltips. */
+export function runFailureReasons(log: unknown, max = 3): string[] {
+  const seen = new Set<string>();
+  for (const e of parseErrorLog(log)) {
+    if (e.message && e.message !== 'Unspecified error') seen.add(e.message);
+    if (seen.size >= max) break;
+  }
+  return [...seen];
+}

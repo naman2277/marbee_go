@@ -6,7 +6,7 @@ import { EmptyState } from '@/components/ui';
 import { Customer360Header, CustomerMetricsGrid } from '@/components/customers/Customer360Panels';
 import { Customer360Overview } from '@/components/customers/Customer360Overview';
 import { CustomerActivityTimeline } from '@/components/customers/CustomerActivityTimeline';
-import { CustomerJourneyList } from '@/components/customers/CustomerJourneyList';
+import { CustomerJourneyVisits } from '@/components/customers/CustomerJourneyVisits';
 import { CustomerSubscriptionsPanel } from '@/components/subscriptions/CustomerSubscriptionsPanel';
 import { CustomerOffersPanel } from '@/components/customers/CustomerOffersPanel';
 import { fetchCustomer360 } from '@/lib/customers';
@@ -54,7 +54,7 @@ export function CustomerDetailPage() {
     { id: 'overview', label: '360° Overview' },
     { id: 'timeline', label: 'Activity Timeline', count: profile.timeline.length },
     { id: 'journeys', label: 'Journeys involved', count: profile.journeyInstances.length },
-    { id: 'offers', label: 'Offers & Eligibility' },
+    { id: 'offers', label: 'Best next action' },
     { id: 'subscriptions', label: 'Subscriptions' },
   ];
 
@@ -100,12 +100,7 @@ export function CustomerDetailPage() {
       {tab === 'timeline' && <CustomerActivityTimeline items={profile.timeline} />}
 
       {tab === 'journeys' && (
-        <CustomerJourneyList
-          instances={profile.journeyInstances}
-          variant="full"
-          title="Journeys involved"
-          showViewAllLink={profile.journeyInstances.length > 0}
-        />
+        <CustomerJourneyVisits customerId={profile.customer.id} />
       )}
 
       {tab === 'offers' && <CustomerOffersPanel profile={profile} />}

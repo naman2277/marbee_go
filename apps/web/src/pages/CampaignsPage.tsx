@@ -31,6 +31,7 @@ import { CreateFolderModal } from '@/components/assets/CreateFolderModal';
 import { DuplicateCampaignModal, type DuplicateOptions } from '@/components/campaigns/DuplicateCampaignModal';
 import { CampaignStatusBadge, channelIcon } from '@/components/campaigns/CampaignUi';
 import { useAuth } from '@/contexts/AuthContext';
+import { PERMISSIONS } from '@/lib/permissions';
 import {
   CAMPAIGN_PRESETS,
   CAMPAIGN_STATUS_CONFIG,
@@ -136,7 +137,8 @@ type Row = {
 };
 
 export function CampaignsPage() {
-  const { tenantId, environment } = useAuth();
+  const { tenantId, environment, hasPermission } = useAuth();
+  const canEdit = hasPermission(PERMISSIONS.JOURNEYS_WRITE);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -415,7 +417,7 @@ export function CampaignsPage() {
             Business campaigns on top of your Pipelines — plan, attach workflows, and monitor deliveries from one place.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        {canEdit && <div className="flex items-center gap-2">
           <div className="relative">
             <Button variant="secondary" onClick={() => setShowTemplates((v) => !v)} className="text-xs">
               <LayoutTemplate className="mr-1.5 h-4 w-4" />
@@ -452,7 +454,7 @@ export function CampaignsPage() {
             <Plus className="mr-1.5 h-4 w-4" />
             Create Campaign
           </Button>
-        </div>
+        </div>}
       </div>
 
       {linkMissing && (
@@ -487,6 +489,7 @@ export function CampaignsPage() {
 
           <div className="min-w-0 flex-1">
             <JourneyLibraryToolbar
+              canEdit={canEdit}
               currentFolder={currentFolder}
               folderLabel={folderLabel}
               folderTitle={isRoot ? 'All campaigns' : folderLabel}
@@ -625,11 +628,11 @@ export function CampaignsPage() {
                       <td colSpan={cols.length + 1} className="py-14 text-center">
                         <p className="text-sm font-semibold text-slate-700">No campaigns found</p>
                         <p className="mt-1 text-xs text-slate-500">
-                          {search || activeFilterCount ? 'Try a different search or clear filters.' : isRoot ? 'Create your first campaign to get started.' : `Folder "${folderLabel}" is empty — drag campaigns here.`}
+                          {search || activeFilterCount ? 'Try a different search or clear filters.' : !canEdit ? 'Campaigns your team creates appear here.' : isRoot ? 'Create your first campaign to get started.' : `Folder "${folderLabel}" is empty — drag campaigns here.`}
                         </p>
-                        <Button onClick={() => navigate(createHref)} className="mt-4 text-xs">
+                        {canEdit && <Button onClick={() => navigate(createHref)} className="mt-4 text-xs">
                           <Plus className="mr-1 h-3.5 w-3.5" /> Create Campaign
-                        </Button>
+                        </Button>}
                       </td>
                     </tr>
                   ) : (
@@ -639,7 +642,7 @@ export function CampaignsPage() {
                       return (
                         <tr
                           key={j.id}
-                          draggable
+                          draggable={canEdit}
                           onDragStart={(e) => {
                             e.dataTransfer.setData(JOURNEY_DRAG_MIME, j.id);
                             e.dataTransfer.setData('text/plain', j.id);
@@ -657,7 +660,7 @@ export function CampaignsPage() {
                             <td key={c.id} className={`whitespace-nowrap px-3 py-2.5 first:pl-5 ${c.align === 'right' ? 'text-right font-mono tabular-nums text-slate-700' : 'text-slate-600'}`}>
                               {c.id === 'campaign' ? (
                                 <div className="flex items-center gap-2">
-                                  <GripVertical className="h-3.5 w-3.5 shrink-0 cursor-grab text-slate-300 opacity-0 group-hover:opacity-100" />
+                                  {canEdit && <GripVertical className="h-3.5 w-3.5 shrink-0 cursor-grab text-slate-300 opacity-0 group-hover:opacity-100" />}
                                   <div className="min-w-0 max-w-[280px]">
                                     <Link to={href} onClick={(e) => e.stopPropagation()} className="block truncate text-sm font-semibold text-slate-900 hover:text-indigo-700">
                                       {j.name}
@@ -710,6 +713,7 @@ export function CampaignsPage() {
                             {menuFor === j.id && (
                               <RowMenu
                                 row={r}
+                                canEdit={canEdit}
                                 onClose={() => setMenuFor(null)}
                                 onOpen={() => navigate(href)}
                                 onEdit={() => navigate(`${href}?tab=settings`)}
@@ -815,6 +819,7 @@ export function CampaignsPage() {
 
 function RowMenu({
   row,
+  canEdit,
   onClose,
   onOpen,
   onEdit,
@@ -824,6 +829,7 @@ function RowMenu({
   onDelete,
 }: {
   row: Row;
+  canEdit: boolean;
   onClose: () => void;
   onOpen: () => void;
   onEdit: () => void;
@@ -852,6 +858,7 @@ function RowMenu({
       <div className="fixed inset-0 z-30" onClick={onClose} />
       <div className="absolute right-4 top-9 z-40 w-44 rounded-xl border border-slate-200 bg-white py-1.5 text-left text-xs font-medium shadow-xl">
         {item(<ExternalLink className="h-3.5 w-3.5 text-indigo-500" />, 'Open', onOpen)}
+        {canEdit && <>
         {item(<Pencil className="h-3.5 w-3.5 text-slate-500" />, 'Edit', onEdit)}
         {item(<Copy className="h-3.5 w-3.5 text-purple-500" />, 'Duplicate', onDuplicate)}
         {(canPause || paused) && <div className="my-1 border-t border-slate-100" />}
@@ -862,6 +869,7 @@ function RowMenu({
           ? item(<ArchiveRestore className="h-3.5 w-3.5 text-slate-500" />, 'Restore', () => onArchive(false))
           : item(<Archive className="h-3.5 w-3.5 text-slate-500" />, 'Archive', () => onArchive(true))}
         {item(<Trash2 className="h-3.5 w-3.5 text-red-500" />, 'Delete', onDelete, true)}
+        </>}
       </div>
     </>
   );

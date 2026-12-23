@@ -1,0 +1,153 @@
+// Email, WhatsApp, SMS and RCS composer for Broadcast. Same layout as the Web Push composer
+// (WebPushBroadcasts). These channels have no bulk sending on the server yet, so it saves drafts
+// and never offers a Send button.
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Save, Send, X } from 'lucide-react';
+import { Button, Card } from '@/components/ui';
+import { RcsComposer } from '@/components/content-templates/channel-studio/RcsComposer';
+import { RcsPreview } from '@/components/content-templates/channel-studio/RcsPreview';
+import { SmsComposer } from '@/components/content-templates/channel-studio/SmsComposer';
+import { SmsPreview } from '@/components/content-templates/channel-studio/SmsPreview';
+import { WhatsAppComposer } from '@/components/content-templates/channel-studio/WhatsAppComposer';
+import { WhatsAppPreview } from '@/components/content-templates/channel-studio/WhatsAppPreview';
+import {
+  channelLabel, emptyContentForChannel, fetchContentTemplates,
+  type EmailContent, type RcsContent, type SmsContent, type TemplateContent, type WhatsAppContent,
+} from '@/lib/content-templates';
+import { EmailDraftEditor, emailFromTemplate } from './EmailDraftEditor';
+import {
+  draftProblems, saveDraft,
+  type DraftChannel, type DraftRow,
+} from '@/lib/broadcast-drafts';
+import { targetingProblems, type Targeting } from '@/lib/broadcast-targeting';
+import { ClockSolid, TargetingCard } from './TargetingCard';
+
+const inputClass = 'mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm';
+const pill = (on: boolean) => `rounded-lg border px-3 py-1.5 text-xs font-semibold ${on ? 'border-brand-600 bg-brand-50 text-brand-700' : 'border-slate-200 text-slate-600'}`;
+
+/** ISO time → the value a datetime-local input expects, in the marketer's own time zone. */
+const toLocalInput = (iso: string | null) => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+};
+
+export function ChannelDraftComposer({ tenantId, environment, channel, draft, folderPath, onDone }: {
+  tenantId: string; environment: string; channel: DraftChannel; draft: DraftRow | null; folderPath: string; onDone: () => void;
+}) {
+  const qc = useQueryClient();
+  const label = channelLabel(channel);
+  const [name, setName] = useState(draft?.name ?? '');
+  const [content, setContent] = useState<TemplateContent>(draft?.content ?? emptyContentForChannel(channel));
+  // Remounts the email editor when a template replaces the email.
+  const [templateKey, setTemplateKey] = useState(0);
+  const [targeting, setTargeting] = useState<Targeting>(draft?.audience ?? { kind: 'all' });
+  const [when, setWhen] = useState<'now' | 'later'>(draft?.planned_at ? 'later' : 'now');
+  const [at, setAt] = useState(toLocalInput(draft?.planned_at ?? null));
+
+  const templates = useQuery({ queryKey: ['content-templates', tenantId, environment], queryFn: () => fetchContentTemplates(tenantId, environment) });
+  const mine = (templates.data ?? []).filter((t) => t.channel === channel);
+  const blockers = [
+    !name.trim() && 'Give the campaign a name',
+    ...targetingProblems(targeting),
+    JSON.stringify(targeting).length > 9000 && 'The conditions are too long to save. Use a saved audience instead',
+    when === 'later' && !at && 'Pick a date and time',
+  ].filter(Boolean) as string[];
+  const later = draftProblems(channel, content);
+
+  const save = useMutation({
+    mutationFn: () => saveDraft({
+      id: draft?.id ?? null, tenantId, environment, channel, name: name.trim(), content,
+      audience: targeting,
+      plannedAt: when === 'later' && at ? new Date(at).toISOString() : null,
+      folderPath,
+    }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['broadcast-drafts', tenantId, environment] }); onDone(); },
+  });
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <h3 className="text-sm font-bold text-slate-900">{draft ? 'Edit' : 'New'} {label} campaign</h3>
+          <p className="text-[11px] text-slate-500">Saved in folder: {folderPath === '/' ? 'All (top level)' : folderPath.slice(1)}</p>
+        </div>
+        <Button variant="ghost" size="sm" onClick={onDone}><X className="mr-1 h-3.5 w-3.5" /> Close</Button>
+      </div>
+
+      <div className={`grid gap-4 ${channel === 'email' ? 'lg:grid-cols-[minmax(0,1fr)_280px]' : 'lg:grid-cols-[minmax(0,1fr)_356px]'}`}>
+        <div className="min-w-0 space-y-4">
+          <Card className="space-y-3 p-4">
+            <label className="block text-xs font-semibold text-slate-700">
+              Name (internal)
+              <input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} placeholder="e.g. Diwali flash sale" className={inputClass} />
+            </label>
+            {mine.length > 0 && (
+              <label className="block text-xs font-semibold text-slate-700">
+                Start from a template
+                <select className={inputClass} defaultValue="" onChange={(e) => {
+                  const t = mine.find((x) => x.id === e.target.value);
+                  if (!t) return;
+                  setContent(channel === 'email' ? emailFromTemplate(t.content as EmailContent) : t.content);
+                  setTemplateKey((k) => k + 1);
+                }}>
+                  <option value="">— write it here —</option>
+                  {mine.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                </select>
+              </label>
+            )}
+            {templates.data && mine.length === 0 && <p className="text-[11px] text-slate-500">No {label} templates yet. Write the message here, or create one in Content › Templates.</p>}
+            {channel === 'email' && <EmailDraftEditor key={templateKey} content={content as EmailContent} savedText={templateKey === 0 && Boolean((draft?.content as EmailContent | undefined)?.plain_text)} onChange={setContent} />}
+            {channel === 'sms' && <SmsComposer content={content as SmsContent} onChange={setContent} />}
+            {channel === 'whatsapp' && <WhatsAppComposer content={content as WhatsAppContent} onChange={setContent} />}
+            {channel === 'rcs' && <RcsComposer content={content as RcsContent} onChange={setContent} />}
+          </Card>
+
+          <TargetingCard tenantId={tenantId} environment={environment} channel={channel} value={targeting} onChange={setTargeting} />
+
+          <Card className="space-y-3 p-4">
+            <p className="flex items-center gap-1.5 text-xs font-bold text-slate-900"><ClockSolid /> When</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" aria-pressed={when === 'now'} onClick={() => setWhen('now')} className={pill(when === 'now')}>Send now</button>
+              <button type="button" aria-pressed={when === 'later'} onClick={() => setWhen('later')} className={pill(when === 'later')}>Schedule</button>
+              {when === 'later' && (
+                <input type="datetime-local" aria-label="Planned date and time" value={at} onChange={(e) => setAt(e.target.value)} className="rounded-lg border border-slate-200 px-2 py-1.5 text-sm" />
+              )}
+            </div>
+            <p className="text-[11px] text-slate-500">Saved with the draft. Nothing is sent automatically.</p>
+          </Card>
+        </div>
+
+        <div className="min-w-0 space-y-3">
+          {/* Email previews full width in its own tab. */}
+          {channel !== 'email' && (
+            <Card className="overflow-hidden p-4">
+              <p className="mb-2 text-xs font-bold text-slate-900">Preview</p>
+              {channel === 'sms' && <SmsPreview content={content as SmsContent} />}
+              {channel === 'whatsapp' && <WhatsAppPreview content={content as WhatsAppContent} />}
+              {channel === 'rcs' && <RcsPreview content={content as RcsContent} />}
+            </Card>
+          )}
+          <Card className="space-y-2 p-4">
+            <p className="text-xs font-bold text-slate-900">Send a test</p>
+            <Button variant="secondary" size="sm" className="w-full" disabled><Send className="mr-1.5 h-3.5 w-3.5" /> Send test</Button>
+          </Card>
+          <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            {label} campaigns can’t be sent from Marbee yet. Save this as a draft and send it when {label} is available.
+          </p>
+          {save.error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{(save.error as Error).message}</p>}
+          {[...blockers, ...later].length > 0 && (
+            <ul className="list-disc pl-5 text-[11px] text-slate-500">
+              {blockers.map((p) => <li key={p}>{p}</li>)}
+              {later.map((p) => <li key={p}>{p} (before sending)</li>)}
+            </ul>
+          )}
+          <Button className="w-full" disabled={blockers.length > 0 || save.isPending} onClick={() => save.mutate()}>
+            <Save className="mr-1.5 h-4 w-4" /> {save.isPending ? 'Saving…' : 'Save draft'}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}

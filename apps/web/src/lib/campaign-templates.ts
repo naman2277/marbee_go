@@ -57,28 +57,3 @@ export function workflowBlastTemplate(): { nodes: Node<CampaignNodeData>[]; edge
   return { nodes, edges };
 }
 
-/**
- * Clean starter graph for a new flow journey — Entry → Welcome message → Exit.
- * The redesigned Journey builder (`components/journeys/builder`) takes it from here.
- */
-export function nurtureBlastTemplate(): { nodes: Node<CampaignNodeData>[]; edges: Edge[] } {
-  const nodes: Node<CampaignNodeData>[] = [
-    mkNode('entry', 'segment_entry', 'Audience entry', 80, 200, {
-      audience_name: 'Nurture segment',
-      audience_slug: 'email-reachable',
-      re_entry: 'none',
-    }),
-    mkNode('welcome', 'send_email', 'Welcome message', 440, 200, {
-      delivery_name: 'Welcome message',
-      subject: 'Welcome aboard 👋',
-    }),
-    mkNode('exit', 'exit', 'Exit journey', 800, 200, { reason: 'completed' }),
-  ];
-
-  const edges: Edge[] = [
-    mkEdge('e-entry-welcome', 'entry', 'welcome'),
-    mkEdge('e-welcome-exit', 'welcome', 'exit'),
-  ];
-
-  return { nodes, edges };
-}

@@ -190,7 +190,7 @@ export function CampaignDeliveryPage() {
         campaignName={`${journey.name} · ${campaignCode(journey)}`}
         campaignHref={`/campaigns/${journey.id}`}
         workflowName={workflow?.name ?? 'Workflow'}
-        runHref={delivery.run_id ? `/data/runs/${delivery.run_id}` : undefined}
+        runHref={delivery.run_id ? `/monitoring/runs/${delivery.run_id}` : undefined}
         builderHref={delivery.job_id ? pipelineHref(delivery.job_id, journey.id) : undefined}
         approval={approval}
         canSend={canSend}

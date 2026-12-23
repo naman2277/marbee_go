@@ -17,7 +17,7 @@ export function PhoneFrame({
 }) {
   return (
     <div
-      className={`relative mx-auto w-[320px] shrink-0 overflow-hidden rounded-[2.75rem] border-[10px] border-slate-900 bg-black shadow-[0_30px_70px_-20px_rgba(15,23,42,0.55)] ${className ?? ''}`}
+      className={`relative mx-auto w-[320px] max-w-full shrink-0 overflow-hidden [overflow-wrap:anywhere] rounded-[2.75rem] border-[10px] border-slate-900 bg-black shadow-[0_30px_70px_-20px_rgba(15,23,42,0.55)] ${className ?? ''}`}
     >
       {/* status bar */}
       <div

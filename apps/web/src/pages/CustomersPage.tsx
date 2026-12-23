@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Filter,
+  GitMerge,
   LayoutGrid,
   List,
   Mail,
@@ -22,6 +23,7 @@ import {
 import { PageHeader, Button, EmptyState, Badge } from '@/components/ui';
 import { CustomerListCard } from '@/components/customers/CustomerListCard';
 import { AddCustomerModal } from '@/components/customers/AddCustomerModal';
+import { DuplicateReviewPanel } from '@/components/customers/DuplicateReviewPanel';
 import { CustomerTestersPanel } from '@/components/customers/CustomerTestersPanel';
 import {
   fetchCustomers,
@@ -40,12 +42,13 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { ACTIVE_JOURNEY_STATUSES } from '@/lib/customer-journeys';
 import { formatSchemaDate } from '@/lib/schema-stats';
 import { getCustomerTesterProfiles } from '@/lib/customer-testers';
+import { fetchReviews } from '@/lib/identity-reviews';
 
 export function CustomersPage() {
   const { tenantId, environment } = useTenantScope();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab = searchParams.get('tab') === 'testers' ? 'testers' : 'profiles';
+  const activeTab = searchParams.get('tab') === 'testers' ? 'testers' : searchParams.get('tab') === 'duplicates' ? 'duplicates' : 'profiles';
 
   const [showAdd, setShowAdd] = useState(false);
   const [search, setSearch] = useState('');
@@ -131,7 +134,13 @@ export function CustomersPage() {
   const { data: summary } = useQuery({
     queryKey: ['customers-summary', tenantId, environment],
     queryFn: () => fetchCustomerListSummary(tenantId, environment),
-    enabled: activeTab === 'profiles',
+  });
+
+  // No badge when the list can't be read (SQL 179 not run yet): the tab itself says what to do.
+  const { data: toReview } = useQuery({
+    queryKey: ['identity-reviews', tenantId, environment, 'badge'],
+    queryFn: async () => (await fetchReviews(tenantId, environment, 'open', 0, 0)).total,
+    retry: false,
   });
 
   const testers = useMemo(() => getCustomerTesterProfiles(tenantId), [tenantId]);
@@ -260,8 +269,24 @@ export function CustomersPage() {
               activeTab === 'profiles' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
             }`}
           >
-            {summary?.total ?? 0}
+            {summary?.total ?? '…'}
           </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSearchParams({ tab: 'duplicates' })}
+          className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition ${
+            activeTab === 'duplicates' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          <GitMerge className="h-4 w-4" />
+          <span>Possible duplicates</span>
+          {Boolean(toReview) && (
+            <span className={`rounded-full px-1.5 py-0.2 text-[10px] ${activeTab === 'duplicates' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800'}`}>
+              {toReview!.toLocaleString()}
+            </span>
+          )}
         </button>
 
         <button
@@ -285,7 +310,9 @@ export function CustomersPage() {
         </button>
       </div>
 
-      {activeTab === 'testers' ? (
+      {activeTab === 'duplicates' ? (
+        <DuplicateReviewPanel />
+      ) : activeTab === 'testers' ? (
         /* TAB 2: TESTERS DUMMY PROFILES MANAGEMENT */
         <CustomerTestersPanel />
       ) : (
