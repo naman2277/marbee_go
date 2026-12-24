@@ -7,7 +7,7 @@ const EMAIL = fd('email', 'email', { label: 'Email', required: true });
 // ---- what a visitor gets
 const F = await L.form([EMAIL, fd('name')], { success_message: 'Thanks!', notify_emails: ['boss@shop.test'], security: { bot: { blocked_ips: ['9.9.9.9'] }, captcha: { provider: 'none', secret_variable: 'TS_SECRET' } }, encryption: { key_variable: 'KEY' }, submit_action: 'redirect', redirect_url: 'https://shop.test/thanks' }, { mapping: { target_schema_slug: 'hidden-slug', storage_target: 'customer' } });
 let o = await L.open(F); const seen = JSON.stringify(o);
-ok(o.status === 200 && o.form.fields.length === 2 && o.token && o.challenge === null, 'open gives the form', o);
+ok(o.status === 200 && o.form.fields.length === 3 && o.form.fields[2].name === 'mb_message_consent' && o.token && o.challenge === null, 'open gives the form', o);
 ok(!/boss@|9\.9\.9\.9|TS_SECRET|KEY|hidden-slug|tenant/.test(seen), 'no internal settings, workspace id or names of secrets', seen);
 ok((await L.open({ slug: 'nope' })).status === 404 && (await L.open(F, { environment: 'staging' })).status === 404 && (await L.open(F, { tenant_id: B })).status === 404 && (await L.open(F, { tenant_id: 'x' })).status === 404, 'wrong link: not found');
 for (const [st, code, name] of [[{ accepting_responses: false }, 'closed', 'closed'], [{ opens_at: '2999-01-01T00:00:00Z' }, 'not_open', 'not open yet'], [{ closes_at: '2020-01-01T00:00:00Z' }, 'expired', 'past its end']]) { const f = await L.form([EMAIL], st); ok((await L.open(f)).code === code && (await L.send(f, { email: 'a@b.test' }, { token: 'x' })).code === code, `${name}: clear answer on open and on send`); }

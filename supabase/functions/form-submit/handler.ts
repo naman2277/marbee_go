@@ -6,12 +6,12 @@
 // The link or the body only finds the form; workspace, environment and every rule come from the stored row.
 // Everything from outside (database, storage, network, clock) comes in through Deps, so the tests run this same code.
 import {
-  captchaSetup, checkForm, consentsOf, destinations, fileType, findAttacks, hostAllowed, HOSTED_CAPTCHAS, isThrowawayEmail, isLayoutType, MAX_FILE_MB, plainText, privacyNotice, publicForm, safeRedirect, zeroBits,
-  type CaptchaSetup, type RuleField, type RuleMapping,
+  captchaSetup, checkForm, CONSENT_BOX, consentsOf, destinations, fileType, findAttacks, hostAllowed, HOSTED_CAPTCHAS, isThrowawayEmail, isLayoutType, MAX_FILE_MB, plainText, privacyNotice, publicForm, safeLink, safeRedirect, withConsentBox, zeroBits,
+  type CaptchaSetup, type FormBrand, type RuleField, type RuleMapping,
 } from '../_shared/form-rules.ts';
 
 type Row = Record<string, unknown>;
-export type FormRow = { id: string; tenant_id: string; environment: string; name: string; slug: string; status: string; fields: RuleField[]; schema_mapping: RuleMapping | null; settings: Row | null; tenant_active: boolean; full: boolean };
+export type FormRow = { id: string; tenant_id: string; environment: string; name: string; slug: string; status: string; fields: RuleField[]; schema_mapping: RuleMapping | null; settings: Row | null; tenant_active: boolean; full: boolean; brand?: FormBrand | null };
 export type Deps = {
   rpc: (name: string, args: Row) => Promise<{ data: unknown; error: { message: string } | null }>;
   /** Plain value of a workspace variable; null when missing or not readable. */
@@ -266,9 +266,11 @@ export function createFormHandler(d: Deps) {
 
     // ---- the answers
     const loose = s.build_mode === 'html';
-    const checked = checkForm(f.fields, values, { loose, stripTags: input.sanitize_html !== false, maxLength: num(input.max_field_length, 1, 50000, 5000), keepUnknown: input.strict_field_whitelist === false });
+    const asked = withConsentBox(f.fields, s, f.schema_mapping!, f.brand);
+    const checked = checkForm(asked, values, { loose, stripTags: input.sanitize_html !== false, maxLength: num(input.max_field_length, 1, 50000, 5000), keepUnknown: input.strict_field_whitelist === false });
     if (checked.problems.length) { await note('answers'); return refuse('answers', checked.problems[0].message, 422, { problems: checked.problems }); }
-    const data = checked.data;
+    const data = checked.data, mapping = f.schema_mapping!, consents = consentsOf(asked, data, mapping, privacyNotice(s).url ?? safeLink(f.brand?.policy_url));
+    delete data[CONSENT_BOX];   // kept with its text under "consents", not as an answer
     if (!Object.values(data).some((v) => v !== false && v !== '')) return stop('answers', 'Please fill in the form first.', 422);
     const attacks = input.injection_scan === 'off' ? [] : findAttacks(values);
     if (attacks.length && input.injection_scan === 'block') { await note('attack', attacks); return refuse('attack', 'Some of your answers contain text that is not allowed here.', 400); }
@@ -306,7 +308,7 @@ export function createFormHandler(d: Deps) {
     }
 
     // ---- where everything goes
-    const mapping = f.schema_mapping!, consents = consentsOf(f.fields, data, mapping, privacyNotice(s).url), to = destinations(f.fields, data, mapping, s, consents);
+    const to = destinations(f.fields, data, mapping, s, consents);
     const crypt = (s.encryption ?? {}) as { enabled?: boolean; key_variable?: string; encrypt_all?: boolean; fields?: string[] };
     const coded = crypt.enabled && crypt.key_variable ? f.fields.filter((x) => !isLayoutType(x.field_type) && x.field_type !== 'file' && (crypt.encrypt_all || crypt.fields?.includes(x.name))).map((x) => x.name) : [];
     let stored = data;

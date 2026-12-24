@@ -16,7 +16,8 @@ import { FormBanner } from '@/components/forms/FormBanner';
 import { HtmlFormIframe } from '@/components/forms/HtmlFormIframe';
 import { HumanCheck } from '@/components/forms/HumanCheck';
 import type { Challenge } from '@/lib/form-public';
-import { captchaSetup } from '../../../../../supabase/functions/_shared/form-rules';
+import { captchaSetup, CONSENT_BOX, withConsentBox } from '../../../../../supabase/functions/_shared/form-rules';
+import { useFormBrand } from '@/lib/form-consent';
 import { getFieldMappingLabel, isFieldMapped } from '@/lib/form-mapping';
 import {
   buildHtmlFormDocument,
@@ -332,6 +333,8 @@ export function FormCanvas({
   const theme = settings.theme ?? DEFAULT_FORM_THEME;
   const radius = radiusClass(theme.radius);
   const captcha = captchaSetup(settings as Record<string, unknown>);
+  const { data: brand } = useFormBrand(form.tenant_id, form.environment);
+  const permission = withConsentBox(fields, settings as Record<string, unknown>, form.schema_mapping ?? {}, brand).find((f) => f.name === CONSENT_BOX);
   const isHtmlMode = (settings.build_mode === 'html' || Boolean(htmlOverride)) && (htmlOverride ?? settings.html_content);
 
   const htmlContent = htmlOverride ?? settings.html_content ?? '';
@@ -435,6 +438,13 @@ export function FormCanvas({
             </div>
           )}
           {settings.privacy?.notice_url && <p className="mt-3 px-3 text-xs text-slate-600">{settings.privacy.notice_text} <span className="font-medium underline">Privacy notice</span></p>}
+
+          {permission && (
+            <p className="mt-4 flex items-start gap-2.5 px-3 text-sm text-slate-700" title="Change it under Settings, Consent and lists">
+              <span aria-hidden className="mt-0.5 h-4 w-4 shrink-0 rounded border border-slate-400 bg-white" />
+              <span className="min-w-0 break-words">{permission.placeholder} <span className="font-medium underline">Read more</span></span>
+            </p>
+          )}
 
           {fields.length > 0 && (
             <button

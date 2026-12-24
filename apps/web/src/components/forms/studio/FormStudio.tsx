@@ -5,6 +5,7 @@ import { createFormField, normalizeFieldName, type FormField, type FormFieldType
 import { DEFAULT_FORM_THEME } from '@/lib/form-design';
 import { normalizeMapping } from '@/lib/form-mapping';
 import { formProblems } from '@/lib/form-checks';
+import { useFormBrand } from '@/lib/form-consent';
 import type { AiFormDraft } from '@/lib/form-ai';
 import { Confirm, Dialog } from '@/components/loyalty/kit';
 import { Button } from '@/components/ui';
@@ -65,7 +66,8 @@ export function FormStudio({ form, tenantId, environment, onSave, onRename, onRe
 
   const now = useMemo(() => content({ fields, settings }), [fields, settings]), dirty = now !== base;
   const selected = fields.find((f) => f.id === selectedId) ?? null;
-  const problems = useMemo(() => formProblems(fields, settings), [fields, settings]);
+  const { data: brand } = useFormBrand(tenantId, environment), hasPolicy = Boolean(brand?.policy_text || brand?.policy_url);
+  const problems = useMemo(() => formProblems(fields, settings, hasPolicy), [fields, settings, hasPolicy]);
 
   // The saved form changed (own save, mapping, a colleague): follow it, unless there are edits here.
   const dirtyRef = useRef(dirty), baseRef = useRef(base); useEffect(() => { dirtyRef.current = dirty; baseRef.current = base; });

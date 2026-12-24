@@ -201,10 +201,10 @@ export async function readListFile(file: File): Promise<ParsedList> {
 }
 
 /** An empty fixed list of customers. People come in later, for example from a journey. Needs "customers.write"; the database checks it. */
-export async function createEmptyList(tenantId: string, environment: string, name: string): Promise<string> {
+export async function createEmptyList(tenantId: string, environment: string, name: string, description = 'Created in a journey'): Promise<string> {
   const { supabase } = await import('./supabase');
   const { data, error } = await supabase.rpc('audience_list_create', {
-    p_tenant_id: tenantId, p_environment: environment, p_name: name.trim(), p_description: 'Created in a journey', p_id_kind: 'customer_id', p_match: true,
+    p_tenant_id: tenantId, p_environment: environment, p_name: name.trim(), p_description: description, p_id_kind: 'customer_id', p_match: true,
   });
   if (error || !data) throw new Error(error?.message ?? 'Could not create the audience');
   return data as string;

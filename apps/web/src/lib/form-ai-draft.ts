@@ -2,7 +2,7 @@
 import type { FormField, FormSchemaMapping, FormSettings } from './forms';
 import type { FormBanner, FormTheme, FormThemePreset } from './form-design';
 
-const TYPES = ['text', 'email', 'phone', 'url', 'number', 'textarea', 'select', 'radio', 'multiselect', 'checkbox', 'consent', 'date', 'rating'] as const;
+const TYPES = ['text', 'email', 'phone', 'url', 'number', 'textarea', 'select', 'radio', 'multiselect', 'checkbox', 'date', 'rating'] as const;
 const CHOICES = ['select', 'radio', 'multiselect'];
 const PRESETS: FormThemePreset[] = ['indigo', 'teal', 'rose', 'violet', 'slate', 'amber'];
 
@@ -16,7 +16,7 @@ Rules:
 - "name" of a field: snake_case and unique. Use email, phone, first_name, last_name, company when they fit.
 - "field_type": one of ${TYPES.join(', ')}.
 - select, radio and multiselect need 2 to 12 "options". Use radio for up to 4 short choices, multiselect when several answers are possible.
-- "consent" is a permission box, for example for marketing emails. Use it only when the form is about contact for marketing. It is never required and never ticked beforehand.
+- Do not add a box for marketing permission or for the privacy policy: the platform adds it by itself.
 - "width": "half" for short answers, otherwise "full".
 - "theme_preset": one of ${PRESETS.join(', ')}.
 - Write in the language of the request. Short, friendly, no promises the request does not make.
@@ -38,7 +38,7 @@ export function draftFromAi(answer: string, request: string, withBanner: boolean
   const used = new Set<string>(), fields: FormField[] = [];
   for (const f of a.fields.slice(0, 12) as Array<Record<string, unknown> | null>) {
     const label = text(f?.label, 200);
-    if (!f || !label) continue;
+    if (!f || !label || f.field_type === 'consent') continue; // the box above the button asks for that
     const options = Array.isArray(f.options) ? [...new Set(f.options.map((x) => text(x, 100)).filter(Boolean))].slice(0, 30) : [];
     let type = (TYPES as readonly string[]).includes(String(f.field_type)) ? String(f.field_type) : 'text';
     if (CHOICES.includes(type) && options.length < 2) type = 'text';
@@ -46,9 +46,9 @@ export function draftFromAi(answer: string, request: string, withBanner: boolean
     let name = base; for (let n = 2; used.has(name); n += 1) name = `${base}_${n}`;
     used.add(name);
     fields.push({
-      id: crypto.randomUUID(), name, label, field_type: type as FormField['field_type'], required: f.required === true && type !== 'consent', sort_order: fields.length,
+      id: crypto.randomUUID(), name, label, field_type: type as FormField['field_type'], required: f.required === true, sort_order: fields.length,
       placeholder: text(f.placeholder, 120) || undefined, help_text: text(f.help_text, 300) || undefined, width: f.width === 'half' ? 'half' : 'full',
-      ...(CHOICES.includes(type) ? { options } : {}), ...(type === 'consent' ? { consent_purpose: 'marketing', consent_channels: ['email'] } : {}),
+      ...(CHOICES.includes(type) ? { options } : {}),
     } as FormField);
   }
   if (!fields.length) return null;

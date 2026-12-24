@@ -1442,3 +1442,17 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Now:** `/forms/<form id>`. The server finds workspace and environment itself. Old links and codes on websites keep working. Landing pages use the id for newly chosen forms.
 - **What really protects the data:** the database rules. Until `212` has run, the older rules still let visitors list published forms and add responses directly, so `212` must not be left out.
 - **Cost:** none. No SQL, no function change. **Rollback:** revert the commit; short links already shared would then stop opening.
+
+## D-097 · Forms: consent box, brand policy, subscriptions, audiences (2026-12-24)
+
+- **Idea (founder):** a consent checkbox above the button of forms that ask for personal data, with the brand's name and a policy popup; ticking updates the customer's consent; choose or create subscriptions and audiences in the form's settings.
+- **Verdict:** APPROVE WITH CONDITIONS. The conditions are built in:
+  - Never ticked beforehand and never required. Only a free choice counts as consent (DPDP, GDPR).
+  - A channel is switched on only for an address typed in this form that is the customer's own. Someone who opted out before stays opted out.
+  - `global_consent` lets every channel through elsewhere in Marbee, so it is set only when email, SMS, WhatsApp and notifications were all agreed to and applied. A later opt-out from any channel switches it off.
+  - Being on an audience is not permission to send.
+- **How:** the server adds the box when the form is opened and checked (`_shared/form-rules.ts`), so existing forms get it without being edited. On by default when a form asks for email or phone; off if it has its own marketing question. The exact text goes to the consent ledger.
+- **Brand and policy:** one record per workspace (`form_brand`, changed with `content.manage`). The starter policy text needs legal review.
+- **Limits:** pasted HTML forms cannot get the box. Only fixed audiences can take people.
+- **Also fixed:** the privacy link of a form never showed to visitors (the page read another name than the server sent).
+- **Cost:** none. **Security:** row rules per workspace; inside functions closed to visitors and members. **Rollback:** run 210 (then 212) again and the `--ROLLBACK` lines of 213; put back the earlier `form-submit`.

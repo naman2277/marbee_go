@@ -182,7 +182,11 @@ export type FormSettings = {
   anonymize_metadata?: boolean;
 
   /** Link to the privacy notice and a short text, shown above the send button. */
-  privacy?: { notice_url?: string; notice_text?: string };
+  privacy?: { notice_url?: string; notice_text?: string; /** Only on a form opened by a visitor. */ brand?: string; policy?: string };
+  /** The box above the button that asks for permission to send messages. Unset: on when the form asks for an email or phone number. */
+  consent_box?: { enabled?: boolean; channels?: string[]; text?: string; service_ids?: string[] };
+  /** Fixed audiences that people of this form are put on. */
+  audiences?: { ids?: string[]; only_consented?: boolean };
   /** Make a lead from each response. Unset: when it has an email or phone number. */
   lead?: { enabled?: boolean };
 };

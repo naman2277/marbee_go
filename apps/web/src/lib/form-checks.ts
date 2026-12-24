@@ -4,7 +4,8 @@ import type { FormField, FormSettings } from './forms';
 
 export type FormProblem = { text: string; stop?: boolean; fieldId?: string };
 
-export function formProblems(fields: FormField[], settings: FormSettings): FormProblem[] {
+/** hasPolicy: the workspace has a privacy policy that forms without their own link use. */
+export function formProblems(fields: FormField[], settings: FormSettings, hasPolicy = false): FormProblem[] {
   const out: FormProblem[] = [], ask = fields.filter((f) => !isLayoutType(f.field_type)), names = new Map<string, number>();
   if (!ask.length) out.push({ stop: true, text: settings.build_mode === 'html' ? 'No questions found in the HTML. Every input needs a name.' : 'The form has no questions yet.' });
   for (const f of ask) names.set(f.name, (names.get(f.name) ?? 0) + 1);
@@ -28,6 +29,6 @@ export function formProblems(fields: FormField[], settings: FormSettings): FormP
   if (settings.closes_at && Date.parse(settings.closes_at) < Date.now()) out.push({ text: 'The closing date has passed, so nobody can answer.' });
   if (settings.accepting_responses === false) out.push({ text: '“Accepting responses” is off, so nobody can answer.' });
   if (settings.encryption?.enabled && !settings.encryption.key_variable) out.push({ stop: true, text: 'Encryption is on but no key is chosen.' });
-  if (ask.some((f) => ['email', 'phone', 'file'].includes(f.field_type)) && !settings.privacy?.notice_url) out.push({ text: 'This form asks for personal data. Add a link to your privacy notice (Settings, Data and privacy).' });
+  if (ask.some((f) => ['email', 'phone', 'file'].includes(f.field_type)) && !settings.privacy?.notice_url && !hasPolicy) out.push({ text: 'This form asks for personal data. Add your privacy policy (Settings, Consent and lists).' });
   return out;
 }

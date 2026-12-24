@@ -7,14 +7,14 @@ export type RuleField = {
   default_value?: string; min_length?: number; max_length?: number; min_value?: number; max_value?: number; pattern?: string; pattern_error?: string;
   condition?: { field: string; operator: string; value?: string } | null;
   accept?: string[]; max_files?: number; max_size_mb?: number;
-  consent_purpose?: string; consent_channels?: string[]; consent_service_id?: string; consent_version?: number;
+  consent_purpose?: string; consent_channels?: string[]; consent_service_id?: string; consent_service_ids?: string[]; consent_version?: number;
 };
 export type RuleMapping = {
   storage_target?: string; target_schema_slug?: string; upsert_customer?: boolean; customer_match_key?: string; customer_email_field?: string; customer_mobile_field?: string;
   field_mappings?: Array<{ form_field: string; schema_field: string; transform?: string; type_cast?: string }>;
 };
 export type FieldProblem = { field: string; message: string };
-export type ConsentGiven = { field: string; purpose: string | null; channels: string[]; text: string; version: number; given: boolean; notice_url?: string; service_id?: string };
+export type ConsentGiven = { field: string; purpose: string | null; channels: string[]; text: string; version: number; given: boolean; notice_url?: string; service_id?: string; service_ids?: string[] };
 
 /** Only shown, never answered. */
 export const LAYOUT_TYPES = ['heading', 'divider', 'page_break'];
@@ -241,19 +241,22 @@ export const safeLink = (url: unknown): string | null => { const u = safeRedirec
 
 export function privacyNotice(settings: Record<string, unknown>): { url: string | null; text: string } {
   const p = (settings.privacy ?? {}) as Record<string, unknown>;
-  return { url: safeLink(p.notice_url), text: typeof p.notice_text === 'string' ? p.notice_text.slice(0, 1000) : '' };
+  // The page of a visitor holds what publicForm() sent: { url, text }.
+  const text = p.notice_text ?? p.text;
+  return { url: safeLink(p.notice_url ?? p.url), text: typeof text === 'string' ? text.slice(0, 1000) : '' };
 }
 
 const PUBLIC_SETTINGS = ['submit_label', 'success_message', 'submit_action', 'error_message', 'description', 'build_mode', 'html_content', 'theme', 'banner', 'show_progress_bar', 'save_and_resume', 'confirm_before_leaving', 'require_auth', 'live_version'];
 
 /** What a visitor's browser gets: the questions and the look. No mapping, notice addresses, limits, blocked addresses or names of secrets. */
-export function publicForm(form: { id: string; name: string; slug: string; fields: unknown; settings: unknown }): Record<string, unknown> {
+export function publicForm(form: { id: string; name: string; slug: string; fields: unknown; settings: unknown; schema_mapping?: RuleMapping | null; brand?: FormBrand | null }): Record<string, unknown> {
   const s = (form.settings ?? {}) as Record<string, unknown>, out: Record<string, unknown> = {}, c = captchaSetup(s);
   for (const k of PUBLIC_SETTINGS) if (s[k] !== undefined) out[k] = s[k];
   out.redirect_url = s.submit_action === 'thank_you' ? null : safeRedirect(s.redirect_url);
-  out.privacy = privacyNotice(s);
+  const own = (Array.isArray(form.fields) ? form.fields : []) as RuleField[], all = withConsentBox(own, s, form.schema_mapping ?? {}, form.brand), notice = privacyNotice(s);
+  out.privacy = { ...notice, url: notice.url ?? safeLink(form.brand?.policy_url), ...(all.length > own.length ? { brand: form.brand!.name, policy: form.brand!.policy_text ?? '' } : {}) };
   out.captcha = { provider: c.provider, site_key: c.site_key, label: c.label, align: c.align, trigger: c.trigger };
-  const fields = (Array.isArray(form.fields) ? form.fields : []).map((f: Record<string, unknown>) => { const { consent_service_id: _s, ...rest } = f; return rest; });
+  const fields = all.map((f) => { const { consent_service_id: _s, consent_service_ids: _t, ...rest } = f; return rest; });
   return { id: form.id, name: form.name, slug: form.slug, status: 'published', fields, settings: out };
 }
 
@@ -283,8 +286,43 @@ export function consentsOf(fields: RuleField[], data: Record<string, unknown>, m
     if (f.field_type !== 'consent' && !mapped.length) return [];
     const channels = [...new Set([...(f.consent_channels ?? []), ...mapped])];
     const purpose = f.consent_purpose === 'marketing' || f.consent_purpose === 'transactional' ? f.consent_purpose : mapped.length || channels.length ? 'marketing' : null;
-    return [{ field: f.name, purpose, channels, text: (f.placeholder || f.label || '').slice(0, 2000), version: f.consent_version ?? 1, given: !isEmpty(data[f.name]) && !['false', 'no', '0', 'off'].includes(String(data[f.name]).toLowerCase()), ...(noticeUrl ? { notice_url: noticeUrl } : {}), ...(f.consent_service_id ? { service_id: f.consent_service_id } : {}) }];
+    return [{ field: f.name, purpose, channels, text: (f.placeholder || f.label || '').slice(0, 2000), version: f.consent_version ?? 1, given: !isEmpty(data[f.name]) && !['false', 'no', '0', 'off'].includes(String(data[f.name]).toLowerCase()), ...(noticeUrl ? { notice_url: noticeUrl } : {}), ...(f.consent_service_id ? { service_id: f.consent_service_id } : {}), ...(f.consent_service_ids?.length ? { service_ids: f.consent_service_ids } : {}) }];
   });
+}
+
+// ---- the consent box that Marbee adds above the button ----------------------------------------
+export type FormBrand = { name: string; policy_text?: string | null; policy_url?: string | null; services?: Array<{ id: string; name: string }> };
+export type ConsentBox = { enabled?: boolean; channels?: string[]; text?: string; service_ids?: string[] };
+/** Key of the box. It is never a question of the form itself. */
+export const CONSENT_BOX = 'mb_message_consent';
+export const CONSENT_TEXT = 'By ticking this box, you authorise {brand} to send you promotional and informational messages by {channels}. You can withdraw this permission at any time.';
+export const BOX_CHANNELS: Array<[string, string]> = [['email', 'email'], ['sms', 'SMS'], ['whatsapp', 'WhatsApp'], ['rcs', 'RCS'], ['web_push', 'app and browser notifications']];
+const listed = (x: string[]): string => (x.length < 2 ? x.join('') : `${x.slice(0, -1).join(', ')} and ${x[x.length - 1]}`);
+
+/** What the box can be about: a channel needs the email address or phone number that this form asks for. */
+export function consentBox(fields: RuleField[], settings: Record<string, unknown>, mapping: RuleMapping): { on: boolean; possible: string[]; channels: string[]; own: boolean } {
+  const box = (settings.consent_box ?? {}) as ConsentBox, mail = emailField(fields, mapping), phone = mobileField(fields, mapping);
+  const possible = [...(mail ? ['email'] : []), ...(phone ? ['sms', 'whatsapp', 'rcs'] : []), ...(mail || phone ? ['web_push'] : [])];
+  const usual = [...(mail ? ['email'] : []), ...(phone ? ['sms', 'whatsapp'] : []), ...(mail && phone ? ['web_push'] : [])];
+  const channels = Array.isArray(box.channels) ? possible.filter((c) => box.channels!.includes(c)) : usual;
+  // The author made such a box already: do not ask twice, unless told so.
+  const own = fields.some((f) => (f.field_type === 'consent' && f.consent_purpose === 'marketing') || (mapping.field_mappings ?? []).some((m) => m.form_field === f.name && CONSENT_COLUMNS[m.schema_field]));
+  return { on: settings.build_mode !== 'html' && channels.length > 0 && (box.enabled ?? !own), possible, channels, own };
+}
+
+export function consentBoxText(settings: Record<string, unknown>, channels: string[], brand: FormBrand): string {
+  const box = (settings.consent_box ?? {}) as ConsentBox, names = (brand.services ?? []).filter((s) => box.service_ids?.includes(s.id)).map((s) => s.name);
+  const text = (typeof box.text === 'string' && box.text.trim() ? box.text.trim() : CONSENT_TEXT).slice(0, 1000)
+    .replace(/\{brand\}/gi, () => brand.name).replace(/\{channels\}/gi, () => listed(BOX_CHANNELS.filter(([c]) => channels.includes(c)).map(([, l]) => l)));
+  return names.length ? `${text} This includes: ${listed(names)}.` : text;
+}
+
+/** The questions of a form plus the box, when it is on. The server and the page build it with this same code. */
+export function withConsentBox(fields: RuleField[], settings: Record<string, unknown>, mapping: RuleMapping, brand?: FormBrand | null): RuleField[] {
+  const rest = fields.filter((f) => f.name !== CONSENT_BOX), b = brand?.name ? consentBox(rest, settings, mapping) : null;
+  if (!b?.on) return rest;
+  return [...rest, { id: CONSENT_BOX, name: CONSENT_BOX, label: 'Permission for messages', field_type: 'consent', required: false, sort_order: 100_000, width: 'full', placeholder: consentBoxText(settings, b.channels, brand!),
+    consent_purpose: 'marketing', consent_channels: b.channels, consent_service_ids: ((settings.consent_box as ConsentBox | undefined)?.service_ids ?? []).filter((x) => brand!.services?.some((s) => s.id === x)), consent_version: Number(settings.live_version) || 1 } as RuleField];
 }
 
 /** One way to write a phone number, so the same number typed with spaces is the same person. */
@@ -320,7 +358,9 @@ export function destinations(fields: RuleField[], data: Record<string, unknown>,
     marketing_ok: consents.some((c) => c.given && c.purpose === 'marketing'),
   };
   const leadFrom: Record<string, Array<string | undefined>> = { name: ['first_name', 'last_name', nameField, from.first_name, from.last_name], email: [eField], phone: [mField], company: [companyField] };
-  return { customer: target === 'customer' || mapping.upsert_customer ? customer : null, from, own_table: target === 'schema' && mapping.target_schema_slug ? { slug: mapping.target_schema_slug, record } : null, lead, leadFrom };
+  // A permission and an audience belong to a customer, so these need the profile as well.
+  const needed = consents.some((c) => c.given && c.field === CONSENT_BOX) || Boolean((settings.audiences as { ids?: string[] } | undefined)?.ids?.length);
+  return { customer: target === 'customer' || mapping.upsert_customer || needed ? customer : null, from, own_table: target === 'schema' && mapping.target_schema_slug ? { slug: mapping.target_schema_slug, record } : null, lead, leadFrom };
 }
 
 // ---- files -----------------------------------------------------------------------------------

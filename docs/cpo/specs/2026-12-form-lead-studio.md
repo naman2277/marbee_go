@@ -87,6 +87,7 @@ New: leads with stages (New, Contacted, Qualified, Proposal, Won, Lost), owner, 
 | 210 | columns, files, retry list, save function, counts, paging, retention, person export and erase |
 | 211 | leads |
 | 212 | closes the old public access. Run **last**, after the function and the app |
+| 213 | consent box, brand and policy, subscriptions, audiences (D-097). After 211; again if 210 is run again |
 
 Rollback: `212` has the old access as commented lines. 210 and 211 only add; dropping their objects (listed at the bottom of each) loses leads, consents and file records, never the original responses.
 

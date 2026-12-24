@@ -16,7 +16,7 @@ const SIZE = 25;
 export const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 const input = 'h-9 rounded-lg border border-slate-300 bg-white px-3 text-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20';
 const dayStart = (d: string, plus = 0) => { if (!d) return undefined; const x = new Date(`${d}T00:00:00`); x.setDate(x.getDate() + plus); return x.toISOString(); };
-const STEP: Record<string, string> = { customer: 'Customer profile', consent: 'Consents', own_table: 'Your own table', lead: 'Lead', event: 'Event for journeys', notice: 'Notice to the team' };
+const STEP: Record<string, string> = { customer: 'Customer profile', consent: 'Consents', audience: 'Audiences', own_table: 'Your own table', lead: 'Lead', event: 'Event for journeys', notice: 'Notice to the team' };
 
 export function FormSubmissionsPanel({ form, formId: propId, fields: propFields }: Props) {
   const formId = form?.id ?? propId ?? '', fields = (form?.fields ?? propFields ?? []).filter((f) => !NON_INPUT_FIELD_TYPES.includes(f.field_type));

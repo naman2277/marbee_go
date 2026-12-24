@@ -13,6 +13,7 @@ Ready for the check on dev. Nothing was run on a live project. Branch `claude/fo
 5. Open one of your forms in a private window and send a test response. It must appear under Responses.
 6. Only when step 5 works: run `supabase/sql/212_form_public_access_closed.sql`. The result must say `false` twice.
 7. Supabase, Edge Functions: delete `form-ai`. The new app does not use it, and it answers people without a login (D-095).
+8. Consent box (D-097): run `supabase/sql/213_form_consent_box.sql`, then deploy `form-submit` again from `supabase/web-deploy/form-submit.ts` ("Verify JWT" stays off). In a form: Settings, Consent and lists: fill in brand name and privacy policy. The box then shows on **every** live form that asks for an email or phone number; switch it off per form where it is not wanted.
 
 **Optional, for a form that is attacked (free):** make a Cloudflare account, open Turnstile, add your website. In Marbee: Settings, API, Encryption and variables: save the *secret key* as a secret. In the form: Settings, Protection: choose Turnstile, paste the *site key*, choose the secret. Without it every form is still protected by the check that Marbee makes itself.
 
@@ -23,6 +24,7 @@ Ready for the check on dev. Nothing was run on a live project. Branch `claude/fo
 - [ ] A response shows in Responses, as a lead and on the customer
 - [ ] A file can be sent and opened from the response
 - [ ] A consent box is empty at first; the ticked text shows on the response
+- [ ] Tick the box above the button: the customer shows the channels, the service and the audience
 - [ ] A form taken offline says that it is closed
 - [ ] A journey that starts with the form gets the person
 - [ ] Each form that collects personal data has a privacy notice link (Settings) and a retention time

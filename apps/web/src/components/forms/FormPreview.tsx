@@ -4,12 +4,14 @@ import { FormBanner } from '@/components/forms/FormBanner';
 import { HtmlFormIframe } from '@/components/forms/HtmlFormIframe';
 import { HumanCheck, type HumanCheckHandle } from '@/components/forms/HumanCheck';
 import { FormInput, type PickedFile } from '@/components/forms/FormInput';
+import { ConsentBoxInput } from '@/components/forms/ConsentBoxInput';
+import { useFormBrand } from '@/lib/form-consent';
 import type { FormField, FormSchemaMapping, MarbeeForm } from '@/lib/forms';
 import { DEFAULT_FORM_THEME, FORM_THEME_PRESETS, radiusClass } from '@/lib/form-design';
 import { getFieldMappingLabel, isFieldMapped } from '@/lib/form-mapping';
 import { buildHtmlFormDocument, countDetectedHtmlFields } from '@/lib/form-html-fields';
 import { newChallenge, sendForm, uploadFormFile, type Challenge, type FormSession } from '@/lib/form-public';
-import { applicableFields, captchaSetup, checkAnswer, checkForm, fileType, isLayoutType, privacyNotice, safeRedirect, MAX_FILE_MB } from '../../../../../supabase/functions/_shared/form-rules';
+import { applicableFields, captchaSetup, checkAnswer, checkForm, CONSENT_BOX, fileType, isLayoutType, privacyNotice, safeLink, safeRedirect, withConsentBox, MAX_FILE_MB } from '../../../../../supabase/functions/_shared/form-rules';
 
 type Props = {
   form: MarbeeForm;
@@ -51,7 +53,13 @@ function startValues(fields: FormField[]): Values {
 
 export function FormPreview({ form, preview, session, embedded, mappingMode, mapping, onMapField }: Props) {
   const settings = form.settings, uid = useId(), live = Boolean(session) && !preview;
-  const fields = useMemo(() => [...form.fields].sort((a, b) => a.sort_order - b.sort_order), [form.fields]);
+  // A visitor gets the box from the server; the test view builds the same one here.
+  const { data: brand } = useFormBrand(form.tenant_id, form.environment, !live && !mappingMode);
+  const fields = useMemo(() => {
+    const own = [...form.fields].sort((a, b) => a.sort_order - b.sort_order);
+    return live || mappingMode ? own : withConsentBox(own, settings as Record<string, unknown>, form.schema_mapping ?? {}, brand) as FormField[];
+  }, [form.fields, form.schema_mapping, settings, brand, live, mappingMode]);
+  const permission = fields.find((f) => f.name === CONSENT_BOX);
   const html = settings.build_mode === 'html' && settings.html_content ? settings.html_content : '';
   const [values, setValues] = useState<Values>(() => startValues(fields));
   const [files, setFiles] = useState<Record<string, PickedFile[]>>({});
@@ -68,7 +76,7 @@ export function FormPreview({ form, preview, session, embedded, mappingMode, map
 
   const theme = { ...DEFAULT_FORM_THEME, ...settings.theme }, colours = FORM_THEME_PRESETS[theme.preset] ?? FORM_THEME_PRESETS.indigo;
   const captcha = useMemo(() => captchaSetup(settings as Record<string, unknown>), [settings]);
-  const notice = privacyNotice(settings as Record<string, unknown>);
+  const own = privacyNotice(settings as Record<string, unknown>), notice = { ...own, url: own.url ?? safeLink(brand?.policy_url) };
   const sample = !live && captcha.provider !== 'none' && captcha.trigger === 'always' ? SAMPLE[captcha.provider] : null;
 
   // New questions in the builder: keep what was typed, add new default values.
@@ -101,7 +109,7 @@ export function FormPreview({ form, preview, session, embedded, mappingMode, map
   const shown = useMemo(() => new Set(mappingMode ? fields.map((f) => f.name) : applicableFields(fields, values).map((f) => f.name)), [fields, values, mappingMode]);
   const steps = useMemo(() => (mappingMode ? [{ title: '', fields }] : splitSteps(fields).filter((s) => s.fields.some((f) => shown.has(f.name) && f.field_type !== 'hidden') || !fields.length)), [fields, shown, mappingMode]);
   const at = Math.min(step, Math.max(steps.length - 1, 0)), last = at >= steps.length - 1;
-  const asked = fields.filter((f) => shown.has(f.name) && !isLayoutType(f.field_type) && f.field_type !== 'hidden');
+  const asked = fields.filter((f) => shown.has(f.name) && !isLayoutType(f.field_type) && f.field_type !== 'hidden' && f.name !== CONSENT_BOX);
   const answered = asked.filter((f) => { const v = values[f.name]; return v !== undefined && v !== '' && v !== false && !(Array.isArray(v) && !v.length); }).length;
   const progress = steps.length > 1 ? Math.round((at / steps.length) * 100) : asked.length ? Math.round((answered / asked.length) * 100) : 0;
 
@@ -254,7 +262,7 @@ export function FormPreview({ form, preview, session, embedded, mappingMode, map
                 </div>
               )}
               <div className="@container"><div className="grid gap-5 @lg:grid-cols-2">
-                {(steps[at]?.fields ?? []).filter((f) => shown.has(f.name) || isLayoutType(f.field_type)).map((f) => {
+                {(steps[at]?.fields ?? []).filter((f) => f.name !== CONSENT_BOX && (shown.has(f.name) || isLayoutType(f.field_type))).map((f) => {
                   if (f.field_type === 'hidden' && !mappingMode) return null;
                   if (f.field_type === 'page_break') return null;
                   if (f.field_type === 'heading') return shown.has(f.name) && <div key={f.id} className="@lg:col-span-2"><h2 className="break-words text-lg font-semibold text-slate-900">{f.label}</h2>{f.content && <p className="mt-0.5 text-sm text-slate-600">{f.content}</p>}</div>;
@@ -280,6 +288,8 @@ export function FormPreview({ form, preview, session, embedded, mappingMode, map
               {fields.length === 0 && <p className="rounded-lg border border-dashed border-slate-300 p-6 text-center text-sm text-slate-600">This form has no questions yet.</p>}
               {last && fields.length > 0 && human}
               {last && (notice.text || notice.url) && <p className="break-words text-xs text-slate-600">{notice.text} {notice.url && <a href={notice.url} target="_blank" rel="noreferrer" className="font-medium underline">Privacy notice</a>}</p>}
+              {last && permission && <ConsentBoxInput id={`${uid}-${CONSENT_BOX}`} text={permission.placeholder ?? ''} checked={values[CONSENT_BOX] === true} onChange={(v) => change(CONSENT_BOX, v)}
+                brand={(live ? settings.privacy?.brand : brand?.name) ?? form.name} policy={(live ? settings.privacy?.policy : brand?.policy_text) ?? ''} policyUrl={notice.url} asked={asked.map((f) => f.label)} />}
               {alert}
               {fields.length > 0 && !mappingMode && (
                 <div className="flex gap-3">

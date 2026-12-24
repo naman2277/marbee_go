@@ -1,21 +1,23 @@
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { AlarmClock, Bell, Check, Database, Info, KeyRound, Lock, Settings2, ShieldCheck, Table2, Users } from 'lucide-react';
+import { AlarmClock, Bell, Check, Database, Info, KeyRound, Lock, MessageSquareText, Settings2, ShieldCheck, Table2, Users } from 'lucide-react';
 import { fetchGlobalVariables, listEncryptionKeys } from '@/lib/global-variables';
 import { CAPTCHA_PROVIDERS, DIFFICULTY_LABEL, type BotProtectionConfig, type CaptchaDifficulty, type CaptchaTrigger, type InjectionAction, type InputHardeningConfig } from '@/lib/form-security';
 import { fetchSecurityReport, NON_INPUT_FIELD_TYPES, type FormSettings, type MarbeeForm } from '@/lib/forms';
 import { PersonDataTool } from '@/components/forms/PersonDataTool';
 import { captchaSetup, safeRedirect } from '../../../../../../supabase/functions/_shared/form-rules';
 import { withCaptcha } from './StudioThemePanel';
+import { FormConsentSettings } from './FormConsentSettings';
 
-type SectionId = 'general' | 'submission' | 'availability' | 'notifications' | 'leads' | 'mapping' | 'security' | 'encryption' | 'data';
+type SectionId = 'general' | 'submission' | 'availability' | 'notifications' | 'consent' | 'leads' | 'mapping' | 'security' | 'encryption' | 'data';
 const SECTIONS: Array<{ id: SectionId; label: string; icon: typeof Settings2; group: string }> = [
   { id: 'general', label: 'General', icon: Settings2, group: 'Form' },
   { id: 'submission', label: 'Sending', icon: Check, group: 'Form' },
   { id: 'availability', label: 'Open and close', icon: AlarmClock, group: 'Form' },
   { id: 'notifications', label: 'Notices', icon: Bell, group: 'Form' },
   { id: 'mapping', label: 'Where answers go', icon: Table2, group: 'Data' },
+  { id: 'consent', label: 'Consent and lists', icon: MessageSquareText, group: 'Data' },
   { id: 'leads', label: 'Leads', icon: Users, group: 'Data' },
   { id: 'security', label: 'Protection', icon: ShieldCheck, group: 'Safety' },
   { id: 'data', label: 'Data and privacy', icon: Database, group: 'Safety' },
@@ -245,10 +247,12 @@ export function FormSettingsPage({ form, settings: s, onChange, canEdit, tenantI
             </div>
           )}
 
+          {section === 'consent' && <FormConsentSettings form={form} settings={s} onChange={onChange} tenantId={tenantId} environment={environment} canEdit={canEdit} />}
+
           {section === 'data' && (
             <div className="space-y-5">
               <Head title="Data and privacy" text="What you tell visitors, and how long you keep their answers." />
-              <Field label="Link to your privacy notice" hint="Shown above the button and next to consents. Law in India (DPDP) and the EU (GDPR) asks for it." error={s.privacy?.notice_url && !/^https?:\/\//i.test(s.privacy.notice_url) ? 'The address must start with https://' : undefined}>{(id) => <input id={id} type="url" value={s.privacy?.notice_url ?? ''} onChange={(e) => set('privacy', { ...s.privacy, notice_url: e.target.value.trim() })} className={input} placeholder="https://example.com/privacy" />}</Field>
+              <Field label="Link to your privacy notice" hint="Only for this form. Empty: the policy of your brand is used (Consent and lists). Law in India (DPDP) and the EU (GDPR) asks for one." error={s.privacy?.notice_url && !/^https?:\/\//i.test(s.privacy.notice_url) ? 'The address must start with https://' : undefined}>{(id) => <input id={id} type="url" value={s.privacy?.notice_url ?? ''} onChange={(e) => set('privacy', { ...s.privacy, notice_url: e.target.value.trim() })} className={input} placeholder="https://example.com/privacy" />}</Field>
               <Field label="Short text above the button">{(id) => <textarea id={id} rows={2} value={s.privacy?.notice_text ?? ''} onChange={(e) => set('privacy', { ...s.privacy, notice_text: e.target.value })} className={input} placeholder="We use your details only to answer your request." />}</Field>
               <Field label="Delete responses after (days)" hint="Every night, with their files. Leads, customers and rows in your own table stay. Empty: keep.">{count(s.retention_days, (n) => set('retention_days', n), 'Keep', 1)}</Field>
               <Note>The visitor's IP address and browser are never stored with a response. For the limits, a code of the address is kept for a short time; it cannot be turned back into the address.</Note>

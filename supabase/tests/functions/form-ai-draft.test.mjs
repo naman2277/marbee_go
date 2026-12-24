@@ -7,9 +7,9 @@ const good = { name: 'Fintech webinar', description: 'Join us', submit_label: 'R
   { name: 'diet', label: 'Diet', field_type: 'radio', options: ['Vegan', 'Vegan', 'None'] }, { name: 'size', label: 'Size', field_type: 'select', options: ['One'] },
   { name: 'news', label: 'Send me news', field_type: 'consent', required: true, default_value: 'true' }, { name: 'x', label: 'Odd', field_type: 'password' }, { label: '' }, null, { name: '名前', label: '名前<script>', field_type: 'text' }] };
 let d = draftFromAi(JSON.stringify(good), 'r', true);
-ok(d.fields.map((f) => f.name).join() === 'work_email,work_email_2,diet,size,news,x,question_7', 'names are clean and unique; empty questions left out', d.fields.map((f) => f.name));
-ok(d.fields[2].options.join() === 'Vegan,None' && d.fields[3].field_type === 'text' && d.fields[5].field_type === 'text', 'choices without choices and unknown types become text');
-ok(d.fields[4].required === false && !('default_value' in d.fields[4]), 'consent is never forced and never ticked beforehand', d.fields[4]);
+ok(d.fields.map((f) => f.name).join() === 'work_email,work_email_2,diet,size,x,question_6', 'names are clean and unique; empty questions left out', d.fields.map((f) => f.name));
+ok(d.fields[2].options.join() === 'Vegan,None' && d.fields[3].field_type === 'text' && d.fields[4].field_type === 'text', 'choices without choices and unknown types become text');
+ok(!d.fields.some((f) => f.field_type === 'consent'), 'no marketing box from the AI: the form has its own above the button');
 ok(!JSON.stringify(d).includes('<script') && d.theme.preset === 'teal' && d.banner.enabled, 'no tags; colours and banner kept');
 ok(draftFromAi('```json\n' + JSON.stringify(good) + '\n```', 'r', false)?.banner.enabled === false, 'an answer in a code block is read; banner off');
 ok(['', 'Sorry, I cannot', '{"fields":[]}', '{"fields":"no"}', '{"name":', '[]', '{"fields":[{"label":""}]}'].every((x) => draftFromAi(x, 'r', true) === null), 'no usable form: null, never a crash');
