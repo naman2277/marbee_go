@@ -1530,3 +1530,11 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Not built, listed for later (P2):** undo in the channel studios, a visible Redo button in the Email Studio, version history. Draft straight to Published without an approval note stays allowed until the founder decides.
 - **Shared component:** `ConfirmDialog` has an optional third button; other uses are unchanged.
 - **Cost:** none. **SQL to run:** none. **Rollback:** revert the merge; no data changes. **Tests:** `template-acceptance.test.ts`, `check_template_unsubscribe_links.test.mjs`.
+
+## D-105 · Customer list: creation date, sorting, and which form a customer came from (2026-12-24)
+
+- **Asked by the founder. Verdict: APPROVE (P1).** The list gets a Creation Date column. Identity, contact, location, loyalty points, creation date and source can be sorted over all customers, not only the page shown.
+- **Source:** a form now writes `form:<form name>`, like `chatbot:<name>` already does (SQL 216, function `form__customer`). It is the name at that moment; renaming the form does not change it. Earlier customers get the name of the first form they answered.
+- **Watch out:** an audience rule "source is form" must become "source starts with form".
+- **Not included:** sorting by Events, Journeys and Last Seen. These are counted for the visible page only; sorting on them would order one page and look like the whole list.
+- **Cost:** none. **Rollback:** the ROLLBACK lines of 216; revert the commit. **Tests:** `216_customer_source_form.test.mjs`, `customer-list.test.ts`.

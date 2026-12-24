@@ -208,6 +208,25 @@ function applyCustomerFilters<Q extends FilterableQuery<Q>>(
   return q;
 }
 
+/** The columns of the customer list that can be sorted, and the stored fields behind each of them. */
+export const CUSTOMER_SORTS = {
+  name: ['first_name', 'last_name', 'email'],
+  contact: ['email', 'mobile'],
+  location: ['city', 'state', 'country'],
+  loyalty: ['loyalty_points_balance'],
+  created: ['created_at'],
+  source: ['source'],
+} as const;
+export type CustomerSort = { by: keyof typeof CUSTOMER_SORTS; asc: boolean };
+
+/** "form:Webinar" -> "Form: Webinar", "chatbot:Workflow Bot" -> "Chatbot: Workflow Bot". Other sources stay as they are. */
+export function customerSourceLabel(source: string | null | undefined): string {
+  const m = /^(form|chatbot)(?::\s*(.*))?$/is.exec(source?.trim() ?? '');
+  if (!m) return source?.trim() ?? '';
+  const kind = m[1].toLowerCase() === 'form' ? 'Form' : 'Chatbot';
+  return m[2] ? `${kind}: ${m[2]}` : kind;
+}
+
 export async function fetchCustomers(
   tenantId: string,
   environment: string,
@@ -215,6 +234,7 @@ export async function fetchCustomers(
   limit = 100,
   page = 0,
   filters?: CustomerFilters,
+  sort?: CustomerSort | null,
 ): Promise<CustomerRow[]> {
   const from = Math.max(0, page) * limit;
   let query = supabase
@@ -222,8 +242,11 @@ export async function fetchCustomers(
     .select('*')
     .eq('tenant_id', tenantId)
     .eq('environment', environment)
-    .order('updated_at', { ascending: false })
     .range(from, from + limit - 1);
+  if (sort) for (const column of CUSTOMER_SORTS[sort.by]) query = query.order(column, { ascending: sort.asc, nullsFirst: false });
+  else query = query.order('updated_at', { ascending: false });
+  // Equal values keep one fixed order, so nobody is shown twice or skipped between pages.
+  query = query.order('id');
 
   const mergedFilters: CustomerFilters = { ...filters, search };
   query = applyCustomerFilters(query, mergedFilters) as typeof query;

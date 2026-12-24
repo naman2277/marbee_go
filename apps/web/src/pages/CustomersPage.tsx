@@ -2,9 +2,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronsUpDown,
   Filter,
   GitMerge,
   LayoutGrid,
@@ -30,8 +33,10 @@ import {
   fetchCustomersCount,
   fetchCustomerFilterOptions,
   fetchCustomerListSummary,
+  customerSourceLabel,
   getCustomerDisplayName,
   type CustomerFilters,
+  type CustomerSort,
 } from '@/lib/customers';
 import { cn } from '@/lib/utils';
 
@@ -56,6 +61,13 @@ export function CustomersPage() {
   const [page, setPage] = useState(0);
   const [showFilters, setShowFilters] = useState(false);
   const [filters, setFilters] = useState<CustomerFilters>({});
+  const [sort, setSort] = useState<CustomerSort | null>(null);
+
+  // Dates and points start with the newest and highest, text starts with A.
+  const sortBy = (by: CustomerSort['by']) => {
+    setSort((s) => (s?.by === by ? { by, asc: !s.asc } : { by, asc: by !== 'created' && by !== 'loyalty' }));
+    setPage(0);
+  };
 
   const activeFilterCount = useMemo(() => {
     let c = 0;
@@ -97,8 +109,8 @@ export function CustomersPage() {
   });
 
   const { data: customers = [], isLoading, isFetching } = useQuery({
-    queryKey: ['customers', tenantId, environment, search, page, filters],
-    queryFn: () => fetchCustomers(tenantId, environment, search, PAGE_SIZE, page, filters),
+    queryKey: ['customers', tenantId, environment, search, page, filters, sort],
+    queryFn: () => fetchCustomers(tenantId, environment, search, PAGE_SIZE, page, filters, sort),
     enabled: activeTab === 'profiles',
     placeholderData: keepPreviousData,
   });
@@ -519,14 +531,15 @@ export function CustomersPage() {
                 <table className="w-full text-xs text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-100 bg-slate-50/80 text-slate-500 font-bold uppercase tracking-wider">
-                      <th className="px-5 py-4 min-w-[220px]">Customer Identity</th>
-                      <th className="px-4 py-4 min-w-[200px]">Contact Info</th>
-                      <th className="px-4 py-4 min-w-[140px]">Location</th>
-                      <th className="px-4 py-4 min-w-[120px]">Loyalty</th>
+                      <SortTh label="Customer Identity" by="name" sort={sort} onSort={sortBy} className="px-5 min-w-[220px]" />
+                      <SortTh label="Contact Info" by="contact" sort={sort} onSort={sortBy} className="px-4 min-w-[200px]" />
+                      <SortTh label="Location" by="location" sort={sort} onSort={sortBy} className="px-4 min-w-[140px]" />
+                      <SortTh label="Loyalty" by="loyalty" sort={sort} onSort={sortBy} className="px-4 min-w-[120px]" />
                       <th className="px-4 py-4 min-w-[100px] text-center">Events</th>
                       <th className="px-4 py-4 min-w-[130px]">Journeys</th>
                       <th className="px-4 py-4 min-w-[120px]">Last Seen</th>
-                      <th className="px-4 py-4 min-w-[100px]">Source</th>
+                      <SortTh label="Creation Date" by="created" sort={sort} onSort={sortBy} className="px-4 min-w-[140px]" />
+                      <SortTh label="Source" by="source" sort={sort} onSort={sortBy} className="px-4 min-w-[140px]" />
                       <th className="px-5 py-4 text-right min-w-[120px]">Action</th>
                     </tr>
                   </thead>
@@ -636,11 +649,19 @@ export function CustomersPage() {
                             {lastActivityMap?.get(c.id) ? formatSchemaDate(lastActivityMap.get(c.id)!) : '—'}
                           </td>
 
+                          {/* Creation date */}
+                          <td className="px-4 py-4 whitespace-nowrap text-slate-500 text-[11px]" title={c.created_at ? new Date(c.created_at).toLocaleString() : undefined}>
+                            {formatSchemaDate(c.created_at)}
+                          </td>
+
                           {/* Source */}
                           <td className="px-4 py-4">
-                            {(c as Record<string, unknown>).source ? (
-                              <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
-                                {String((c as Record<string, unknown>).source)}
+                            {c.source ? (
+                              <span
+                                title={customerSourceLabel(c.source)}
+                                className="inline-block max-w-[200px] truncate rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 align-middle text-[10px] font-medium text-slate-600"
+                              >
+                                {customerSourceLabel(c.source)}
                               </span>
                             ) : (
                               <span className="text-slate-400 text-[11px]">—</span>
@@ -702,6 +723,29 @@ export function CustomersPage() {
         </>
       )}
     </div>
+  );
+}
+
+function SortTh({ label, by, sort, onSort, className }: {
+  label: string;
+  by: CustomerSort['by'];
+  sort: CustomerSort | null;
+  onSort: (by: CustomerSort['by']) => void;
+  className?: string;
+}) {
+  const active = sort?.by === by;
+  const Icon = !active ? ChevronsUpDown : sort.asc ? ArrowUp : ArrowDown;
+  return (
+    <th className={cn('py-4', className)} aria-sort={!active ? 'none' : sort.asc ? 'ascending' : 'descending'}>
+      <button
+        type="button"
+        onClick={() => onSort(by)}
+        className={cn('inline-flex items-center gap-1 whitespace-nowrap font-bold uppercase tracking-wider transition hover:text-slate-900', active && 'text-slate-900')}
+      >
+        {label}
+        <Icon className={cn('h-3.5 w-3.5 shrink-0', active ? 'text-brand-600' : 'text-slate-300')} aria-hidden />
+      </button>
+    </th>
   );
 }
 

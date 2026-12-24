@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui';
 import { CustomerJourneyList, CustomerJourneyPills } from '@/components/customers/CustomerJourneyList';
 import {
   getCustomerAvatarColor,
+  customerSourceLabel,
   getCustomerDisplayName,
   getCustomerInitials,
   formatCustomerLocation,
@@ -35,7 +36,7 @@ export function Customer360Header({ profile }: { profile: Customer360 }) {
               <h1 className="text-2xl font-bold text-slate-900">{displayName}</h1>
               <Badge variant={customer.status === 'active' ? 'success' : 'default'}>{customer.status}</Badge>
               {customer.source && (
-                <Badge variant="default">{customer.source}</Badge>
+                <Badge variant="default">{customerSourceLabel(customer.source)}</Badge>
               )}
               {!customer.global_consent && (
                 <Badge variant="warning">No global consent</Badge>
