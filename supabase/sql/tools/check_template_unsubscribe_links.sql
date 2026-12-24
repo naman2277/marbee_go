@@ -1,5 +1,5 @@
 -- Read-only. Changes nothing. Which saved emails still have another company's unsubscribe link, or none at all?
--- The ready-made "Basic" email carried a link to themyracool.com until D-103. Copies saved before that keep it until
+-- The ready-made "Basic" email carried a link to themyracool.com until D-104. Copies saved before that keep it until
 -- somebody edits them. Looks in templates, and in campaigns and journeys, where the email step holds its own copy.
 -- Run it as one piece in the SQL editor. No rows = nothing to fix.
 WITH emails AS (

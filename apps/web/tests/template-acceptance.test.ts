@@ -1,5 +1,5 @@
 // Run: node --test apps/web/tests/template-acceptance.test.ts
-// Template Studio, acceptance review of 24 Dec 2026 (D-103): one test per finding.
+// Template Studio, acceptance review of 24 Dec 2026 (D-104): one test per finding.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

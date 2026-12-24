@@ -8,7 +8,7 @@ import type { StudioView } from '@/components/forms/studio/StudioTopBar';
 import { HtmlFormMappingTab } from '@/components/forms/HtmlFormMappingTab';
 import { FormSubmissionsPanel } from '@/components/forms/FormSubmissionsPanel';
 import { FormEmbedPanel } from '@/components/forms/FormEmbedPanel';
-import { fetchFormById, saveForm, updateForm, type MarbeeForm } from '@/lib/forms';
+import { fetchFormById, formNameProblem, saveForm, updateForm, type MarbeeForm } from '@/lib/forms';
 import { DEFAULT_HTML_TEMPLATE } from '@/lib/form-templates';
 import { fetchSchemasWithFields } from '@/lib/fetch-schemas';
 import { useTenantScope } from '@/contexts/AuthContext';
@@ -41,7 +41,7 @@ export function FormDetailPage() {
         return r;
       }}
       onReload={() => void refetch()}
-      onRename={async (name) => { const r = await updateForm(form.id, { name }); if (r.form) client.setQueryData(['form', id], r.form); refresh(); }}
+      onRename={async (name) => { const taken = await formNameProblem(form.tenant_id, form.environment, name, form.id); if (taken) return taken; const r = await updateForm(form.id, { name }); if (r.form) client.setQueryData(['form', id], r.form); refresh(); return r.error; }}
       mappingContent={(f) => <HtmlFormMappingTab form={{ ...f, schema_mapping: form.schema_mapping }} html={html(f)} schemas={options} isHtmlMode={f.settings.build_mode === 'html'} onSaved={refresh} />}
       embedContent={<FormEmbedPanel form={form} tenantId={form.tenant_id} environment={form.environment} />}
       responsesContent={<FormSubmissionsPanel form={form} />}

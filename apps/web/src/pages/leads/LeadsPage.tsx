@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Columns3, Download, List, Plus, Search, Trash2, Trophy, UserCheck, UserPlus, UserX, Users } from 'lucide-react';
 import { Badge, Button, Card, PageHeader } from '@/components/ui';
 import { SelectCheckbox } from '@/components/bulk/SelectCheckbox';
@@ -26,11 +26,15 @@ export function LostDialog({ count, onClose, onSave, busy }: { count: number; on
   );
 }
 
+/** Where a lead was opened from, so that its “Leads” link leads back there. The search text is kept out of the address. */
+export type LeadsPlace = { list?: string; search?: string };
+
 export function LeadsPage() {
   const { tenantId, environment } = useAuth(), client = useQueryClient(), mayRead = usePermission('customers.read'), mayWrite = usePermission('customers.write');
   const [params, setParams] = useSearchParams(), get = (k: string) => params.get(k) ?? '';
   const board = get('view') === 'board', page = Math.max(1, Number(get('page')) || 1);
-  const [typed, setTyped] = useState(''), [search, setSearch] = useState(''), [picked, setPicked] = useState<Set<string>>(new Set());
+  const place = useLocation(), before = (place.state as LeadsPlace | null)?.search ?? '';
+  const [typed, setTyped] = useState(before), [search, setSearch] = useState(before), [picked, setPicked] = useState<Set<string>>(new Set());
   const [dialog, setDialog] = useState<'new' | 'delete' | null>(null), [lost, setLost] = useState<string[] | null>(null), [busy, setBusy] = useState(''), [problem, setProblem] = useState<unknown>(null);
   // Search text may be a name or an email: it stays out of the address bar.
   const set = (patch: Record<string, string>) => { const n = new URLSearchParams(params); if (!('page' in patch)) n.delete('page'); for (const [k, v] of Object.entries(patch)) if (v) n.set(k, v); else n.delete(k); setParams(n, { replace: true }); setPicked(new Set()); };
@@ -104,7 +108,7 @@ export function LeadsPage() {
                     <tbody className="divide-y divide-slate-100">{rows.map((l) => (
                       <tr key={l.id} className="hover:bg-slate-50">
                         {mayWrite && <td className="px-4 py-2.5"><SelectCheckbox checked={picked.has(l.id)} onChange={() => setPicked((p) => { const n = new Set(p); if (n.has(l.id)) n.delete(l.id); else n.add(l.id); return n; })} aria-label={`Choose ${leadName(l)}`} /></td>}
-                        <td className="max-w-72 px-4 py-2.5"><Link to={`/leads/${l.id}`} title={leadName(l)} className="block truncate font-medium text-slate-900 hover:text-brand-700">{leadName(l)}</Link><span className="block truncate text-xs text-slate-600">{[l.company, l.name ? l.email ?? l.phone : l.email ? l.phone : null].filter(Boolean).join(' · ')}</span></td>
+                        <td className="max-w-72 px-4 py-2.5"><Link to={`/leads/${l.id}`} state={{ list: place.search, search } satisfies LeadsPlace} title={leadName(l)} className="block truncate font-medium text-slate-900 hover:text-brand-700">{leadName(l)}</Link><span className="block truncate text-xs text-slate-600">{[l.company, l.name ? l.email ?? l.phone : l.email ? l.phone : null].filter(Boolean).join(' · ')}</span></td>
                         <td className="px-4 py-2.5"><Badge variant={stageOf(l.stage).badge}>{stageOf(l.stage).label}</Badge></td>
                         <td className="max-w-40 truncate px-4 py-2.5 text-slate-700">{owner(l.owner_id) ?? (l.owner_id ? 'Former member' : '—')}</td>
                         <td className="px-4 py-2.5 tabular-nums text-slate-900" title={l.score_parts.map((p) => `${p.label} +${p.points}`).join('\n')}>{l.score}</td>
@@ -137,16 +141,16 @@ function Board({ filter, members, mayWrite, onMove }: { filter: LeadFilter; memb
 }
 
 function Column({ stage, filter, members, mayWrite, drag, setDrag, onMove }: { stage: LeadStage; filter: LeadFilter; members: Member[]; mayWrite: boolean; drag: Lead | null; setDrag: (l: Lead | null) => void; onMove: (id: string, stage: LeadStage) => Promise<void> }) {
-  const { tenantId, environment } = useAuth(), [more, setMore] = useState(1), [over, setOver] = useState(false), s = stageOf(stage);
+  const place = useLocation(), { tenantId, environment } = useAuth(), [more, setMore] = useState(1), [over, setOver] = useState(false), s = stageOf(stage);
   const { data, error, isLoading, refetch } = useQuery({ queryKey: ['leads', tenantId, environment, 'board', { ...filter, stage }, more], queryFn: () => fetchLeads(tenantId, environment, { ...filter, stage }, COLUMN * more, 0), placeholderData: keepPreviousData, retry: 1 });
   return (
-    <section aria-label={`${s.label}, ${data?.total ?? 0} leads`} onDragOver={(e) => { if (drag && drag.stage !== stage) { e.preventDefault(); setOver(true); } }} onDragLeave={() => setOver(false)} onDrop={() => { setOver(false); if (drag && drag.stage !== stage) void onMove(drag.id, stage); setDrag(null); }}
+    <section aria-label={`${s.label}, ${data?.total ?? 0} ${data?.total === 1 ? 'lead' : 'leads'}`} onDragOver={(e) => { if (drag && drag.stage !== stage) { e.preventDefault(); setOver(true); } }} onDragLeave={() => setOver(false)} onDrop={() => { setOver(false); if (drag && drag.stage !== stage) void onMove(drag.id, stage); setDrag(null); }}
       className={`flex max-h-[70vh] w-64 shrink-0 flex-col rounded-xl border bg-white ${over ? 'border-brand-500 ring-2 ring-brand-200' : 'border-slate-200'}`}>
       <h2 className="flex items-center gap-2 border-b border-slate-100 px-3 py-2.5 text-sm font-semibold text-slate-900"><span aria-hidden className={`h-2 w-2 rounded-full ${s.dot}`} />{s.label}<span className="ml-auto font-normal tabular-nums text-slate-600">{data ? data.total.toLocaleString() : ''}</span></h2>
       <div className="min-h-24 flex-1 space-y-2 overflow-y-auto p-2">
         {error ? <ErrorState error={error} onRetry={() => void refetch()} /> : isLoading ? <Loading rows={2} /> : data!.rows.map((l) => (
           <article key={l.id} draggable={mayWrite} onDragStart={() => setDrag(l)} onDragEnd={() => setDrag(null)} className={`rounded-lg border border-slate-200 bg-white p-2.5 hover:border-slate-300 ${mayWrite ? 'cursor-grab' : ''} ${drag?.id === l.id ? 'opacity-40' : ''}`}>
-            <Link to={`/leads/${l.id}`} draggable={false} className="block truncate text-sm font-medium text-slate-900 hover:text-brand-700" title={leadName(l)}>{leadName(l)}</Link>
+            <Link to={`/leads/${l.id}`} state={{ list: place.search, search: filter.search } satisfies LeadsPlace} draggable={false} className="block truncate text-sm font-medium text-slate-900 hover:text-brand-700" title={leadName(l)}>{leadName(l)}</Link>
             <p className="truncate text-xs text-slate-600">{l.company ?? l.email ?? l.phone}</p>
             <p className="mt-1.5 flex justify-between gap-2 text-xs text-slate-600"><span className="truncate">{members.find((m) => m.user_id === l.owner_id)?.name ?? 'No owner'}</span><span className="shrink-0">Score {l.score}</span></p>
             {mayWrite && <select aria-label={`Move ${leadName(l)}`} value={stage} onChange={(e) => void onMove(l.id, e.target.value as LeadStage)} className="mt-2 w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-xs text-slate-700">{LEAD_STAGES.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</select>}

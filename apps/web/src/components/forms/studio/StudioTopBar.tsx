@@ -28,11 +28,10 @@ export function StudioTopBar(p: Props) {
     return () => { window.removeEventListener('mousedown', off); window.removeEventListener('keydown', off); };
   }, [menu]);
   const commit = () => { const n = draft.trim(); if (n && n !== p.name) p.onRename(n); setEditing(false); };
-  const leave = (e: React.MouseEvent) => { if (p.dirty && !window.confirm('Leave without saving your changes?')) e.preventDefault(); };
   const live = p.status === 'published', building = p.view === 'build';
   return (
     <header className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-slate-200 bg-white px-3 py-2">
-      <Link to={p.backTo ?? '/content/forms'} onClick={leave} aria-label="Back to forms" title="Back to forms" className={icon}><ArrowLeft className="h-4 w-4" /></Link>
+      <Link to={p.backTo ?? '/content/forms'} aria-label="Back to forms" title="Back to forms" className={icon}><ArrowLeft className="h-4 w-4" /></Link>
       {editing ? (
         <input aria-label="Form name" value={draft} maxLength={120} onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === 'Enter') commit(); if (e.key === 'Escape') setEditing(false); }} autoFocus className="w-56 rounded border border-brand-500 px-2 py-1 text-sm font-semibold text-slate-900 focus:outline-none" />
       ) : (
@@ -48,10 +47,10 @@ export function StudioTopBar(p: Props) {
         </div>
       )}
       {building && (
-        <div className="hidden items-center gap-1 lg:flex">
+        <div className="flex items-center gap-1">
           <button type="button" onClick={p.onUndo} disabled={!p.canUndo} aria-label="Undo" title="Undo (Ctrl+Z)" className={icon}><Undo2 className="h-4 w-4" /></button>
           <button type="button" onClick={p.onRedo} disabled={!p.canRedo} aria-label="Redo" title="Redo (Ctrl+Y)" className={icon}><Redo2 className="h-4 w-4" /></button>
-          <div role="group" aria-label="Screen size" className="flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+          <div role="group" aria-label="Screen size" className="hidden rounded-lg sm:flex border border-slate-200 bg-slate-50 p-0.5">
             {DEVICES.map(({ key, icon: I, label }) => <button key={key} type="button" aria-pressed={p.device === key} aria-label={label} title={label} onClick={() => p.onDeviceChange(key)} className={`rounded-md p-1.5 ${p.device === key ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'}`}><I className="h-3.5 w-3.5" /></button>)}
           </div>
           <div className="hidden items-center xl:flex">

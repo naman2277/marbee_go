@@ -41,7 +41,7 @@ Ids are the tester's own. "Fixed" means the case that found it was run again on 
 
 **Decided after this test:** changing the content of an approved template now cancels its approval (D-102). Case I11 below records the behaviour before that. The lead checked the new behaviour with three more cases in `231_template_suppression_rules.test.mjs` and in the browser (SMS, email and Web Push), not the independent tester.
 
-## Second round: acceptance review (24 December, D-103)
+## Second round: acceptance review (24 December, D-104)
 
 Checked by the lead in the local app with made-up data. Nothing was sent.
 

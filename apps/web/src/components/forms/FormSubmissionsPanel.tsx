@@ -86,7 +86,7 @@ export function FormSubmissionsPanel({ form, formId: propId, fields: propFields 
         </Card>
       )}
       {open && <ResponseDialog response={open} form={form} fields={form?.fields ?? propFields ?? []} onClose={() => setOpen(null)} onDelete={mayWrite ? () => setAsk([open.id]) : undefined} />}
-      {ask && <Confirm title={ask.length === 1 ? 'Delete this response?' : `Delete ${ask.length} responses?`} text="The answers and uploaded files are deleted for good. Leads, customers and the record of consents stay." action="Delete for good" busy={Boolean(busy)} onClose={() => setAsk(null)} onConfirm={() => void remove(ask)} />}
+      {ask && <Confirm title={ask.length === 1 ? 'Delete this response?' : `Delete ${ask.length} responses?`} text="The answers, uploaded files and the “form submitted” events on the customers are deleted for good. Audiences built on these events change too. Leads, customers and the record of consents stay." action="Delete for good" busy={Boolean(busy)} onClose={() => setAsk(null)} onConfirm={() => void remove(ask)} />}
     </div>
   );
 }

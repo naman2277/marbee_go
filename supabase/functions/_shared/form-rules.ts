@@ -208,6 +208,9 @@ export function checkForm(fields: RuleField[], values: Record<string, unknown>, 
   return { data, problems };
 }
 
+/** Responses a minute from one address when the form says nothing; with a human check there is more room. An hour or day limit only when the author set one: an empty box always meant "no limit", and a whole college or event can share one address. */
+export const visitorLimit = (provider: string): number => (provider === 'none' ? 20 : 60);
+
 // ---- settings --------------------------------------------------------------------------------
 export type CaptchaSetup = { provider: string; trigger: 'always' | 'suspicious'; difficulty: 'easy' | 'medium' | 'hard'; ttl: number; site_key?: string; secret_variable?: string; score: number; label?: string; align?: string };
 export const HOSTED_CAPTCHAS = ['turnstile', 'hcaptcha', 'recaptcha_v3'];
@@ -288,6 +291,13 @@ export function consentsOf(fields: RuleField[], data: Record<string, unknown>, m
     const purpose = f.consent_purpose === 'marketing' || f.consent_purpose === 'transactional' ? f.consent_purpose : mapped.length || channels.length ? 'marketing' : null;
     return [{ field: f.name, purpose, channels, text: (f.name === CONSENT_BOX ? `${f.placeholder}\n\n${f.help_text}` : f.placeholder || f.label || '').slice(0, 2000), version: f.consent_version ?? 1, given: !isEmpty(data[f.name]) && !['false', 'no', '0', 'off'].includes(String(data[f.name]).toLowerCase()), ...(noticeUrl ? { notice_url: noticeUrl } : {}), ...(f.consent_service_id ? { service_id: f.consent_service_id } : {}), ...(f.consent_service_ids?.length ? { service_ids: f.consent_service_ids } : {}) }];
   });
+}
+
+/** Everything this form asks permission for: names, words, channels, subscriptions, policy link. The same text = the same permission. */
+export function permissionsShown(asked: RuleField[], mapping: RuleMapping, noticeUrl: string | null): { names: string[]; key: string } {
+  const all = consentsOf(asked, Object.fromEntries(asked.map((f) => [f.name, true])), mapping, noticeUrl);
+  // The box takes its number from each new version of the form, also when its words stay the same.
+  return { names: all.map((c) => c.field), key: JSON.stringify(all.map((c) => [c.field, c.purpose, c.channels, c.text, c.notice_url ?? '', c.service_id ?? '', c.service_ids ?? [], c.field === CONSENT_BOX ? 0 : c.version])) };
 }
 
 // ---- the consent box that Marbee adds above the button ----------------------------------------

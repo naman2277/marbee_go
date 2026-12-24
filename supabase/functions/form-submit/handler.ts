@@ -6,7 +6,7 @@
 // The link or the body only finds the form; workspace, environment and every rule come from the stored row.
 // Everything from outside (database, storage, network, clock) comes in through Deps, so the tests run this same code.
 import {
-  captchaSetup, checkForm, CONSENT_BOX, consentsOf, destinations, fileType, findAttacks, hostAllowed, HOSTED_CAPTCHAS, isThrowawayEmail, isLayoutType, MAX_FILE_MB, plainText, privacyNotice, publicForm, safeLink, safeRedirect, withConsentBox, zeroBits,
+  captchaSetup, checkForm, CONSENT_BOX, consentsOf, destinations, fileType, findAttacks, hostAllowed, HOSTED_CAPTCHAS, isThrowawayEmail, isLayoutType, MAX_FILE_MB, plainText, privacyNotice, publicForm, safeLink, safeRedirect, withConsentBox, zeroBits, permissionsShown, visitorLimit,
   type CaptchaSetup, type FormBrand, type RuleField, type RuleMapping,
 } from '../_shared/form-rules.ts';
 
@@ -143,7 +143,11 @@ export function createFormHandler(d: Deps) {
   }
 
   const ipCodeOf = async (ip: string) => (ip === 'unknown' ? ip : toHex(await hmac(d.secret, `ip:${ip}`)).slice(0, 32));
-  const openToken = (f: FormRow) => sign(d.secret, { t: 'open', f: f.id, n: toHex(crypto.getRandomValues(new Uint8Array(16))), i: d.now() });
+  const policyOf = (f: FormRow) => privacyNotice(f.settings!).url ?? safeLink(f.brand?.policy_url);
+  const permissionsOf = (f: FormRow) => permissionsShown(withConsentBox(f.fields, f.settings!, f.schema_mapping!, f.brand), f.schema_mapping!, policyOf(f));
+  const permissionCode = async (f: FormRow) => toHex(await hmac(d.secret, `permission:${f.id}:${permissionsOf(f).key}`)).slice(0, 32);
+  /** c: which permission text the page shows. Whoever renews a token without showing the form again passes the old one on. */
+  const openToken = async (f: FormRow, c?: string) => sign(d.secret, { t: 'open', f: f.id, n: toHex(crypto.getRandomValues(new Uint8Array(16))), i: d.now(), c: c ?? await permissionCode(f) });
 
   /** The check to show, or null. A hosted check without its two keys is replaced by the invisible one, so the form still works and is still guarded. */
   async function challengeFor(f: FormRow, c: CaptchaSetup): Promise<Row | null> {
@@ -162,7 +166,7 @@ export function createFormHandler(d: Deps) {
   }
 
   async function open(req: Request, b: Row, ip: string): Promise<Response> {
-    if (tooMany(`open:${ip}`, 120, d.now())) return refuse('limit', 'Too many requests. Please wait a minute.', 429);
+    if (tooMany(`open:${ip}`, 300, d.now())) return refuse('limit', 'Too many requests. Please wait a minute.', 429);
     const f = await findForm(b);
     if (f instanceof Response) return f;
     const no = closed(f) ?? embedRefused(f, b);
@@ -173,16 +177,16 @@ export function createFormHandler(d: Deps) {
   }
 
   /** The signed token of this opened form, or the answer to give. */
-  async function readToken(f: FormRow, token: unknown, maxAge: number): Promise<{ n: string; i: number } | Response> {
-    const t = await unsign(d.secret, token);
-    if (!t || t.t !== 'open' || t.f !== f.id || d.now() - Number(t.i) > maxAge) return refuse('session', 'This page was open for a long time. Your answers are still here: please send the form again.', 419, { token: await openToken(f) });
-    return { n: String(t.n), i: Number(t.i) };
+  async function readToken(f: FormRow, token: unknown, maxAge: number): Promise<{ n: string; i: number; c: string } | Response> {
+    const t = await unsign(d.secret, token), mine = t?.t === 'open' && t.f === f.id, c = mine ? String(t!.c ?? '') : '';
+    if (!t || !mine || d.now() - Number(t.i) > maxAge) return refuse('session', 'This page was open for a long time. Your answers are still here: please send the form again.', 419, { token: await openToken(f, c) });
+    return { n: String(t.n), i: Number(t.i), c };
   }
 
   async function upload(req: Request, ip: string): Promise<Response> {
     const size = Number(req.headers.get('content-length') ?? 0), limit = MAX_FILE_MB * 1024 * 1024;
     if (size > limit + 20_000) return refuse('file', `A file can be at most ${MAX_FILE_MB} MB.`, 413);
-    if (tooMany(`up:${ip}`, 20, d.now())) return refuse('limit', 'Too many files at once. Please wait a minute.', 429);
+    if (tooMany(`up:${ip}`, 60, d.now())) return refuse('limit', 'Too many files at once. Please wait a minute.', 429);
     // Counted while it arrives: the size a sender claims proves nothing.
     const all = await readUpTo(req, limit + 20_000);
     if (!all) return refuse('file', `A file can be at most ${MAX_FILE_MB} MB.`, 413);
@@ -242,9 +246,9 @@ export function createFormHandler(d: Deps) {
 
     const no = closed(f);
     if (no) return no;
-    const ipCode = await ipCodeOf(ip);
+    const ipCode = await ipCodeOf(ip), usual = visitorLimit(c.provider);
     const tries = await call<{ id?: string; limited: string | null; hour?: number }>('form_attempt', {
-      p_form_id: f.id, p_ip: ipCode, p_minute: num(bot.rate_limit_per_minute, 0, 1000, 10), p_hour: num(bot.rate_limit_per_hour, 0, 100000, 100), p_day: num(bot.rate_limit_per_day, 0, 1000000, 0), p_form_minute: num(bot.form_limit_per_minute, 0, 100000, 600),
+      p_form_id: f.id, p_ip: ipCode, p_minute: num(bot.rate_limit_per_minute, 0, 1000, usual), p_hour: num(bot.rate_limit_per_hour, 0, 100000, 0), p_day: num(bot.rate_limit_per_day, 0, 1000000, 0), p_form_minute: num(bot.form_limit_per_minute, 0, 100000, 600),
     });
     const note = async (result: string, flagged: unknown = null) => { if (tries.id) await call('form_attempt_result', { p_id: tries.id, p_result: result, p_flagged: flagged }); };
     const stop = async (code: string, error: string, status: number, more: Row = {}) => { await note(code); return refuse(code, error, status, more); };
@@ -268,8 +272,15 @@ export function createFormHandler(d: Deps) {
     const loose = s.build_mode === 'html';
     const asked = withConsentBox(f.fields, s, f.schema_mapping!, f.brand);
     const checked = checkForm(asked, values, { loose, stripTags: input.sanitize_html !== false, maxLength: num(input.max_field_length, 1, 50000, 5000), keepUnknown: input.strict_field_whitelist === false });
+    const data = checked.data, mapping = f.schema_mapping!, given = consentsOf(asked, data, mapping, policyOf(f)), sameText = same(t.c, await permissionCode(f));
+    if (!sameText) {
+      // The author changed what is asked while this page was open. A tick counts only for the words that were on the page.
+      const { names } = permissionsOf(f);
+      if (given.some((x) => x.given) || checked.problems.some((p) => names.includes(p.field))) return stop('consent_changed', 'The permission text of this form has just changed. Please read it and choose again. Your other answers are still here.', 409,
+        { form: publicForm(f), token: await sign(d.secret, { t: 'open', f: f.id, n: t.n, i: t.i, c: await permissionCode(f) }), ask: names });
+    }
+    const consents = sameText ? given : [];   // nothing was ticked: do not keep a text that was not on the page
     if (checked.problems.length) { await note('answers'); return refuse('answers', checked.problems[0].message, 422, { problems: checked.problems }); }
-    const data = checked.data, mapping = f.schema_mapping!, consents = consentsOf(asked, data, mapping, privacyNotice(s).url ?? safeLink(f.brand?.policy_url));
     delete data[CONSENT_BOX];   // kept with its text under "consents", not as an answer
     if (!Object.values(data).some((v) => v !== false && v !== '')) return stop('answers', 'Please fill in the form first.', 422);
     const attacks = input.injection_scan === 'off' ? [] : findAttacks(values);
@@ -359,7 +370,7 @@ export function createFormHandler(d: Deps) {
       try { b = JSON.parse(text); if (!b || typeof b !== 'object' || Array.isArray(b)) throw new Error(); } catch { return refuse('data', 'The answers did not arrive. Please try again.', 400); }
       if (b.action === 'open') return await open(req, b, ip);
       if (b.action === 'challenge') {
-        if (tooMany(`ch:${ip}`, 30, d.now())) return refuse('limit', 'Too many requests. Please wait a minute.', 429);
+        if (tooMany(`ch:${ip}`, 120, d.now())) return refuse('limit', 'Too many requests. Please wait a minute.', 429);
         const f = await findForm(b);
         return f instanceof Response ? f : closed(f) ?? reply({ challenge: await challengeFor(f, captchaSetup(f.settings!)) });
       }

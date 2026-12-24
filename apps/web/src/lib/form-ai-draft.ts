@@ -60,3 +60,16 @@ export function draftFromAi(answer: string, request: string, withBanner: boolean
     settings: { build_mode: 'ai', submit_label: text(a.submit_label, 40) || 'Submit', success_message: text(a.success_message, 300) || 'Thank you! We received your answers.', description, theme, banner, ai_generated: true, ai_prompt: request } as FormSettings,
   };
 }
+
+const WITHOUT = 'You can still start from a template or a blank form.';
+/** What went wrong, in words that say what to do next. Never the technical text of the network or the server. */
+export function aiTrouble(status: number, error: string): string {
+  const e = error.trim();
+  if (/no ai key/i.test(e)) return `AI is not set up for this workspace yet. Add a key under Settings, AI Engine. ${WITHOUT}`;
+  if (/credit/i.test(e)) return `There are no AI credits left. Add credits, or your own key under Settings, AI Engine. ${WITHOUT}`;
+  if (/key was rejected|could not be decrypted/i.test(e)) return `The AI key does not work any more. Please check it under Settings, AI Engine. ${WITHOUT}`;
+  if (status === 401 || /jwt|unauthori[sz]ed/i.test(e)) return 'You are not signed in any more. Please sign in again, then try once more.';
+  if (status === 0 && /failed to fetch|cannot reach|network/i.test(e)) return `The AI could not be reached. Please check your internet connection and try again. If it stays like this, tell your admin. ${WITHOUT}`;
+  if (!e || /non-2xx|edge function|function|fetch|[{}<>]|\b[45]\d\d\b/i.test(e)) return `The AI is not answering right now. Please try again in a few minutes. If it stays like this, tell your admin. ${WITHOUT}`;
+  return `${e.replace(/[.\s]*$/, '.')} ${WITHOUT}`;
+}

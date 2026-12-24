@@ -1,4 +1,4 @@
-// The read-only query of D-103 on PGlite: finds foreign and missing unsubscribe links, and changes nothing.
+// The read-only query of D-104 on PGlite: finds foreign and missing unsubscribe links, and changes nothing.
 // Run: node supabase/tests/sql/check_template_unsubscribe_links.test.mjs
 import { readFileSync } from 'node:fs';
 import { setup } from './_journey_harness.mjs';

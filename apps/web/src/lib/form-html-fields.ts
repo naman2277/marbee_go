@@ -171,6 +171,8 @@ export type HtmlFormDocumentOptions = {
   selectedFieldName?: string;
   mapping?: FormSchemaMapping;
   texts?: HtmlTexts;
+  /** answers to put back, when the page has to be loaded anew */
+  values?: Record<string, unknown>;
 };
 
 function wrapHtmlFragment(body: string): string {
@@ -289,6 +291,19 @@ window.__marbeeCollect = function(root) {
 };
 `;
 
+const PUT_BACK_SCRIPT = `
+(function(values) {
+  document.querySelectorAll('input, textarea, select').forEach(function(el) {
+    var name = el.getAttribute('name') || el.getAttribute('id'), type = (el.getAttribute('type') || 'text').toLowerCase();
+    if (!name || ['submit','button','reset','file','image','password'].indexOf(type) >= 0) return;
+    var has = Object.prototype.hasOwnProperty.call(values, name), all = has ? [].concat(values[name]).map(String) : [];
+    if (type === 'checkbox' || type === 'radio') el.checked = all.indexOf(String(el.value || 'on')) >= 0;
+    else if (el.tagName === 'SELECT' && el.multiple) Array.from(el.options).forEach(function(o) { o.selected = all.indexOf(o.value) >= 0; });
+    else if (has) el.value = all.length > 1 ? all.shift() : all[0]; else return;
+    el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+})`;
+
 const SUBMIT_CAPTURE_SCRIPT = `${COLLECT}
 (function() {
   function collect(root) { return window.__marbeeCollect(root); }
@@ -300,6 +315,39 @@ const SUBMIT_CAPTURE_SCRIPT = `${COLLECT}
     if (!b || b.closest('form') || (b.getAttribute('type') !== 'submit' && (b.hasAttribute('type') || document.querySelector('form')))) return;
     e.preventDefault(); e.stopImmediatePropagation(); send(document);
   }, true);
+})();
+`;
+
+/**
+ * Keeps a gap above the send button for what the page around draws there: the human check and messages.
+ * An author can choose the place with <div data-marbee-captcha></div>.
+ */
+const SLOT_SCRIPT = `
+(function() {
+  var slot = document.querySelector('[data-marbee-captcha]');
+  if (!slot) {
+    slot = document.createElement('div'); slot.setAttribute('data-marbee-captcha', '');
+    var buttons = Array.from(document.querySelectorAll('button[type="submit"], button:not([type]), input[type="submit"], input[type="image"]')), inForm = buttons.filter(function(b) { return b.closest('form'); });
+    var at = (inForm.length ? inForm : buttons).pop(), form = at ? at.closest('form') : document.querySelector('form');
+    // Buttons side by side: the gap goes above the whole row.
+    while (at && at.parentElement && at.parentElement !== form && at.parentElement !== document.body && /flex/.test(getComputedStyle(at.parentElement).display) && !/^column/.test(getComputedStyle(at.parentElement).flexDirection)) at = at.parentElement;
+    if (at) at.parentElement.insertBefore(slot, at); else (form || document.body).appendChild(slot);
+  }
+  slot.style.cssText += ';display:block;box-sizing:border-box;width:100%;min-width:0;flex:0 0 auto;grid-column:1/-1;padding:0;border:0;margin:0;height:0';
+  var last = '';
+  function tell() {
+    var r = slot.getBoundingClientRect(), now = [Math.round(r.top + window.scrollY), Math.round(r.left), Math.round(r.width)];
+    if (now.join() !== last) { last = now.join(); parent.postMessage({ type: 'marbee-slot', top: now[0], left: now[1], width: now[2] }, '*'); }
+  }
+  function soon() { requestAnimationFrame(tell); }
+  window.addEventListener('message', function(e) {
+    if (e.source !== parent || !e.data) return;
+    if (e.data.type === 'marbee-slot-height') { slot.style.height = Math.min(Math.max(Number(e.data.height) || 0, 0), 2000) + 'px'; soon(); }
+    if (e.data.type === 'marbee-slot-enter') { var f = slot.closest('form') || document.querySelector('form'); if (f && f.requestSubmit) f.requestSubmit(); }
+  });
+  if (window.ResizeObserver) { var o = new ResizeObserver(soon); o.observe(document.body); o.observe(slot); }
+  ['load', 'resize', 'input', 'change', 'click'].forEach(function(n) { window.addEventListener(n, soon, true); });
+  parent.postMessage({ type: 'marbee-slot-ready' }, '*'); tell();
 })();
 `;
 
@@ -315,6 +363,11 @@ export function buildHtmlFormDocument(html: string, options: HtmlFormDocumentOpt
   const off = [!options.texts?.consentText && '[data-marbee-consent]', !options.texts?.privacyUrl && '[data-marbee-privacy]'].filter(Boolean);
   if (off.length && html.includes('data-marbee-')) doc = injectBeforeBodyEnd(doc, `<style>${off.join(', ')} { display: none !important; }</style>`);
   if (html.includes('data-show-if') && !options.canvasMode) doc = injectBeforeBodyEnd(doc, `<script>${COLLECT}${SHOW_IF_SCRIPT}</script>`);
+
+  // As data inside a script: no "<" may end it early.
+  if (options.values && !options.canvasMode) doc = injectBeforeBodyEnd(doc, `<script>${PUT_BACK_SCRIPT}(${JSON.stringify(options.values).replace(/</g, '\\u003c').replace(/\u2028|\u2029/g, ' ')});</script>`);
+
+  if (options.submitMode || options.canvasMode) doc = injectBeforeBodyEnd(doc, `<script>${SLOT_SCRIPT}</script>`);
 
   const scripts: string[] = [RESIZE_SCRIPT];
   if (options.canvasMode) scripts.push(CANVAS_INTERACTION_SCRIPT);

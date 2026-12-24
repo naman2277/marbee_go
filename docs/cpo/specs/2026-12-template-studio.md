@@ -134,7 +134,7 @@ Nothing on this list may disappear. The last column is filled in as the work lan
 | N5 | Account in use shown with a green tick; sender details locked behind a switch with a warning | Works in all five studios |
 | N3 | Mandatory approval note with who and when (D-102) | Works; protected by the server after SQL 232 |
 
-### 1.6c Fixed after the acceptance review (24 December, D-103)
+### 1.6c Fixed after the acceptance review (24 December, D-104)
 
 Pictures (made-up data): `assets/2026-12-templates-fix-*.jpg`.
 

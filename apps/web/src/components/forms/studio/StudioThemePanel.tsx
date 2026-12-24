@@ -8,7 +8,7 @@ import type { FormSettings } from '@/lib/forms';
 import { CAPTCHA_PROVIDERS, type CaptchaProvider } from '@/lib/form-security';
 import { captchaSetup } from '../../../../../../supabase/functions/_shared/form-rules';
 
-type Props = { settings: FormSettings; onChange: (patch: Partial<FormSettings>) => void; onOpenSecurity: () => void; formName: string; tenantId: string; environment: string };
+type Props = { settings: FormSettings; /** The form's own code decides about its look. */ html?: boolean; onChange: (patch: Partial<FormSettings>) => void; onOpenSecurity: () => void; formName: string; tenantId: string; environment: string };
 const pill = (on: boolean) => `min-h-9 rounded-lg border px-2 text-center text-xs font-medium ${on ? 'border-brand-600 bg-brand-50 text-brand-700' : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'}`;
 const text = 'w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20';
 
@@ -18,7 +18,7 @@ export function withCaptcha(settings: FormSettings, patch: Partial<NonNullable<N
   return { captcha_enabled: provider !== 'none', captcha_type: provider === 'smart_math' ? 'smart_math' : 'turnstile', security: { ...settings.security, captcha: { ...captcha, provider, off: provider === 'none' } } };
 }
 
-export function StudioThemePanel({ settings, onChange, onOpenSecurity, formName, tenantId, environment }: Props) {
+export function StudioThemePanel({ settings, html, onChange, onOpenSecurity, formName, tenantId, environment }: Props) {
   const theme: FormTheme = { ...DEFAULT_FORM_THEME, ...settings.theme }, banner: FormBanner = settings.banner ?? { enabled: false };
   const [busy, setBusy] = useState(false), [problem, setProblem] = useState('');
   const setTheme = (p: Partial<FormTheme>) => onChange({ theme: { ...theme, ...p } }), setBanner = (p: Partial<FormBanner>) => onChange({ banner: { ...banner, ...p } });
@@ -40,6 +40,7 @@ export function StudioThemePanel({ settings, onChange, onOpenSecurity, formName,
   };
   return (
     <div>
+      {html ? <p className="px-1 pb-3 text-xs text-slate-600">Colours, corners and banner of this form are in its code. Change them under “Code”.</p> : <>
       <PanelSection title="Colour">
         <div className="grid grid-cols-2 gap-2">
           {(Object.keys(FORM_THEME_PRESETS) as FormThemePreset[]).map((k) => <button key={k} type="button" aria-pressed={theme.preset === k} onClick={() => setTheme({ preset: k })} className={`flex items-center gap-2 ${pill(theme.preset === k)}`}><span className="h-3 w-3 shrink-0 rounded-full" style={{ backgroundColor: FORM_THEME_PRESETS[k].accent }} />{FORM_THEME_PRESETS[k].label}</button>)}
@@ -67,6 +68,7 @@ export function StudioThemePanel({ settings, onChange, onOpenSecurity, formName,
           </div>
         )}
       </PanelSection>
+      </>}
       <PanelSection title="Human check (captcha)">
         <select aria-label="Human check" value={captcha.provider} onChange={(e) => onChange(withCaptcha(settings, { provider: e.target.value as CaptchaProvider }))} className={text}>
           {CAPTCHA_PROVIDERS.map((p) => <option key={p.value} value={p.value}>{p.label}{p.hosted ? ' (needs keys)' : ''}</option>)}

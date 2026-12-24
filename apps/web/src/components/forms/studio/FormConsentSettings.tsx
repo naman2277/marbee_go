@@ -1,6 +1,7 @@
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
+import { useLeaveGuard } from '@/hooks/useLeaveGuard';
 import { Plus } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { CreateServiceModal } from '@/components/subscriptions/CreateServiceModal';
@@ -110,7 +111,7 @@ function BrandCard({ brand, canEdit, onSave }: { brand: BrandInfo; canEdit: bool
   const first = { name: brand.ownName, policy_text: brand.policy_text ?? '', policy_url: brand.policy_url ?? '' }, id = useId();
   const [b, setB] = useState(first), [busy, setBusy] = useState(false), [note, setNote] = useState<{ text: string; bad?: boolean } | null>(null);
   const dirty = JSON.stringify(b) !== JSON.stringify(first), badUrl = Boolean(b.policy_url.trim()) && !/^https?:\/\/\S+$/i.test(b.policy_url.trim()), open = /\[[^\]]+\]/.test(b.policy_text);
-  useEffect(() => { if (!dirty) return; const stop = (e: BeforeUnloadEvent) => e.preventDefault(); window.addEventListener('beforeunload', stop); return () => window.removeEventListener('beforeunload', stop); }, [dirty]);
+  useLeaveGuard(dirty);
   const save = async () => { setBusy(true); setNote(null); try { await onSave(b); setNote({ text: 'Saved for all forms.' }); } catch (e) { setNote({ text: why(e), bad: true }); } finally { setBusy(false); } };
   return (
     <Card title="Brand and privacy policy" text="Used by all forms of this workspace. Visitors read it under “Read more”. A change shows at once on forms that are live.">

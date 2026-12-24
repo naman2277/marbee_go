@@ -45,7 +45,7 @@ function fieldInputPreview(field: FormField) {
 
   switch (field.field_type) {
     case 'textarea':
-      return <textarea disabled rows={3} placeholder={field.placeholder ?? 'Enter text…'} className={base} />;
+      return <textarea disabled rows={3} placeholder={field.placeholder ?? ''} className={base} />;
     case 'select':
       return (
         <select disabled className={base}>
@@ -333,6 +333,7 @@ export function FormCanvas({
   const theme = settings.theme ?? DEFAULT_FORM_THEME;
   const radius = radiusClass(theme.radius);
   const captcha = captchaSetup(settings as Record<string, unknown>);
+  const check = captcha.provider !== 'none' && captcha.trigger !== 'suspicious' && <HumanCheck sample label={captcha.label} align={captcha.align} challenge={{ provider: captcha.provider as Challenge['provider'], question: 'What is 7 plus 4?' }} />;
   const { data: brand } = useFormBrand(form.tenant_id, form.environment);
   const permission = withConsentBox(fields, settings as Record<string, unknown>, form.schema_mapping ?? {}, brand).find((f) => f.name === CONSENT_BOX);
   const isHtmlMode = (settings.build_mode === 'html' || Boolean(htmlOverride)) && (htmlOverride ?? settings.html_content);
@@ -360,7 +361,7 @@ export function FormCanvas({
               No fields detected. Add <code className="rounded bg-amber-100 px-1">name</code> attributes to your HTML inputs, then save.
             </div>
           )}
-          <HtmlFormIframe title="Form canvas" srcDoc={iframeDoc} seamless onSelectField={(name) => onSelectField(fields.find((f) => f.name === name)?.id ?? null)} />
+          <HtmlFormIframe title="Form canvas" srcDoc={iframeDoc} seamless slot={check && <div className="pointer-events-none pb-4">{check}</div>} onSelectField={(name) => onSelectField(fields.find((f) => f.name === name)?.id ?? null)} />
         </div>
       </div>
     );
@@ -435,7 +436,7 @@ export function FormCanvas({
           {captcha.provider !== 'none' && fields.length > 0 && (
             <div className="mt-4 px-3">
               {captcha.trigger === 'suspicious' ? <p className="text-xs text-slate-500">The human check appears here only when a visitor behaves like a robot.</p>
-                : <HumanCheck sample label={captcha.label} align={captcha.align} challenge={{ provider: captcha.provider as Challenge['provider'], question: 'What is 7 plus 4?' }} />}
+                : check}
             </div>
           )}
           {settings.privacy?.notice_url && <p className="mt-3 px-3 text-xs text-slate-600">{settings.privacy.notice_text} <span className="font-medium underline">Privacy notice</span></p>}

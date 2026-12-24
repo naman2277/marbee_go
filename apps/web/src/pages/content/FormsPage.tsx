@@ -13,6 +13,7 @@ import { useModuleDeleteAccess } from '@/hooks/useModuleDeleteAccess';
 import { usePermission } from '@/hooks/usePermission';
 import { useAuth } from '@/contexts/AuthContext';
 import { deleteForm, fetchForms, fetchFormStats, getFormPublicUrl, NON_INPUT_FIELD_TYPES, type MarbeeForm } from '@/lib/forms';
+import { sameName } from '@/lib/form-draft';
 import { formatSchemaDate } from '@/lib/schema-stats';
 import { copyText } from '@/lib/schema-export';
 
@@ -44,6 +45,9 @@ export function FormsPage() {
   const bulk = useListBulkDelete({ module: 'content.forms', items, deleteFn: deleteForm, onComplete: () => refetch() });
   const total = stats ? [...stats.values()].reduce((n, s) => n + Number(s.responses), 0) : null, week = stats ? [...stats.values()].reduce((n, s) => n + Number(s.last_7_days), 0) : null;
   const count = (id: string) => (stats ? Number(stats.get(id)?.responses ?? 0).toLocaleString() : '—');
+
+  // Forms made before names had to differ: the end of the address tells them apart.
+  const twin = (f: MarbeeForm) => forms?.some((x) => x.id !== f.id && sameName(x.name, f.name)) && <span className="block text-xs font-normal text-slate-600">Address ends in {f.id.slice(-6)}</span>;
 
   const copy = async (f: MarbeeForm) => { await copyText(getFormPublicUrl(f.id, tenantId, environment)); setCopied(f.id); setTimeout(() => setCopied(''), 2000); };
   const actions = (f: MarbeeForm) => (
@@ -84,7 +88,7 @@ export function FormsPage() {
                 <ul className="grid gap-4 p-4 sm:grid-cols-2 xl:grid-cols-3">
                   {shown.map((f) => (
                     <li key={f.id} className={`flex min-w-0 flex-col rounded-xl border bg-white p-4 hover:border-slate-300 ${bulk.selection.isSelected(f.id) ? 'border-brand-500 ring-1 ring-brand-500' : 'border-slate-200'}`}>
-                      <div className="flex items-start gap-3">{pick(f)}<Link to={`/content/forms/${f.id}`} title={f.name} className="line-clamp-2 min-w-0 flex-1 break-words font-semibold text-slate-900 hover:text-brand-700">{f.name}</Link><StatusBadge form={f} /></div>
+                      <div className="flex items-start gap-3">{pick(f)}<Link to={`/content/forms/${f.id}`} title={f.name} className="line-clamp-2 min-w-0 flex-1 break-words font-semibold text-slate-900 hover:text-brand-700">{f.name}{twin(f)}</Link><StatusBadge form={f} /></div>
                       <p className="mt-1.5 line-clamp-2 flex-1 text-sm text-slate-600">{f.settings.description}</p>
                       <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-2 text-sm text-slate-600"><span><b className="font-semibold text-slate-900">{count(f.id)}</b> {count(f.id) === '1' ? 'response' : 'responses'} · {questions(f)} {questions(f) === 1 ? 'question' : 'questions'}{target(f) === 'schema' && ' · own table'}</span>{actions(f)}</div>
                     </li>
@@ -99,7 +103,7 @@ export function FormsPage() {
                     <tbody className="divide-y divide-slate-100">{shown.map((f) => (
                       <tr key={f.id} className="hover:bg-slate-50">
                         {canDelete && <td className="px-4 py-2.5">{pick(f)}</td>}
-                        <td className="max-w-xs px-4 py-2.5"><Link to={`/content/forms/${f.id}`} className="block truncate font-medium text-slate-900 hover:text-brand-700" title={f.name}>{f.name}</Link></td>
+                        <td className="max-w-xs px-4 py-2.5"><Link to={`/content/forms/${f.id}`} className="block truncate font-medium text-slate-900 hover:text-brand-700" title={f.name}>{f.name}{twin(f)}</Link></td>
                         <td className="px-4 py-2.5"><StatusBadge form={f} /></td><td className="px-4 py-2.5 text-right tabular-nums text-slate-900">{count(f.id)}</td><td className="whitespace-nowrap px-4 py-2.5 text-slate-600">{formatSchemaDate(stats?.get(f.id)?.last_at)}</td>
                         <td className="px-4 py-2.5 text-slate-600">{target(f) === 'customer' ? 'Customers' : 'Own table'}</td><td className="whitespace-nowrap px-4 py-2.5 text-slate-600">{formatSchemaDate(f.updated_at)}</td><td className="px-4 py-1.5 text-right">{actions(f)}</td>
                       </tr>))}</tbody>

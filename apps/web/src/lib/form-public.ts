@@ -1,13 +1,16 @@
 // How a page talks to the public door of forms (function form-submit). Nothing here decides: the server does.
 import { supabase, supabaseAnonKey } from './supabase';
 import { zeroBits } from '../../../../supabase/functions/_shared/form-rules';
-import { isFormId, type MarbeeForm } from './forms';
+import { isFormId, parseFormFields, parseFormSettings, type MarbeeForm } from './forms';
 
 export type Challenge = { provider: 'smart_math' | 'proof_of_work' | 'turnstile' | 'hcaptcha' | 'recaptcha_v3'; token?: string; question?: string; challenge?: string; bits?: number; site_key?: string; fallback?: boolean };
 export type FormReply = {
   status: number; code?: string; error?: string; token?: string; challenge?: Challenge | null; problems?: Array<{ field: string; message: string }>; wait?: number;
+  /** permission questions to ask again, when their text changed after the page was opened */ ask?: string[];
   form?: MarbeeForm; submissionId?: string; message?: string | null; redirect?: string | null; file?: { id: string; name: string; size: number }; opens_at?: string;
 };
+/** The form as the server sends it, ready to show. */
+export const formOf = (form: MarbeeForm): MarbeeForm => ({ ...form, fields: parseFormFields(form.fields), schema_mapping: {}, settings: parseFormSettings(form.settings) });
 /** What a page has after opening a live form. */
 export type FormSession = { token: string; challenge: Challenge | null };
 

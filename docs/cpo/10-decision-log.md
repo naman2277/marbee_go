@@ -1466,6 +1466,22 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Security:** unchanged. The code runs in a closed frame without access to Marbee or the session; the server checks every answer.
 - **Cost:** none, no new library, no SQL. **Rollback:** revert the commit; forms already in HTML mode keep working in the earlier version, without the consent box.
 
+## D-099 · Forms: fixes after the acceptance test (2026-12-24)
+
+- **From:** the CTO's acceptance test of D-091 to D-098. SQL 214 (210 to 213 are not edited), `form-submit`, the visitor page. Each fix has a check that failed before it: `supabase/tests/functions/form-acceptance.test.mjs`.
+- **Trial workspaces:** their forms were closed to visitors (only `active` was let through). Now only a suspended workspace is closed, as everywhere else (`tenant_is_active`).
+- **Consent proof:** the signed token of an opened form now holds a code of the permission text, channels, subscriptions and policy link that were shown. When the author changes these meanwhile and the visitor ticked a box, nothing is saved: the page shows the new text, keeps the other answers and asks again. Nothing ticked: the response is saved without a consent text.
+- **Opt-out:** a yes to order messages no longer cancels a no to advertising.
+- **Leads:** "Agreed to marketing" (and its points) only when at least one marketing channel was really switched on. If the customer could be saved only in a second try, the lead learns it then.
+- **Uploads that are never sent:** per address 60 files an hour on a form and 200 MB a day on all forms; per form 1,000 files an hour and 1 GB a day. Above 512 MB each address gets at most 20 MB, so a few addresses cannot close a form for everybody. Sent files do not count.
+- **Delete for good:** also deletes the "form submitted" events of these responses, so audiences built on them change. The dialog and the automatic deletion setting say so.
+- **Speed of deleting:** measured with 200,000 pipeline runs and 200,000 events: about 310 ms per response without, 5 ms with the two new indexes.
+- **Shared addresses:** five people behind one address could send in a minute with a human check, the sixth was refused. New default per address: 60 a minute with a human check, 20 without, and no hour or day limit unless the author sets one. An empty hour box always meant "no limit" and does again. In Settings, Protection the author chooses: usual limit, own numbers, or no limit (saved as 0). The form as a whole always takes at most 600 a minute. Typing mistakes and the first half of the check only count towards five times that. A number set by the author still wins.
+- **Studio, after the UI review:** undo survives Save and Publish (the database returned the settings with keys in another order, which looked like somebody else's change). Leaving with unsaved edits asks first for every link of the app and for the browser's Back (`hooks/useLeaveGuard.ts`; the app has no data router, so React Router's own blocker cannot be used). Deleting a question names the questions whose rule would go, and offers Undo. Undo and Redo are visible on a phone. AI errors use plain words.
+- **Names:** two forms of a workspace cannot have the same name, ignoring capitals. A name suggested by a template or the AI gets a number instead. Checked in the app, not by a database rule: it prevents mix-ups and is not a security limit. Older twins show the end of their address in the list. Tests: `supabase/tests/functions/form-studio.test.mjs`.
+- **Not changed, needs a decision:** see TD-46 (global consent) and TD-47 (suppression list).
+- **Cost:** none. **Rollback:** run 210, 211, 213 (then 212) again and the `--ROLLBACK` lines of 214; put back the earlier `form-submit`.
+
 ## D-100 · Template Studio: same layout, honest behaviour, safe content (2026-12-24)
 
 - **Asked by the founder:** keep the studio's layout, flow and features exactly as they are; make text, fonts and colours match Marbee; test every feature and fix what is broken. Inventory with before and now: `specs/2026-12-template-studio.md`.
@@ -1498,7 +1514,13 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Not included (P2):** requiring approval before publishing, a second person as approver, and a history of all approvals (the audit log has each status change).
 - **Order:** new app first, then `sql/232`; the older app has no box for the note. **Rollback:** two lines at the top of `sql/232`. **Cost:** none. **Priority:** P1.
 
-## D-103 · Templates: only Marbee's unsubscribe link, only the workspace's own details (2026-12-24)
+## D-103 · Global consent follows the channels; captcha inside HTML forms (2026-12-24)
+
+- **Global consent (approved by the founder):** when any channel of a customer goes from yes to no, `global_consent` goes off in the same step (trigger on `customers`, SQL 215). Before, an import, pipeline or the API could withdraw a channel and real-time messages could still use it. The other channels keep their own consent; nothing is ever switched on; existing rows are not changed, because the table does not show whether a missing consent was withdrawn or never given. Pipelines that send only to customers with global consent reach such a customer no longer. Closes TD-46; TD-47 (suppression list) stays open. Test: `supabase/tests/sql/215_global_consent.test.mjs`.
+- **Captcha in HTML forms (reported by the founder):** it stood below the form with a second button, because the form's own code runs in a closed frame. The form now keeps a gap above its send button, and the page draws the captcha and messages there. The code of the form still cannot read or skip the check. An author can choose the place with `<div data-marbee-captcha></div>`. The builder shows it too.
+- **Cost:** none. **Rollback:** the ROLLBACK line of 215; revert the commit.
+
+## D-104 · Templates: only Marbee's unsubscribe link, only the workspace's own details (2026-12-24)
 
 - **Why:** the acceptance review found that the ready-made "Basic" email carried another company's unsubscribe link, name and address, and could be published. A reader who clicked it would not have been taken off our customer's list.
 - **Verdict: APPROVE (P0).** A marketing email can be published only with `{{unsubscribe_url}}`, and with no other unsubscribe link in the HTML or AMP version. Receipts and password emails can be marked "Service message" in Settings and then need no link; a foreign link is refused there too. The mark is part of the content, so changing it cancels an approval.
