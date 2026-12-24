@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { toSchemaSlug } from './schema-slug';
+import { freeFormName, sameName } from './form-draft';
 import { logAudit, diffChanges } from './audit';
 import { decryptFormRecords } from './global-variables';
 import type { FormBanner, FormTheme } from './form-design';
@@ -344,6 +345,17 @@ function normalizeFormRow(row: Record<string, unknown>): MarbeeForm {
   };
 }
 
+async function formNames(tenantId: string, environment: string): Promise<Array<{ id: string; name: string; slug: string }>> {
+  const { data, error } = await supabase.from('forms').select('id, name, slug').eq('tenant_id', tenantId).eq('environment', environment);
+  if (error) throw error;
+  return data ?? [];
+}
+const NAME_TAKEN = (name: string) => `You already have a form called “${name.trim()}”. Please choose another name.`;
+/** A message when another form of this workspace has the name. */
+export async function formNameProblem(tenantId: string, environment: string, name: string, exceptId?: string): Promise<string | null> {
+  return (await formNames(tenantId, environment)).some((f) => f.id !== exceptId && sameName(f.name, name)) ? NAME_TAKEN(name) : null;
+}
+
 export async function createForm(
   tenantId: string,
   environment: string,
@@ -352,20 +364,17 @@ export async function createForm(
     fields?: FormField[];
     settings?: Partial<FormSettings>;
     schema_mapping?: FormSchemaMapping;
+    /** The name came from a template or the AI, not from the person: a number is added when it is taken. */
+    suggested?: boolean;
   },
 ): Promise<{ form?: MarbeeForm; error?: string }> {
-  const slug = toSchemaSlug(name);
-  if (!slug) return { error: 'Enter a valid form name' };
-
-  const { data: existing } = await supabase
-    .from('forms')
-    .select('id')
-    .eq('tenant_id', tenantId)
-    .eq('environment', environment)
-    .eq('slug', slug)
-    .maybeSingle();
-
-  if (existing) return { error: `Form slug "${slug}" already exists` };
+  if (!name.trim()) return { error: 'Please give the form a name.' };
+  const others = await formNames(tenantId, environment);
+  if (options?.suggested) name = freeFormName(name, others.map((f) => f.name));
+  else if (others.some((f) => sameName(f.name, name))) return { error: NAME_TAKEN(name) };
+  // The slug is an old internal key; links use the id. Names in other scripts have no Latin letters for it.
+  const wanted = toSchemaSlug(name) || 'form'; let slug = wanted;
+  for (let i = 2; others.some((f) => f.slug === slug); i += 1) slug = `${wanted}_${i}`;
 
   const baseSettings: FormSettings = {
     submit_label: 'Submit',

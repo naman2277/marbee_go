@@ -9,7 +9,7 @@ import {
   generateAndUploadBanner,
   generateFormWithAi,
 } from '@/lib/form-ai';
-import { createForm, type FormBuildMode, type FormField, type MarbeeForm } from '@/lib/forms';
+import { createForm, formNameProblem, type FormBuildMode, type FormField, type MarbeeForm } from '@/lib/forms';
 import { DEFAULT_HTML_TEMPLATE, FORM_TEMPLATES } from '@/lib/form-templates';
 import { parseHtmlFormFields } from '@/lib/form-html-fields';
 import { FormHtmlLivePreview } from '@/components/forms/FormHtmlLivePreview';
@@ -43,6 +43,10 @@ export function CreateFormWizard({ onClose }: Props) {
 
   const mutation = useMutation({
     mutationFn: async () => {
+      setError('');
+      // Before the AI is asked, so that nothing is paid for a form that cannot be kept.
+      const taken = name.trim() ? await formNameProblem(tenantId, environment, name) : null;
+      if (taken) throw new Error(taken);
       if (mode === 'ai') {
         if (!prompt.trim()) throw new Error('Describe the form you want to create');
 
@@ -66,6 +70,7 @@ export function CreateFormWizard({ onClose }: Props) {
           fields: draft.fields,
           settings: draft.settings,
           schema_mapping: draft.schema_mapping,
+          suggested: !name.trim(),
         });
       }
 
@@ -93,7 +98,7 @@ export function CreateFormWizard({ onClose }: Props) {
         fields = [];
       }
 
-      return createForm(tenantId, environment, formName, { fields, settings, schema_mapping });
+      return createForm(tenantId, environment, formName, { fields, settings, schema_mapping, suggested: !name.trim() });
     },
     onSuccess: (result) => {
       if (result.error || !result.form) {
@@ -214,7 +219,7 @@ export function CreateFormWizard({ onClose }: Props) {
                 onChange={(e) => {
                   setTemplateId(e.target.value);
                   const tpl = FORM_TEMPLATES.find((t) => t.id === e.target.value);
-                  if (tpl && !name) setName(tpl.name);
+                  if (tpl && (!name || FORM_TEMPLATES.some((t) => t.name === name))) setName(tpl.name);
                 }}
                 className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm"
               >

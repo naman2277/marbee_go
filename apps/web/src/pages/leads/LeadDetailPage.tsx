@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, ClipboardList, Lock, Mail, MessageSquare, Pencil, Phone, Star, Trash2, UserCheck, UserPlus, Workflow } from 'lucide-react';
 import { Button, Card, EmptyState } from '@/components/ui';
 import { Confirm, Dialog, ErrorState, Field, inputClass, Loading } from '@/components/loyalty/kit';
@@ -10,7 +10,7 @@ import { usePermission } from '@/hooks/usePermission';
 import { decryptSubmissionData, type MarbeeForm } from '@/lib/forms';
 import { addLeadNote, applyLeadDetail, deleteLeads, fetchLead, fetchLeadMembers, LEAD_STAGES, leadName, stageOf, updateLeads, type LeadActivity, type LeadAnswers, type LeadDetail, type LeadPatch, type LeadStage } from '@/lib/leads';
 import { setBreadcrumbOverride } from '@/lib/breadcrumb-override';
-import { LostDialog } from './LeadsPage';
+import { LostDialog, type LeadsPlace } from './LeadsPage';
 
 const ICON = { created: UserPlus, response: ClipboardList, stage: Workflow, owner: UserCheck, note: MessageSquare, profile: Pencil };
 const words = (f: string) => ({ first_name: 'First name', last_name: 'Last name', mobile: 'Phone', email: 'Email' })[f] ?? f.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
@@ -26,25 +26,26 @@ function story(a: LeadActivity): string {
 }
 
 export function LeadDetailPage() {
+  const from = useLocation().state as LeadsPlace | null, list = `/leads${from?.list ?? ''}`, back = { search: from?.search };
   const { id = '' } = useParams(), client = useQueryClient(), go = useNavigate(), mayWrite = usePermission('customers.write');
   const [note, setNote] = useState(''), [busy, setBusy] = useState(''), [problem, setProblem] = useState<unknown>(null), [dialog, setDialog] = useState<'edit' | 'delete' | 'lost' | null>(null);
   const { data: lead, error, isLoading, refetch } = useQuery({ queryKey: ['lead', id], queryFn: () => fetchLead(id), enabled: Boolean(id), retry: 1 });
   const { data: members = [] } = useQuery({ queryKey: ['lead-members', lead?.tenant_id], queryFn: () => fetchLeadMembers(lead!.tenant_id), enabled: Boolean(lead) });
   const title = lead ? leadName(lead) : '';
-  useEffect(() => { if (title) setBreadcrumbOverride({ path: `/leads/${id}`, crumbs: [{ label: 'Customer' }, { label: 'Leads', path: '/leads' }, { label: title }] }); return () => setBreadcrumbOverride(null); }, [id, title]);
+  useEffect(() => { if (title) setBreadcrumbOverride({ path: `/leads/${id}`, crumbs: [{ label: 'Customer' }, { label: 'Leads', path: list }, { label: title }] }); return () => setBreadcrumbOverride(null); }, [id, title, list]);
   const run = async (name: string, job: () => Promise<unknown>) => {
     setBusy(name); setProblem(null);
     try { await job(); setDialog(null); void client.invalidateQueries({ queryKey: ['leads'] }); void client.invalidateQueries({ queryKey: ['lead-summary'] }); await refetch(); return true; } catch (e) { setProblem(e); return false; } finally { setBusy(''); }
   };
   if (isLoading) return <Loading />;
   if (error) return <ErrorState error={error} onRetry={() => void refetch()} />;
-  if (!lead) return <EmptyState title="Lead not found" description="It was deleted, or you do not have the permission to see it." action={<Link to="/leads" className="text-sm font-semibold text-brand-700 hover:underline">Back to leads</Link>} />;
+  if (!lead) return <EmptyState title="Lead not found" description="It was deleted, or you do not have the permission to see it." action={<Link to={list} state={back} className="text-sm font-semibold text-brand-700 hover:underline">Back to leads</Link>} />;
   const save = (patch: LeadPatch) => run('save', () => updateLeads([lead.id], patch)), stage = (s: LeadStage) => (s === 'lost' ? setDialog('lost') : void save({ stage: s }));
   const suggestions = Object.entries(lead.suggestions ?? {}), known = LEAD_STAGES.findIndex((s) => s.id === lead.stage);
 
   return (
     <div className="space-y-5">
-      <Link to="/leads" className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900"><ArrowLeft className="h-4 w-4" aria-hidden />Leads</Link>
+      <Link to={list} state={back} className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900"><ArrowLeft className="h-4 w-4" aria-hidden />Leads</Link>
       <div className="flex flex-wrap items-start gap-4">
         <div className="min-w-0 flex-1"><h1 className="break-words text-2xl font-bold text-slate-900">{leadName(lead)}</h1><p className="mt-1 text-sm text-slate-600">{[lead.company, lead.form_name ? `from “${lead.form_name}”` : lead.source === 'manual' ? 'added by hand' : null, `since ${when(lead.created_at)}`].filter(Boolean).join(' · ')}</p></div>
         {mayWrite && <div className="flex gap-2"><Button variant="secondary" onClick={() => setDialog('edit')}><Pencil className="mr-1.5 h-4 w-4" />Edit</Button><Button variant="ghost" className="text-red-700" onClick={() => setDialog('delete')} aria-label="Delete lead"><Trash2 className="h-4 w-4" /></Button></div>}
@@ -92,7 +93,7 @@ export function LeadDetailPage() {
       {dialog === 'edit' && <EditLead lead={lead} busy={Boolean(busy)} problem={problem} onClose={() => { setDialog(null); setProblem(null); }} onSave={(p) => void save(p)} />}
       {dialog === 'lost' && <LostDialog count={1} busy={Boolean(busy)} onClose={() => setDialog(null)} onSave={(r) => void save({ stage: 'lost', lost_reason: r })} />}
       {dialog === 'delete' && <Confirm title="Delete this lead?" text="Its notes and history are deleted for good. The customer and the form responses stay." action="Delete for good" busy={Boolean(busy)} error={problem} onClose={() => { setDialog(null); setProblem(null); }}
-        onConfirm={async () => { setBusy('delete'); try { await deleteLeads([lead.id]); void client.invalidateQueries({ queryKey: ['leads'] }); void client.invalidateQueries({ queryKey: ['lead-summary'] }); go('/leads'); } catch (e) { setProblem(e); setBusy(''); } }} />}
+        onConfirm={async () => { setBusy('delete'); try { await deleteLeads([lead.id]); void client.invalidateQueries({ queryKey: ['leads'] }); void client.invalidateQueries({ queryKey: ['lead-summary'] }); go(list, { state: back }); } catch (e) { setProblem(e); setBusy(''); } }} />}
     </div>
   );
 }

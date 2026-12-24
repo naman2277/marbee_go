@@ -6,11 +6,12 @@ import { fetchGlobalVariables, listEncryptionKeys } from '@/lib/global-variables
 import { CAPTCHA_PROVIDERS, DIFFICULTY_LABEL, type BotProtectionConfig, type CaptchaDifficulty, type CaptchaTrigger, type InjectionAction, type InputHardeningConfig } from '@/lib/form-security';
 import { fetchSecurityReport, NON_INPUT_FIELD_TYPES, type FormSettings, type MarbeeForm } from '@/lib/forms';
 import { PersonDataTool } from '@/components/forms/PersonDataTool';
-import { captchaSetup, safeRedirect, visitorLimits } from '../../../../../../supabase/functions/_shared/form-rules';
+import { limitChoice } from '@/lib/form-draft';
+import { captchaSetup, safeRedirect, visitorLimit } from '../../../../../../supabase/functions/_shared/form-rules';
 import { withCaptcha } from './StudioThemePanel';
 import { FormConsentSettings } from './FormConsentSettings';
 
-type SectionId = 'general' | 'submission' | 'availability' | 'notifications' | 'consent' | 'leads' | 'mapping' | 'security' | 'encryption' | 'data';
+export type SectionId = 'general' | 'submission' | 'availability' | 'notifications' | 'consent' | 'leads' | 'mapping' | 'security' | 'encryption' | 'data';
 const SECTIONS: Array<{ id: SectionId; label: string; icon: typeof Settings2; group: string }> = [
   { id: 'general', label: 'General', icon: Settings2, group: 'Form' },
   { id: 'submission', label: 'Sending', icon: Check, group: 'Form' },
@@ -53,10 +54,25 @@ const numberOr = (v: string) => (v === '' ? undefined : Number(v));
 
 const REASONS: Record<string, string> = { saved: 'Saved', answers: 'Answers not complete', limit: 'Too many from one network', robot: 'Trap field filled (robot)', too_fast: 'Too fast', captcha_needed: 'Human check not done yet', captcha_wrong: 'Human check wrong', captcha_expired: 'Human check too old', captcha_used: 'Human check used twice', captcha_setup: 'Captcha keys missing or wrong', captcha_down: 'Captcha service not reachable', session: 'Page open too long', blocked: 'Blocked address', origin: 'Website not allowed', attack: 'Suspicious text', duplicate: 'Same answers again', already_answered: 'Already answered', full: 'Form full', throwaway: 'Throwaway email', files: 'Files missing', consent_changed: 'Permission text had changed, asked again', sign_in: 'Not signed in', server: 'Error on our side', unknown: 'Not finished' };
 
-type Props = { form: MarbeeForm; settings: FormSettings; onChange: (patch: Partial<FormSettings>) => void; canEdit: boolean; tenantId: string; environment: string; mappingContent?: ReactNode; mappingStale?: boolean };
+/** One choice instead of empty boxes that mean different things. */
+function VisitorLimit({ bot, usual, onChange }: { bot: BotProtectionConfig; usual: number; onChange: (p: Partial<BotProtectionConfig>) => void }) {
+  const saved = limitChoice(bot), [own, setOwn] = useState(saved === 'own'), choice = own ? 'own' : saved, clear = { rate_limit_per_hour: undefined, rate_limit_per_day: undefined };
+  const number = (key: 'rate_limit_per_minute' | 'rate_limit_per_hour' | 'rate_limit_per_day', empty: string) => (id: string) => <input id={id} type="number" min={1} value={bot[key] || ''} onChange={(e) => onChange({ [key]: Number(e.target.value) > 0 ? Number(e.target.value) : key === 'rate_limit_per_minute' && e.target.value !== '' ? 1 : undefined })} className={input} placeholder={empty} />;
+  return (
+    <div className="space-y-4">
+      <Field label="Responses from one address" hint="People in one office, college or event hall, or on one mobile network, often share one internet address. For them choose “No limit” or a high number. Always on: the form as a whole takes at most 600 a minute.">{(id) => (
+        <select id={id} value={choice} onChange={(e) => { const v = e.target.value; setOwn(v === 'own'); onChange(v === 'own' ? { rate_limit_per_minute: bot.rate_limit_per_minute || usual } : { ...clear, rate_limit_per_minute: v === 'none' ? 0 : undefined }); }} className={input}>
+          <option value="usual">Usual limit: {usual} a minute</option><option value="own">My own numbers</option><option value="none">No limit</option>
+        </select>)}</Field>
+      {choice === 'own' && <div className="grid gap-4 sm:grid-cols-3"><Field label="A minute">{number('rate_limit_per_minute', bot.rate_limit_per_minute === 0 ? 'No limit' : String(usual))}</Field><Field label="An hour">{number('rate_limit_per_hour', 'No limit')}</Field><Field label="A day">{number('rate_limit_per_day', 'No limit')}</Field></div>}
+    </div>
+  );
+}
 
-export function FormSettingsPage({ form, settings: s, onChange, canEdit, tenantId, environment, mappingContent, mappingStale }: Props) {
-  const [section, setSection] = useState<SectionId>('general');
+type Props = { form: MarbeeForm; settings: FormSettings; onChange: (patch: Partial<FormSettings>) => void; canEdit: boolean; tenantId: string; environment: string; mappingContent?: ReactNode; mappingStale?: boolean; /** The section to open first. */ start?: SectionId };
+
+export function FormSettingsPage({ form, settings: s, onChange, canEdit, tenantId, environment, mappingContent, mappingStale, start = 'general' }: Props) {
+  const [section, setSection] = useState<SectionId>(start);
   const real = Boolean(tenantId) && tenantId !== 'demo';
   const { data: keys = [] } = useQuery({ queryKey: ['encryption-keys', tenantId, environment], queryFn: () => listEncryptionKeys(tenantId, environment), enabled: real && section === 'encryption' });
   const { data: variables = [] } = useQuery({ queryKey: ['global-variables', tenantId, environment], queryFn: () => fetchGlobalVariables(tenantId, environment), enabled: real && section === 'security' });
@@ -206,12 +222,10 @@ export function FormSettingsPage({ form, settings: s, onChange, canEdit, tenantI
                 <Toggle checked={bot.enforce_origin ?? false} onChange={(v) => setBot({ enforce_origin: v })} label="Only on my websites" hint="The form can be embedded only on the websites below. Its own link keeps working." />
               </div>
               {bot.enforce_origin && <div className="mt-4"><Field label="My websites" hint="*.example.com includes all subdomains." error={s.allowed_domains?.length ? undefined : 'Add at least one website, or the rule does nothing.'}>{(id) => <ListField id={id} value={s.allowed_domains} onChange={(v) => set('allowed_domains', v)} placeholder="example.com, *.example.com" />}</Field></div>}
+              <div className="mt-5"><VisitorLimit bot={bot} usual={visitorLimit(captcha.provider)} onChange={setBot} /></div>
               <div className="mt-5 grid gap-4 sm:grid-cols-2">
                 <Field label="Fastest time (seconds)" hint="Faster than this is a robot.">{count(bot.min_fill_seconds, (n) => setBot({ min_fill_seconds: n }), '1')}</Field>
                 <Field label="Page may stay open (seconds)" hint="Later the page renews itself; answers are kept.">{count(bot.max_fill_seconds, (n) => setBot({ max_fill_seconds: n }), '86400', 60)}</Field>
-                <Field label="Per visitor and minute">{count(bot.rate_limit_per_minute, (n) => setBot({ rate_limit_per_minute: n }), String(visitorLimits(captchaSetup(s as Record<string, unknown>).provider).minute), 1)}</Field>
-                <Field label="Per visitor and hour" hint="Everybody in an office or on a mobile network can share one address, so do not go too low.">{count(bot.rate_limit_per_hour, (n) => setBot({ rate_limit_per_hour: n }), String(visitorLimits(captchaSetup(s as Record<string, unknown>).provider).hour), 1)}</Field>
-                <Field label="Per visitor and day">{count(bot.rate_limit_per_day, (n) => setBot({ rate_limit_per_day: n }), 'No limit', 1)}</Field>
                 <Field label="Same answers again (minutes)" hint="Refuses an identical response in this time. A double click never counts twice, also without this.">{count(bot.duplicate_window_minutes, (n) => setBot({ duplicate_window_minutes: n }), 'Off')}</Field>
               </div>
               <div className="mt-4"><Field label="Blocked addresses (IP)">{(id) => <ListField id={id} value={bot.blocked_ips} onChange={(v) => setBot({ blocked_ips: v })} placeholder="203.0.113.7" />}</Field></div>
@@ -225,7 +239,7 @@ export function FormSettingsPage({ form, settings: s, onChange, canEdit, tenantI
                 <Field label="Longest answer (characters)">{count(clean.max_field_length, (n) => setClean({ max_field_length: n }), '5000', 1)}</Field>
                 <Field label="Text that looks like an attack">{(id) => <select id={id} value={clean.injection_scan ?? 'flag'} onChange={(e) => setClean({ injection_scan: e.target.value as InjectionAction })} className={input}><option value="off">Ignore</option><option value="flag">Accept and note it</option><option value="block">Refuse</option></select>}</Field>
               </div>
-              <p className="mt-3 text-xs text-slate-600">Always on: one-time token for each opened form, no control characters, at most 300 KB per response.</p>
+              <p className="mt-3 text-xs text-slate-600">Always on: one-time token for each opened form, no control characters, at most 300 KB per response (files are counted separately).{(clean.max_payload_kb ?? 300) !== 300 && ` The older setting of ${clean.max_payload_kb} KB for this form is no longer used.`}</p>
 
               <Sub>Last 7 days</Sub>
               {report && Object.keys(report).length ? <dl className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">{Object.entries(report).sort((a, b) => b[1] - a[1]).map(([k, n]) => <div key={k} className="flex justify-between px-4 py-2 text-sm"><dt className="text-slate-700">{REASONS[k] ?? k}</dt><dd className="font-medium tabular-nums text-slate-900">{n.toLocaleString()}</dd></div>)}</dl> : <p className="text-sm text-slate-600">No tries yet.</p>}

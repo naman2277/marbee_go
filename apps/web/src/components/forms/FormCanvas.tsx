@@ -45,7 +45,7 @@ function fieldInputPreview(field: FormField) {
 
   switch (field.field_type) {
     case 'textarea':
-      return <textarea disabled rows={3} placeholder={field.placeholder ?? 'Enter text…'} className={base} />;
+      return <textarea disabled rows={3} placeholder={field.placeholder ?? ''} className={base} />;
     case 'select':
       return (
         <select disabled className={base}>

@@ -208,8 +208,8 @@ export function checkForm(fields: RuleField[], values: Record<string, unknown>, 
   return { data, problems };
 }
 
-/** Tries per visitor address when the form says nothing. Many people can share one address, so with a human check there is more room. */
-export const visitorLimits = (provider: string): { minute: number; hour: number } => (provider === 'none' ? { minute: 20, hour: 200 } : { minute: 60, hour: 1000 });
+/** Responses a minute from one address when the form says nothing; with a human check there is more room. An hour or day limit only when the author set one: an empty box always meant "no limit", and a whole college or event can share one address. */
+export const visitorLimit = (provider: string): number => (provider === 'none' ? 20 : 60);
 
 // ---- settings --------------------------------------------------------------------------------
 export type CaptchaSetup = { provider: string; trigger: 'always' | 'suspicious'; difficulty: 'easy' | 'medium' | 'hard'; ttl: number; site_key?: string; secret_variable?: string; score: number; label?: string; align?: string };

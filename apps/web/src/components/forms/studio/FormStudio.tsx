@@ -5,6 +5,8 @@ import { createFormField, normalizeFieldName, type FormField, type FormFieldType
 import { DEFAULT_FORM_THEME } from '@/lib/form-design';
 import { normalizeMapping } from '@/lib/form-mapping';
 import { formProblems } from '@/lib/form-checks';
+import { dependsOn, draftContent as content, type FormDraft as Draft } from '@/lib/form-draft';
+import { useLeaveGuard } from '@/hooks/useLeaveGuard';
 import { useFormBrand } from '@/lib/form-consent';
 import type { AiFormDraft } from '@/lib/form-ai';
 import { syncFieldsFromHtml } from '@/lib/form-html-fields';
@@ -19,7 +21,7 @@ import { StudioInspector } from './StudioInspector';
 import { StudioThemePanel } from './StudioThemePanel';
 import { StudioAiPanel } from './StudioAiPanel';
 import { StudioCodePanel } from './StudioCodePanel';
-import { FormSettingsPage } from './FormSettingsPage';
+import { FormSettingsPage, type SectionId } from './FormSettingsPage';
 import { FIELD_META } from './field-meta';
 
 type LeftTab = 'fields' | 'code' | 'layers' | 'theme' | 'ai';
@@ -27,14 +29,14 @@ const TABS: Array<{ key: LeftTab; icon: typeof LayoutGrid; label: string }> = [
   { key: 'fields', icon: LayoutGrid, label: 'Fields' }, { key: 'code', icon: Code2, label: 'Code' }, { key: 'layers', icon: Layers, label: 'Order' }, { key: 'theme', icon: Palette, label: 'Design' }, { key: 'ai', icon: Sparkles, label: 'AI' },
 ];
 
-type Draft = { fields: FormField[]; settings: FormSettings };
 type Props = {
   form: MarbeeForm;
   tenantId: string;
   environment: string;
   /** Saves everything on the screen at once. `status` publishes or takes offline in the same step. */
   onSave?: (draft: Draft, status: 'published' | 'draft' | undefined, seen: string) => Promise<SaveFormResult>;
-  onRename?: (name: string) => void;
+  /** Returns what went wrong, if anything. */
+  onRename?: (name: string) => Promise<string | undefined> | void;
   onReload?: () => void;
   canEdit?: boolean;
   fullScreen?: boolean;
@@ -46,8 +48,6 @@ type Props = {
   backTo?: string;
 };
 
-/** Without what only the server changes, so that publishing does not look like an edit. */
-const content = (d: Draft) => JSON.stringify({ fields: d.fields, settings: { ...d.settings, live_version: undefined, published_at: undefined } });
 const sorted = (f: FormField[]) => [...f].sort((a, b) => a.sort_order - b.sort_order);
 const numbered = (f: FormField[]) => f.map((x, i) => ({ ...x, sort_order: i }));
 const freeName = (name: string, fields: FormField[]) => { let n = name, i = 2; while (fields.some((f) => f.name === n)) n = `${name}_${i++}`; return n; };
@@ -59,9 +59,11 @@ export function FormStudio({ form, tenantId, environment, onSave, onRename, onRe
   const { fields, settings } = history.state, isHtml = settings.build_mode === 'html';
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [device, setDevice] = useState<Device>('desktop'), [zoom, setZoom] = useState(100), [previewing, setPreviewing] = useState(false);
-  const [innerView, setInnerView] = useState<StudioView>('build'), view = outerView ?? innerView, setView = onViewChange ?? setInnerView;
+  const [innerView, setInnerView] = useState<StudioView>('build'), view = outerView ?? innerView, [section, setSection] = useState<SectionId>('general');
+  const setView = (v: StudioView, at: SectionId = 'general') => { setSection(at); (onViewChange ?? setInnerView)(v); };
   const [tab, setTab] = useState<LeftTab>(isHtml ? 'code' : 'fields');
-  const [busy, setBusy] = useState<'save' | 'publish' | 'offline' | null>(null), [message, setMessage] = useState<{ text: string; bad?: boolean; conflict?: boolean } | null>(null);
+  const [busy, setBusy] = useState<'save' | 'publish' | 'offline' | null>(null), [message, setMessage] = useState<{ text: string; bad?: boolean; conflict?: boolean; /** Offers Undo while the questions are still these. */ undo?: FormField[] } | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
   const [ask, setAsk] = useState<'offline' | 'problems' | 'to-html' | 'to-visual' | null>(null), [side, setSide] = useState<'left' | 'right' | null>(null);
   // HTML view: of a visual form it only shows the code, until somebody chooses to edit it.
   const [showCode, setShowCode] = useState(false), coding = isHtml || showCode, lost = lostInHtml(fields);
@@ -79,19 +81,15 @@ export function FormStudio({ form, tenantId, environment, onSave, onRename, onRe
   const { reset } = history;
   useEffect(() => {
     const next = { fields: sorted(form.fields), settings: form.settings }, n = content(next);
+    if (form.updated_at === seen.current) return; // our own save: what is on the screen, and its undo steps, stay
     if (n === baseRef.current) { seen.current = form.updated_at; return; } // only the name or the mapping changed
     if (dirtyRef.current) return; // the save will say that somebody else was here
     savedIds.current = new Set(form.fields.map((f) => f.id)); seen.current = form.updated_at;
     reset(next); setBase(n);
   }, [form.id, form.updated_at, form.fields, form.settings, reset]);
-  useEffect(() => {
-    if (!dirty) return;
-    const stop = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener('beforeunload', stop);
-    return () => window.removeEventListener('beforeunload', stop);
-  }, [dirty]);
+  useLeaveGuard(dirty);
 
-  const setFields = useCallback((next: FormField[], commit = true) => history.set((d) => ({ ...d, fields: numbered(next) }), { commit }), [history]);
+  const setFields = useCallback((next: FormField[]) => history.set((d) => ({ ...d, fields: next.every((x, i) => x.sort_order === i) ? next : numbered(next) }), { commit: true }), [history]);
   const setSettings = useCallback((patch: Partial<FormSettings>) => history.set((d) => ({ ...d, settings: { ...d.settings, ...patch } })), [history]);
 
   const addField = (type: FormFieldType) => {
@@ -101,11 +99,14 @@ export function FormStudio({ form, tenantId, environment, onSave, onRename, onRe
     const at = fields.findIndex((x) => x.id === selectedId), next = [...fields]; next.splice(at >= 0 ? at + 1 : next.length, 0, made);
     setFields(next); setSelectedId(made.id);
   };
-  const removeField = useCallback((id: string) => {
+  const remove = (id: string) => {
     const gone = fields.find((f) => f.id === id); if (!gone) return;
-    const at = fields.indexOf(gone), next = fields.filter((f) => f.id !== id).map((f) => (f.condition?.field === gone.name ? { ...f, condition: null } : f));
+    const at = fields.indexOf(gone), next = numbered(fields.filter((f) => f.id !== id).map((f) => (f.condition?.field === gone.name ? { ...f, condition: null } : f)));
     setFields(next); if (selectedId === id) setSelectedId(next[Math.min(at, next.length - 1)]?.id ?? null);
-  }, [fields, selectedId, setFields]);
+    setRemoving(null); say(`Deleted “${gone.label || FIELD_META[gone.field_type].label}”.`, { undo: next });
+  };
+  /** Other questions hang on this one: ask first. Otherwise delete, and offer Undo. */
+  const removeField = (id: string) => { if (dependsOn(fields, id).length) setRemoving(id); else remove(id); };
   const moveField = (id: string, dir: -1 | 1) => {
     const i = fields.findIndex((f) => f.id === id), j = i + dir; if (i < 0 || j < 0 || j >= fields.length) return;
     const next = [...fields]; [next[i], next[j]] = [next[j], next[i]]; setFields(next);
@@ -143,13 +144,13 @@ export function FormStudio({ form, tenantId, environment, onSave, onRename, onRe
   };
   const setCoding = (on: boolean) => { if (!on && isHtml) { setAsk('to-visual'); return; } setShowCode(on); setTab(on ? 'code' : 'fields'); setSelectedId(null); };
 
-  const say = (text: string, bad = false, conflict = false) => { setMessage({ text, bad, conflict }); if (!bad) setTimeout(() => setMessage((m) => (m?.text === text ? null : m)), 4000); };
+  const say = (text: string, more: { bad?: boolean; conflict?: boolean; undo?: FormField[] } = {}) => { const m = { text, ...more }; setMessage(m); if (!more.bad) setTimeout(() => setMessage((now) => (now === m ? null : now)), more.undo ? 10_000 : 4000); };
   const save = async (status?: 'published' | 'draft') => {
     if (!onSave || busy) return;
     setBusy(status === 'published' ? 'publish' : status === 'draft' ? 'offline' : 'save'); setMessage(null);
     const r = await onSave({ fields, settings }, status, seen.current).catch((e: unknown): SaveFormResult => ({ error: e instanceof Error ? e.message : 'Could not save.' }));
     setBusy(null); setAsk(null);
-    if (r.error) { say(r.error, true, r.conflict); return; }
+    if (r.error) { say(r.error, { bad: true, conflict: r.conflict }); return; }
     if (r.form) seen.current = r.form.updated_at;
     setBase(now); baseRef.current = now; savedIds.current = new Set(fields.map((f) => f.id));
     say(status === 'published' ? 'Published. Visitors see this version now.' : status === 'draft' ? 'Offline. Nobody can answer this form now; all answers are kept.' : 'Saved.');
@@ -186,11 +187,12 @@ export function FormStudio({ form, tenantId, environment, onSave, onRename, onRe
     <div className={`flex min-w-0 flex-col bg-white ${fullScreen ? 'h-full' : 'h-[85vh] rounded-2xl border border-slate-200 shadow-sm'}`}>
       <StudioTopBar name={form.name} status={form.status === 'published' ? 'published' : 'draft'} liveVersion={form.settings.live_version} view={view} onViewChange={setView} device={device} onDeviceChange={setDevice} zoom={zoom} onZoomChange={setZoom}
         previewing={previewing} onPreviewToggle={() => setPreviewing((p) => !p)} canUndo={history.canUndo} canRedo={history.canRedo} onUndo={history.undo} onRedo={history.redo} onPublish={publish} onOffline={() => setAsk('offline')} onSave={() => void save()}
-        code={coding} onCodeChange={setCoding} onRename={(n) => onRename?.(n)} busy={busy} dirty={dirty} canEdit={canEdit && Boolean(onSave)} backTo={backTo} problems={problems.length} />
-      {message && (
+        code={coding} onCodeChange={setCoding} onRename={(n) => void Promise.resolve(onRename?.(n)).catch((e: Error) => e.message).then((problem) => { if (problem) say(problem, { bad: true }); })} busy={busy} dirty={dirty} canEdit={canEdit && Boolean(onSave)} backTo={backTo} problems={problems.length} />
+      {message && (!message.undo || message.undo === fields) && (
         <div role={message.bad ? 'alert' : 'status'} className={`flex items-center gap-3 border-b px-4 py-2 text-sm ${message.bad ? 'border-red-200 bg-red-50 text-red-800' : 'border-emerald-200 bg-emerald-50 text-emerald-900'}`}>
           <span className="flex-1">{message.text}{message.conflict && ' Load the newest version (your edits here are lost), or copy what you need first.'}</span>
           {message.conflict && <Button size="sm" variant="secondary" onClick={() => { const next = { fields: sorted(form.fields), settings: form.settings }; reset(next); setBase(content(next)); seen.current = form.updated_at; dirtyRef.current = false; setMessage(null); onReload?.(); }}>Load the newest version</Button>}
+          {message.undo && <Button size="sm" variant="secondary" onClick={() => { history.undo(); setMessage(null); }}>Undo</Button>}
           <button type="button" aria-label="Close" onClick={() => setMessage(null)} className="rounded p-1 hover:bg-black/5"><X className="h-4 w-4" /></button>
         </div>
       )}
@@ -213,7 +215,7 @@ export function FormStudio({ form, tenantId, environment, onSave, onRename, onRe
                   {open === 'fields' && <StudioFieldLibrary onAdd={addField} />}
                   {open === 'code' && <StudioCodePanel html={code} fields={fields} savedFields={form.fields} readOnly={!isHtml} onEdit={() => (lost.length ? setAsk('to-html') : startCode())} onChange={(html, next) => history.set((d) => ({ fields: next, settings: { ...d.settings, html_content: html } }))} />}
                   {open === 'layers' && <StudioLayersPanel fields={fields} selectedId={selectedId} onSelect={setSelectedId} onReorder={reorderField} onMove={moveField} onDuplicate={duplicateField} onRemove={removeField} />}
-                  {open === 'theme' && <StudioThemePanel settings={settings} onChange={setSettings} onOpenSecurity={() => setView('settings')} formName={form.name} tenantId={tenantId} environment={environment} />}
+                  {open === 'theme' && <StudioThemePanel settings={settings} onChange={setSettings} html={isHtml} onOpenSecurity={() => setView('settings', 'security')} formName={form.name} tenantId={tenantId} environment={environment} />}
                   {open === 'ai' && <StudioAiPanel onGenerated={useAi} tenantId={tenantId} environment={environment} />}
                 </fieldset>
               </div>
@@ -228,12 +230,13 @@ export function FormStudio({ form, tenantId, environment, onSave, onRename, onRe
           )}
         </div>
       )}
-      {view === 'settings' && <FormSettingsPage form={draftForm} settings={settings} onChange={setSettings} canEdit={canEdit} tenantId={tenantId} environment={environment} mappingContent={mappingContent?.(draftForm)} mappingStale={dirty} />}
+      {view === 'settings' && <FormSettingsPage form={draftForm} settings={settings} onChange={setSettings} canEdit={canEdit} tenantId={tenantId} environment={environment} mappingContent={mappingContent?.(draftForm)} mappingStale={dirty} start={section} />}
       {view === 'share' && <div className="min-h-0 flex-1 overflow-y-auto bg-slate-50"><div className="mx-auto max-w-4xl p-4 sm:p-8">{embedContent}</div></div>}
       {view === 'responses' && <div className="min-h-0 flex-1 overflow-y-auto bg-slate-50"><div className="mx-auto max-w-7xl p-4 sm:p-8">{responsesContent}</div></div>}
 
+      {removing && <Confirm title={`Delete “${fields.find((f) => f.id === removing)?.label ?? 'this question'}”?`} text={`${dependsOn(fields, removing).map((f) => `“${f.label || f.name}”`).join(', ')} ${dependsOn(fields, removing).length === 1 ? 'is' : 'are'} shown only for certain answers to it. That rule is removed too, so every visitor will see ${dependsOn(fields, removing).length === 1 ? 'this question' : 'these questions'}.`} action="Delete" onConfirm={() => remove(removing)} onClose={() => setRemoving(null)} />}
       {ask === 'to-html' && <Confirm title="Edit this form in HTML?" text={`File upload works only in the visual editor. This is left out: ${lost.join(', ')}.`} action="Leave it out and edit" onConfirm={startCode} onClose={() => setAsk(null)} />}
-      {ask === 'to-visual' && <Confirm title="Go back to the visual editor?" text="Questions, choices and rules are kept. Your own layout, styles, texts between the questions and scripts in the code are removed. You can undo this until you leave the page." action="Go back to visual" onConfirm={backToVisual} onClose={() => setAsk(null)} />}
+      {ask === 'to-visual' && <Confirm title="Go back to the visual editor?" text="Questions, choices and rules are kept. Your own layout, styles, texts between the questions and scripts in the code are removed. You can undo this until you leave the page, also after saving." action="Go back to visual" onConfirm={backToVisual} onClose={() => setAsk(null)} />}
       {ask === 'offline' && <Confirm title="Take this form offline?" text="Visitors will see that the form is not available. All answers are kept, and you can publish it again at any time." action="Take offline" onConfirm={() => void save('draft')} onClose={() => setAsk(null)} busy={busy === 'offline'} />}
       {ask === 'problems' && (
         <Dialog title={problems.some((p) => p.stop) ? 'Please fix this first' : 'Before you publish'} onClose={() => setAsk(null)}

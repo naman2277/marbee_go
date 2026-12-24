@@ -6,7 +6,7 @@
 // The link or the body only finds the form; workspace, environment and every rule come from the stored row.
 // Everything from outside (database, storage, network, clock) comes in through Deps, so the tests run this same code.
 import {
-  captchaSetup, checkForm, CONSENT_BOX, consentsOf, destinations, fileType, findAttacks, hostAllowed, HOSTED_CAPTCHAS, isThrowawayEmail, isLayoutType, MAX_FILE_MB, plainText, privacyNotice, publicForm, safeLink, safeRedirect, withConsentBox, zeroBits, permissionsShown, visitorLimits,
+  captchaSetup, checkForm, CONSENT_BOX, consentsOf, destinations, fileType, findAttacks, hostAllowed, HOSTED_CAPTCHAS, isThrowawayEmail, isLayoutType, MAX_FILE_MB, plainText, privacyNotice, publicForm, safeLink, safeRedirect, withConsentBox, zeroBits, permissionsShown, visitorLimit,
   type CaptchaSetup, type FormBrand, type RuleField, type RuleMapping,
 } from '../_shared/form-rules.ts';
 
@@ -246,9 +246,9 @@ export function createFormHandler(d: Deps) {
 
     const no = closed(f);
     if (no) return no;
-    const ipCode = await ipCodeOf(ip), usual = visitorLimits(c.provider);
+    const ipCode = await ipCodeOf(ip), usual = visitorLimit(c.provider);
     const tries = await call<{ id?: string; limited: string | null; hour?: number }>('form_attempt', {
-      p_form_id: f.id, p_ip: ipCode, p_minute: num(bot.rate_limit_per_minute, 0, 1000, usual.minute), p_hour: num(bot.rate_limit_per_hour, 0, 100000, usual.hour), p_day: num(bot.rate_limit_per_day, 0, 1000000, 0), p_form_minute: num(bot.form_limit_per_minute, 0, 100000, 600),
+      p_form_id: f.id, p_ip: ipCode, p_minute: num(bot.rate_limit_per_minute, 0, 1000, usual), p_hour: num(bot.rate_limit_per_hour, 0, 100000, 0), p_day: num(bot.rate_limit_per_day, 0, 1000000, 0), p_form_minute: num(bot.form_limit_per_minute, 0, 100000, 600),
     });
     const note = async (result: string, flagged: unknown = null) => { if (tries.id) await call('form_attempt_result', { p_id: tries.id, p_result: result, p_flagged: flagged }); };
     const stop = async (code: string, error: string, status: number, more: Row = {}) => { await note(code); return refuse(code, error, status, more); };

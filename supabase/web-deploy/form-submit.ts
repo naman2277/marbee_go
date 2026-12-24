@@ -456,8 +456,8 @@ function checkForm(fields: RuleField[], values: Record<string, unknown>, opts: {
   return { data, problems };
 }
 
-/** Tries per visitor address when the form says nothing. Many people can share one address, so with a human check there is more room. */
-const visitorLimits = (provider: string): { minute: number; hour: number } => (provider === 'none' ? { minute: 20, hour: 200 } : { minute: 60, hour: 1000 });
+/** Responses a minute from one address when the form says nothing; with a human check there is more room. An hour or day limit only when the author set one: an empty box always meant "no limit", and a whole college or event can share one address. */
+const visitorLimit = (provider: string): number => (provider === 'none' ? 20 : 60);
 
 // ---- settings --------------------------------------------------------------------------------
 type CaptchaSetup = { provider: string; trigger: 'always' | 'suspicious'; difficulty: 'easy' | 'medium' | 'hard'; ttl: number; site_key?: string; secret_variable?: string; score: number; label?: string; align?: string };
@@ -921,9 +921,9 @@ function createFormHandler(d: Deps) {
 
     const no = closed(f);
     if (no) return no;
-    const ipCode = await ipCodeOf(ip), usual = visitorLimits(c.provider);
+    const ipCode = await ipCodeOf(ip), usual = visitorLimit(c.provider);
     const tries = await call<{ id?: string; limited: string | null; hour?: number }>('form_attempt', {
-      p_form_id: f.id, p_ip: ipCode, p_minute: num(bot.rate_limit_per_minute, 0, 1000, usual.minute), p_hour: num(bot.rate_limit_per_hour, 0, 100000, usual.hour), p_day: num(bot.rate_limit_per_day, 0, 1000000, 0), p_form_minute: num(bot.form_limit_per_minute, 0, 100000, 600),
+      p_form_id: f.id, p_ip: ipCode, p_minute: num(bot.rate_limit_per_minute, 0, 1000, usual), p_hour: num(bot.rate_limit_per_hour, 0, 100000, 0), p_day: num(bot.rate_limit_per_day, 0, 1000000, 0), p_form_minute: num(bot.form_limit_per_minute, 0, 100000, 600),
     });
     const note = async (result: string, flagged: unknown = null) => { if (tries.id) await call('form_attempt_result', { p_id: tries.id, p_result: result, p_flagged: flagged }); };
     const stop = async (code: string, error: string, status: number, more: Row = {}) => { await note(code); return refuse(code, error, status, more); };
