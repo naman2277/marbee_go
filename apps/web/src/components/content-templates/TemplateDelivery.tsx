@@ -174,7 +174,7 @@ export function StatusMenu({ status, approval, disabled, onPick }: {
       {open && (
         <>
           <div className="fixed inset-0 z-[60]" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 top-11 w-72 whitespace-normal rounded-xl bg-white border border-slate-200 shadow-2xl p-1.5 z-[70] animate-in fade-in zoom-in-95">
+          <div className="fixed inset-x-3 mt-1 whitespace-normal sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 sm:mt-0 sm:w-72 rounded-xl bg-white border border-slate-200 shadow-2xl p-1.5 z-[70] animate-in fade-in zoom-in-95">
             <div className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-500">Template status</div>
             {TEMPLATE_STATUS_FLOW.map((s) => (
               <div

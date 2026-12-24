@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AlertTriangle, Eye, X } from 'lucide-react';
 import { Button, EmptyState } from '@/components/ui';
@@ -25,7 +25,7 @@ export function TemplateDetailPage() {
 }
 
 function TemplateDetail({ id }: { id: string | undefined }) {
-  const { tenantId, environment, hasPermission, accessLoading, user } = useAuth();
+  const { tenantId, environment, hasPermission, accessLoading, access, user } = useAuth();
   const navigate = useNavigate();
   const canEdit = hasPermission(PERMISSIONS.CONTENT_MANAGE);
   const studio = useTemplateDraft(id, { tenantId, environment, canEdit });
@@ -33,15 +33,21 @@ function TemplateDetail({ id }: { id: string | undefined }) {
   const [askLeave, setAskLeave] = useState(false);
   const [resolving, setResolving] = useState(false);
   // Only the first load waits for the role: refreshing it later must not close an open studio.
-  const roleKnown = useRef(false);
-  if (!accessLoading) roleKnown.current = true;
+  // "Not loading" is also true for a moment before the role is asked for, so no role yet means: wait a little.
+  const [roleKnown, setRoleKnown] = useState(false);
+  const hasRole = access.isAdmin || access.roleSlug !== null || access.permissions.length > 0;
+  useEffect(() => {
+    if (roleKnown || accessLoading) return;
+    const timer = setTimeout(() => setRoleKnown(true), hasRole ? 0 : 600);
+    return () => clearTimeout(timer);
+  }, [roleKnown, accessLoading, hasRole]);
 
   const sample = useMemo(
     () => createTesterProfileContext(getCustomerTesterProfiles(tenantId)[0] ?? DEFAULT_CUSTOMER_TESTERS[0]),
     [tenantId],
   );
 
-  if (studio.isLoading || !roleKnown.current) {
+  if (studio.isLoading || !roleKnown) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-white">
         <p className="text-sm font-medium text-slate-500 animate-pulse">Loading template studio…</p>

@@ -544,8 +544,8 @@ export function TemplatesPage() {
                         <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-50 ${card.fg}`}>
                           <Icon className="h-4 w-4" />
                         </div>
-                        <div>
-                          <span className="break-words font-semibold text-slate-900 transition group-hover:text-brand-700">{tpl.name}</span>
+                        <div className="min-w-0">
+                          <span className="font-semibold text-slate-900 transition group-hover:text-brand-700">{tpl.name}</span>
                           <span className="block text-[11px] text-slate-500">/{tpl.slug}</span>
                         </div>
                       </div>

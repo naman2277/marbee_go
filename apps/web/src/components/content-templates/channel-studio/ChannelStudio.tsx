@@ -1,5 +1,4 @@
 import { useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import {
   ArrowLeft,
   Bell,
@@ -32,7 +31,6 @@ import {
   type WebPushContent,
   type WhatsAppContent,
 } from '@/lib/content-templates';
-import { fetchChannelProviders } from '@/lib/channel-providers';
 import {
   APPROVAL_STATUS_OPTIONS,
   getProviderApprovalForChannel,
@@ -48,7 +46,7 @@ import { PERMISSIONS } from '@/lib/permissions';
 import { templateChecks } from '@/lib/template-checks';
 import { sendTemplateTestPush } from '@/lib/template-test-send';
 import { senderAfterPick } from '@/lib/template-sending';
-import { ApprovalDialog, ApprovedBy, SenderLock, SendingAccountField, StatusMenu, SuppressionRules } from '../TemplateDelivery';
+import { ApprovalDialog, ApprovedBy, SenderLock, SendingAccountField, StatusMenu, SuppressionRules, useSendingAccounts } from '../TemplateDelivery';
 import type { TemplateSaveState } from '../useTemplateDraft';
 import { extractVariables, nowLabel, statusIndex } from './channel-studio-utils';
 import { Field, StudioSection, TextInput, useToast } from './studio-ui';
@@ -123,13 +121,8 @@ export function ChannelStudio({
   const [pushSurface, setPushSurface] = useState<'desktop' | 'android'>('desktop');
   const { msg: toast, show: showToast } = useToast();
 
-  // BYOP sending accounts for this channel (also used to send proofs)
-  const { data: providers = [] } = useQuery({
-    queryKey: ['channel-providers', tenantId, environment, channel],
-    queryFn: () => fetchChannelProviders(tenantId, environment, channel as any),
-    staleTime: 60_000,
-  });
-  const activeProviders = providers.filter((p) => p.status === 'active');
+  // The active sending accounts of this channel, without their keys (also used to send tests)
+  const { data: activeProviders = [] } = useSendingAccounts({ tenantId, environment, channel });
   const selectedProvider =
     activeProviders.find((p) => p.id === settings.provider_account_id) ??
     activeProviders.find((p) => p.isDefault) ??
