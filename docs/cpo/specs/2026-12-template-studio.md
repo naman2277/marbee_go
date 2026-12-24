@@ -134,6 +134,21 @@ Nothing on this list may disappear. The last column is filled in as the work lan
 | N5 | Account in use shown with a green tick; sender details locked behind a switch with a warning | Works in all five studios |
 | N3 | Mandatory approval note with who and when (D-102) | Works; protected by the server after SQL 232 |
 
+### 1.6c Fixed after the acceptance review (24 December, D-103)
+
+Pictures (made-up data): `assets/2026-12-templates-fix-*.jpg`.
+
+| # | Finding | Now |
+|---|---|---|
+| 1 | A long name pushed the status menu and "Save & publish" off screen | The name is shortened, the full name shows on hover |
+| 2 | The reason for a refused publish vanished within 4 seconds | Stays until fixed or closed, in all five studios |
+| 3 | "Basic" had another company's unsubscribe link, name and address | All ready-made content is neutral; publishing accepts only Marbee's unsubscribe link |
+| 4 | The email test window said "No images to check" | It uses the same checks as publishing, on the real HTML |
+| 5 | Email header overlapped at 1024 px, was cut at 375 px, name cut at 1440 px | No overlap and nothing cut at 375, 768, 1024, 1280, 1440 and 1700 px |
+| 6 | "Manage" opened in the same tab; a reload lost edits to a published template | Opens a new tab; edits are still there after a reload |
+| 7 | "Leave without saving?" had no way to save | "Save and leave" |
+| 8 | Found on the way: lists had no bullets or numbers; the campaign email step would have dropped the "Service message" mark | Fixed |
+
 ### 1.7 Security and privacy
 
 P1 is closed by SQL 230; P2, P3 and P4 are closed in the code.

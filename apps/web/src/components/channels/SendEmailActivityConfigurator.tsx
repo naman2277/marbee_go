@@ -24,6 +24,8 @@ export type SendEmailConfig = {
   subject?: string;
   preheader?: string;
   html_body?: string;
+  /** A receipt or password email: may go without an unsubscribe link. */
+  service_message?: boolean;
   text_body?: string;
   // Sender Account & Identity (configured in Studio or attached template)
   sender_account_id?: string;
@@ -106,6 +108,7 @@ function emailFields(c: EmailContent) {
     text_body: c.plain_text || c.text_body || '',
     amp_html: c.amp_html ?? '',
     builder_state: c.builder_state,
+    service_message: c.service_message,
   };
 }
 
@@ -265,7 +268,8 @@ export function SendEmailActivityConfigurator({
     reply_to: config.reply_to || '',
     amp_html: config.amp_html,
     builder_state: config.builder_state,
-  } as EmailContent), [config.subject, config.preheader, config.html_body, config.text_body, config.amp_html, config.from_name, config.from_email, config.reply_to, config.builder_state]);
+    service_message: config.service_message,
+  } as EmailContent), [config.subject, config.preheader, config.html_body, config.text_body, config.amp_html, config.from_name, config.from_email, config.reply_to, config.builder_state, config.service_message]);
 
   const handleStudioSave = (updatedContent: EmailContent) => {
     onChange({

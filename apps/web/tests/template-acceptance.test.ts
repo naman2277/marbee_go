@@ -142,3 +142,21 @@ test('7. "Leave without saving?" also offers Save and leave', () => {
   assert.match(read('pages/content/TemplateDetailPage.tsx'), /saveLabel="Save and leave"/);
   assert.match(read('components/audiences/ConfirmDialog.tsx'), /\{onSave && \(/);
 });
+
+test('6. a saved change is not offered again later', () => {
+  const hook = read('components/content-templates/useTemplateDraft.ts');
+  assert.match(hook, /if \(!live\.current\.dirty\) takeAfterReload\(sessionStorage, userId, base\.id\)/);
+});
+
+test('coverage: the email step of a campaign keeps the "Service message" mark', () => {
+  const src = read('components/channels/SendEmailActivityConfigurator.tsx');
+  assert.match(src, /service_message: c\.service_message/);
+  assert.match(src, /service_message: config\.service_message/);
+});
+
+test('coverage: lists show their bullets or numbers in the email', async () => {
+  const { renderBlockHtml, DEFAULT_EMAIL_THEME } = await vite.ssrLoadModule('/src/lib/email-renderer.ts');
+  const list = (list_type: string) => renderBlockHtml({ id: 'l', type: 'list', content: { list_type, items: ['One'] }, styles: {} }, DEFAULT_EMAIL_THEME ?? {});
+  assert.match(list('bullet'), /<ul style="[^"]*list-style-type:disc/);
+  assert.match(list('numbered'), /<ol style="[^"]*list-style-type:decimal/);
+});

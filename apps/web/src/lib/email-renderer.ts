@@ -177,7 +177,7 @@ export function renderBlockHtml(block: EmailBlock, theme: EmailGlobalTheme): str
       return `
         <tr>
           <td style="${containerStyle}">
-            <${Tag} style="margin:0;padding-left:24px;font-family:${theme.font_family};font-size:${fontSize}px;color:${color};line-height:${lineHeight};">
+            <${Tag} style="margin:0;padding-left:24px;list-style-type:${Tag === 'ol' ? 'decimal' : 'disc'};font-family:${theme.font_family};font-size:${fontSize}px;color:${color};line-height:${lineHeight};">
               ${items.map(it => `<li style="margin-bottom:8px;">${txt(it)}</li>`).join('')}
             </${Tag}>
           </td>

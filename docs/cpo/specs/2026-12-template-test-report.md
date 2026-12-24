@@ -41,6 +41,20 @@ Ids are the tester's own. "Fixed" means the case that found it was run again on 
 
 **Decided after this test:** changing the content of an approved template now cancels its approval (D-102). Case I11 below records the behaviour before that. The lead checked the new behaviour with three more cases in `231_template_suppression_rules.test.mjs` and in the browser (SMS, email and Web Push), not the independent tester.
 
+## Second round: acceptance review (24 December, D-103)
+
+Checked by the lead in the local app with made-up data. Nothing was sent.
+
+| What | Result |
+|---|---|
+| Every email block (17) and module (77) inserted once by click | 118 blocks saved, no page error, no outside address left in the email |
+| SMS editing | Text, counting (161 letters = 2 parts; Hindi), refusal and saving work |
+| View-only role | List, SMS and Email Studio are read-only; create, change and delete are refused by the database |
+| Pasted HTML import | Scripts removed; a foreign unsubscribe link is refused. The canvas shows imported HTML plainly; the saved email keeps its own styles |
+| Template in a campaign | Push and email step copy the template; the email opens in the studio |
+| Template in a journey | The web push step copies the template |
+| Header widths 375, 768, 1024, 1440 | Nothing cut, nothing overlaps |
+
 ## Not covered
 
 - Real delivery of any message, and real push services, mail apps or phones. The previews are drawings.

@@ -1497,3 +1497,14 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Changing the content cancels the approval** (founder's decision, same day). An approved template whose content changes goes back to "In review" without its note, in the app and in `sql/232`. Renaming it or changing its settings (account, suppression rules) does not. A published template stays published, because campaigns use it, but loses the old note.
 - **Not included (P2):** requiring approval before publishing, a second person as approver, and a history of all approvals (the audit log has each status change).
 - **Order:** new app first, then `sql/232`; the older app has no box for the note. **Rollback:** two lines at the top of `sql/232`. **Cost:** none. **Priority:** P1.
+
+## D-103 · Templates: only Marbee's unsubscribe link, only the workspace's own details (2026-12-24)
+
+- **Why:** the acceptance review found that the ready-made "Basic" email carried another company's unsubscribe link, name and address, and could be published. A reader who clicked it would not have been taken off our customer's list.
+- **Verdict: APPROVE (P0).** A marketing email can be published only with `{{unsubscribe_url}}`, and with no other unsubscribe link in the HTML or AMP version. Receipts and password emails can be marked "Service message" in Settings and then need no link; a foreign link is refused there too. The mark is part of the content, so changing it cancels an approval.
+- **Ready-made content is neutral.** Every ready-made email, block and module was cleaned of foreign links, companies, people, addresses and picture hosts. The workspace's own name is filled in. Marbee does not store a workspace's postal address, so the author types it. Sample pictures and sample details stop publishing until they are replaced.
+- **Reasons stay.** Why publishing was refused stays on screen until it is fixed or closed. Unsaved edits to a published template survive a reload (kept in the browser tab, for the same person only); "Leave without saving?" also offers "Save and leave".
+- **Honest limits.** The publish check runs in the app, not on the server. Email sending does not exist yet; its server must check again and fill in the link (TD-52). Emails saved earlier are not changed: `sql/tools/check_template_unsubscribe_links.sql` (read-only) lists them, and they are refused at their next publish.
+- **Not built, listed for later (P2):** undo in the channel studios, a visible Redo button in the Email Studio, version history. Draft straight to Published without an approval note stays allowed until the founder decides.
+- **Shared component:** `ConfirmDialog` has an optional third button; other uses are unchanged.
+- **Cost:** none. **SQL to run:** none. **Rollback:** revert the merge; no data changes. **Tests:** `template-acceptance.test.ts`, `check_template_unsubscribe_links.test.mjs`.

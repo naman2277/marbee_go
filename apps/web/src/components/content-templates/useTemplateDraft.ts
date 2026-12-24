@@ -140,6 +140,7 @@ export function useTemplateDraft(
         const result = await saveContentTemplate(base, { ...d, status });
         if (result.ok) {
           live.current.template = result.template;
+          if (!live.current.dirty) takeAfterReload(sessionStorage, userId, base.id); // saved: no old copy may come back
           setTemplate(result.template);
           const notice = result.approvalCancelled ? (normalizeTemplateStatus(result.template.status) === 'published' ? NOTE_REMOVED : CANCELLED) : null;
           setMessage((m) =>
@@ -171,7 +172,7 @@ export function useTemplateDraft(
       return next;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [queryClient],
+    [queryClient, userId],
   );
 
   const schedule = (ms = AUTOSAVE_MS) => {
@@ -229,7 +230,8 @@ export function useTemplateDraft(
   const discard = useCallback(() => {
     live.current.dirty = false;
     if (timer.current) clearTimeout(timer.current);
-  }, []);
+    if (id) takeAfterReload(sessionStorage, userId, id);
+  }, [id, userId]);
 
   const resolveConflict = useCallback(
     async (choice: 'theirs' | 'mine' | 'copy'): Promise<{ copyId?: string }> => {
