@@ -12,11 +12,11 @@ const flags = (c) => [c.consent_email, c.consent_sms, c.consent_whatsapp, c.cons
 // ---- when it shows, and what it says
 await q("INSERT INTO form_brand (tenant_id, name, policy_text, policy_url) VALUES ($1, 'Asha Shoes', 'Our long policy.', 'https://asha.test/privacy')", [A]);
 let f = await L.form([mail(), tel()]), r = await boxOf(f);
-t.ok(r.box?.placeholder === 'By ticking this box, you authorise Asha Shoes to send you promotional and informational messages by email, SMS, WhatsApp and app and browser notifications. You can withdraw this permission at any time.', 'email and phone: brand and channels in the statement', r.box);
+t.ok(r.box?.placeholder === 'I authorise Asha Shoes to send me offers and updates by email, SMS, WhatsApp and notifications.' && r.box.help_text === 'By ticking this box, you authorise Asha Shoes to send you promotional and informational messages by email, SMS, WhatsApp and notifications. You can withdraw this permission at any time.', 'email and phone: brand and channels in the statement', r.box);
 t.ok(r.box.required === false && r.o.form.fields.at(-1).name === BOX && !('default_value' in r.box), 'last, optional, not ticked beforehand');
 t.ok(r.o.form.settings.privacy.policy === 'Our long policy.' && r.o.form.settings.privacy.url === 'https://asha.test/privacy' && r.o.form.settings.privacy.brand === 'Asha Shoes', 'the policy comes along', r.o.form.settings.privacy);
 t.ok(privacyNotice(r.o.form.settings).url === 'https://asha.test/privacy', 'the page of a visitor finds the link in what the server sent', privacyNotice(r.o.form.settings));
-t.ok((await boxOf(await L.form([mail()]))).box.placeholder.includes('messages by email. You'), 'only email asked: only email named');
+t.ok((await boxOf(await L.form([mail()]))).box.placeholder.endsWith('updates by email.'), 'only email asked: only email named');
 t.ok((await boxOf(await L.form([tel()]))).box.placeholder.includes('by SMS and WhatsApp.'), 'only phone asked: SMS and WhatsApp');
 t.ok(!(await boxOf(await L.form([fd('name'), fd('stars', 'rating')]))).box, 'no email or phone: no box');
 t.ok(!(await boxOf(await L.form([mail()], { consent_box: { enabled: false } }))).box, 'switched off: no box');
@@ -33,7 +33,7 @@ f = await L.form([mail(), tel()]); let e = person(), m = phone();
 r = await L.send(f, { email: e, phone: m, [BOX]: true }); let c = await cust(e), row = await L.row(r.submissionId);
 t.ok(flags(c) === '11111', 'ticked with email and phone: every channel and global consent on', flags(c));
 let led = await q('SELECT * FROM consent_ledger WHERE customer_id = $1 ORDER BY channel', [c.id]);
-t.ok(led.map((x) => x.channel).join() === 'email,sms,web_push,whatsapp' && led.every((x) => x.metadata.text.includes('Asha Shoes') && x.metadata.notice_url === 'https://asha.test/privacy' && x.purpose === 'marketing'), 'proof per channel with the exact text', led);
+t.ok(led.map((x) => x.channel).join() === 'email,sms,web_push,whatsapp' && led.every((x) => x.metadata.text.startsWith('I authorise Asha Shoes') && x.metadata.text.endsWith('withdraw this permission at any time.') && x.metadata.notice_url === 'https://asha.test/privacy' && x.purpose === 'marketing'), 'proof per channel with the exact text', led);
 t.ok(!(BOX in row.data) && row.consents[0].given === true && row.consents[0].text.includes('Asha Shoes'), 'kept as consent on the response, not as an answer', row);
 // ---- not ticked, or only a part given
 e = person(); r = await L.send(f, { email: e, phone: phone() }); c = await cust(e);
@@ -60,7 +60,7 @@ t.ok(!before && (await cust(e))?.consent_email === true, 'no profile wanted: mad
 const service = (name, tenant = A, status = 'active', channel = 'email') => one("INSERT INTO information_services (tenant_id, environment, name, slug, channel, confirmation_mode, status) VALUES ($1,'production',$2,$3,$4,'simple',$5) RETURNING id", [tenant, name, name.toLowerCase().replace(/\W/g, '-'), channel, status]);
 const s1 = await service('Weekly News'), s2 = await service('Offers'), sOld = await service('Old', A, 'archived'), sB = await service('Foreign', B);
 f = await L.form([mail(), tel()], { consent_box: { service_ids: [s1, s2, sOld, sB, 'x'] } }); r = await boxOf(f);
-t.ok(r.box.placeholder.endsWith('This includes: Offers and Weekly News.') && !JSON.stringify(r.o).includes(s1) && !JSON.stringify(r.o).includes('Foreign'), 'chosen services are named; archived and foreign ones are not, no ids', r.box);
+t.ok(r.box.help_text.includes('This includes: Offers and Weekly News.') && !r.box.placeholder.includes('Offers') && !JSON.stringify(r.o).includes(s1) && !JSON.stringify(r.o).includes('Foreign'), 'chosen services are named; archived and foreign ones are not, no ids', r.box);
 e = person(); await L.send(f, { email: e, phone: phone(), [BOX]: true }); c = await cust(e);
 const subs = (id) => q('SELECT s.name, x.status, x.source FROM service_subscriptions x JOIN information_services s ON s.id = x.service_id WHERE x.customer_id = $1 ORDER BY 1', [id]);
 t.ok(JSON.stringify(await subs(c.id)) === '[{"name":"Offers","status":"active","source":"form"},{"name":"Weekly News","status":"active","source":"form"}]', 'ticked: subscribed to both', await subs(c.id));

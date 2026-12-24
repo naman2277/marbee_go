@@ -3,14 +3,14 @@ import { createPortal } from 'react-dom';
 import { Dialog } from '@/components/loyalty/kit';
 import { safeLink } from '../../../../../supabase/functions/_shared/form-rules';
 
-type Props = { id: string; text: string; checked: boolean; onChange: (v: boolean) => void; brand: string; policy: string; policyUrl: string | null; asked: string[] };
+type Props = { id: string; text: string; /** the full statement */ details: string; checked: boolean; onChange: (v: boolean) => void; brand: string; policy: string; policyUrl: string | null; asked: string[] };
 
 /** The permission for messages, above the button. Never ticked beforehand, never needed to send the form. */
-export function ConsentBoxInput({ id, text, checked, onChange, brand, policy, policyUrl, asked }: Props) {
+export function ConsentBoxInput({ id, text, details: full, checked, onChange, brand, policy, policyUrl, asked }: Props) {
   const [open, setOpen] = useState(false), framed = window.self !== window.top, link = safeLink(policyUrl);
   const details = (
     <div className="space-y-5 text-sm leading-relaxed text-slate-700">
-      <section><h3 className="font-semibold text-slate-900">What you agree to</h3><p className="mt-1 break-words">{text}</p><p className="mt-1">The box is your choice: you can send this form without ticking it.</p></section>
+      <section><h3 className="font-semibold text-slate-900">What you agree to</h3><p className="mt-1 break-words">{full || text}</p><p className="mt-1">The box is your choice: you can send this form without ticking it.</p></section>
       <section>
         <h3 className="font-semibold text-slate-900">Privacy policy</h3>
         {policy ? <p className="mt-1 whitespace-pre-line break-words">{policy}</p>

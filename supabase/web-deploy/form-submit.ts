@@ -251,7 +251,7 @@ async function decryptFieldsWithKey(
 // No imports and no Deno here, so both can use it.
 
 type RuleField = {
-  id?: string; name: string; label: string; field_type: string; required?: boolean; placeholder?: string; options?: string[]; sort_order?: number;
+  id?: string; name: string; label: string; field_type: string; required?: boolean; placeholder?: string; help_text?: string; options?: string[]; sort_order?: number;
   default_value?: string; min_length?: number; max_length?: number; min_value?: number; max_value?: number; pattern?: string; pattern_error?: string;
   condition?: { field: string; operator: string; value?: string } | null;
   accept?: string[]; max_files?: number; max_size_mb?: number;
@@ -534,7 +534,7 @@ function consentsOf(fields: RuleField[], data: Record<string, unknown>, mapping:
     if (f.field_type !== 'consent' && !mapped.length) return [];
     const channels = [...new Set([...(f.consent_channels ?? []), ...mapped])];
     const purpose = f.consent_purpose === 'marketing' || f.consent_purpose === 'transactional' ? f.consent_purpose : mapped.length || channels.length ? 'marketing' : null;
-    return [{ field: f.name, purpose, channels, text: (f.placeholder || f.label || '').slice(0, 2000), version: f.consent_version ?? 1, given: !isEmpty(data[f.name]) && !['false', 'no', '0', 'off'].includes(String(data[f.name]).toLowerCase()), ...(noticeUrl ? { notice_url: noticeUrl } : {}), ...(f.consent_service_id ? { service_id: f.consent_service_id } : {}), ...(f.consent_service_ids?.length ? { service_ids: f.consent_service_ids } : {}) }];
+    return [{ field: f.name, purpose, channels, text: (f.name === CONSENT_BOX ? `${f.placeholder}\n\n${f.help_text}` : f.placeholder || f.label || '').slice(0, 2000), version: f.consent_version ?? 1, given: !isEmpty(data[f.name]) && !['false', 'no', '0', 'off'].includes(String(data[f.name]).toLowerCase()), ...(noticeUrl ? { notice_url: noticeUrl } : {}), ...(f.consent_service_id ? { service_id: f.consent_service_id } : {}), ...(f.consent_service_ids?.length ? { service_ids: f.consent_service_ids } : {}) }];
   });
 }
 
@@ -543,8 +543,8 @@ type FormBrand = { name: string; policy_text?: string | null; policy_url?: strin
 type ConsentBox = { enabled?: boolean; channels?: string[]; text?: string; service_ids?: string[] };
 /** Key of the box. It is never a question of the form itself. */
 const CONSENT_BOX = 'mb_message_consent';
-const CONSENT_TEXT = 'By ticking this box, you authorise {brand} to send you promotional and informational messages by {channels}. You can withdraw this permission at any time.';
-const BOX_CHANNELS: Array<[string, string]> = [['email', 'email'], ['sms', 'SMS'], ['whatsapp', 'WhatsApp'], ['rcs', 'RCS'], ['web_push', 'app and browser notifications']];
+const CONSENT_TEXT = 'I authorise {brand} to send me offers and updates by {channels}.';
+const BOX_CHANNELS: Array<[string, string]> = [['email', 'email'], ['sms', 'SMS'], ['whatsapp', 'WhatsApp'], ['rcs', 'RCS'], ['web_push', 'notifications']];
 const listed = (x: string[]): string => (x.length < 2 ? x.join('') : `${x.slice(0, -1).join(', ')} and ${x[x.length - 1]}`);
 
 /** What the box can be about: a channel needs the email address or phone number that this form asks for. */
@@ -558,18 +558,24 @@ function consentBox(fields: RuleField[], settings: Record<string, unknown>, mapp
   return { on: settings.build_mode !== 'html' && channels.length > 0 && (box.enabled ?? !own), possible, channels, own };
 }
 
+const channelNames = (channels: string[]): string => listed(BOX_CHANNELS.filter(([c]) => channels.includes(c)).map(([, l]) => l));
+/** The one short line next to the box. */
 function consentBoxText(settings: Record<string, unknown>, channels: string[], brand: FormBrand): string {
-  const box = (settings.consent_box ?? {}) as ConsentBox, names = (brand.services ?? []).filter((s) => box.service_ids?.includes(s.id)).map((s) => s.name);
-  const text = (typeof box.text === 'string' && box.text.trim() ? box.text.trim() : CONSENT_TEXT).slice(0, 1000)
-    .replace(/\{brand\}/gi, () => brand.name).replace(/\{channels\}/gi, () => listed(BOX_CHANNELS.filter(([c]) => channels.includes(c)).map(([, l]) => l)));
-  return names.length ? `${text} This includes: ${listed(names)}.` : text;
+  const box = (settings.consent_box ?? {}) as ConsentBox;
+  return (typeof box.text === 'string' && box.text.trim() ? box.text.trim() : CONSENT_TEXT).slice(0, 1000)
+    .replace(/\{brand\}/gi, () => brand.name).replace(/\{channels\}/gi, () => channelNames(channels));
+}
+/** The full statement, behind "Read more". It is kept with the consent, after the short line. */
+function consentBoxDetails(settings: Record<string, unknown>, channels: string[], brand: FormBrand): string {
+  const ids = ((settings.consent_box ?? {}) as ConsentBox).service_ids, names = (brand.services ?? []).filter((s) => ids?.includes(s.id)).map((s) => s.name);
+  return `By ticking this box, you authorise ${brand.name} to send you promotional and informational messages by ${channelNames(channels)}.${names.length ? ` This includes: ${listed(names)}.` : ''} You can withdraw this permission at any time.`;
 }
 
 /** The questions of a form plus the box, when it is on. The server and the page build it with this same code. */
 function withConsentBox(fields: RuleField[], settings: Record<string, unknown>, mapping: RuleMapping, brand?: FormBrand | null): RuleField[] {
   const rest = fields.filter((f) => f.name !== CONSENT_BOX), b = brand?.name ? consentBox(rest, settings, mapping) : null;
   if (!b?.on) return rest;
-  return [...rest, { id: CONSENT_BOX, name: CONSENT_BOX, label: 'Permission for messages', field_type: 'consent', required: false, sort_order: 100_000, width: 'full', placeholder: consentBoxText(settings, b.channels, brand!),
+  return [...rest, { id: CONSENT_BOX, name: CONSENT_BOX, label: 'Permission for messages', field_type: 'consent', required: false, sort_order: 100_000, width: 'full', placeholder: consentBoxText(settings, b.channels, brand!), help_text: consentBoxDetails(settings, b.channels, brand!),
     consent_purpose: 'marketing', consent_channels: b.channels, consent_service_ids: ((settings.consent_box as ConsentBox | undefined)?.service_ids ?? []).filter((x) => brand!.services?.some((s) => s.id === x)), consent_version: Number(settings.live_version) || 1 } as RuleField];
 }
 

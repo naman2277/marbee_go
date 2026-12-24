@@ -1451,7 +1451,7 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
   - A channel is switched on only for an address typed in this form that is the customer's own. Someone who opted out before stays opted out.
   - `global_consent` lets every channel through elsewhere in Marbee, so it is set only when email, SMS, WhatsApp and notifications were all agreed to and applied. A later opt-out from any channel switches it off.
   - Being on an audience is not permission to send.
-- **How:** the server adds the box when the form is opened and checked (`_shared/form-rules.ts`), so existing forms get it without being edited. On by default when a form asks for email or phone; off if it has its own marketing question. The exact text goes to the consent ledger.
+- **How:** the server adds the box when the form is opened and checked (`_shared/form-rules.ts`), so existing forms get it without being edited. On by default when a form asks for email or phone; off if it has its own marketing question. Next to the box is one short line; the full statement and the names of the subscriptions are behind "Read more" (founder, 2026-12-24: the first text was too long). Both go to the consent ledger.
 - **Brand and policy:** one record per workspace (`form_brand`, changed with `content.manage`). The starter policy text needs legal review.
 - **Limits:** pasted HTML forms cannot get the box. Only fixed audiences can take people.
 - **Also fixed:** the privacy link of a form never showed to visitors (the page read another name than the server sent).

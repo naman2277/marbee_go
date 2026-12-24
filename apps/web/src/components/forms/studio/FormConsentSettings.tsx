@@ -9,7 +9,7 @@ import { createEmptyList } from '@/lib/audience-list';
 import { brandKey, fetchFixedLists, saveBrand, starterPolicy, useFormBrand, type BrandInfo } from '@/lib/form-consent';
 import { createInformationService } from '@/lib/subscriptions';
 import type { FormSettings, MarbeeForm } from '@/lib/forms';
-import { BOX_CHANNELS, consentBox, consentBoxText, CONSENT_TEXT } from '../../../../../../supabase/functions/_shared/form-rules';
+import { BOX_CHANNELS, consentBox, consentBoxDetails, consentBoxText, CONSENT_TEXT } from '../../../../../../supabase/functions/_shared/form-rules';
 
 const input = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 disabled:bg-slate-50';
 const card = 'rounded-xl border border-slate-200 bg-white p-4 sm:p-5';
@@ -65,9 +65,9 @@ export function FormConsentSettings({ form, settings: s, onChange, tenantId, env
                     {BOX_CHANNELS.filter(([c]) => state.possible.includes(c)).map(([c]) => <label key={c} className="flex cursor-pointer items-center gap-2.5 py-1.5 text-sm text-slate-700"><input type="checkbox" checked={state.channels.includes(c)} onChange={(e) => set({ channels: e.target.checked ? [...state.channels, c] : state.channels.filter((x) => x !== c) })} className="h-4 w-4 accent-brand-600" />{LABEL[c]}</label>)}
                   </div>{!state.channels.length && <p role="alert" className="mt-1 text-xs text-red-700">Choose at least one channel, or the box is not shown.</p>}</fieldset>
                   <div><label htmlFor={`${uid}-text`} className="mb-1.5 block text-sm font-medium text-slate-800">Statement</label>
-                    <textarea id={`${uid}-text`} rows={3} maxLength={1000} value={box.text ?? CONSENT_TEXT} onChange={(e) => set({ text: e.target.value === CONSENT_TEXT ? undefined : e.target.value })} className={input} />
-                    <p className="mt-1.5 text-xs text-slate-600">{'{brand}'} and {'{channels}'} are filled in by themselves. The exact text is kept with every consent.{box.text !== undefined && <> <button type="button" className="font-medium underline" onClick={() => set({ text: undefined })}>Use the standard text</button></>}</p></div>
-                  {brand && state.channels.length > 0 && <div className="rounded-lg bg-slate-50 p-3 text-sm text-slate-800"><p className="mb-1 text-xs font-medium text-slate-600">Visitors see</p>{consentBoxText(s as Record<string, unknown>, state.channels, brand)} <span className="font-medium underline">Read more</span></div>}
+                    <textarea id={`${uid}-text`} rows={2} maxLength={1000} value={box.text ?? CONSENT_TEXT} onChange={(e) => set({ text: e.target.value === CONSENT_TEXT ? undefined : e.target.value })} className={input} />
+                    <p className="mt-1.5 text-xs text-slate-600">{'{brand}'} and {'{channels}'} are filled in by themselves. Keep it to one line. Both texts are kept with every consent.{box.text !== undefined && <> <button type="button" className="font-medium underline" onClick={() => set({ text: undefined })}>Use the standard text</button></>}</p></div>
+                  {brand && state.channels.length > 0 && <div className="rounded-lg bg-slate-50 p-3 text-sm text-slate-800"><p className="mb-1 text-xs font-medium text-slate-600">Visitors see</p>{consentBoxText(s as Record<string, unknown>, state.channels, brand)} <span className="font-medium underline">Read more</span><p className="mb-1 mt-3 text-xs font-medium text-slate-600">In the window “Read more”, above the privacy policy</p><p className="text-xs">{consentBoxDetails(s as Record<string, unknown>, state.channels, brand)}</p></div>}
                   <p className="text-xs text-slate-600">{all ? 'A tick switches on these channels on the customer, and “Global consent” when the person gave both an email address and a phone number.' : 'A tick switches on these channels on the customer. “Global consent” allows every channel, so it needs email, SMS, WhatsApp and notifications.'} Somebody who unsubscribed before stays unsubscribed.</p>
                 </>
               )}
@@ -76,7 +76,7 @@ export function FormConsentSettings({ form, settings: s, onChange, tenantId, env
       </Card>
 
       {!html && (
-        <Card title="Subscriptions" text="Whoever ticks the box is subscribed to these services. Their names are added to the statement.">
+        <Card title="Subscriptions" text="Whoever ticks the box is subscribed to these services. Their names are shown under “Read more”.">
           <Pick items={brand?.services ?? []} chosen={box.service_ids ?? []} onChange={(service_ids) => set({ service_ids })} empty={isLoading ? 'Loading…' : 'No active service yet.'} />
           {(box.service_ids?.length ?? 0) > 0 && !state.on && <p className="text-xs text-amber-800">The consent box is off, so nobody is subscribed.</p>}
           {canEdit && real && <Button size="sm" variant="secondary" onClick={() => setMaking(true)}><Plus className="mr-1.5 h-4 w-4" />New service</Button>}

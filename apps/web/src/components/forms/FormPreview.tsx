@@ -288,7 +288,7 @@ export function FormPreview({ form, preview, session, embedded, mappingMode, map
               {fields.length === 0 && <p className="rounded-lg border border-dashed border-slate-300 p-6 text-center text-sm text-slate-600">This form has no questions yet.</p>}
               {last && fields.length > 0 && human}
               {last && (notice.text || notice.url) && <p className="break-words text-xs text-slate-600">{notice.text} {notice.url && <a href={notice.url} target="_blank" rel="noreferrer" className="font-medium underline">Privacy notice</a>}</p>}
-              {last && permission && <ConsentBoxInput id={`${uid}-${CONSENT_BOX}`} text={permission.placeholder ?? ''} checked={values[CONSENT_BOX] === true} onChange={(v) => change(CONSENT_BOX, v)}
+              {last && permission && <ConsentBoxInput id={`${uid}-${CONSENT_BOX}`} text={permission.placeholder ?? ''} details={permission.help_text ?? ''} checked={values[CONSENT_BOX] === true} onChange={(v) => change(CONSENT_BOX, v)}
                 brand={(live ? settings.privacy?.brand : brand?.name) ?? form.name} policy={(live ? settings.privacy?.policy : brand?.policy_text) ?? ''} policyUrl={notice.url} asked={asked.map((f) => f.label)} />}
               {alert}
               {fields.length > 0 && !mappingMode && (
