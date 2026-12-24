@@ -1,20 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import {
-  Bell,
-  Check,
-  CheckCheck,
-  Trash2,
-  X,
-  ExternalLink,
-  Sparkles,
-  Zap,
-  Globe,
-  ShieldCheck,
-  Megaphone,
-  Layers,
-} from 'lucide-react';
+import { Bell, Check, CheckCheck, Globe, Layers, Megaphone, ShieldCheck, Trash2, X, Zap } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
 import {
@@ -24,6 +11,7 @@ import {
   deleteNotification as deleteNotifApi,
   clearAllNotifications as clearNotifsApi,
   subscribeNotifications,
+  type AppNotification,
 } from '@/lib/notifications';
 
 function formatTimeAgo(isoString: string): string {
@@ -38,39 +26,16 @@ function formatTimeAgo(isoString: string): string {
 }
 
 const CATEGORY_META = {
-  web_push: {
-    icon: Globe,
-    label: 'Web Push',
-    color: 'text-purple-600 bg-purple-100/70 border-purple-200',
-    dot: 'bg-purple-500',
-  },
-  campaign: {
-    icon: Megaphone,
-    label: 'Campaign',
-    color: 'text-blue-600 bg-blue-100/70 border-blue-200',
-    dot: 'bg-blue-500',
-  },
-  system: {
-    icon: Zap,
-    label: 'System',
-    color: 'text-emerald-600 bg-emerald-100/70 border-emerald-200',
-    dot: 'bg-emerald-500',
-  },
-  audience: {
-    icon: Layers,
-    label: 'Audience',
-    color: 'text-indigo-600 bg-indigo-100/70 border-indigo-200',
-    dot: 'bg-indigo-500',
-  },
-  security: {
-    icon: ShieldCheck,
-    label: 'Security',
-    color: 'text-amber-600 bg-amber-100/70 border-amber-200',
-    dot: 'bg-amber-500',
-  },
+  web_push: { icon: Globe, label: 'Web Push' },
+  campaign: { icon: Megaphone, label: 'Campaigns' },
+  audience: { icon: Layers, label: 'Audiences' },
+  security: { icon: ShieldCheck, label: 'Security' },
+  system: { icon: Zap, label: 'System' },
 };
+type Category = keyof typeof CATEGORY_META;
+const categoryOf = (n: AppNotification): Category => (n.category in CATEGORY_META ? n.category : 'system');
 
-type FilterCategory = 'all' | 'unread' | 'web_push' | 'campaign' | 'system';
+type Filter = 'all' | 'unread' | Category;
 
 export function GlassNotificationCenter({
   isOpen,
@@ -83,9 +48,10 @@ export function GlassNotificationCenter({
   const { tenantId, environment, user } = useAuth();
   const userId = user?.id ?? null;
   const queryClient = useQueryClient();
-  const [filter, setFilter] = useState<FilterCategory>('all');
+  const [filter, setFilter] = useState<Filter>('all');
+  const [confirmClear, setConfirmClear] = useState(false);
 
-  const { data: notifications = [] } = useQuery({
+  const { data: notifications = [], isLoading, isError, refetch } = useQuery({
     queryKey: ['notifications', tenantId, environment, userId],
     queryFn: () => fetchNotifications(tenantId, environment, userId),
     enabled: Boolean(tenantId),
@@ -129,272 +95,133 @@ export function GlassNotificationCenter({
     },
   });
 
-  // Handle escape key to close
+  // Escape closes the question first, then the panel
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOpen) onClose();
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (confirmClear) setConfirmClear(false); else onClose();
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, confirmClear, onClose]);
+  useEffect(() => {
+    if (isOpen) queryClient.invalidateQueries({ queryKey: ['notifications'] }); else setConfirmClear(false);
+  }, [isOpen, queryClient]);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
+  const actionFailed = markReadMutation.isError || markAllReadMutation.isError || deleteMutation.isError || clearAllMutation.isError;
 
-  const markAsRead = (id: string) => {
-    markReadMutation.mutate(id);
+  // A tab per kind only when there is more than one kind to choose from
+  const kinds = (Object.keys(CATEGORY_META) as Category[]).filter((c) => notifications.some((n) => categoryOf(n) === c));
+  const tabs: { id: Filter; label: string }[] = [
+    { id: 'all', label: 'All' },
+    { id: 'unread', label: unreadCount ? `Unread (${unreadCount})` : 'Unread' },
+    ...(kinds.length > 1 ? kinds.map((id) => ({ id, label: CATEGORY_META[id].label })) : []),
+  ];
+  const active: Filter = tabs.some((x) => x.id === filter) ? filter : 'all';
+  const shown = notifications.filter((n) => active === 'all' || (active === 'unread' ? !n.read : categoryOf(n) === active));
+  const today = new Date().toDateString();
+  const isToday = (n: AppNotification) => new Date(n.timestamp).toDateString() === today;
+  const groups = [
+    { title: 'Today', items: shown.filter(isToday) },
+    { title: 'Earlier', items: shown.filter((n) => !isToday(n)) },
+  ].filter((g) => g.items.length > 0);
+
+  const open = (n: AppNotification) => {
+    if (!n.read) markReadMutation.mutate(n.id);
+    if (n.actionUrl) { onClose(); navigate(n.actionUrl); }
   };
-
-  const markAllAsRead = () => {
-    markAllReadMutation.mutate();
-  };
-
-  const deleteNotification = (id: string) => {
-    deleteMutation.mutate(id);
-  };
-
-  const clearAll = () => {
-    clearAllMutation.mutate();
-  };
-
-  const filteredNotifications = notifications.filter((n) => {
-    if (filter === 'unread') return !n.read;
-    if (filter === 'all') return true;
-    return n.category === filter;
-  });
 
   if (!isOpen) return null;
 
+  const iconButton = 'rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-2 focus-visible:outline-brand-600';
+
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-end p-4 sm:p-6 animate-in fade-in duration-200">
-      {/* Soft glassmorphism backdrop */}
-      <div
-        className="fixed inset-0 bg-slate-900/20 backdrop-blur-xs transition-opacity"
-        onClick={onClose}
-      />
+    <div className="fixed inset-0 z-50 flex items-start justify-end p-3 sm:p-4">
+      <div className="fixed inset-0 bg-slate-900/20" onClick={onClose} />
 
-      {/* Frosted Glass Container */}
-      <div
-        className={cn(
-          'relative w-full max-w-md overflow-hidden rounded-3xl',
-          'bg-white/85 backdrop-blur-2xl',
-          'border border-white/60 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.25)]',
-          'ring-1 ring-slate-900/10 flex flex-col max-h-[88vh] z-10'
-        )}
-      >
-        {/* Ambient Gradient Glow Accents */}
-        <div className="pointer-events-none absolute -top-24 -right-24 h-48 w-48 rounded-full bg-brand-400/20 blur-3xl" />
-        <div className="pointer-events-none absolute -bottom-24 -left-24 h-48 w-48 rounded-full bg-purple-400/20 blur-3xl" />
-
-        {/* Header */}
-        <div className="relative border-b border-slate-200/60 p-5 bg-white/40">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className="relative flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-tr from-brand-600 to-purple-600 text-white shadow-md shadow-brand-500/25">
-                <Bell className="h-4 w-4" />
-                {unreadCount > 0 && (
-                  <span className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-red-500 text-[9px] font-bold text-white ring-2 ring-white animate-pulse">
-                    {unreadCount}
-                  </span>
-                )}
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="text-base font-bold text-slate-900">Notification Centre</h3>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-brand-50 px-2 py-0.5 text-[10px] font-bold text-brand-700 border border-brand-200/60">
-                    <Sparkles className="h-2.5 w-2.5" /> Live
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500">
-                  {unreadCount === 0 ? 'All caught up' : `${unreadCount} unread alert${unreadCount > 1 ? 's' : ''}`}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              {unreadCount > 0 && (
-                <button
-                  type="button"
-                  onClick={markAllAsRead}
-                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-50 border border-transparent hover:border-brand-200 transition"
-                  title="Mark all as read"
-                >
-                  <CheckCheck className="h-3.5 w-3.5" />
-                  Read all
-                </button>
-              )}
-              {notifications.length > 0 && (
-                <button
-                  type="button"
-                  onClick={clearAll}
-                  className="rounded-lg p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 transition"
-                  title="Clear all notifications"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-lg p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-
-          {/* Filter Pills */}
-          <div className="mt-4 flex gap-1.5 overflow-x-auto pb-1 text-xs no-scrollbar">
-            {(
-              [
-                { id: 'all', label: 'All' },
-                { id: 'unread', label: `Unread (${unreadCount})` },
-                { id: 'web_push', label: 'Web Push' },
-                { id: 'campaign', label: 'Campaigns' },
-                { id: 'system', label: 'System' },
-              ] as const
-            ).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setFilter(item.id)}
-                className={cn(
-                  'rounded-xl px-3 py-1 font-semibold whitespace-nowrap transition-all text-[11px]',
-                  filter === item.id
-                    ? 'bg-slate-900 text-white shadow-xs'
-                    : 'bg-white/70 hover:bg-white text-slate-600 border border-slate-200/70'
-                )}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Notifications List */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
-          {filteredNotifications.length === 0 ? (
-            <div className="py-16 text-center">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-100/80 text-slate-400 shadow-inner">
-                <Bell className="h-6 w-6" />
-              </div>
-              <p className="mt-3 text-sm font-bold text-slate-800">No notifications in this view</p>
-              <p className="mt-1 text-xs text-slate-500">
-                You will receive alerts here when events, campaigns, or subscribers update.
-              </p>
-            </div>
-          ) : (
-            filteredNotifications.map((n) => {
-              const meta = CATEGORY_META[n.category] || CATEGORY_META.system;
-              const Icon = meta.icon;
-
-              return (
-                <div
-                  key={n.id}
-                  className={cn(
-                    'group relative rounded-2xl p-3.5 transition-all duration-200',
-                    'border backdrop-blur-md',
-                    n.read
-                      ? 'bg-white/50 border-slate-200/50 hover:bg-white/80 hover:border-slate-300'
-                      : 'bg-white/90 border-brand-200/80 shadow-xs shadow-brand-500/5 ring-1 ring-brand-500/10 hover:bg-white'
-                  )}
-                >
-                  <div className="flex items-start gap-3">
-                    {/* Category Icon */}
-                    <div
-                      className={cn(
-                        'flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border',
-                        meta.color
-                      )}
-                    >
-                      <Icon className="h-4 w-4" />
-                    </div>
-
-                    {/* Content */}
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          {!n.read && (
-                            <span className="h-2 w-2 rounded-full bg-brand-600 shrink-0" />
-                          )}
-                          <h4 className="text-xs font-bold text-slate-900 truncate">
-                            {n.title}
-                          </h4>
-                        </div>
-                        <span className="text-[10px] font-medium text-slate-400 whitespace-nowrap">
-                          {formatTimeAgo(n.timestamp)}
-                        </span>
-                      </div>
-
-                      <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                        {n.message}
-                      </p>
-
-                      {/* Footer Actions */}
-                      <div className="mt-2.5 flex items-center justify-between pt-1">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={cn(
-                              'inline-flex rounded-md px-1.5 py-0.5 text-[9px] font-bold border',
-                              meta.color
-                            )}
-                          >
-                            {meta.label}
-                          </span>
-                          {n.badge && (
-                            <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700 border border-emerald-200">
-                              {n.badge}
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-1.5">
-                          {n.actionUrl && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                markAsRead(n.id);
-                                onClose();
-                                navigate(n.actionUrl!);
-                              }}
-                              className="inline-flex items-center gap-1 text-[11px] font-bold text-brand-600 hover:text-brand-800 transition"
-                            >
-                              {n.actionLabel || 'View'}
-                              <ExternalLink className="h-2.5 w-2.5" />
-                            </button>
-                          )}
-                          {!n.read && (
-                            <button
-                              type="button"
-                              onClick={() => markAsRead(n.id)}
-                              className="rounded p-1 text-slate-400 hover:text-brand-600 transition"
-                              title="Mark as read"
-                            >
-                              <Check className="h-3 w-3" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => deleteNotification(n.id)}
-                            className="rounded p-1 text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition"
-                            title="Delete notification"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              );
-            })
+      <div role="dialog" aria-modal="true" aria-label="Notifications" className="relative z-10 flex max-h-[85vh] w-full max-w-sm flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+        <div className="flex items-center gap-1 px-4 pt-3">
+          <h3 className="flex-1 text-sm font-semibold text-slate-900">Notifications</h3>
+          {unreadCount > 0 && (
+            <button type="button" onClick={() => markAllReadMutation.mutate()} disabled={markAllReadMutation.isPending} className={iconButton} title="Mark all as read" aria-label="Mark all as read">
+              <CheckCheck className="h-4 w-4" />
+            </button>
           )}
+          {notifications.length > 0 && (
+            <button type="button" onClick={() => setConfirmClear(true)} className={iconButton} title="Delete all" aria-label="Delete all notifications">
+              <Trash2 className="h-4 w-4" />
+            </button>
+          )}
+          <button type="button" autoFocus onClick={onClose} className={iconButton} title="Close" aria-label="Close notifications">
+            <X className="h-4 w-4" />
+          </button>
         </div>
 
-        {/* Footer */}
-        <div className="border-t border-slate-200/60 p-3 bg-white/40 text-center">
-          <p className="text-[11px] font-medium text-slate-400">
-            Real-time feed connected · Marbee Engine
-          </p>
+        <div className="flex gap-4 overflow-x-auto overflow-y-hidden border-b border-slate-200 px-4 no-scrollbar">
+          {tabs.map((x) => (
+            <button key={x.id} type="button" aria-pressed={active === x.id} onClick={() => setFilter(x.id)}
+              className={cn('whitespace-nowrap border-b-2 py-2 text-xs font-medium transition', active === x.id ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-800')}>
+              {x.label}
+            </button>
+          ))}
+        </div>
+
+        {confirmClear && (
+          <div role="alert" className="border-b border-slate-200 bg-slate-50 px-4 py-3">
+            <p className="text-xs text-slate-700">Delete all notifications? Alerts shared with your team are deleted for them too.</p>
+            <div className="mt-2 flex gap-2">
+              <button type="button" onClick={() => { setConfirmClear(false); clearAllMutation.mutate(); }} className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700">Delete all</button>
+              <button type="button" onClick={() => setConfirmClear(false)} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
+            </div>
+          </div>
+        )}
+        {actionFailed && <p role="alert" className="border-b border-slate-200 px-4 py-2 text-xs text-red-600">That did not work. Please try again.</p>}
+
+        <div className="flex-1 overflow-y-auto">
+          {isLoading ? (
+            <p className="py-12 text-center text-xs text-slate-500">Loading…</p>
+          ) : isError && notifications.length === 0 ? (
+            <div className="py-12 text-center text-xs text-slate-500">
+              <p>Notifications could not be loaded.</p>
+              <button type="button" onClick={() => refetch()} className="mt-2 font-semibold text-brand-700 hover:underline">Try again</button>
+            </div>
+          ) : shown.length === 0 ? (
+            <div className="px-6 py-12 text-center">
+              <Bell className="mx-auto h-6 w-6 text-slate-300" />
+              <p className="mt-2 text-sm font-medium text-slate-700">{active === 'unread' ? 'You are all caught up' : 'No notifications yet'}</p>
+            </div>
+          ) : groups.map((g) => (
+            <section key={g.title}>
+              <h4 className="px-4 pb-1 pt-3 text-[11px] font-medium text-slate-400">{g.title}</h4>
+              <ul>
+                {g.items.map((n) => {
+                  const Icon = CATEGORY_META[categoryOf(n)].icon;
+                  return (
+                    <li key={n.id} className="group relative hover:bg-slate-50">
+                      <button type="button" onClick={() => open(n)} className="flex w-full items-start gap-3 px-4 py-2.5 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-600">
+                        <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500" title={CATEGORY_META[categoryOf(n)].label}><Icon className="h-3.5 w-3.5" /></span>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-baseline gap-2">
+                            <span className={cn('min-w-0 flex-1 truncate text-xs', n.read ? 'font-medium text-slate-600' : 'font-semibold text-slate-900')}>{n.title}</span>
+                            <span className="shrink-0 text-[11px] text-slate-400 group-focus-within:invisible group-hover:invisible pointer-coarse:invisible">{formatTimeAgo(n.timestamp)}</span>
+                          </span>
+                          <span className="mt-0.5 line-clamp-2 break-words text-xs text-slate-500">{n.message}</span>
+                          {n.actionUrl && <span className="mt-1 block text-xs font-medium text-brand-700 group-hover:underline">{n.actionLabel || 'View'}</span>}
+                        </span>
+                        <span className={cn('mt-1.5 h-2 w-2 shrink-0 rounded-full', !n.read && 'bg-brand-600')}>{!n.read && <span className="sr-only">Unread</span>}</span>
+                      </button>
+                      <span className="absolute right-8 top-1.5 flex rounded-lg bg-slate-50 opacity-0 transition group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
+                        {!n.read && <button type="button" onClick={() => markReadMutation.mutate(n.id)} className={cn(iconButton, 'p-1')} title="Mark as read" aria-label={`Mark as read: ${n.title}`}><Check className="h-3.5 w-3.5" /></button>}
+                        <button type="button" onClick={() => deleteMutation.mutate(n.id)} className={cn(iconButton, 'p-1')} title="Delete" aria-label={`Delete: ${n.title}`}><Trash2 className="h-3.5 w-3.5" /></button>
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ))}
         </div>
       </div>
     </div>

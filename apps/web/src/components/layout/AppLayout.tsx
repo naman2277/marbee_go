@@ -337,7 +337,7 @@ export function TopBar({ onMenu }: { onMenu?: () => void }) {
           type="button"
           onClick={() => setIsNotifOpen(true)}
           className="relative inline-flex items-center justify-center h-8.5 w-8.5 rounded-xl border border-slate-200/90 bg-slate-50/80 hover:bg-white hover:border-slate-300 text-slate-600 hover:text-slate-900 shadow-2xs hover:scale-105 active:scale-95 transition cursor-pointer"
-          title="Glassmorphism Notification Centre"
+          title="Notifications"
         >
           <Bell className="h-4 w-4" />
           {unreadNotifCount > 0 && (
@@ -365,7 +365,7 @@ export function TopBar({ onMenu }: { onMenu?: () => void }) {
         onClose={() => setIsAiAssistantOpen(false)}
       />
 
-      {/* Glassmorphism Notification Centre */}
+      {/* Notifications */}
       <GlassNotificationCenter
         isOpen={isNotifOpen}
         onClose={() => setIsNotifOpen(false)}
