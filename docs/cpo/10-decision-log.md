@@ -1432,5 +1432,6 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 
 - **Asked by the founder:** a mandatory note when a template is approved, showing who approved it.
 - **Verdict: APPROVE.** The studios ask for 3 to 500 characters. With `sql/232` the server refuses an approval without a note and writes who and when itself, so neither can be made up or changed later. Copies start without an approval.
+- **Changing the content cancels the approval** (founder's decision, same day). An approved template whose content changes goes back to "In review" without its note, in the app and in `sql/232`. Renaming it or changing its settings (account, suppression rules) does not. A published template stays published, because campaigns use it, but loses the old note.
 - **Not included (P2):** requiring approval before publishing, a second person as approver, and a history of all approvals (the audit log has each status change).
 - **Order:** new app first, then `sql/232`; the older app has no box for the note. **Rollback:** two lines at the top of `sql/232`. **Cost:** none. **Priority:** P1.

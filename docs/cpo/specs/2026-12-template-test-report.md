@@ -39,7 +39,7 @@ Ids are the tester's own. "Fixed" means the case that found it was run again on 
 | D18 | Low | At 390 px the status menu is cut off at the left edge | Fixed after the full run (Y9 passed again at 390, 1280 and 1440 px) |
 | D19 | Medium | The channel studios still ask for every column of the sending accounts, including the stored keys. The new dropdown itself does not | Fixed after the full run (Y8 passed again): studios ask for name and sender only, and the web push setup no longer asks for the keys. Other pages: TD-28 |
 
-**For a decision:** the text of an approved template can still be changed, and it stays "Approved" with the old note (I11). The case only records this.
+**Decided after this test:** changing the content of an approved template now cancels its approval (D-102). Case I11 below records the behaviour before that. The lead checked the new behaviour with three more cases in `231_template_suppression_rules.test.mjs` and in the browser (SMS, email and Web Push), not the independent tester.
 
 ## Not covered
 

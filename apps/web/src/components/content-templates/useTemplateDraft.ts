@@ -24,6 +24,9 @@ const RETRY_MS = 8000;
 /** Changes left behind by the browser's Back button. In memory only: closing the tab asks first. */
 const leftUnsaved = new Map<string, { base: MarbeeContentTemplate; draft: Draft }>();
 
+const CANCELLED = 'The content was changed, so the approval was cancelled. The template is back in review and needs a new approval note.';
+const NOTE_REMOVED = 'Saved. The content was changed, so the old approval note was removed. The template stays published.';
+
 const draftOf = (t: MarbeeContentTemplate): Draft => ({ name: t.name, content: t.content, settings: t.settings ?? {} });
 
 /**
@@ -113,10 +116,11 @@ export function useTemplateDraft(
         if (result.ok) {
           live.current.template = result.template;
           setTemplate(result.template);
-          setMessage(
+          const notice = result.approvalCancelled ? (normalizeTemplateStatus(result.template.status) === 'published' ? NOTE_REMOVED : CANCELLED) : null;
+          setMessage((m) =>
             result.removed.length
               ? `Saved without unsafe code (${result.removed.join(', ')}). Emails cannot run it, and it could harm people who open the template.`
-              : null,
+              : notice ?? (m === CANCELLED && !status ? m : null),  // stays while the person types on
           );
           setSaveState(live.current.dirty ? 'dirty' : 'saved');
           void queryClient.invalidateQueries({ queryKey: ['content-templates'] });

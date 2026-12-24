@@ -3,7 +3,8 @@
 --
 -- When a template's status changes to "approved", settings.approval.note must have 3 to 500 characters. The server adds
 -- who approved it (from the signed-in account, never from the browser) and when. After that nobody can change the
--- approval by saving the template; only approving again replaces it. A copy of a template starts without an approval.
+-- approval by saving the template; only approving again replaces it. Changing the content of an approved template cancels
+-- the approval: it goes back to "in review". A published template stays published, without the old note. A copy of a template starts without an approval.
 -- Templates that are approved already stay approved.
 --
 -- PUBLISH THE NEW APP FIRST, then run this: the older app has no box for the note, so approving would be refused.
@@ -30,7 +31,11 @@ BEGIN
     NEW.settings := NEW.settings || jsonb_build_object('approval',
       jsonb_build_object('note', v_note, 'by', auth.uid(), 'by_name', v_who, 'at', now()));
   ELSE
-    IF TG_OP = 'UPDATE' THEN v_before := OLD.settings -> 'approval'; END IF;
+    IF TG_OP = 'UPDATE' AND NEW.content IS NOT DISTINCT FROM OLD.content THEN
+      v_before := OLD.settings -> 'approval';
+    ELSIF TG_OP = 'UPDATE' AND NEW.status = 'approved' THEN
+      NEW.status := 'in_review';  -- approved content was changed: it has to be checked again
+    END IF;
     NEW.settings := (NEW.settings - 'approval') || CASE WHEN v_before IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('approval', v_before) END;
   END IF;
   RETURN NEW;

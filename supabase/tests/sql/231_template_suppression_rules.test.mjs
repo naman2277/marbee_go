@@ -85,6 +85,14 @@ ok((await set(UA, x, 'draft', {})).settings.approval.note === 'Checked the offer
 const copy = (await as(UA, "INSERT INTO content_templates (tenant_id, environment, name, slug, channel, content, status, settings) VALUES ($1,'production','c','c','sms','{}','draft',$2) RETURNING settings", [A, pub.settings]))[0];
 ok(!copy.settings.approval && copy.settings.tag === 'z', 'a copy starts without an approval', copy);
 ok(await set(UV, x, 'approved', { approval: { note: 'let me in' } }) === undefined && await set(UB, x, 'approved', { approval: { note: 'let me in' } }) === undefined, 'a view-only member and another workspace cannot approve');
+const edit = (uid, id, status, content, settings = {}) => as(uid, 'UPDATE content_templates SET status = $2, content = $3, settings = $4 WHERE id = $1 RETURNING *', [id, status, content, settings]).then((r) => r[0]);
+const okd = { settings: (await set(UA, x, 'approved', { approval: { note: 'Checked again' } })).settings, content: (await as(UA, 'SELECT content FROM content_templates WHERE id = $1', [x]))[0].content };
+ok((await edit(UA, x, 'approved', okd.content, { tag: 'n' })).settings.approval.note === 'Checked again', 'saving the same content keeps the approval');
+const cut = await edit(UA, x, 'approved', { ...okd.content, title: 'Other words' }, { tag: 'n', approval: okd.settings.approval });
+ok(cut.status === 'in_review' && !cut.settings.approval && cut.settings.tag === 'n' && cut.content.title === 'Other words', 'changed content cancels the approval', cut);
+await set(UA, x, 'approved', { approval: { note: 'Third time' } }); await set(UA, x, 'published', {});
+const live = await edit(UA, x, 'published', { ...okd.content, title: 'Live words' });
+ok(live.status === 'published' && !live.settings.approval, 'a published template stays published, without the old note', live);
 await db.exec(s232.split('\n').filter((l) => l.startsWith('--ROLLBACK ')).map((l) => l.slice(11)).join('\n'));
 ok((await set(UA, x, 'approved', {})).status === 'approved', '232 rollback: as before');
 T.finish();

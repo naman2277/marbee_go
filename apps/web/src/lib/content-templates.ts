@@ -633,7 +633,7 @@ export function sameJson(a: unknown, b: unknown): boolean {
 }
 
 export type SaveTemplateResult =
-  | { ok: true; template: MarbeeContentTemplate; removed: string[] }
+  | { ok: true; template: MarbeeContentTemplate; removed: string[]; approvalCancelled: boolean }
   | { ok: false; reason: 'conflict'; theirs: MarbeeContentTemplate }
   | { ok: false; reason: 'deleted' | 'forbidden' | 'error'; message: string };
 
@@ -655,8 +655,18 @@ export async function saveContentTemplate(
       removed = cleaned.removed;
     } else payload.content = patch.content;
   }
-  if (patch.settings) payload.settings = patch.settings;
-  if (patch.status) payload.status = patch.status;
+  const was = normalizeTemplateStatus(base.status);
+  const approving = patch.status === 'approved' && was !== 'approved';
+  // An approval is for the content that was checked: other content cancels it (D-102; SQL 232 does the same on the server).
+  const changed = payload.content !== undefined && !sameJson(JSON.parse(JSON.stringify(payload.content)), JSON.parse(JSON.stringify(base.content ?? null)));
+  const cancelled = !approving && changed && (was === 'approved' || Boolean(base.settings?.approval));
+  const status = cancelled && was === 'approved' && (patch.status ?? was) === 'approved' ? 'in_review' : patch.status;
+  if (status) payload.status = status;
+  if (patch.settings || cancelled) {
+    const { approval, ...rest } = patch.settings ?? base.settings ?? {};
+    const kept = approving ? approval : cancelled ? undefined : base.settings?.approval;
+    payload.settings = kept ? { ...rest, approval: kept } : rest;
+  }
 
   try {
     const { data, error } = await supabase
@@ -683,19 +693,18 @@ export async function saveContentTemplate(
       if (!same) return { ok: false, reason: 'conflict', theirs: current };
       saved = current;
     }
-    if (patch.status && patch.status !== normalizeTemplateStatus(base.status)) {
-      const was = normalizeTemplateStatus(base.status);
+    if (status && status !== was) {
       void logAudit({
         tenantId: base.tenant_id,
         environment: base.environment,
-        action: patch.status === 'published' ? 'publish' : was === 'published' ? 'unpublish' : 'update',
+        action: status === 'published' ? 'publish' : was === 'published' ? 'unpublish' : 'update',
         resourceType: 'content_template',
         resourceId: base.id,
         resourceName: saved.name,
-        summary: `Status changed from ${was} to ${patch.status}`,
+        summary: `Status changed from ${was} to ${status}${cancelled ? ' (approval cancelled: the content was changed)' : ''}`,
       });
     }
-    return { ok: true, template: saved, removed };
+    return { ok: true, template: saved, removed, approvalCancelled: cancelled };
   } catch (e) {
     const message = e instanceof Error ? e.message : String((e as { message?: string })?.message ?? e);
     return { ok: false, reason: 'error', message: templateErrorText(message) };

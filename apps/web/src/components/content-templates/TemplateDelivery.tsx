@@ -302,7 +302,7 @@ export function ApprovalDialog({ who, onApprove, onClose }: {
     <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm" onKeyDown={(e) => { if (e.key === 'Escape' && !busy) onClose(); }}>
       <div role="dialog" aria-modal="true" aria-labelledby="approve-title" className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
         <h3 id="approve-title" className="text-lg font-bold text-slate-900">Approve this template</h3>
-        <p className="mt-1 text-sm text-slate-600">{who ? `You approve as ${who}. ` : ''}Your name, the time and this note are saved with the template.</p>
+        <p className="mt-1 text-sm text-slate-600">{who ? `You approve as ${who}. ` : ''}Your name, the time and this note are saved with the template. Changing the content later cancels the approval.</p>
         <label className="mt-4 block text-xs font-semibold text-slate-700">
           Approval note <span className="text-red-600">*</span>
           <textarea
