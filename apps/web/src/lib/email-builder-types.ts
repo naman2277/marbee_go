@@ -61,6 +61,10 @@ export type EmailBlockStyle = {
   highlight_color?: string;
   button_bg?: string;
   button_color?: string;
+  full_width?: boolean;
+  image_width?: number;
+  column_gap?: number;
+  vertical_align?: 'top' | 'middle' | 'bottom' | string;
 };
 
 export type EmailBlock = {

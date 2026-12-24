@@ -124,7 +124,7 @@ export function CustomerProfileTesterModal({
               <UserCheck className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-base font-extrabold text-slate-900">Tester Profile Dispatcher</h2>
+              <h2 className="text-base font-bold text-slate-900">Tester Profile Dispatcher</h2>
               <p className="text-xs text-slate-500">
                 Choose from your Customer Profile Testers to populate dummy variables, then deliver to your target inbox/phone.
               </p>
@@ -180,13 +180,13 @@ export function CustomerProfileTesterModal({
             {/* Left: Customer Tester Profiles List */}
             <div className="flex flex-col border-r border-slate-100 bg-slate-50/40 p-4 space-y-3 overflow-y-auto">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                   1. Select Tester Profile
                 </span>
                 <Link
                   to="/customers?tab=testers"
                   target="_blank"
-                  className="text-[10px] text-indigo-600 hover:underline font-bold"
+                  className="text-[11px] text-indigo-600 hover:underline font-semibold"
                 >
                   Manage Profiles ↗
                 </Link>
@@ -204,7 +204,7 @@ export function CustomerProfileTesterModal({
                     key={r.id}
                     type="button"
                     onClick={() => setFilterRule(r.id as any)}
-                    className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
                       filterRule === r.id
                         ? 'bg-indigo-600 text-white shadow-2xs'
                         : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
@@ -243,24 +243,24 @@ export function CustomerProfileTesterModal({
                     >
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2">
-                          <div className="flex h-7 w-7 items-center justify-center rounded-full bg-indigo-100 text-indigo-700 font-bold text-[11px]">
+                          <div className="flex h-7 w-7 items-center justify-center rounded-full bg-indigo-100 text-indigo-700 font-semibold text-[11px]">
                             {(prof.first_name || 'T').slice(0, 1)}
                             {(prof.last_name || '').slice(0, 1)}
                           </div>
                           <div>
-                            <p className="font-bold text-slate-900 text-xs">{prof.name || 'Test Profile'}</p>
-                            <p className="text-[10px] text-slate-400 font-mono">{prof.email || '—'}</p>
+                            <p className="font-semibold text-slate-900 text-xs">{prof.name || 'Test Profile'}</p>
+                            <p className="text-[11px] text-slate-400">{prof.email || '—'}</p>
                           </div>
                         </div>
                         <Badge
                           variant={prof.status === 'active' ? 'success' : 'default'}
-                          className="text-[9px]"
+                          className="text-[11px]"
                         >
                           {prof.loyalty_tier_name || 'Standard'}
                         </Badge>
                       </div>
 
-                      <div className="mt-2 grid grid-cols-2 gap-1 text-[10px] text-slate-500 border-t border-slate-100 pt-1.5">
+                      <div className="mt-2 grid grid-cols-2 gap-1 text-[11px] text-slate-500 border-t border-slate-100 pt-1.5">
                         <span>Points: <strong>{prof.loyalty_points_balance ?? 0}</strong></span>
                         <span>Order: <strong>{prof.order_id || '—'}</strong></span>
                       </div>
@@ -274,7 +274,7 @@ export function CustomerProfileTesterModal({
             <div className="flex flex-col p-6 space-y-5 overflow-y-auto bg-white">
               {/* Destination Config */}
               <div className="rounded-2xl border border-indigo-100 bg-indigo-50/50 p-4 space-y-3 text-xs">
-                <span className="font-bold text-indigo-950 flex items-center gap-1.5">
+                <span className="font-semibold text-indigo-950 flex items-center gap-1.5">
                   <Send className="h-4 w-4 text-indigo-600" />
                   2. Define Real Dispatch Destination
                 </span>
@@ -292,7 +292,7 @@ export function CustomerProfileTesterModal({
                         : setTesterPhone(e.target.value)
                     }
                     placeholder={channel === 'email' ? 'tester@company.com' : '+1 555-0100'}
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-900 focus:border-brand-500 focus:outline-none"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-900 focus:border-brand-500 focus:outline-none"
                   />
                   <p className="mt-1 text-[11px] text-slate-400">
                     The test communication is delivered to this contact, rendered with <strong>{selectedProfile.name}</strong>'s dummy attributes.
@@ -302,7 +302,7 @@ export function CustomerProfileTesterModal({
 
               {/* Resolved Token Preview */}
               <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-2.5 text-xs">
-                <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                <span className="font-semibold text-slate-800 flex items-center gap-1.5">
                   <Sparkles className="h-4 w-4 text-amber-500" />
                   Live Customer Profile Token Resolution
                 </span>

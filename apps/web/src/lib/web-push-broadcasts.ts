@@ -17,6 +17,8 @@ export type BroadcastFilter = {
   audience_id?: string;
   /** Subscriber (push.*) and customer rules, nested AND / OR; customer rules match known devices only. */
   conditions?: ConditionGroup;
+  /** The template it was started from, when that has suppression rules: the server applies them (SQL 231). */
+  template_id?: string;
   /** Devices to leave out (SQL 173); applied by the server in both the count and the send. */
   exclusions?: Pick<Exclusion, 'kind' | 'channels' | 'window'>[];
 };

@@ -122,7 +122,7 @@ export async function fetchWebPushRuntimeConfig(
 ): Promise<WebPushRuntimeConfig | null> {
   let query = supabase
     .from('channel_providers')
-    .select('id, config, credentials_encrypted, status, is_default')
+    .select('id, config, status, is_default')
     .eq('tenant_id', tenantId)
     .eq('environment', environment)
     .eq('channel', 'web_push');

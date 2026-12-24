@@ -131,7 +131,7 @@ export function RcsPreview({
 
         <div className="flex items-center justify-center gap-1 pt-1 text-[9px] font-medium text-slate-400">
           <BadgeCheck className="h-3 w-3 text-[#1a73e8]" />
-          Verified sender · falls back to {c.fallback?.channel?.toUpperCase() || 'SMS'}
+          Verified sender
         </div>
       </div>
     </PhoneFrame>

@@ -164,13 +164,15 @@ export function EmailTemplatePreview({
           {/* Body Content by Format */}
           <div className="bg-white min-h-[350px] max-h-[520px] overflow-y-auto p-5">
             {format === 'html' && (
-              <div
-                className="email-html-preview prose prose-sm max-w-none"
-                dangerouslySetInnerHTML={{
-                  __html:
+              // The email runs in a closed frame: its code can never reach this page.
+              <iframe
+                title="Email preview"
+                sandbox=""
+                className="h-[480px] w-full border-0 bg-white"
+                srcDoc={
                     content.html_body ||
-                    '<div style="text-align:center;padding:40px;color:#94a3b8;"><p style="font-size:14px;font-weight:600;">No HTML body designed yet</p><p style="font-size:12px;">Use Step 1 (Message & Content) to add blocks or write HTML.</p></div>',
-                }}
+                    '<div style="text-align:center;padding:40px;color:#94a3b8;"><p style="font-size:14px;font-weight:600;">No HTML body designed yet</p><p style="font-size:12px;">Use Step 1 (Message & Content) to add blocks or write HTML.</p></div>'
+                }
               />
             )}
 
@@ -180,14 +182,15 @@ export function EmailTemplatePreview({
                   <Zap className="h-3.5 w-3.5 text-amber-600" />
                   <span>AMP for Email (Interactive Dynamic Rendering)</span>
                 </div>
-                <div
-                  className="email-amp-preview prose prose-sm max-w-none"
-                  dangerouslySetInnerHTML={{
-                    __html:
+                <iframe
+                  title="AMP preview"
+                  sandbox=""
+                  className="h-[440px] w-full border-0 bg-white"
+                  srcDoc={
                       content.amp_html ||
                       content.html_body ||
-                      '<div style="text-align:center;padding:40px;color:#94a3b8;"><p style="font-size:14px;font-weight:600;">AMP content will compile from your visual blocks</p></div>',
-                  }}
+                      '<div style="text-align:center;padding:40px;color:#94a3b8;"><p style="font-size:14px;font-weight:600;">AMP content will compile from your visual blocks</p></div>'
+                  }
                 />
               </div>
             )}

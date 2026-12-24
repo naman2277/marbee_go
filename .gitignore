@@ -6,3 +6,4 @@ dist/
 *.log
 .DS_Store
 .supabase/
+tools/local-db/local-templates.json

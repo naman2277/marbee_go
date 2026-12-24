@@ -1,3 +1,4 @@
+import type { TemplateApproval } from './template-sending-model';
 import type { TemplateProviderApproval } from './template-provider-approval';
 import type { ResolvedWebPushPayload, WebPushAction } from './web-push-config';
 import { supabase } from './supabase';
@@ -5,6 +6,7 @@ import { toSchemaSlug } from './schema-slug';
 import { logAudit } from './audit';
 import type { EmailBlock, EmailGlobalTheme } from './email-builder-types';
 import { DEFAULT_EMAIL_THEME } from './email-builder-types';
+import { cleanEmailContent } from './html-safety';
 import {
   CONTENT_TEMPLATE_LIBRARY,
   CONTENT_TEMPLATE_LIBRARY_CATEGORIES,
@@ -41,6 +43,9 @@ export type EmailContent = {
   builder_state?: {
     theme?: EmailGlobalTheme;
     blocks?: EmailBlock[];
+    /** The AMP or plain-text version was written by hand, so block edits leave it alone. */
+    amp_custom?: boolean;
+    text_custom?: boolean;
     /** Review state written by the email studio. */
     approval_status?: string;
   };
@@ -135,6 +140,10 @@ export type ContentTemplateSettings = {
   language?: string;
   /** Selected BYOP sending account (channel_providers.id) — also used for test proofs. */
   provider_account_id?: string;
+  /** Suppression rules (suppression_rules.id) that sends with this template also apply; done by the server (SQL 231). */
+  suppression?: { rule_ids?: string[] };
+  /** Who approved it and why. The server fills in who and when (SQL 232). */
+  approval?: TemplateApproval;
 };
 
 /* ------------------------------------------------------------------ *
@@ -351,6 +360,9 @@ export function syncDeliveryFlatFields(
       const c = content as EmailContent;
       next.subject = c.subject;
       next.preheader = c.preheader ?? '';
+      // The email that was edited here is the one to use, not the template it came from.
+      next.html_body = c.html_body ?? '';
+      next.text_body = c.plain_text || c.text_body || '';
       break;
     }
     case 'sms': {
@@ -387,6 +399,25 @@ export function populateDeliveryFromTemplate(
   });
 }
 
+/** A Web Push template's message, including what older templates keep in their settings. */
+export function webPushTemplateContent(template: Pick<MarbeeContentTemplate, 'content' | 'settings'>): WebPushContent {
+  const c = (template.content ?? {}) as WebPushContent;
+  return {
+    ...c,
+    badge_url: c.badge_url || template.settings?.badge || '',
+    actions: c.actions?.length ? c.actions : (template.settings?.actions ?? []),
+  };
+}
+
+/** Buttons live in the content (the studio) or, in older templates, in the settings. */
+function webPushActions(list: WebPushContent['actions']): WebPushAction[] | undefined {
+  const actions = (list ?? [])
+    .filter((a) => a.title?.trim())
+    .slice(0, 2)
+    .map((a, i) => ({ action: a.action || `action_${i}`, title: a.title!.trim(), url: a.url?.trim() || undefined }));
+  return actions.length ? (actions as WebPushAction[]) : undefined;
+}
+
 export async function resolveWebPushDeliveryContent(
   config: Record<string, unknown>,
   defaults?: Partial<ResolvedWebPushPayload>,
@@ -411,6 +442,8 @@ export async function resolveWebPushDeliveryContent(
     if (!iconUrl) iconUrl = inline.icon_url?.trim() || undefined;
     if (!imageUrl) imageUrl = inline.image_url?.trim() || undefined;
     if (!badgeUrl) badgeUrl = inline.badge_url?.trim() || undefined;
+    if (!actions?.length) actions = webPushActions(inline.actions);
+    if (!ttlSeconds && inline.ttl_hours) ttlSeconds = inline.ttl_hours * 3600;
   }
   if (templateId) {
     const template = await fetchContentTemplateById(templateId);
@@ -424,15 +457,8 @@ export async function resolveWebPushDeliveryContent(
       if (!imageUrl) imageUrl = content.image_url?.trim() || undefined;
       if (!badgeUrl) badgeUrl = content.badge_url?.trim() || settings.badge?.trim() || undefined;
       if (!tag) tag = settings.tag?.trim() || undefined;
-      if (!actions?.length && settings.actions?.length) {
-        actions = settings.actions
-          .filter((a) => a.title)
-          .map((a, i) => ({
-            action: a.action ?? `action_${i}`,
-            title: a.title ?? 'Open',
-            url: a.url,
-          })) as WebPushAction[];
-      }
+      if (!actions?.length) actions = webPushActions(content.actions) ?? webPushActions(settings.actions);
+      if (!ttlSeconds && content.ttl_hours) ttlSeconds = content.ttl_hours * 3600;
     }
   }
 
@@ -485,6 +511,7 @@ export async function fetchContentTemplates(
 
 export async function fetchContentTemplateById(id: string): Promise<MarbeeContentTemplate | null> {
   const { data, error } = await supabase.from('content_templates').select('*').eq('id', id).maybeSingle();
+  if (error?.code === '22P02') return null;  // the address has no template id in it
   if (error) throw error;
   return data as MarbeeContentTemplate | null;
 }
@@ -509,6 +536,11 @@ async function resolveUniqueTemplateSlug(
   return `${baseSlug}-${n}`;
 }
 
+/** Pasted, imported or copied email code never reaches the database with scripts in it. */
+function cleanContent(channel: ContentChannel, content: TemplateContent): TemplateContent {
+  return channel === 'email' ? cleanEmailContent(content as EmailContent).content : content;
+}
+
 export async function createContentTemplate(
   tenantId: string,
   environment: string,
@@ -520,7 +552,8 @@ export async function createContentTemplate(
     library_template_id?: string;
   },
 ): Promise<{ template?: MarbeeContentTemplate; error?: string }> {
-  const baseSlug = toSchemaSlug(name);
+  // A name in Hindi or another script has no Latin letters for the short address: use the word template.
+  const baseSlug = toSchemaSlug(name) || (name.trim() && 'template');
   if (!baseSlug) return { error: 'Enter a valid template name' };
 
   // Slugs are unique per (tenant, environment). Reusing a template name is fine —
@@ -535,15 +568,15 @@ export async function createContentTemplate(
       name: name.trim(),
       slug,
       channel,
-      content: options?.content ?? emptyContentForChannel(channel),
-      settings: options?.settings ?? {},
+      content: cleanContent(channel, options?.content ?? emptyContentForChannel(channel)),
+      settings: { ...options?.settings, approval: undefined },  // a copy is a new draft that nobody approved
       status: 'draft',
       library_template_id: options?.library_template_id ?? null,
     })
     .select('*')
     .single();
 
-  if (error) return { error: error.message };
+  if (error) return { error: templateErrorText(error.message, error.code) };
 
   void logAudit({
     tenantId,
@@ -574,8 +607,108 @@ export async function updateContentTemplate(
   if (patch.settings != null) payload.settings = patch.settings;
   if (patch.status != null) payload.status = patch.status;
 
-  const { error } = await supabase.from('content_templates').update(payload).eq('id', id);
-  return error ? { error: error.message } : {};
+  const { data, error } = await supabase.from('content_templates').update(payload).eq('id', id).select('id');
+  if (error) return { error: templateErrorText(error.message, error.code) };
+  return data?.length ? {} : { error: NO_ROW_CHANGED };
+}
+
+const NO_ROW_CHANGED = 'Nothing was changed. The template was deleted, or your role cannot edit content.';
+
+/** Database messages in plain words. */
+export function templateErrorText(message: string, code?: string): string {
+  if (code === '42501' || /row-level security|permission denied/i.test(message)) return 'Your role cannot edit content. Ask a workspace admin for "Manage content".';
+  if (/failed to fetch|networkerror|load failed|network request failed/i.test(message)) return 'No connection to the server.';
+  return message;
+}
+
+/** The same data, whatever the key order (the database does not keep it). */
+export function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const x = a as Record<string, unknown>;
+  const y = b as Record<string, unknown>;
+  const keys = new Set([...Object.keys(x), ...Object.keys(y)]);
+  for (const k of keys) if (!sameJson(x[k], y[k])) return false;
+  return true;
+}
+
+export type SaveTemplateResult =
+  | { ok: true; template: MarbeeContentTemplate; removed: string[]; approvalCancelled: boolean }
+  | { ok: false; reason: 'conflict'; theirs: MarbeeContentTemplate }
+  | { ok: false; reason: 'deleted' | 'forbidden' | 'error'; message: string };
+
+/**
+ * Save only if nobody else saved since `base` was loaded. Two people editing the same template used to overwrite each
+ * other silently.
+ */
+export async function saveContentTemplate(
+  base: MarbeeContentTemplate,
+  patch: { name?: string; content?: TemplateContent; settings?: ContentTemplateSettings; status?: TemplateStatus },
+): Promise<SaveTemplateResult> {
+  const payload: Record<string, unknown> = {};
+  let removed: string[] = [];
+  if (patch.name?.trim()) payload.name = patch.name.trim();
+  if (patch.content) {
+    if (base.channel === 'email') {
+      const cleaned = cleanEmailContent(patch.content as EmailContent);
+      payload.content = cleaned.content;
+      removed = cleaned.removed;
+    } else payload.content = patch.content;
+  }
+  const was = normalizeTemplateStatus(base.status);
+  const approving = patch.status === 'approved' && was !== 'approved';
+  // An approval is for the content that was checked: other content cancels it (D-102; SQL 232 does the same on the server).
+  const changed = payload.content !== undefined && !sameJson(JSON.parse(JSON.stringify(payload.content)), JSON.parse(JSON.stringify(base.content ?? null)));
+  const cancelled = !approving && changed && (was === 'approved' || Boolean(base.settings?.approval));
+  const status = cancelled && was === 'approved' && (patch.status ?? was) === 'approved' ? 'in_review' : patch.status;
+  if (status) payload.status = status;
+  if (patch.settings || cancelled) {
+    const { approval, ...rest } = patch.settings ?? base.settings ?? {};
+    const kept = approving ? approval : cancelled ? undefined : base.settings?.approval;
+    payload.settings = kept ? { ...rest, approval: kept } : rest;
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('content_templates')
+      .update(payload)
+      .eq('id', base.id)
+      .eq('updated_at', base.updated_at)
+      .select('*');
+    if (error) {
+      const message = templateErrorText(error.message, error.code);
+      return { ok: false, reason: error.code === '42501' ? 'forbidden' : 'error', message };
+    }
+    let saved = data?.[0] as MarbeeContentTemplate | undefined;
+    if (!saved) {
+      const current = await fetchContentTemplateById(base.id);
+      if (!current) return { ok: false, reason: 'deleted', message: 'This template was deleted by someone else.' };
+      if (current.updated_at === base.updated_at) {
+        return { ok: false, reason: 'forbidden', message: 'Your role cannot edit content. Ask a workspace admin for "Manage content".' };
+      }
+      // An earlier save of ours may have arrived although its answer was lost.
+      const plain = (k: string, v: unknown) => (k === 'settings' && v ? { ...(v as object), approval: undefined } : v);  // the server completes the approval
+      const same = Object.entries(payload).every(([k, v]) =>
+        sameJson(JSON.parse(JSON.stringify(plain(k, v))), JSON.parse(JSON.stringify(plain(k, current[k as keyof MarbeeContentTemplate]) ?? null))));
+      if (!same) return { ok: false, reason: 'conflict', theirs: current };
+      saved = current;
+    }
+    if (status && status !== was) {
+      void logAudit({
+        tenantId: base.tenant_id,
+        environment: base.environment,
+        action: status === 'published' ? 'publish' : was === 'published' ? 'unpublish' : 'update',
+        resourceType: 'content_template',
+        resourceId: base.id,
+        resourceName: saved.name,
+        summary: `Status changed from ${was} to ${status}${cancelled ? ' (approval cancelled: the content was changed)' : ''}`,
+      });
+    }
+    return { ok: true, template: saved, removed, approvalCancelled: cancelled };
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String((e as { message?: string })?.message ?? e);
+    return { ok: false, reason: 'error', message: templateErrorText(message) };
+  }
 }
 
 export async function publishContentTemplate(
@@ -606,8 +739,28 @@ export async function publishContentTemplate(
 }
 
 export async function deleteContentTemplate(id: string): Promise<{ error?: string }> {
-  const { error } = await supabase.from('content_templates').delete().eq('id', id);
-  return error ? { error: error.message } : {};
+  const { data, error } = await supabase
+    .from('content_templates')
+    .delete()
+    .eq('id', id)
+    .select('id, name, channel, tenant_id, environment');
+  if (error) return { error: templateErrorText(error.message, error.code) };
+  const row = data?.[0] as Pick<MarbeeContentTemplate, 'id' | 'name' | 'channel' | 'tenant_id' | 'environment'> | undefined;
+  if (!row) {
+    // Already gone is what was asked for; still there means the role may not delete it.
+    const still = await fetchContentTemplateById(id).catch(() => null);
+    return still ? { error: 'Your role cannot delete templates.' } : {};
+  }
+  void logAudit({
+    tenantId: row.tenant_id,
+    environment: row.environment,
+    action: 'delete',
+    resourceType: 'content_template',
+    resourceId: row.id,
+    resourceName: row.name,
+    summary: `Deleted ${row.channel} template "${row.name}"`,
+  });
+  return {};
 }
 
 export function createFromLibraryItem(item: ContentTemplateLibraryItem, name?: string) {
@@ -622,9 +775,9 @@ export function createFromLibraryItem(item: ContentTemplateLibraryItem, name?: s
 
 export function extractTemplateVariables(content: TemplateContent): string[] {
   if (!content) return [];
-  const str = JSON.stringify(content);
-  const matches = str.match(/\{\{([a-zA-Z0-9_.-]+)\}\}/g) ?? [];
-  return Array.from(new Set(matches.map((m) => m.replace(/[{}]/g, '').trim())));
+  // Also tokens with spaces or a fallback: {{ first_name | default: "there" }}
+  const matches = JSON.stringify(content).matchAll(/\{\{\s*([a-zA-Z0-9_.-]+)\s*(?:[+-]\s*\d+\s*)?(?:\|[^{}]*)?\}\}/g);
+  return Array.from(new Set([...matches].map((m) => m[1])));
 }
 
 export async function duplicateContentTemplate(
@@ -632,7 +785,12 @@ export async function duplicateContentTemplate(
   tenantId: string,
   environment: string,
 ): Promise<{ template?: MarbeeContentTemplate; error?: string }> {
-  const original = await fetchContentTemplateById(id);
+  let original: MarbeeContentTemplate | null;
+  try {
+    original = await fetchContentTemplateById(id);
+  } catch (e) {
+    return { error: templateErrorText(e instanceof Error ? e.message : String((e as { message?: string })?.message ?? e)) };
+  }
   if (!original) return { error: 'Template not found' };
 
   let copyName = `${original.name} (Copy)`;
