@@ -219,12 +219,12 @@ await time('one more response', 1000, () => save(Fv, { customer: { email: 'one@v
 await time('leads page', 2000, () => as(UA, "SELECT leads_page($1,'production','{\"search\":\"person 777\"}',50,0)", [A]));
 
 // ---- rollback
-const lines = (n) => readFileSync(`supabase/sql/${{ 210: '210_form_studio', 211: '211_leads', 212: '212_form_public_access_closed', 213: '213_form_consent_box' }[n]}.sql`, 'utf8').split(/\r?\n/).filter((x) => x.startsWith('--ROLLBACK ')).map((x) => x.slice(11)).join('\n');
+const lines = (n) => readFileSync(`supabase/sql/${{ 210: '210_form_studio', 211: '211_leads', 212: '212_form_public_access_closed', 213: '213_form_consent_box', 214: '214_form_acceptance_fixes' }[n]}.sql`, 'utf8').split(/\r?\n/).filter((x) => x.startsWith('--ROLLBACK ')).map((x) => x.slice(11)).join('\n');
 const before = await one('SELECT count(*)::int FROM form_submissions');
-for (const n of [213, 212, 211, 210]) await db.exec(lines(n).replace(/SELECT cron\.unschedule[^;]*;/, ''));
+for (const n of [214, 213, 212, 211, 210]) await db.exec(lines(n).replace(/SELECT cron\.unschedule[^;]*;/, ''));
 ok(await one('SELECT count(*)::int FROM form_submissions') === before && (await q("SELECT 1 FROM pg_proc WHERE pronamespace='public'::regnamespace AND (proname LIKE 'form\\_\\_%' OR proname LIKE 'lead\\_%' OR proname LIKE 'leads\\_%' OR proname = 'form_save')")).length === 0, 'rollback keeps every response and leaves no function behind');
 await q("INSERT INTO form_submissions (form_id, tenant_id, environment, data) VALUES ($1,$2,'production','{}')", [F, A]);
 ok((await anon('SELECT id FROM forms')).length > 0, 'after rollback the old way works again');
-for (const n of [210, 211, 212, 213]) await db.exec(sqlFile(n));
+for (const n of [210, 211, 212, 213, 214, 214]) await db.exec(sqlFile(n));
 ok((await save(F, { customer: { email: 'again@c.test' } })).ok, 'and the scripts can be run again');
 done('forms and leads');

@@ -1466,6 +1466,20 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Security:** unchanged. The code runs in a closed frame without access to Marbee or the session; the server checks every answer.
 - **Cost:** none, no new library, no SQL. **Rollback:** revert the commit; forms already in HTML mode keep working in the earlier version, without the consent box.
 
+## D-099 · Forms: fixes after the acceptance test (2026-12-24)
+
+- **From:** the CTO's acceptance test of D-091 to D-098. SQL 214 (210 to 213 are not edited), `form-submit`, the visitor page. Each fix has a check that failed before it: `supabase/tests/functions/form-acceptance.test.mjs`.
+- **Trial workspaces:** their forms were closed to visitors (only `active` was let through). Now only a suspended workspace is closed, as everywhere else (`tenant_is_active`).
+- **Consent proof:** the signed token of an opened form now holds a code of the permission text, channels, subscriptions and policy link that were shown. When the author changes these meanwhile and the visitor ticked a box, nothing is saved: the page shows the new text, keeps the other answers and asks again. Nothing ticked: the response is saved without a consent text.
+- **Opt-out:** a yes to order messages no longer cancels a no to advertising.
+- **Leads:** "Agreed to marketing" (and its points) only when at least one marketing channel was really switched on. If the customer could be saved only in a second try, the lead learns it then.
+- **Uploads that are never sent:** per address 60 files an hour on a form and 200 MB a day on all forms; per form 1,000 files an hour and 1 GB a day. Above 512 MB each address gets at most 20 MB, so a few addresses cannot close a form for everybody. Sent files do not count.
+- **Delete for good:** also deletes the "form submitted" events of these responses, so audiences built on them change. The dialog and the automatic deletion setting say so.
+- **Speed of deleting:** measured with 200,000 pipeline runs and 200,000 events: about 310 ms per response without, 5 ms with the two new indexes.
+- **Shared addresses:** five people behind one address could send in a minute with a human check, the sixth was refused. New defaults per address: 60 a minute and 1,000 an hour with a human check, 20 and 200 without. Typing mistakes and the first half of the check only count towards five times that. A number set by the author still wins.
+- **Not changed, needs a decision:** see TD-46 (global consent) and TD-47 (suppression list).
+- **Cost:** none. **Rollback:** run 210, 211, 213 (then 212) again and the `--ROLLBACK` lines of 214; put back the earlier `form-submit`.
+
 ## D-100 · Template Studio: same layout, honest behaviour, safe content (2026-12-24)
 
 - **Asked by the founder:** keep the studio's layout, flow and features exactly as they are; make text, fonts and colours match Marbee; test every feature and fix what is broken. Inventory with before and now: `specs/2026-12-template-studio.md`.

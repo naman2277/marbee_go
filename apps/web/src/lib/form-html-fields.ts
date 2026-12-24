@@ -171,6 +171,8 @@ export type HtmlFormDocumentOptions = {
   selectedFieldName?: string;
   mapping?: FormSchemaMapping;
   texts?: HtmlTexts;
+  /** answers to put back, when the page has to be loaded anew */
+  values?: Record<string, unknown>;
 };
 
 function wrapHtmlFragment(body: string): string {
@@ -289,6 +291,19 @@ window.__marbeeCollect = function(root) {
 };
 `;
 
+const PUT_BACK_SCRIPT = `
+(function(values) {
+  document.querySelectorAll('input, textarea, select').forEach(function(el) {
+    var name = el.getAttribute('name') || el.getAttribute('id'), type = (el.getAttribute('type') || 'text').toLowerCase();
+    if (!name || ['submit','button','reset','file','image','password'].indexOf(type) >= 0) return;
+    var has = Object.prototype.hasOwnProperty.call(values, name), all = has ? [].concat(values[name]).map(String) : [];
+    if (type === 'checkbox' || type === 'radio') el.checked = all.indexOf(String(el.value || 'on')) >= 0;
+    else if (el.tagName === 'SELECT' && el.multiple) Array.from(el.options).forEach(function(o) { o.selected = all.indexOf(o.value) >= 0; });
+    else if (has) el.value = all.length > 1 ? all.shift() : all[0]; else return;
+    el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+})`;
+
 const SUBMIT_CAPTURE_SCRIPT = `${COLLECT}
 (function() {
   function collect(root) { return window.__marbeeCollect(root); }
@@ -315,6 +330,9 @@ export function buildHtmlFormDocument(html: string, options: HtmlFormDocumentOpt
   const off = [!options.texts?.consentText && '[data-marbee-consent]', !options.texts?.privacyUrl && '[data-marbee-privacy]'].filter(Boolean);
   if (off.length && html.includes('data-marbee-')) doc = injectBeforeBodyEnd(doc, `<style>${off.join(', ')} { display: none !important; }</style>`);
   if (html.includes('data-show-if') && !options.canvasMode) doc = injectBeforeBodyEnd(doc, `<script>${COLLECT}${SHOW_IF_SCRIPT}</script>`);
+
+  // As data inside a script: no "<" may end it early.
+  if (options.values && !options.canvasMode) doc = injectBeforeBodyEnd(doc, `<script>${PUT_BACK_SCRIPT}(${JSON.stringify(options.values).replace(/</g, '\\u003c').replace(/\u2028|\u2029/g, ' ')});</script>`);
 
   const scripts: string[] = [RESIZE_SCRIPT];
   if (options.canvasMode) scripts.push(CANVAS_INTERACTION_SCRIPT);

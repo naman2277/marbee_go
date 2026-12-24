@@ -10,7 +10,7 @@ import type { FormField, FormSchemaMapping, MarbeeForm } from '@/lib/forms';
 import { DEFAULT_FORM_THEME, FORM_THEME_PRESETS, radiusClass } from '@/lib/form-design';
 import { getFieldMappingLabel, isFieldMapped } from '@/lib/form-mapping';
 import { buildHtmlFormDocument, countDetectedHtmlFields } from '@/lib/form-html-fields';
-import { newChallenge, sendForm, uploadFormFile, type Challenge, type FormSession } from '@/lib/form-public';
+import { formOf, newChallenge, sendForm, uploadFormFile, type Challenge, type FormSession } from '@/lib/form-public';
 import { applicableFields, captchaSetup, checkAnswer, checkForm, CONSENT_BOX, fileType, isLayoutType, privacyNotice, safeLink, safeRedirect, withConsentBox, MAX_FILE_MB } from '../../../../../supabase/functions/_shared/form-rules';
 
 type Props = {
@@ -51,7 +51,9 @@ function startValues(fields: FormField[]): Values {
   return out;
 }
 
-export function FormPreview({ form, preview, session, embedded, mappingMode, mapping, onMapField }: Props) {
+export function FormPreview({ form: opened, preview, session, embedded, mappingMode, mapping, onMapField }: Props) {
+  // The author changed the permission text while this page was open: the new form, with the answers kept.
+  const [newer, setNewer] = useState<{ form: MarbeeForm; ask: string[]; keep: Values } | null>(null), form = newer?.form ?? opened;
   const settings = form.settings, uid = useId(), live = Boolean(session) && !preview;
   // A visitor gets the box from the server; the test view builds the same one here.
   const { data: brand } = useFormBrand(form.tenant_id, form.environment, !live && !mappingMode);
@@ -124,6 +126,13 @@ export function FormPreview({ form, preview, session, embedded, mappingMode, map
     const i = steps.findIndex((s) => s.fields.some((f) => f.name === list[0].field)); if (i >= 0) setStep(i);
     focusField(list[0].field);
   };
+  // Show the changed permission: on its page, in view.
+  useEffect(() => {
+    if (!newer) return;
+    const i = steps.findIndex((s) => s.fields.some((f) => newer.ask.includes(f.name)));
+    if (i >= 0) { setStep(i); focusField(steps[i].fields.find((f) => newer.ask.includes(f.name))!.name); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per change of the form, not of every answer
+  }, [newer]);
   const goTo = (i: number) => { setStep(i); setProblem(''); requestAnimationFrame(() => { top.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }); top.current?.focus({ preventScroll: true }); }); };
 
   const finish = useCallback((message: string | null | undefined, redirect: string | null | undefined) => {
@@ -156,6 +165,10 @@ export function FormPreview({ form, preview, session, embedded, mappingMode, map
         if (r.status === 200) { finish(r.message, r.redirect); return; }
         if (r.code === 'session' && r.token) { token.current = r.token; await new Promise((ok) => setTimeout(ok, 1200)); continue; }
         if (r.code === 'too_fast' && r.wait) { await new Promise((ok) => setTimeout(ok, Math.min(r.wait! + 100, 20_000))); continue; }
+        if (r.code === 'consent_changed' && r.form && r.token) {
+          const ask = r.ask ?? [], keep = Object.fromEntries(Object.entries(data).filter(([x]) => !ask.includes(x)));
+          token.current = r.token; setHeld(null); setValues(keep); setNewer({ form: formOf(r.form), ask, keep }); setProblem(r.error ?? ''); break;
+        }
         if (r.challenge) {
           const first = !now; now = r.challenge; setChallenge(r.challenge);
           await new Promise((ok) => setTimeout(ok, 60)); // the check appears on the page
@@ -199,8 +212,8 @@ export function FormPreview({ form, preview, session, embedded, mappingMode, map
   };
   const dropFile = (f: FormField) => (id: string) => { setFiles((x) => ({ ...x, [f.name]: (x[f.name] ?? []).filter((y) => y.id !== id) })); setValues((x) => ({ ...x, [f.name]: ((x[f.name] as string[]) ?? []).filter((y) => y !== id) })); };
 
-  const doc = useMemo(() => (html ? buildHtmlFormDocument(html, { formTitle: form.name, formDescription: settings.description ?? '', submitMode: true, texts: { consentText: permission?.placeholder, consentDetails: permission?.help_text, policy: (live ? settings.privacy?.policy : brand?.policy_text) ?? '', privacyText: notice.text, privacyUrl: notice.url } }) : ''),
-    [html, form.name, settings.description, permission?.placeholder, permission?.help_text, live, settings.privacy?.policy, brand?.policy_text, notice.text, notice.url]);
+  const doc = useMemo(() => (html ? buildHtmlFormDocument(html, { formTitle: form.name, formDescription: settings.description ?? '', submitMode: true, values: newer?.keep, texts: { consentText: permission?.placeholder, consentDetails: permission?.help_text, policy: (live ? settings.privacy?.policy : brand?.policy_text) ?? '', privacyText: notice.text, privacyUrl: notice.url } }) : ''),
+    [html, newer, form.name, settings.description, permission?.placeholder, permission?.help_text, live, settings.privacy?.policy, brand?.policy_text, notice.text, notice.url]);
 
   const alert = problem && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-800">{problem}</p>;
   const done = (

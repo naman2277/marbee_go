@@ -6,7 +6,7 @@ import { fetchGlobalVariables, listEncryptionKeys } from '@/lib/global-variables
 import { CAPTCHA_PROVIDERS, DIFFICULTY_LABEL, type BotProtectionConfig, type CaptchaDifficulty, type CaptchaTrigger, type InjectionAction, type InputHardeningConfig } from '@/lib/form-security';
 import { fetchSecurityReport, NON_INPUT_FIELD_TYPES, type FormSettings, type MarbeeForm } from '@/lib/forms';
 import { PersonDataTool } from '@/components/forms/PersonDataTool';
-import { captchaSetup, safeRedirect } from '../../../../../../supabase/functions/_shared/form-rules';
+import { captchaSetup, safeRedirect, visitorLimits } from '../../../../../../supabase/functions/_shared/form-rules';
 import { withCaptcha } from './StudioThemePanel';
 import { FormConsentSettings } from './FormConsentSettings';
 
@@ -51,7 +51,7 @@ function ListField({ value, onChange, ...rest }: { value?: string[]; onChange: (
 const localTime = (iso?: string) => { if (!iso) return ''; const d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16); };
 const numberOr = (v: string) => (v === '' ? undefined : Number(v));
 
-const REASONS: Record<string, string> = { saved: 'Saved', answers: 'Answers not complete', limit: 'Too many from one network', robot: 'Trap field filled (robot)', too_fast: 'Too fast', captcha_needed: 'Human check not done yet', captcha_wrong: 'Human check wrong', captcha_expired: 'Human check too old', captcha_used: 'Human check used twice', captcha_setup: 'Captcha keys missing or wrong', captcha_down: 'Captcha service not reachable', session: 'Page open too long', blocked: 'Blocked address', origin: 'Website not allowed', attack: 'Suspicious text', duplicate: 'Same answers again', already_answered: 'Already answered', full: 'Form full', throwaway: 'Throwaway email', files: 'Files missing', sign_in: 'Not signed in', server: 'Error on our side', unknown: 'Not finished' };
+const REASONS: Record<string, string> = { saved: 'Saved', answers: 'Answers not complete', limit: 'Too many from one network', robot: 'Trap field filled (robot)', too_fast: 'Too fast', captcha_needed: 'Human check not done yet', captcha_wrong: 'Human check wrong', captcha_expired: 'Human check too old', captcha_used: 'Human check used twice', captcha_setup: 'Captcha keys missing or wrong', captcha_down: 'Captcha service not reachable', session: 'Page open too long', blocked: 'Blocked address', origin: 'Website not allowed', attack: 'Suspicious text', duplicate: 'Same answers again', already_answered: 'Already answered', full: 'Form full', throwaway: 'Throwaway email', files: 'Files missing', consent_changed: 'Permission text had changed, asked again', sign_in: 'Not signed in', server: 'Error on our side', unknown: 'Not finished' };
 
 type Props = { form: MarbeeForm; settings: FormSettings; onChange: (patch: Partial<FormSettings>) => void; canEdit: boolean; tenantId: string; environment: string; mappingContent?: ReactNode; mappingStale?: boolean };
 
@@ -209,8 +209,8 @@ export function FormSettingsPage({ form, settings: s, onChange, canEdit, tenantI
               <div className="mt-5 grid gap-4 sm:grid-cols-2">
                 <Field label="Fastest time (seconds)" hint="Faster than this is a robot.">{count(bot.min_fill_seconds, (n) => setBot({ min_fill_seconds: n }), '1')}</Field>
                 <Field label="Page may stay open (seconds)" hint="Later the page renews itself; answers are kept.">{count(bot.max_fill_seconds, (n) => setBot({ max_fill_seconds: n }), '86400', 60)}</Field>
-                <Field label="Per visitor and minute">{count(bot.rate_limit_per_minute, (n) => setBot({ rate_limit_per_minute: n }), '10', 1)}</Field>
-                <Field label="Per visitor and hour" hint="An office or college shares one address: choose a higher number there.">{count(bot.rate_limit_per_hour, (n) => setBot({ rate_limit_per_hour: n }), '100', 1)}</Field>
+                <Field label="Per visitor and minute">{count(bot.rate_limit_per_minute, (n) => setBot({ rate_limit_per_minute: n }), String(visitorLimits(captchaSetup(s as Record<string, unknown>).provider).minute), 1)}</Field>
+                <Field label="Per visitor and hour" hint="Everybody in an office or on a mobile network can share one address, so do not go too low.">{count(bot.rate_limit_per_hour, (n) => setBot({ rate_limit_per_hour: n }), String(visitorLimits(captchaSetup(s as Record<string, unknown>).provider).hour), 1)}</Field>
                 <Field label="Per visitor and day">{count(bot.rate_limit_per_day, (n) => setBot({ rate_limit_per_day: n }), 'No limit', 1)}</Field>
                 <Field label="Same answers again (minutes)" hint="Refuses an identical response in this time. A double click never counts twice, also without this.">{count(bot.duplicate_window_minutes, (n) => setBot({ duplicate_window_minutes: n }), 'Off')}</Field>
               </div>
@@ -254,7 +254,7 @@ export function FormSettingsPage({ form, settings: s, onChange, canEdit, tenantI
               <Head title="Data and privacy" text="What you tell visitors, and how long you keep their answers." />
               <Field label="Link to your privacy notice" hint="Only for this form. Empty: the policy of your brand is used (Consent and lists). Law in India (DPDP) and the EU (GDPR) asks for one." error={s.privacy?.notice_url && !/^https?:\/\//i.test(s.privacy.notice_url) ? 'The address must start with https://' : undefined}>{(id) => <input id={id} type="url" value={s.privacy?.notice_url ?? ''} onChange={(e) => set('privacy', { ...s.privacy, notice_url: e.target.value.trim() })} className={input} placeholder="https://example.com/privacy" />}</Field>
               <Field label="Short text above the button">{(id) => <textarea id={id} rows={2} value={s.privacy?.notice_text ?? ''} onChange={(e) => set('privacy', { ...s.privacy, notice_text: e.target.value })} className={input} placeholder="We use your details only to answer your request." />}</Field>
-              <Field label="Delete responses after (days)" hint="Every night, with their files. Leads, customers and rows in your own table stay. Empty: keep.">{count(s.retention_days, (n) => set('retention_days', n), 'Keep', 1)}</Field>
+              <Field label="Delete responses after (days)" hint="Every night, with their files and their “form submitted” events, so audiences built on those events change too. Leads, customers and rows in your own table stay. Empty: keep.">{count(s.retention_days, (n) => set('retention_days', n), 'Keep', 1)}</Field>
               <Note>The visitor's IP address and browser are never stored with a response. For the limits, a code of the address is kept for a short time; it cannot be turned back into the address.</Note>
               {real && <PersonDataTool tenantId={tenantId} environment={environment} />}
             </div>

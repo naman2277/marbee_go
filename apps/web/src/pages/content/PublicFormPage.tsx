@@ -3,8 +3,8 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import { FormPreview } from '@/components/forms/FormPreview';
-import { fetchFormByAddress, isFormId, parseFormFields, parseFormSettings, type MarbeeForm } from '@/lib/forms';
-import { openForm, type FormReply } from '@/lib/form-public';
+import { fetchFormByAddress, isFormId, type MarbeeForm } from '@/lib/forms';
+import { formOf, openForm, type FormReply } from '@/lib/form-public';
 
 type Opened = { form?: MarbeeForm; reply: FormReply };
 
@@ -22,7 +22,7 @@ export function PublicFormPage() {
     queryFn: async () => {
       if (preview) { const form = await fetchFormByAddress(slug, tenantId, environment).catch(() => null); return { form: form ?? undefined, reply: { status: form ? 200 : 403, code: 'preview', error: 'Please sign in to Marbee first to try a form that is not published.' } }; }
       const reply = await openForm(slug, tenantId, environment);
-      return { reply, form: reply.form ? { ...reply.form, fields: parseFormFields(reply.form.fields), schema_mapping: {}, settings: parseFormSettings(reply.form.settings) } : undefined };
+      return { reply, form: reply.form ? formOf(reply.form) : undefined };
     },
   });
 
