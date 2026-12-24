@@ -139,6 +139,7 @@ export function DeliveryConfigModal({
       creation_mode: 'scratch',
       content_template_id: null,
       content_template_name: null,
+      delivery_content: null,
       html_body: '',
       body: '',
       blocks: [],

@@ -1465,3 +1465,35 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Not possible in code:** file upload (the author is asked first), pages one after another, progress bar and resume.
 - **Security:** unchanged. The code runs in a closed frame without access to Marbee or the session; the server checks every answer.
 - **Cost:** none, no new library, no SQL. **Rollback:** revert the commit; forms already in HTML mode keep working in the earlier version, without the consent box.
+
+## D-100 · Template Studio: same layout, honest behaviour, safe content (2026-12-24)
+
+- **Asked by the founder:** keep the studio's layout, flow and features exactly as they are; make text, fonts and colours match Marbee; test every feature and fix what is broken. Inventory with before and now: `specs/2026-12-template-studio.md`.
+- **Saving is real.** One save path for all studios: automatic for drafts, by hand for published templates. A failed save is shown and tried again; leaving with unsaved edits asks first. If a colleague saved in between, the second person chooses which version to keep (compared on the last-changed time, no new column).
+- **One font everywhere.** Inter came from Google Fonts; when Google was slow or blocked, every page (not only Templates) was drawn in the Windows system font. This was reproduced by blocking Google. Inter is now served by the app (`apps/web/public/fonts`, OFL licence, 48 KB for Latin text), which also means visitors' addresses no longer go to Google for it. Templates use the page width, weights and buttons of Journeys.
+- **Nothing is faked.** Web Push tests go through the workspace's own channel. Email, SMS, WhatsApp and RCS say that sending is not connected. Provider approval is a record the marketer keeps, not an application. Made-up sender names, numbers and test sends are gone.
+- **The email is what the canvas shows.** Settings that only changed the canvas now reach the email. Saved templates keep their content; opening one does not change it.
+- **Safe content.** Scripts, event code and unsafe links are removed when an email is saved and again when it is shown. Whole emails are previewed in a frame that cannot reach Marbee.
+- **Who may edit.** Script 230 limits creating, changing and deleting templates to roles with "Manage content"; the screens follow the same rule. Everybody can still read and use templates.
+- **Rejected:** folders for templates (never existed; outside the fixed limit); locking a template while somebody has it open (locks get stuck).
+- **Cost:** none. **Rollback:** revert the merge; script 230 has its own rollback lines. No data changes. **Priority:** P0.
+- **Tests:** `template-studio.test.ts`, `email-renderer.test.ts`, `230_template_edit_permission.test.mjs`, `specs/2026-12-template-test-report.md`.
+
+## D-101 · Templates choose their sending account and suppression rules (2026-12-24)
+
+- **Asked by the founder** (screenshots of the Email Studio settings): a dropdown with the configured sending accounts that fills in the sender; and per template, which suppression rules to apply, the same in every studio.
+- **Verdict: APPROVE.** Both use what exists: accounts from Settings > Channels, rules from Subscriptions > Suppression rules (D-056). No second rule system.
+- **A template can only be stricter.** A ticked rule leaves people out also when it is off for the workspace or the workspace is on "Recording only", because somebody chose it on purpose for this message. A template cannot let anybody through whom another rule stops. "Once per person" and the exclusion list are always on.
+- **Enforced on the server** by `sql/231`: campaigns (when the delivery is prepared) and Web Push broadcasts (in both the count and the send). It adds one line to three installed functions instead of copying them, and stops if they are not as expected. The current template counts, so ticking a rule also works for the next run of an existing campaign. No function deploy.
+- **Honest limits.** Email, SMS, WhatsApp and RCS choices are saved and shown as "not switched on yet". Without `sql/231` the app says so and a broadcast with such a template cannot be sent. Journeys write their push in the journey itself and use no templates.
+- **Header and sender, asked by the founder the same day:** the channel studios show the status as a progress bar (finished steps green with a tick) and have the Email Studio's status menu beside "Save & publish". The account in use has a green tick; it says "Live" for Web Push and "Configured" for channels that cannot send yet. Sender details are read-only; a switch, with a warning first, allows editing until the template is closed. The lock prevents mistakes, it is not a permission.
+- **Keys stay out:** the dropdown reads name and sender only, never the credentials column.
+- **Cost:** none. **Rollback:** the two function lines at the top of `sql/231`. **Priority:** P1. **Tests:** `231_template_suppression_rules.test.mjs`, `template-sending.test.ts`.
+
+## D-102 · Approving a template needs a note (2026-12-24)
+
+- **Asked by the founder:** a mandatory note when a template is approved, showing who approved it.
+- **Verdict: APPROVE.** The studios ask for 3 to 500 characters. With `sql/232` the server refuses an approval without a note and writes who and when itself, so neither can be made up or changed later. Copies start without an approval.
+- **Changing the content cancels the approval** (founder's decision, same day). An approved template whose content changes goes back to "In review" without its note, in the app and in `sql/232`. Renaming it or changing its settings (account, suppression rules) does not. A published template stays published, because campaigns use it, but loses the old note.
+- **Not included (P2):** requiring approval before publishing, a second person as approver, and a history of all approvals (the audit log has each status change).
+- **Order:** new app first, then `sql/232`; the older app has no box for the note. **Rollback:** two lines at the top of `sql/232`. **Cost:** none. **Priority:** P1.

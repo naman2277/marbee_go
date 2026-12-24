@@ -8,7 +8,7 @@ import { PushDevicePreview } from '@/components/channels/PushDevicePreview';
 import { fetchSourceColumns, visibleColumns, type UpstreamSource } from '@/lib/push-columns';
 import { browserTimeZone, timeZones, tokenProblems } from '@/lib/push-personalization-ui';
 import { fetchChannelProviders } from '@/lib/channel-providers';
-import { fetchContentTemplates, templateStatusMeta, type WebPushContent } from '@/lib/content-templates';
+import { fetchContentTemplates, templateStatusMeta, webPushTemplateContent } from '@/lib/content-templates';
 
 /*
  * Web Push Send step (action_push): pick the configured Web Push channel and, optionally, a Web Push
@@ -180,8 +180,11 @@ export function SendPushActivityConfigurator({
     }
     const t = templates.find((x) => x.id === id);
     if (!t) return;
-    const c = (t.content ?? {}) as WebPushContent;
+    const c = webPushTemplateContent(t);
+    // The template's own sending account, while it is still connected.
+    const account = activeProviders.find((p) => p.id === t.settings?.provider_account_id);
     patch({
+      ...(account ? { provider_id: account.id, provider_name: account.name } : {}),
       content_template_id: t.id,
       template_name: t.name,
       title: c.title ?? '',
@@ -200,8 +203,9 @@ export function SendPushActivityConfigurator({
   const editedFromTemplate = Boolean(
     selectedTemplate &&
       (() => {
-        const c = (selectedTemplate.content ?? {}) as WebPushContent;
-        return d.title !== (c.title ?? '') || d.body !== (c.body ?? '') || d.icon !== (c.icon_url ?? '') || d.image !== (c.image_url ?? '') || d.url !== (c.action_url ?? '') || d.badge !== (c.badge_url ?? '');
+        const c = webPushTemplateContent(selectedTemplate);
+        return d.title !== (c.title ?? '') || d.body !== (c.body ?? '') || d.icon !== (c.icon_url ?? '') || d.image !== (c.image_url ?? '') || d.url !== (c.action_url ?? '') || d.badge !== (c.badge_url ?? '')
+          || JSON.stringify(readActions(config.actions)) !== JSON.stringify(readActions(c.actions)) || readTtl(config.ttl_hours) !== readTtl(c.ttl_hours) || (config.require_interaction === true) !== (c.require_interaction === true);
       })(),
   );
 

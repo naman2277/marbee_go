@@ -2,7 +2,7 @@
 
 Ready for the check on dev. Nothing was run on a live project. Branch `claude/form-lead-studio-e8e377`.
 
-**Done:** public forms go through one checked server function; captcha works; uploads, consent, limits, retries, person export and deletion; new Leads module; rebuilt screens, phone layout. Plan: `specs/2026-12-form-lead-studio.md`. Tests: `specs/2026-12-form-lead-test-report.md`. Decisions D-091 to D-094.
+**Done:** public forms go through one checked server function; captcha works; uploads, consent, limits, retries, person export and deletion; new Leads module; rebuilt screens, phone layout. Plan: `specs/2026-12-form-lead-studio.md`. Tests: `specs/2026-12-form-lead-test-report.md`. Decisions D-091 to D-098.
 
 ## Steps for the founder, in this order
 
@@ -25,6 +25,7 @@ Ready for the check on dev. Nothing was run on a live project. Branch `claude/fo
 - [ ] A file can be sent and opened from the response
 - [ ] A consent box is empty at first; the ticked text shows on the response
 - [ ] Tick the box above the button: the customer shows the channels, the service and the audience
+- [ ] Build, HTML: edit the code of a test form, publish it, send it from a phone (D-098)
 - [ ] A form taken offline says that it is closed
 - [ ] A journey that starts with the form gets the person
 - [ ] Each form that collects personal data has a privacy notice link (Settings) and a retention time

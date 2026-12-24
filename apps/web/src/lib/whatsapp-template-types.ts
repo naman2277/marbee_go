@@ -69,7 +69,8 @@ export function normalizeWhatsAppContent(raw: WhatsAppContent): WhatsAppContent 
 
   let template_format: WhatsAppTemplateFormat = raw.template_format ?? 'standard';
   if (raw.carousel_cards?.length) template_format = 'carousel';
-  else if (raw.category === 'AUTHENTICATION' || buttons.some((b) => b.type === 'COPY_CODE')) {
+  else if (raw.category === 'AUTHENTICATION' || (!raw.template_format && buttons.some((b) => b.type === 'COPY_CODE'))) {
+    // A copy-code button alone does not make it a login code: offers use one too.
     template_format = 'authentication';
   }
 

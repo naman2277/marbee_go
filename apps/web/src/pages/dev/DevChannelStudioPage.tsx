@@ -66,6 +66,7 @@ export function DevChannelStudioPage() {
     CHANNELS.includes(initial) ? initial : 'whatsapp',
   );
   const [content, setContent] = useState<TemplateContent>(() => SEED[channel]);
+  const [status, setStatus] = useState<MarbeeContentTemplate['status']>('draft');
   const [settings, setSettings] = useState<ContentTemplateSettings>({ from_name: 'Marbee Business', sender_id: 'MARBEE' });
 
   const template = useMemo<MarbeeContentTemplate>(
@@ -78,11 +79,11 @@ export function DevChannelStudioPage() {
       channel,
       content,
       settings,
-      status: 'draft',
+      status,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     }),
-    [channel, content, settings],
+    [channel, content, settings, status],
   );
 
   const switchChannel = (c: Exclude<ContentChannel, 'email'>) => {
@@ -115,7 +116,10 @@ export function DevChannelStudioPage() {
           settings={settings}
           onChangeContent={setContent}
           onChangeSettings={setSettings}
-          onSave={() => {}}
+          onSave={async (next) => {
+            if (next) setStatus(next as MarbeeContentTemplate['status']);
+            return true;
+          }}
           onBack={() => {
             window.location.href = '/';
           }}

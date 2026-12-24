@@ -1,5 +1,7 @@
+import { useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import type { WebPushContent } from '@/lib/content-templates';
+import { PUSH_LIMITS, pushTtlHours } from '@/lib/template-checks';
 import {
   AddButton,
   CharMeter,
@@ -15,12 +17,14 @@ type Props = {
   onChange: (next: WebPushContent) => void;
 };
 
-const TITLE_MAX = 60;
-const BODY_MAX = 160;
+const TITLE_MAX = PUSH_LIMITS.title;
+const BODY_MAX = PUSH_LIMITS.body;
 
 export function WebPushComposer({ content, onChange }: Props) {
   const patch = (p: Partial<WebPushContent>) => onChange({ ...content, ...p });
   const actions = content.actions ?? [];
+  // Typed freely, corrected when the field is left.
+  const [ttl, setTtl] = useState<string | null>(null);
 
   return (
     <div className="space-y-4">
@@ -57,16 +61,17 @@ export function WebPushComposer({ content, onChange }: Props) {
       <StudioSection
         title="Action buttons"
         description="Up to 2. Rendered on Chrome desktop and Android."
-        right={<span className="text-[10px] font-bold text-slate-400">{actions.length}/2</span>}
+        right={<span className="text-[11px] font-semibold text-slate-500">{actions.length}/2</span>}
       >
         {actions.map((a, i) => (
-          <div key={i} className="rounded-xl border border-slate-200 bg-slate-50/60 p-2.5">
+          <div key={i} className="rounded-lg border border-slate-200 bg-slate-50/60 p-2.5">
             <div className="mb-2 flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-600">Button {i + 1}</span>
+              <span className="text-xs font-semibold text-slate-600">Button {i + 1}</span>
               <button
                 type="button"
                 onClick={() => patch({ actions: actions.filter((_, x) => x !== i) })}
-                className="rounded-lg p-1 text-rose-500 transition hover:bg-rose-50"
+                aria-label={`Remove button ${i + 1}`}
+                className="rounded-lg p-1 text-red-500 transition hover:bg-red-50"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
@@ -88,7 +93,7 @@ export function WebPushComposer({ content, onChange }: Props) {
         ))}
         {actions.length < 2 && (
           <AddButton
-            onClick={() => patch({ actions: [...actions, { action: `a${actions.length + 1}`, title: '', url: '' }] })}
+            onClick={() => patch({ actions: [...actions, { action: ['a1', 'a2'].find((x) => !actions.some((a) => a.action === x)) ?? 'a1', title: '', url: '' }] })}
             label="Add button"
           />
         )}
@@ -104,10 +109,14 @@ export function WebPushComposer({ content, onChange }: Props) {
         <Field label="Time to live (hours)" hint="drop if undelivered after">
           <TextInput
             type="number"
-            min={1}
-            max={168}
-            value={content.ttl_hours ?? 24}
-            onChange={(e) => patch({ ttl_hours: Number(e.target.value) || 24 })}
+            min={PUSH_LIMITS.ttlMin}
+            max={PUSH_LIMITS.ttlMax}
+            value={ttl ?? String(content.ttl_hours ?? 24)}
+            onChange={(e) => {
+              setTtl(e.target.value);
+              if (e.target.value) patch({ ttl_hours: pushTtlHours(e.target.value) });
+            }}
+            onBlur={() => setTtl(null)}
           />
         </Field>
       </StudioSection>

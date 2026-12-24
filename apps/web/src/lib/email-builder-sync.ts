@@ -1,27 +1,35 @@
 import type { EmailBlock } from './email-builder-types';
+import { inlineHtml } from './html-safety.ts';
 
 /**
  * Intelligent HTML to Plain Text Converter
  * Strips HTML formatting, converts headings to title cases, links to [Text] (url),
  * list items to bullets, and cleans whitespace.
  */
+/** Capitals for a heading, leaving {{tokens}}, tags and entities as they are. */
+const headingCaps = (s: string) =>
+  s.trim().replace(/\{\{[^{}]*\}\}|<[^>]*>|&[a-z#0-9]+;|[^{<&]+|[{<&]/gi, (part) => (/^(?:\{\{|<|&)/.test(part) ? part : part.toUpperCase()));
+
 export function convertHtmlToPlainText(html: string): string {
   if (!html || !html.trim()) return '';
 
   // 1. Remove style and script tags with content
   let text = html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<title[^>]*>[\s\S]*?<\/title>/gi, '')
     .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
     .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
     .replace(/<noscript[^>]*>[\s\S]*?<\/noscript>/gi, '');
 
   // 2. Format headings (H1, H2, H3)
-  text = text.replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, (_, content) => `\n\n${content.trim().toUpperCase()}\n================================\n`);
-  text = text.replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, (_, content) => `\n\n${content.trim().toUpperCase()}\n--------------------------------\n`);
+  text = text.replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, (_, content) => `\n\n${headingCaps(content)}\n================================\n`);
+  text = text.replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, (_, content) => `\n\n${headingCaps(content)}\n--------------------------------\n`);
   text = text.replace(/<h[3-6][^>]*>([\s\S]*?)<\/h[3-6]>/gi, (_, content) => `\n\n${content.trim()}\n`);
 
   // 3. Format links: <a href="url">Label</a> -> Label (url)
   text = text.replace(/<a\s+[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, href, label) => {
     const cleanLabel = label.replace(/<[^>]*>/g, '').trim();
+    if (href === '#') return cleanLabel;
     if (!cleanLabel || cleanLabel === href) return href;
     return `${cleanLabel} (${href})`;
   });
@@ -36,6 +44,7 @@ export function convertHtmlToPlainText(html: string): string {
   text = text.replace(/<hr[^>]*>/gi, '\n--------------------------------\n');
   text = text.replace(/<br\s*\/?>/gi, '\n');
   text = text.replace(/<\/p>/gi, '\n\n');
+  text = text.replace(/<\/t[dh]>/gi, ' ');
   text = text.replace(/<\/div>/gi, '\n');
   text = text.replace(/<\/tr>/gi, '\n');
 
@@ -106,10 +115,10 @@ export function validateAmpEmailCode(ampCode: string): AmpValidationResult {
   }
 
   // 3. Check for AMP boilerplate style
-  const hasBoilerplate = /<style\s+amp-boilerplate>/i.test(ampCode) || /amp-boilerplate/i.test(ampCode);
+  const hasBoilerplate = /<style\s+amp4?(?:email)?-boilerplate/i.test(ampCode);
   if (!hasBoilerplate) {
     errors.push({
-      message: 'Missing mandatory <style amp-boilerplate> tag in <head>.',
+      message: 'Missing <style amp4email-boilerplate> tag in <head>.',
       severity: 'warning',
     });
   }
@@ -145,7 +154,7 @@ export function validateAmpEmailCode(ampCode: string): AmpValidationResult {
   return {
     isValid: errorCount === 0,
     errors,
-    summary: errorCount === 0 ? '✅ Valid AMP for Email Document' : `❌ ${errorCount} Validation Error(s) Found`,
+    summary: errorCount === 0 ? 'No problems found by the basic checks' : `${errorCount} problem${errorCount === 1 ? '' : 's'} to fix`,
   };
 }
 
@@ -198,15 +207,15 @@ export const SAMPLE_AMP_BOILERPLATE = `<!doctype html>
   <div class="email-container">
     <div class="hero-header">
       <h1 style="margin:0;font-size:24px;">Interactive AMP Email</h1>
-      <p style="margin:8px 0 0;opacity:0.9;font-size:14px;">Powered by Marbee Studio</p>
+      <p style="margin:8px 0 0;opacity:0.9;font-size:14px;">Replace this text with your own</p>
     </div>
     <div class="content-body">
-      <h2 style="font-size:18px;margin-top:0;">Experience Real-Time Interactivity</h2>
+      <h2 style="font-size:18px;margin-top:0;">Your message</h2>
       <p style="font-size:14px;line-height:1.6;color:#475569;">
-        This AMP email supports interactive components, real-time live content updates, and in-email user actions.
+        Add AMP components here. People whose mail app does not support AMP see the HTML version instead.
       </p>
       <div style="text-align:center;margin-top:24px;">
-        <a href="https://marbee.io" class="cta-btn">Explore Live Journey</a>
+        <a href="https://example.com" class="cta-btn" target="_blank">Your button</a>
       </div>
     </div>
   </div>
@@ -262,13 +271,23 @@ export function parseHtmlToVisualBlocks(html: string): EmailBlock[] {
     };
 
     const processedNodes = new Set<Element>();
+    const markDone = (el: Element) => {
+      processedNodes.add(el);
+      el.querySelectorAll('*').forEach((child) => processedNodes.add(child));
+    };
+    const isButtonLink = (el: Element) => {
+      if (el.tagName !== 'A' && el.tagName !== 'BUTTON') return false;
+      const text = el.textContent?.trim() || '';
+      const style = (el.getAttribute('style') || '').toLowerCase();
+      return text.length > 0 && text.length < 40 && !el.querySelector('img') && (style.includes('background') || style.includes('padding') || el.className.includes('btn'));
+    };
 
     const allElements = Array.from(doc.body.querySelectorAll('*'));
     allElements.forEach((el) => {
       if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE' || el.tagName === 'NOSCRIPT') return;
 
-      // 1. ALWAYS extract every IMG in document order — never skip based on processedNodes
-      if (el.tagName === 'IMG') {
+      // 1. Every IMG in document order, except those already inside a column or a text block
+      if (el.tagName === 'IMG' && !processedNodes.has(el)) {
         const src = el.getAttribute('src') || '';
         if (src) {
           const align = (
@@ -307,11 +326,7 @@ export function parseHtmlToVisualBlocks(html: string): EmailBlock[] {
 
         if (directTds.length >= 2) {
           processedNodes.add(el);
-          // Mark only non-IMG children as processed (images were already handled above)
-          directTds.forEach((td) => {
-            processedNodes.add(td);
-            td.querySelectorAll('a, p, span, h1, h2, h3, h4, button').forEach((child) => processedNodes.add(child));
-          });
+          directTds.forEach(markDone);
 
           const columns = directTds.map((td, idx) => {
             const tdWidthAttr = td.getAttribute('width') || '';
@@ -325,14 +340,14 @@ export function parseHtmlToVisualBlocks(html: string): EmailBlock[] {
             const cellText = td.textContent?.trim() || '';
 
             let slotContent: any = null;
-            if (cellImg) {
+            if (cellImg && !cellText) {
               slotContent = {
                 type: 'image',
                 src: cellImg.getAttribute('src') || '',
                 url: cellImg.getAttribute('src') || '',
                 alt: cellImg.getAttribute('alt') || '',
               };
-            } else if (cellBtn && cellText.length < 30) {
+            } else if (cellBtn && !cellImg && cellBtn.textContent?.trim() === cellText && cellText.length < 30) {
               slotContent = {
                 type: 'button',
                 label: cellBtn.textContent?.trim() || 'Click Here',
@@ -340,7 +355,7 @@ export function parseHtmlToVisualBlocks(html: string): EmailBlock[] {
                 url: cellBtn.getAttribute('href') || '#',
               };
             } else if (cellText) {
-              slotContent = { type: 'text', text: cellText };
+              slotContent = { type: 'text', text: inlineHtml(td.innerHTML).trim() };
             }
 
             return { id: `col-${idx}`, width: colWidth, content: slotContent };
@@ -368,14 +383,8 @@ export function parseHtmlToVisualBlocks(html: string): EmailBlock[] {
       // 3. CTA Button
       if (el.tagName === 'A' || el.tagName === 'BUTTON') {
         const text = el.textContent?.trim() || '';
-        const style = (el.getAttribute('style') || '').toLowerCase();
-        if (
-          text.length > 0 &&
-          text.length < 40 &&
-          !el.querySelector('img') &&
-          (style.includes('background') || style.includes('padding') || el.className.includes('btn'))
-        ) {
-          processedNodes.add(el);
+        if (isButtonLink(el)) {
+          markDone(el);
           const computed = getComputedStylesFromElement(el);
           blocks.push({
             id: generateId('btn'),
@@ -401,12 +410,16 @@ export function parseHtmlToVisualBlocks(html: string): EmailBlock[] {
       if (isLeafText) {
         const text = el.textContent?.trim() || '';
         if (text.length > 0 && !/^<%[@=]?/.test(text) && !text.includes('Designed with Marbee')) {
-          processedNodes.add(el);
+          // A cell that only holds a button is handled as a button, when the loop reaches it.
+          const only = el.children.length === 1 ? el.children[0] : null;
+          if (only && isButtonLink(only) && only.textContent?.trim() === text) return;
+          markDone(el);
+          const rich = inlineHtml(el.innerHTML).trim();
           const computed = getComputedStylesFromElement(el);
           blocks.push({
             id: generateId('txt'),
             type: 'text',
-            content: { text, body: text, heading: text },
+            content: { text: rich, body: rich, heading: rich },
             styles: {
               padding_top: computed.padding_top || 8,
               padding_bottom: computed.padding_bottom || 8,
