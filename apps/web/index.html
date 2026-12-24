@@ -9,7 +9,8 @@
     <!-- Marbee Web Analytics SDK -->
     <script>
       (function(w,d,s,id){
-        if(w.__marbee_loaded) return;
+        // Personal links (unsubscribe, preferences) are never written down by analytics.
+        if(w.__marbee_loaded || /^\/(u|preferences)\//.test(w.location.pathname)) return;
         var j=d.createElement(s); j.async=true;
         j.src="/sdk/v1/marbee-analytics.js";
         j.dataset.site=id;

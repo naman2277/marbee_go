@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Plus,
   Trash2,
@@ -8,6 +8,7 @@ import {
   Check,
   ExternalLink,
   Folder,
+  ShieldCheck,
   FileText,
   LayoutGrid,
   Table as TableIcon,
@@ -18,6 +19,7 @@ import { BulkDeleteDialog } from '@/components/bulk/BulkDeleteDialog';
 import { SelectCheckbox } from '@/components/bulk/SelectCheckbox';
 import { ConfirmDialog } from '@/components/audiences/ConfirmDialog';
 import { NewLandingPageModal } from '@/components/landing-pages/NewLandingPageModal';
+import { DefaultPagesPanel } from '@/components/landing-pages/DefaultPagesPanel';
 import { LandingThumbnail } from '@/components/landing-pages/LandingThumbnail';
 import { useListBulkDelete } from '@/hooks/useListBulkDelete';
 import { useModuleDeleteAccess } from '@/hooks/useModuleDeleteAccess';
@@ -46,7 +48,8 @@ export function LandingPagesPage() {
   const navigate = useNavigate();
   const { canDelete, deleteDeniedReason } = useModuleDeleteAccess('content.landing_pages');
 
-  const [activeFolder, setActiveFolder] = useState<'my-pages' | 'ootb'>('my-pages');
+  const [params] = useSearchParams();
+  const [activeFolder, setActiveFolder] = useState<'default' | 'my-pages' | 'ootb'>(params.get('folder') === 'default' ? 'default' : 'my-pages');
   const [view, setView] = useState<'gallery' | 'table'>('gallery');
   const [showCreate, setShowCreate] = useState(false);
   const [search, setSearch] = useState('');
@@ -155,6 +158,14 @@ export function LandingPagesPage() {
         <div className="w-full shrink-0 space-y-1 md:w-56">
           <p className="mb-3 px-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Library</p>
           <button
+            onClick={() => setActiveFolder('default')}
+            className={`flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors ${
+              activeFolder === 'default' ? 'bg-brand-50 text-brand-700' : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <ShieldCheck className="h-4 w-4 shrink-0" /> Marbee Default Pages
+          </button>
+          <button
             onClick={() => setActiveFolder('my-pages')}
             className={`flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
               activeFolder === 'my-pages' ? 'bg-brand-50 text-brand-700' : 'text-slate-600 hover:bg-slate-100'
@@ -174,7 +185,7 @@ export function LandingPagesPage() {
 
         {/* Main */}
         <div className="w-full min-w-0 flex-1">
-          {activeFolder === 'my-pages' ? (
+          {activeFolder === 'default' ? <DefaultPagesPanel /> : activeFolder === 'my-pages' ? (
             <Card>
               <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 px-4 py-3 sm:px-6">
                 <input

@@ -272,9 +272,9 @@ function RuleEditor({ rule, onClose, onSaved }: { rule: SuppressionRule | null; 
 }
 
 /** Profile conditions: any field (custom fields included), typed operators, match all / any. Max 10 conditions. */
-function ConditionsEditor({ fields, match, conditions, onChange }: {
+export function ConditionsEditor({ fields, match, conditions, onChange, label = 'Skip profiles that match' }: {
   fields: RuleField[]; match: 'all' | 'any'; conditions: ProfileCondition[];
-  onChange: (match: 'all' | 'any', conditions: ProfileCondition[]) => void;
+  onChange: (match: 'all' | 'any', conditions: ProfileCondition[]) => void; label?: string;
 }) {
   // Stable row keys so removing a row never shifts another row's typed text.
   const nextKey = useRef(0);
@@ -294,7 +294,7 @@ function ConditionsEditor({ fields, match, conditions, onChange }: {
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-2 text-slate-700">
-        <span className="font-medium">Skip profiles that match</span>
+        <span className="font-medium">{label}</span>
         <select value={match} onChange={(e) => onChange(e.target.value === 'any' ? 'any' : 'all', conditions)} className="rounded-lg border border-slate-200 px-2 py-1 text-sm" aria-label="Match mode">
           <option value="all">all</option><option value="any">any</option>
         </select>

@@ -1538,3 +1538,15 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Watch out:** an audience rule "source is form" must become "source starts with form".
 - **Not included:** sorting by Events, Journeys and Last Seen. These are counted for the visible page only; sorting on them would order one page and look like the whole list.
 - **Cost:** none. **Rollback:** the ROLLBACK lines of 216; revert the commit. **Tests:** `216_customer_source_form.test.mjs`, `customer-list.test.ts`.
+
+## D-106 · Unsubscribe page, preference centre, Check Links and easy pictures (2026-12-24)
+
+- **Asked by the founder. Verdict: APPROVE (P0 for unsubscribe, P1 for the rest).** It is phase 3 of D-056.
+- **Two default pages** under Landing Pages → Marbee Default Pages: "Unsubscribe page" and "Preference centre". Always live, with texts, logo and colour per workspace. For each subscription the author chooses Everyone, Only some customers (profile conditions, the same builder as the suppression rules) or Nobody. A person who already has a subscription always sees it, so they can stop it.
+- **The link knows the customer.** It is signed with a key per workspace that only the server can read, and holds ids, never a name or address. A changed link does not open. Opening changes nothing, because mail scanners open links; the person has to confirm. The page shows a covered address (a***@shop.com). Typing the address again is an option, off by default: Gmail and Yahoo ask for an unsubscribe in one click.
+- **What unsubscribing does:** marketing on that channel stops at once, for all senders (consent off, a line on the exclusion list so an import cannot bring the person back, a line in the consent ledger). Receipts and account messages continue. One-day undo. "Who used it" lists who opened, who confirmed, the reason and the message it came from.
+- **Old links:** unsubscribing works for ever. The profile shows for 90 days and only while the email address is the same.
+- **Email Studio:** Replace picture for every block (upload, Assets, web address; type, size, use-until date), a large HTML editor for every block, and a Check Links tab. Unsubscribe links are never opened by the check.
+- **Honest limits.** Email sending does not exist yet, so nobody receives these links by email; the sender must call `preferenceLinks()` (TD-52). "Get a link" makes a working link for one customer today. A forwarded email lets the reader unsubscribe the first person, like everywhere; "type your address" closes that.
+- **Security:** key and events tables are closed to the browser; internal functions run only as the server; analytics is off on both pages; no referrer, no search engines. The link checker is for signed-in members and refuses internal addresses.
+- **Cost:** none. **SQL to run:** 233. **Functions to deploy:** `preference-centre` (Verify JWT off), `link-check` (Verify JWT on). **Rollback:** the ROLLBACK lines of 233; revert the merge. **Tests:** `preference-centre.test.mjs`, `email-links.test.ts`.

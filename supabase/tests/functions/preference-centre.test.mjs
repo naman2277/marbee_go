@@ -65,6 +65,9 @@ await post({ action: 'unsubscribe', token: ts, scope: 'service' }); ok(await sta
 // ---- the mail app's button
 c = await person(); t = await tokenFor(c); r = await post('List-Unsubscribe=One-Click', { query: `?t=${t}`, headers: { 'content-type': 'application/x-www-form-urlencoded' } });
 ok(r.status === 200 && !(await may(c)) && await one("SELECT source FROM consent_ledger WHERE customer_id = $1 AND action = 'opt_out'", [c.id]) === 'list_unsubscribe', 'one click in the mail app', r);
+{ const mail = { headers: { 'cf-connecting-ip': '203.0.113.9' } }, seen = []; for (let i = 0; i < 70; i += 1) seen.push((await post('', { query: `?t=${await tokenFor({ ...c, id: crypto.randomUUID() })}`, ...mail })).status);
+  ok(seen.every((x) => x === 200), 'many customers of one mail service, from the same address, are all served');
+  const bad = []; for (let i = 0; i < 70; i += 1) bad.push((await post('', { query: '?t=a.b', ...mail })).status); ok(bad.includes(429), 'guessing links is slowed down'); }
 ok((await handler(new Request(`http://x/?t=${t}`))).status === 405, 'a GET (mail scanner) does nothing');
 const links = await preferenceLinks(keyA, { tenant_id: A, environment: 'production', customer_id: c.id }, 'https://app.test', 'https://fn.test/functions/v1');
 ok(links.unsubscribe_url.startsWith('https://app.test/u/') && links.headers['List-Unsubscribe-Post'] === 'List-Unsubscribe=One-Click' && (await readPrefToken(links.preferences_url.split('/preferences/')[1], async () => keyA)).customer_id === c.id, 'addresses and mail headers for senders');

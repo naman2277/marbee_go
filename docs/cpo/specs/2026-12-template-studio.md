@@ -149,6 +149,17 @@ Pictures (made-up data): `assets/2026-12-templates-fix-*.jpg`.
 | 7 | "Leave without saving?" had no way to save | "Save and leave" |
 | 8 | Found on the way: lists had no bullets or numbers; the campaign email step would have dropped the "Service message" mark | Fixed |
 
+### 1.6d Pictures, HTML editor, Check Links, unsubscribe (24 December, D-106)
+
+Pictures (made-up data): `assets/2026-12-unsubscribe-*.jpg`.
+
+| # | What | Now |
+|---|---|---|
+| 1 | Replace a picture directly: double-click it, or Replace in the panel; upload, Assets or web address; type, size and use-until date | Works for every block |
+| 2 | Large HTML editor with the result beside it, for every block | Works; undo brings the old block back |
+| 3 | Check Links tab: links and pictures with name, address, target and status | Works after `link-check` is deployed; before that links say "could not be checked" |
+| 4 | Unsubscribe page and preference centre | Work after SQL 233 and `preference-centre`; links in real emails wait for email sending (TD-52) |
+
 ### 1.7 Security and privacy
 
 P1 is closed by SQL 230; P2, P3 and P4 are closed in the code.

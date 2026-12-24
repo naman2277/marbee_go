@@ -57,15 +57,18 @@ export function createPreferenceHandler(d: PrefDeps) {
     if (req.method === 'OPTIONS') return new Response('ok', { headers: HEADERS });
     if (req.method !== 'POST') return refuse('method', 'To unsubscribe, use the link in the message.', 405);
     try {
-      if (tooMany(callerIp(req.headers))) return refuse('busy', 'Too many tries. Please wait a minute.', 429);
+      const busy = () => refuse('busy', 'Too many tries. Please wait a minute.', 429);
       const oneClick = new URL(req.url).searchParams.get('t');
       if (oneClick !== null) {
         const link = await readPrefToken(oneClick, keyOf);
+        // Gmail and Yahoo send everybody's clicks from a few addresses of their own, so a good link is counted per customer.
+        if (tooMany(link ? `c:${link.customer_id}` : callerIp(req.headers))) return busy();
         if (!link) return BAD_LINK();
         await call('pref_unsubscribe', { p: { ...await context(req, link, 'one_click'), scope: 'all' } });
         return reply({ ok: true });
       }
 
+      if (tooMany(callerIp(req.headers))) return busy();
       const raw = await req.text();
       if (raw.length > 20_000) return refuse('too_long', 'That is too much text.', 413);
       let b: Row;

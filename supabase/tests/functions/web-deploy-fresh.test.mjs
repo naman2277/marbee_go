@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../../../..');
-const names = process.argv.length > 2 ? process.argv.slice(2) : ['journey-worker', 'pipeline-run-worker', 'form-submit'];
+const names = process.argv.length > 2 ? process.argv.slice(2) : ['journey-worker', 'pipeline-run-worker', 'form-submit', 'preference-centre', 'link-check'];
 const read = (root, name) => readFileSync(join(root, 'supabase/web-deploy', `${name}.ts`), 'utf8')
   .replace(/\r\n/g, '\n').split('\n').filter((l) => !l.startsWith('// ----')).join('\n');
 
