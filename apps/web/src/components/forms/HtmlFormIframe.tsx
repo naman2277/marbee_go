@@ -17,6 +17,9 @@ type Props = {
 export function HtmlFormIframe({ title, srcDoc, seamless, className, onSend, onSelectField }: Props) {
   const ref = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(120);
+  // While somebody types code, wait for a pause: each change loads the page anew.
+  const [doc, setDoc] = useState(srcDoc);
+  useEffect(() => { const t = setTimeout(() => setDoc(srcDoc), 350); return () => clearTimeout(t); }, [srcDoc]);
   const handlers = useRef({ onSend, onSelectField });
   useEffect(() => { handlers.current = { onSend, onSelectField }; });
 
@@ -38,7 +41,7 @@ export function HtmlFormIframe({ title, srcDoc, seamless, className, onSend, onS
     <iframe
       ref={ref}
       title={title}
-      srcDoc={srcDoc}
+      srcDoc={doc}
       style={{ height }}
       className={className ?? `block w-full overflow-hidden bg-transparent ${seamless ? 'border-0' : 'rounded-xl border border-slate-200 bg-white shadow-sm'}`}
       sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"

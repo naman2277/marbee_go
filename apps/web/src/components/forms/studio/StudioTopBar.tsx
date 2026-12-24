@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Eye, Loader2, Monitor, MoreHorizontal, Pencil, PowerOff, Redo2, Smartphone, Tablet, Undo2, ZoomIn, ZoomOut } from 'lucide-react';
+import { ArrowLeft, Code2, Eye, LayoutTemplate, Loader2, Monitor, MoreHorizontal, Pencil, PowerOff, Redo2, Smartphone, Tablet, Undo2, ZoomIn, ZoomOut } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Badge, Button } from '@/components/ui';
 
@@ -12,6 +12,8 @@ type Props = {
   name: string; status: 'draft' | 'published'; liveVersion?: number; view: StudioView; onViewChange: (v: StudioView) => void;
   device: Device; onDeviceChange: (d: Device) => void; zoom: number; onZoomChange: (z: number) => void; previewing: boolean; onPreviewToggle: () => void;
   canUndo: boolean; canRedo: boolean; onUndo: () => void; onRedo: () => void;
+  /** Undefined: the view cannot be changed here. */
+  code: boolean; onCodeChange: (code: boolean) => void;
   onSave: () => void; onPublish: () => void; onOffline: () => void; onRename: (name: string) => void;
   busy: 'save' | 'publish' | 'offline' | null; dirty: boolean; canEdit: boolean; backTo?: string; problems: number;
 };
@@ -40,6 +42,11 @@ export function StudioTopBar(p: Props) {
       <nav aria-label="Form" className="order-last flex w-full gap-1 overflow-x-auto md:order-none md:mx-auto md:w-auto">
         {VIEWS.map((v) => <button key={v.id} type="button" aria-current={p.view === v.id ? 'page' : undefined} onClick={() => p.onViewChange(v.id)} className={`rounded-lg px-3 py-1.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 ${p.view === v.id ? 'bg-brand-50 text-brand-700' : 'text-slate-600 hover:bg-slate-100'}`}>{v.label}</button>)}
       </nav>
+      {building && !p.previewing && (
+        <div role="group" aria-label="Edit as" className="flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+          {[false, true].map((c) => <button key={String(c)} type="button" aria-pressed={p.code === c} onClick={() => { if (p.code !== c) p.onCodeChange(c); }} className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 ${p.code === c ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}>{c ? <Code2 className="h-3.5 w-3.5" aria-hidden /> : <LayoutTemplate className="h-3.5 w-3.5" aria-hidden />}{c ? 'HTML' : 'Visual'}</button>)}
+        </div>
+      )}
       {building && (
         <div className="hidden items-center gap-1 lg:flex">
           <button type="button" onClick={p.onUndo} disabled={!p.canUndo} aria-label="Undo" title="Undo (Ctrl+Z)" className={icon}><Undo2 className="h-4 w-4" /></button>

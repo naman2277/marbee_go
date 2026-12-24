@@ -7,6 +7,8 @@ import { normalizeMapping } from '@/lib/form-mapping';
 import { formProblems } from '@/lib/form-checks';
 import { useFormBrand } from '@/lib/form-consent';
 import type { AiFormDraft } from '@/lib/form-ai';
+import { syncFieldsFromHtml } from '@/lib/form-html-fields';
+import { formToHtml, lostInHtml } from '@/lib/form-to-html';
 import { Confirm, Dialog } from '@/components/loyalty/kit';
 import { Button } from '@/components/ui';
 import { StudioTopBar, type Device, type StudioView } from './StudioTopBar';
@@ -60,7 +62,10 @@ export function FormStudio({ form, tenantId, environment, onSave, onRename, onRe
   const [innerView, setInnerView] = useState<StudioView>('build'), view = outerView ?? innerView, setView = onViewChange ?? setInnerView;
   const [tab, setTab] = useState<LeftTab>(isHtml ? 'code' : 'fields');
   const [busy, setBusy] = useState<'save' | 'publish' | 'offline' | null>(null), [message, setMessage] = useState<{ text: string; bad?: boolean; conflict?: boolean } | null>(null);
-  const [ask, setAsk] = useState<'offline' | 'problems' | null>(null), [side, setSide] = useState<'left' | 'right' | null>(null);
+  const [ask, setAsk] = useState<'offline' | 'problems' | 'to-html' | 'to-visual' | null>(null), [side, setSide] = useState<'left' | 'right' | null>(null);
+  // HTML view: of a visual form it only shows the code, until somebody chooses to edit it.
+  const [showCode, setShowCode] = useState(false), coding = isHtml || showCode, lost = lostInHtml(fields);
+  const code = useMemo(() => (isHtml ? settings.html_content ?? '' : showCode ? formToHtml(fields, settings) : ''), [isHtml, showCode, fields, settings]);
   // Keys of fields that are saved already stay the same when the question is reworded: answers, rules and mapping hang on them.
   const savedIds = useRef(new Set(form.fields.map((f) => f.id)));
 
@@ -128,6 +133,16 @@ export function FormStudio({ form, tenantId, environment, onSave, onRename, onRe
     }));
   };
 
+  const startCode = () => {
+    setAsk(null); setShowCode(true); setTab('code'); setSelectedId(null);
+    history.set((d) => { const html = formToHtml(d.fields, d.settings); return { fields: syncFieldsFromHtml(html, d.fields), settings: { ...d.settings, build_mode: 'html', html_content: html } }; }, { commit: true });
+  };
+  const backToVisual = () => {
+    setAsk(null); setShowCode(false); setTab('fields'); setSelectedId(null);
+    history.set((d) => ({ fields: d.fields, settings: { ...d.settings, build_mode: 'builder', html_content: undefined } }), { commit: true });
+  };
+  const setCoding = (on: boolean) => { if (!on && isHtml) { setAsk('to-visual'); return; } setShowCode(on); setTab(on ? 'code' : 'fields'); setSelectedId(null); };
+
   const say = (text: string, bad = false, conflict = false) => { setMessage({ text, bad, conflict }); if (!bad) setTimeout(() => setMessage((m) => (m?.text === text ? null : m)), 4000); };
   const save = async (status?: 'published' | 'draft') => {
     if (!onSave || busy) return;
@@ -162,13 +177,16 @@ export function FormStudio({ form, tenantId, environment, onSave, onRename, onRe
   useEffect(() => { const on = (e: KeyboardEvent) => keys.current(e); window.addEventListener('keydown', on); return () => window.removeEventListener('keydown', on); }, []);
 
   const draftForm: MarbeeForm = useMemo(() => ({ ...form, fields: numbered(fields), settings: { ...settings, theme: { ...DEFAULT_FORM_THEME, ...settings.theme } } }), [form, fields, settings]);
-  const tabs = TABS.filter((t) => (isHtml ? t.key !== 'fields' && t.key !== 'layers' && t.key !== 'ai' : t.key !== 'code'));
+  const shownForm = useMemo(() => (showCode && !isHtml ? { ...draftForm, settings: { ...draftForm.settings, build_mode: 'html' as const, html_content: code } } : draftForm), [draftForm, showCode, isHtml, code]);
+  const tabs = TABS.filter((t) => (coding ? t.key !== 'fields' && t.key !== 'layers' && t.key !== 'ai' : t.key !== 'code'));
+
+  const open = tabs.some((t) => t.key === tab) ? tab : tabs[0].key; // undo can change the view under a tab
 
   return (
     <div className={`flex min-w-0 flex-col bg-white ${fullScreen ? 'h-full' : 'h-[85vh] rounded-2xl border border-slate-200 shadow-sm'}`}>
       <StudioTopBar name={form.name} status={form.status === 'published' ? 'published' : 'draft'} liveVersion={form.settings.live_version} view={view} onViewChange={setView} device={device} onDeviceChange={setDevice} zoom={zoom} onZoomChange={setZoom}
         previewing={previewing} onPreviewToggle={() => setPreviewing((p) => !p)} canUndo={history.canUndo} canRedo={history.canRedo} onUndo={history.undo} onRedo={history.redo} onPublish={publish} onOffline={() => setAsk('offline')} onSave={() => void save()}
-        onRename={(n) => onRename?.(n)} busy={busy} dirty={dirty} canEdit={canEdit && Boolean(onSave)} backTo={backTo} problems={problems.length} />
+        code={coding} onCodeChange={setCoding} onRename={(n) => onRename?.(n)} busy={busy} dirty={dirty} canEdit={canEdit && Boolean(onSave)} backTo={backTo} problems={problems.length} />
       {message && (
         <div role={message.bad ? 'alert' : 'status'} className={`flex items-center gap-3 border-b px-4 py-2 text-sm ${message.bad ? 'border-red-200 bg-red-50 text-red-800' : 'border-emerald-200 bg-emerald-50 text-emerald-900'}`}>
           <span className="flex-1">{message.text}{message.conflict && ' Load the newest version (your edits here are lost), or copy what you need first.'}</span>
@@ -184,28 +202,28 @@ export function FormStudio({ form, tenantId, environment, onSave, onRename, onRe
             <>
               <div role="tablist" aria-label="Tools" aria-orientation="vertical" className="flex w-14 shrink-0 flex-col items-center gap-1 border-r border-slate-200 bg-slate-50 py-2">
                 {tabs.map(({ key, icon: Icon, label }) => (
-                  <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => { setSide(side === 'left' && tab === key ? null : 'left'); setTab(key); }} className={`flex w-12 flex-col items-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium ${tab === key ? 'bg-white text-brand-700 shadow-xs' : 'text-slate-500 hover:text-slate-800'}`}>
+                  <button key={key} type="button" role="tab" aria-selected={open === key} onClick={() => { setSide(side === 'left' && open === key ? null : 'left'); setTab(key); }} className={`flex w-12 flex-col items-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium ${open === key ? 'bg-white text-brand-700 shadow-xs' : 'text-slate-500 hover:text-slate-800'}`}>
                     <Icon className="h-4 w-4" aria-hidden />{label}
                   </button>
                 ))}
                 <button type="button" onClick={() => setSide(side === 'right' ? null : 'right')} aria-pressed={side === 'right'} className="mt-auto flex w-12 flex-col items-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium text-slate-500 lg:hidden"><SlidersHorizontal className="h-4 w-4" aria-hidden />Details</button>
               </div>
-              <div role="tabpanel" className={`w-64 shrink-0 overflow-y-auto border-r border-slate-200 bg-slate-50 p-3 max-md:absolute max-md:inset-y-0 max-md:left-14 max-md:z-20 max-md:shadow-lg ${side === 'left' ? '' : 'max-md:hidden'} ${tab === 'code' ? 'lg:w-96' : ''}`}>
+              <div role="tabpanel" className={`w-64 shrink-0 overflow-y-auto border-r border-slate-200 bg-slate-50 p-3 max-md:absolute max-md:inset-y-0 max-md:left-14 max-md:z-20 max-md:shadow-lg ${side === 'left' ? '' : 'max-md:hidden'} ${open === 'code' ? 'max-md:w-[calc(100%-3.5rem)] md:w-1/2' : ''}`}>
                 <fieldset disabled={!canEdit} className="h-full min-w-0">
-                  {tab === 'fields' && <StudioFieldLibrary onAdd={addField} />}
-                  {tab === 'code' && <StudioCodePanel html={settings.html_content ?? ''} fields={fields} onChange={(html, next) => history.set((d) => ({ fields: next, settings: { ...d.settings, html_content: html } }))} />}
-                  {tab === 'layers' && <StudioLayersPanel fields={fields} selectedId={selectedId} onSelect={setSelectedId} onReorder={reorderField} onMove={moveField} onDuplicate={duplicateField} onRemove={removeField} />}
-                  {tab === 'theme' && <StudioThemePanel settings={settings} onChange={setSettings} onOpenSecurity={() => setView('settings')} formName={form.name} tenantId={tenantId} environment={environment} />}
-                  {tab === 'ai' && <StudioAiPanel onGenerated={useAi} tenantId={tenantId} environment={environment} />}
+                  {open === 'fields' && <StudioFieldLibrary onAdd={addField} />}
+                  {open === 'code' && <StudioCodePanel html={code} fields={fields} savedFields={form.fields} readOnly={!isHtml} onEdit={() => (lost.length ? setAsk('to-html') : startCode())} onChange={(html, next) => history.set((d) => ({ fields: next, settings: { ...d.settings, html_content: html } }))} />}
+                  {open === 'layers' && <StudioLayersPanel fields={fields} selectedId={selectedId} onSelect={setSelectedId} onReorder={reorderField} onMove={moveField} onDuplicate={duplicateField} onRemove={removeField} />}
+                  {open === 'theme' && <StudioThemePanel settings={settings} onChange={setSettings} onOpenSecurity={() => setView('settings')} formName={form.name} tenantId={tenantId} environment={environment} />}
+                  {open === 'ai' && <StudioAiPanel onGenerated={useAi} tenantId={tenantId} environment={environment} />}
                 </fieldset>
               </div>
             </>
           )}
-          <StudioCanvas form={draftForm} selectedFieldId={selectedId} onSelectField={setSelectedId} onRemoveField={canEdit ? removeField : undefined} onMoveField={canEdit ? moveField : undefined} onDuplicateField={canEdit ? duplicateField : undefined} onReorderField={canEdit ? reorderField : undefined}
+          <StudioCanvas form={shownForm} selectedFieldId={selectedId} onSelectField={setSelectedId} onRemoveField={canEdit ? removeField : undefined} onMoveField={canEdit ? moveField : undefined} onDuplicateField={canEdit ? duplicateField : undefined} onReorderField={canEdit ? reorderField : undefined}
             mapping={normalizeMapping(form.schema_mapping)} device={device} zoom={zoom} previewing={previewing} />
-          {!previewing && (
+          {!previewing && (!coding || selected) && (
             <div className={`w-80 shrink-0 overflow-y-auto border-l border-slate-200 bg-white max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-20 max-lg:shadow-lg ${side === 'right' ? '' : 'max-lg:hidden'}`}>
-              <fieldset disabled={!canEdit} className="min-w-0"><StudioInspector field={selected} allFields={fields} onUpdate={updateField} html={isHtml} tenantId={tenantId} environment={environment} /></fieldset>
+              <fieldset disabled={!canEdit} className="min-w-0"><StudioInspector field={selected} allFields={fields} onUpdate={updateField} html={coding} tenantId={tenantId} environment={environment} /></fieldset>
             </div>
           )}
         </div>
@@ -214,6 +232,8 @@ export function FormStudio({ form, tenantId, environment, onSave, onRename, onRe
       {view === 'share' && <div className="min-h-0 flex-1 overflow-y-auto bg-slate-50"><div className="mx-auto max-w-4xl p-4 sm:p-8">{embedContent}</div></div>}
       {view === 'responses' && <div className="min-h-0 flex-1 overflow-y-auto bg-slate-50"><div className="mx-auto max-w-7xl p-4 sm:p-8">{responsesContent}</div></div>}
 
+      {ask === 'to-html' && <Confirm title="Edit this form in HTML?" text={`File upload works only in the visual editor. This is left out: ${lost.join(', ')}.`} action="Leave it out and edit" onConfirm={startCode} onClose={() => setAsk(null)} />}
+      {ask === 'to-visual' && <Confirm title="Go back to the visual editor?" text="Questions, choices and rules are kept. Your own layout, styles, texts between the questions and scripts in the code are removed. You can undo this until you leave the page." action="Go back to visual" onConfirm={backToVisual} onClose={() => setAsk(null)} />}
       {ask === 'offline' && <Confirm title="Take this form offline?" text="Visitors will see that the form is not available. All answers are kept, and you can publish it again at any time." action="Take offline" onConfirm={() => void save('draft')} onClose={() => setAsk(null)} busy={busy === 'offline'} />}
       {ask === 'problems' && (
         <Dialog title={problems.some((p) => p.stop) ? 'Please fix this first' : 'Before you publish'} onClose={() => setAsk(null)}

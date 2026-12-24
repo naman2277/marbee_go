@@ -346,6 +346,7 @@ export function FormCanvas({
       canvasMode: mode !== 'preview',
       selectedFieldName: fields.find((f) => f.id === selectedFieldId)?.name,
       mapping,
+      texts: { consentText: permission?.placeholder, consentDetails: permission?.help_text, policy: brand?.policy_text ?? '', privacyText: settings.privacy?.notice_text, privacyUrl: settings.privacy?.notice_url || brand?.policy_url },
     });
 
     return (

@@ -1,12 +1,16 @@
+import { CONSENT_BOX } from '../../../../supabase/functions/_shared/form-rules.ts';
+import { SHOW_IF_SCRIPT, escapeHtml } from './form-to-html.ts';
 import type { FormField, FormFieldType, FormSchemaMapping } from './forms';
 
-const escapeHtml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/** What Marbee writes into the code of a form, all as plain text. */
+export type HtmlTexts = { /** missing: the consent box is off and stays hidden */ consentText?: string; consentDetails?: string; policy?: string; privacyText?: string; privacyUrl?: string | null };
 
 export function applyFormHtmlTokens(
   html: string,
-  tokens: { formTitle: string; formDescription: string },
+  tokens: { formTitle: string; formDescription: string } & HtmlTexts,
 ): string {
   return html
+    .replace(/\{\{(consent_text|consent_details|privacy_policy|privacy_text|privacy_url)\}\}/g, (_, k: string) => escapeHtml(k === 'privacy_url' ? tokens.privacyUrl ?? '#' : { consent_text: tokens.consentText, consent_details: tokens.consentDetails, privacy_policy: tokens.policy, privacy_text: tokens.privacyText }[k] ?? ''))
     .replace(/\{\{form_title\}\}/g, () => escapeHtml(tokens.formTitle))
     .replace(/\{\{form_description\}\}/g, () => escapeHtml(tokens.formDescription));
 }
@@ -91,13 +95,14 @@ export function parseHtmlFormFields(html: string): FormField[] {
     if (!isFormControl(el)) return;
 
     const name = el.getAttribute('name')?.trim() || el.getAttribute('id')?.trim();
-    if (!name || seen.has(name)) return;
+    if (!name || name === CONSENT_BOX || seen.has(name)) return;
     seen.add(name);
 
     const own = findLabelFor(el, doc);
     // The label next to one radio button is that choice, not the question.
-    const label = (el.getAttribute('type') === 'radio' ? el.closest('fieldset')?.querySelector('legend')?.textContent?.trim() : own) || humanizeFieldName(name);
-    const fieldType = inferFieldType(el, label);
+    const group = el.getAttribute('type') === 'checkbox' && [...doc.querySelectorAll('input[type="checkbox"]')].filter((o) => o.getAttribute('name') === name).length > 1;
+    const label = (el.getAttribute('type') === 'radio' || group ? el.closest('fieldset')?.querySelector('legend')?.textContent?.replace(/\s*\*\s*$/, '').trim() : own) || humanizeFieldName(name);
+    const fieldType = group ? 'multiselect' : inferFieldType(el, label);
     const required = el.hasAttribute('required') || el.getAttribute('aria-required') === 'true';
 
     let options: string[] | undefined;
@@ -106,13 +111,17 @@ export function parseHtmlFormFields(html: string): FormField[] {
         // The value is what arrives; the text is only what people see.
         .map((o) => (o.getAttribute('value') ?? o.textContent ?? '').trim())
         .filter(Boolean);
-    } else if (fieldType === 'radio') {
-      options = Array.from(doc.querySelectorAll('input[type="radio"]'))
+    } else if (fieldType === 'radio' || fieldType === 'multiselect') {
+      options = Array.from(doc.querySelectorAll(`input[type="${group ? 'checkbox' : 'radio'}"]`))
         .filter((o) => o.getAttribute('name') === name)
         .map((o) => (o.getAttribute('value') ?? 'on').trim());
     }
 
+    let condition: FormField['condition'] = null;
+    try { const c = JSON.parse(el.closest('[data-show-if]')?.getAttribute('data-show-if') ?? 'null'); if (c && typeof c.field === 'string' && typeof c.operator === 'string') condition = c; } catch { /* half-typed */ }
+
     fields.push({
+      ...(condition ? { condition } : {}),
       ...(fieldType === 'hidden' && el.getAttribute('value') ? { default_value: el.getAttribute('value')! } : {}),
       id: crypto.randomUUID(),
       name,
@@ -129,6 +138,9 @@ export function parseHtmlFormFields(html: string): FormField[] {
   return fields;
 }
 
+/** Types that look the same in HTML: which one it was is still known from before. */
+const LOOKS_LIKE: Partial<Record<FormFieldType, FormFieldType[]>> = { url: ['text'], phone: ['text'], consent: ['checkbox'], rating: ['radio'], multiselect: ['checkbox'] };
+
 /** Re-parse HTML fields while preserving ids for unchanged names (keeps mappings stable). */
 export function syncFieldsFromHtml(html: string, existing: FormField[]): FormField[] {
   const parsed = parseHtmlFormFields(html);
@@ -138,9 +150,11 @@ export function syncFieldsFromHtml(html: string, existing: FormField[]): FormFie
       return {
         ...prev,
         label: field.label,
-        field_type: field.field_type,
+        field_type: LOOKS_LIKE[prev.field_type]?.includes(field.field_type) ? prev.field_type : field.field_type,
         required: field.required,
-        placeholder: field.placeholder,
+        // The text next to a tick box is its label in HTML; an empty first choice has no placeholder of its own.
+        placeholder: field.placeholder ?? (field.field_type === 'select' ? prev.placeholder : undefined),
+        condition: field.condition ?? null,
         options: field.options,
         sort_order: index,
       };
@@ -156,6 +170,7 @@ export type HtmlFormDocumentOptions = {
   submitMode?: boolean;
   selectedFieldName?: string;
   mapping?: FormSchemaMapping;
+  texts?: HtmlTexts;
 };
 
 function wrapHtmlFragment(body: string): string {
@@ -252,9 +267,8 @@ const RESIZE_SCRIPT = `
  * Runs before anything in the pasted page. It takes every way of sending the form, so the page's own "Thank you"
  * can never appear before the answers are really saved.
  */
-const SUBMIT_CAPTURE_SCRIPT = `
-(function() {
-  function collect(root) {
+const COLLECT = `
+window.__marbeeCollect = function(root) {
     var data = {};
     function add(name, value) {
       if (data[name] === undefined) data[name] = value;
@@ -265,14 +279,19 @@ const SUBMIT_CAPTURE_SCRIPT = `
       if (!name || el.disabled) return;
       var tag = el.tagName.toLowerCase(), type = (el.getAttribute('type') || 'text').toLowerCase();
       if (tag === 'input') {
-        if (type === 'checkbox' || type === 'radio') { if (el.checked) add(name, el.value || 'on'); return; }
+        if (type === 'checkbox' || type === 'radio') { if (el.checked) add(name, type === 'checkbox' && el.value === 'true' ? true : el.value || 'on'); return; }
         if (['submit','button','reset','file','image','password'].indexOf(type) >= 0) return;
       }
       if (tag === 'select' && el.multiple) { Array.from(el.selectedOptions).forEach(function(o) { add(name, o.value); }); return; }
       if (el.value !== '') add(name, el.value);
     });
     return data;
-  }
+};
+`;
+
+const SUBMIT_CAPTURE_SCRIPT = `${COLLECT}
+(function() {
+  function collect(root) { return window.__marbeeCollect(root); }
   function send(root) { parent.postMessage({ type: 'marbee-form-submit', data: collect(root) }, '*'); }
   window.addEventListener('submit', function(e) { e.preventDefault(); e.stopImmediatePropagation(); send(e.target); }, true);
   HTMLFormElement.prototype.submit = function() { send(this); };
@@ -289,9 +308,13 @@ export function buildHtmlFormDocument(html: string, options: HtmlFormDocumentOpt
   const tokenized = applyFormHtmlTokens(html, {
     formTitle: options.formTitle ?? '',
     formDescription: options.formDescription ?? '',
+    ...options.texts,
   });
 
   let doc = isFullHtmlDocument(tokenized) ? tokenized : wrapHtmlFragment(tokenized);
+  const off = [!options.texts?.consentText && '[data-marbee-consent]', !options.texts?.privacyUrl && '[data-marbee-privacy]'].filter(Boolean);
+  if (off.length && html.includes('data-marbee-')) doc = injectBeforeBodyEnd(doc, `<style>${off.join(', ')} { display: none !important; }</style>`);
+  if (html.includes('data-show-if') && !options.canvasMode) doc = injectBeforeBodyEnd(doc, `<script>${COLLECT}${SHOW_IF_SCRIPT}</script>`);
 
   const scripts: string[] = [RESIZE_SCRIPT];
   if (options.canvasMode) scripts.push(CANVAS_INTERACTION_SCRIPT);

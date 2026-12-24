@@ -8,8 +8,9 @@ import { usePermission } from '@/hooks/usePermission';
 import { createEmptyList } from '@/lib/audience-list';
 import { brandKey, fetchFixedLists, saveBrand, starterPolicy, useFormBrand, type BrandInfo } from '@/lib/form-consent';
 import { createInformationService } from '@/lib/subscriptions';
+import { addConsentBlock } from '@/lib/form-to-html';
 import type { FormSettings, MarbeeForm } from '@/lib/forms';
-import { BOX_CHANNELS, consentBox, consentBoxDetails, consentBoxText, CONSENT_TEXT } from '../../../../../../supabase/functions/_shared/form-rules';
+import { BOX_CHANNELS, consentBox, consentBoxDetails, consentBoxText, CONSENT_TEXT, htmlHasBox } from '../../../../../../supabase/functions/_shared/form-rules';
 
 const input = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 disabled:bg-slate-50';
 const card = 'rounded-xl border border-slate-200 bg-white p-4 sm:p-5';
@@ -41,7 +42,7 @@ export function FormConsentSettings({ form, settings: s, onChange, tenantId, env
   const { data: lists = [], error: listError } = useQuery({ queryKey: ['fixed-lists', tenantId, environment], queryFn: () => fetchFixedLists(tenantId, environment), enabled: real });
   const [making, setMaking] = useState(false), [busy, setBusy] = useState(false), [problem, setProblem] = useState(''), [listName, setListName] = useState<string | null>(null);
 
-  const box = s.consent_box ?? {}, state = consentBox(form.fields, s as Record<string, unknown>, form.schema_mapping ?? {}), html = s.build_mode === 'html';
+  const box = s.consent_box ?? {}, state = consentBox(form.fields, s as Record<string, unknown>, form.schema_mapping ?? {}), html = s.build_mode === 'html' && !htmlHasBox(s as Record<string, unknown>); // html: code without the box
   const set = (p: Partial<NonNullable<FormSettings['consent_box']>>) => onChange({ consent_box: { ...box, ...p } });
   const audiences = s.audiences ?? {}, setAudiences = (p: Partial<NonNullable<FormSettings['audiences']>>) => onChange({ audiences: { ...audiences, ...p } });
   const all = ['email', 'sms', 'whatsapp', 'web_push'].every((c) => state.channels.includes(c));
@@ -54,7 +55,7 @@ export function FormConsentSettings({ form, settings: s, onChange, tenantId, env
       {problem && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-800">{problem}</p>}
 
       <Card title="Consent box above the button" text="Never ticked beforehand and never needed to send the form: only a free choice counts as consent under Indian (DPDP) and EU (GDPR) law.">
-        {html ? <p className="text-sm text-slate-700">This form uses your own HTML. Add a checkbox there and match it to a consent field under “Where answers go”.</p>
+        {html ? <div className="space-y-3"><p className="text-sm text-slate-700">The HTML of this form has no consent box yet. Marbee can add it above the button; you can move and style it in the code.</p>{canEdit && <Button size="sm" variant="secondary" onClick={() => onChange({ html_content: addConsentBlock(s.html_content ?? '') })}><Plus className="mr-1.5 h-4 w-4" />Add the box to the code</Button>}</div>
           : !state.possible.length ? <p className="text-sm text-slate-700">This form asks for no email address or phone number, so there is nobody to send messages to. Add one of them and the box appears.</p> : (
             <>
               <label className="flex cursor-pointer items-center justify-between gap-4 text-sm font-medium text-slate-900"><span>Show the consent box</span><input type="checkbox" role="switch" checked={box.enabled ?? !state.own} onChange={(e) => set({ enabled: e.target.checked })} className="h-5 w-5 accent-brand-600" /></label>

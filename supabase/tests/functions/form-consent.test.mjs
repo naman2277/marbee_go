@@ -22,6 +22,10 @@ t.ok(!(await boxOf(await L.form([fd('name'), fd('stars', 'rating')]))).box, 'no 
 t.ok(!(await boxOf(await L.form([mail()], { consent_box: { enabled: false } }))).box, 'switched off: no box');
 t.ok(!(await boxOf(await L.form([mail()], { consent_box: { channels: [] } }))).box, 'no channel chosen: no box');
 t.ok(!(await boxOf(await L.form([mail()], { build_mode: 'html', html_content: '<form><input name="email"></form>' }))).box, 'pasted HTML form: no box');
+const coded = (h) => L.form([mail(), tel()], { build_mode: 'html', html_content: h });
+t.ok(!(await boxOf(await coded(`<form><input name="email"><input type="checkbox" name="${BOX}"> My own words</form>`))).box, 'HTML with the input but other words: not used, the proof would be wrong');
+{ const fh = await coded(`<form><input name="email"><input name="phone"><label><input type="checkbox" name="${BOX}" value="true"> {{consent_text}}</label></form>`), w = person(), rh = await L.send(fh, { email: w, phone: phone(), [BOX]: true }), wn = person(); await L.send(fh, { email: wn });
+  t.ok((await boxOf(fh)).box && flags(await cust(w)) === '11111' && !(BOX in (await L.row(rh.submissionId)).data) && flags(await cust(wn)) === '00000', 'HTML with the box of Marbee: works like in the visual form', flags(await cust(w))); }
 const own = fd('news', 'consent', { placeholder: 'News?', consent_purpose: 'marketing', consent_channels: ['email'] });
 t.ok(!(await boxOf(await L.form([mail(), own]))).box && (await boxOf(await L.form([mail(), own], { consent_box: { enabled: true } }))).box, 'own marketing question: not asked twice, unless switched on');
 t.ok((await boxOf(await L.form([mail()], { consent_box: { text: 'OK for {brand} on {channels}? $& $1' } }))).box.placeholder === 'OK for Asha Shoes on email? $& $1', 'own statement; odd signs stay as typed');

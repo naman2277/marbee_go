@@ -199,7 +199,8 @@ export function FormPreview({ form, preview, session, embedded, mappingMode, map
   };
   const dropFile = (f: FormField) => (id: string) => { setFiles((x) => ({ ...x, [f.name]: (x[f.name] ?? []).filter((y) => y.id !== id) })); setValues((x) => ({ ...x, [f.name]: ((x[f.name] as string[]) ?? []).filter((y) => y !== id) })); };
 
-  const doc = useMemo(() => (html ? buildHtmlFormDocument(html, { formTitle: form.name, formDescription: settings.description ?? '', submitMode: true }) : ''), [html, form.name, settings.description]);
+  const doc = useMemo(() => (html ? buildHtmlFormDocument(html, { formTitle: form.name, formDescription: settings.description ?? '', submitMode: true, texts: { consentText: permission?.placeholder, consentDetails: permission?.help_text, policy: (live ? settings.privacy?.policy : brand?.policy_text) ?? '', privacyText: notice.text, privacyUrl: notice.url } }) : ''),
+    [html, form.name, settings.description, permission?.placeholder, permission?.help_text, live, settings.privacy?.policy, brand?.policy_text, notice.text, notice.url]);
 
   const alert = problem && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-800">{problem}</p>;
   const done = (
@@ -223,7 +224,9 @@ export function FormPreview({ form, preview, session, embedded, mappingMode, map
         {state === 'done' ? <div className="rounded-xl border border-slate-200 bg-white">{done}</div> : (
           <>
             {!live && countDetectedHtmlFields(html) === 0 && <p className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">No questions found. Every input in the HTML needs a <code>name</code>.</p>}
-            <HtmlFormIframe title={form.name} srcDoc={doc} seamless={embedded} onSend={(data) => {
+            <HtmlFormIframe title={form.name} srcDoc={doc} seamless={embedded} onSend={(sent) => {
+              // Hidden questions without a value take it from the link, which the code itself cannot see.
+              const start = startValues(fields.filter((f) => f.field_type === 'hidden')), data = { ...start, ...sent };
               const missing = checkForm(fields, data, { loose: true }).problems;
               if (missing.length) { setProblem(missing[0].message); return; }
               void send(data);

@@ -547,6 +547,9 @@ const CONSENT_TEXT = 'I authorise {brand} to send me offers and updates by {chan
 const BOX_CHANNELS: Array<[string, string]> = [['email', 'email'], ['sms', 'SMS'], ['whatsapp', 'WhatsApp'], ['rcs', 'RCS'], ['web_push', 'notifications']];
 const listed = (x: string[]): string => (x.length < 2 ? x.join('') : `${x.slice(0, -1).join(', ')} and ${x[x.length - 1]}`);
 
+/** A form in HTML has the box when its code holds both the input and Marbee's words. With other words the saved proof would be wrong. */
+const htmlHasBox = (settings: Record<string, unknown>): boolean => { const h = String(settings.html_content ?? ''); return new RegExp(`name=["']?${CONSENT_BOX}\\b`).test(h) && /\{\{consent_text\}\}/.test(h); };
+
 /** What the box can be about: a channel needs the email address or phone number that this form asks for. */
 function consentBox(fields: RuleField[], settings: Record<string, unknown>, mapping: RuleMapping): { on: boolean; possible: string[]; channels: string[]; own: boolean } {
   const box = (settings.consent_box ?? {}) as ConsentBox, mail = emailField(fields, mapping), phone = mobileField(fields, mapping);
@@ -555,7 +558,7 @@ function consentBox(fields: RuleField[], settings: Record<string, unknown>, mapp
   const channels = Array.isArray(box.channels) ? possible.filter((c) => box.channels!.includes(c)) : usual;
   // The author made such a box already: do not ask twice, unless told so.
   const own = fields.some((f) => (f.field_type === 'consent' && f.consent_purpose === 'marketing') || (mapping.field_mappings ?? []).some((m) => m.form_field === f.name && CONSENT_COLUMNS[m.schema_field]));
-  return { on: settings.build_mode !== 'html' && channels.length > 0 && (box.enabled ?? !own), possible, channels, own };
+  return { on: (settings.build_mode !== 'html' || htmlHasBox(settings)) && channels.length > 0 && (box.enabled ?? !own), possible, channels, own };
 }
 
 const channelNames = (channels: string[]): string => listed(BOX_CHANNELS.filter(([c]) => channels.includes(c)).map(([, l]) => l));

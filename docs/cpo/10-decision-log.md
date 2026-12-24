@@ -1456,3 +1456,12 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Limits:** pasted HTML forms cannot get the box. Only fixed audiences can take people.
 - **Also fixed:** the privacy link of a form never showed to visitors (the page read another name than the server sent).
 - **Cost:** none. **Security:** row rules per workspace; inside functions closed to visitors and members. **Rollback:** run 210 (then 212) again and the `--ROLLBACK` lines of 213; put back the earlier `form-submit`.
+
+## D-098 · Forms can be edited as HTML (2026-12-24)
+
+- **Idea (founder):** edit an existing form in code too. **Verdict:** APPROVE.
+- **How:** a switch Visual / HTML in the builder. HTML first only shows the code of the form (to look at or copy). "Edit the code" turns the form into an HTML form; the questions follow the code. "Visual" goes back and keeps questions, choices and rules, but not the author's own layout, styles and scripts.
+- **Kept in code:** "shown when" rules (`data-show-if`), the consent box and privacy link (`{{consent_text}}` and similar, filled in by Marbee so that the saved proof matches what was shown), the human check, mapping by question key.
+- **Not possible in code:** file upload (the author is asked first), pages one after another, progress bar and resume.
+- **Security:** unchanged. The code runs in a closed frame without access to Marbee or the session; the server checks every answer.
+- **Cost:** none, no new library, no SQL. **Rollback:** revert the commit; forms already in HTML mode keep working in the earlier version, without the consent box.
