@@ -181,7 +181,10 @@ export function SendPushActivityConfigurator({
     const t = templates.find((x) => x.id === id);
     if (!t) return;
     const c = webPushTemplateContent(t);
+    // The template's own sending account, while it is still connected.
+    const account = activeProviders.find((p) => p.id === t.settings?.provider_account_id);
     patch({
+      ...(account ? { provider_id: account.id, provider_name: account.name } : {}),
       content_template_id: t.id,
       template_name: t.name,
       title: c.title ?? '',

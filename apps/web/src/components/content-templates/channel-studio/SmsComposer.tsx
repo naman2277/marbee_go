@@ -24,7 +24,7 @@ export function SmsComposer({ content, onChange }: Props) {
       >
         <VariableTextArea
           value={message}
-          onChange={(v) => onChange({ message: v })}
+          onChange={(v) => onChange({ ...content, message: v })}
           placeholder="Hi {{first_name}}, your order {{order_id}} has shipped…"
           rows={6}
         />
@@ -60,7 +60,7 @@ export function SmsComposer({ content, onChange }: Props) {
         <button
           type="button"
           disabled={hasOptOut || !message.trim()}
-          onClick={() => onChange({ message: message.replace(/\s*$/, '') + OPT_OUT })}
+          onClick={() => onChange({ ...content, message: message.replace(/\s*$/, '') + OPT_OUT })}
           className="flex w-full items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-left text-xs font-semibold text-slate-700 transition hover:border-brand-500 disabled:opacity-40"
         >
           <ShieldAlert className="h-4 w-4 text-amber-500" />

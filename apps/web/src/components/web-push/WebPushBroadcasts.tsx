@@ -531,6 +531,8 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
     enabled: Boolean(tenantId),
   });
   const pushTemplates = (templates.data ?? []).filter((t) => t.channel === 'web_push');
+  const [templateId, setTemplateId] = useState('');
+  const ruleTemplate = pushTemplates.find((t) => t.id === templateId && t.settings?.suppression?.rule_ids?.length);
   const audiences = useQuery({
     queryKey: ['audiences', tenantId, environment],
     queryFn: () => fetchAudiences(tenantId, environment),
@@ -579,8 +581,9 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
       ...filterFor(choice),
       ...(siteIds.length ? { sites: siteIds } : {}),
       ...(exclusions.length ? { exclusions: exclusions.map((x) => ({ kind: x.kind, channels: x.channels, window: x.window })) } : {}),
+      ...(ruleTemplate ? { template_id: ruleTemplate.id } : {}),
     }),
-    [choice, siteIds, exclusions],
+    [choice, siteIds, exclusions, ruleTemplate],
   );
   const exclusionProblems = targetingProblems(kind === 'custom' ? { kind, conditions, exclusions } : { kind: 'all', exclusions });
   const countReady = (kind !== 'audience' || (Boolean(pushAudience) && !pushAudience?.error)) && exclusionProblems.length === 0;
@@ -604,7 +607,8 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
   const payload = toPushPayload(content);
   // An older database ignores exclusions and conditions: never send as if they had been applied.
   const missingSql = (kind === 'custom' || kind === 'audience') && !count.data?.push_schema ? 'Subscriber audiences and conditions are not switched on for this database yet. Run SQL 176 first'
-    : exclusions.length && count.data?.removed?.length !== exclusions.length ? 'Exclusions are not switched on for this database yet. Run SQL 173 first' : '';
+    : ruleTemplate && count.data?.removed?.length === exclusions.length ? 'The suppression rules of this template are not switched on for this database yet. Run SQL 231 first'
+    : count.data && (exclusions.length || ruleTemplate) && count.data.removed?.length !== exclusions.length + (ruleTemplate ? 1 : 0) ? 'Exclusions are not switched on for this database yet. Run SQL 173 first' : '';
   const counted = countReady && countKey === currentKey && !count.isFetching && count.data && !missingSql ? count.data : null;
   const removed = (counted?.removed ?? []).reduce((a, b) => a + b, 0);
   const reach = count.data ? Math.min(count.data.devices - count.data.excluded, count.data.cap_remaining) : 0;
@@ -673,11 +677,13 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
                 <select className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" defaultValue=""
                   onChange={(e) => {
                     const t = pushTemplates.find((x) => x.id === e.target.value);
+                    setTemplateId(t?.id ?? '');
                     if (t) setContent({ ...EMPTY, ...webPushTemplateContent(t) });
                   }}>
                   <option value="">— write it here —</option>
                   {pushTemplates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </select>
+                {ruleTemplate && <span className="mt-1 block text-[11px] font-normal text-slate-500">The suppression rules chosen on this template also apply to this campaign.</span>}
               </label>
             )}
             <WebPushComposer content={content} onChange={setContent} />
@@ -772,6 +778,7 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
                   steps={[
                     { label: 'Opted out of Web push, or on the do-not-contact list', removed: counted.excluded },
                     ...exclusions.map((x, i) => ({ label: describeExclusion(x, channelLabel), removed: counted.removed?.[i] ?? 0 })),
+                    ...(ruleTemplate ? [{ label: `Suppression rules of the template “${ruleTemplate.name}”`, removed: counted.removed?.[exclusions.length] ?? 0 }] : []),
                     ...(counted.devices - counted.excluded > counted.cap_remaining
                       ? [{ label: `Over the daily limit (${counted.cap_remaining.toLocaleString('en-IN')} left ${scheduledAt ? 'on that day' : 'today'})`, removed: counted.devices - counted.excluded - counted.cap_remaining }] : []),
                   ]}
@@ -782,7 +789,7 @@ function BroadcastComposer({ tenantId, environment, folderPath, onDone }: { tena
                 : kind === 'audience' ? (selectedAudience ? `Subscribers in the audience “${selectedAudience.name}”` : 'No audience picked yet')
                 : kind === 'custom' ? describeConditions(conditions, [...PUSH_FIELDS, ...(audienceFields.data ?? [])]).replace(/^Customers where/, 'Subscribers where').replace(/\.$/, '')
                 : describePushFilter(filter)}${siteIds.length ? `, on the website ${siteIds.map((id) => knownSites.find((x) => x.site_id === id)?.name || id).join(' OR ')}` : ''}.${kind === 'audience' && selectedAudience && !audienceFields.isLoading ? ` Its rules: ${describeAudienceRules(selectedAudience, audienceFields.data ?? [])}.` : ''}`}
-              excluding={['Customers who opted out of Web push, or are on the do-not-contact list', ...exclusions.map((x) => excludedPeople(x, channelLabel))]}
+              excluding={['Customers who opted out of Web push, or are on the do-not-contact list', ...exclusions.map((x) => excludedPeople(x, channelLabel)), ...(ruleTemplate ? [`Customers matching the suppression rules of the template “${ruleTemplate.name}”`] : [])]}
               final={exclusionProblems.length ? `${exclusionProblems[0]} to see the number.` : kind === 'audience' && !audienceId ? 'Pick an audience to see the number.'
                 : counted ? `${reach.toLocaleString('en-IN')} device${reach === 1 ? '' : 's'} out of ${(counted.devices + removed).toLocaleString('en-IN')}.${scheduledAt && exclusions.length ? ' Exclusions are applied when you schedule, not again at the send time.' : ''}`
                 : count.error || (missingSql && countKey === currentKey && !count.isFetching) ? 'Not available.' : 'Counting…'} />

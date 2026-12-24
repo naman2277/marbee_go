@@ -13,6 +13,9 @@ export type TemplateCheck = { ok: boolean; label: string; blocking?: boolean };
 export const PUSH_LIMITS = { title: 60, body: 160, button: 20, buttons: 2, ttlMin: 1, ttlMax: 672 } as const;
 const TOKEN_LABEL = 'Personalisation tokens are complete, like {{first_name}}';
 
+/** Email style, {{name | default: "there"}}: a push or message would show the word default and the quotes. */
+const EMAIL_STYLE_FALLBACK = /\{\{[^{}|]*\|\s*(?:default\s*:|["'])/i;
+
 const filled = (v: unknown) => String(v ?? '').trim().length > 0;
 
 export function pushTtlHours(v: unknown): number {
@@ -29,6 +32,7 @@ function pushChecks(c: WebPushContent): TemplateCheck[] {
     { ok: filled(c.title), label: 'Title present', blocking: true },
     { ok: filled(c.body), label: 'Body present' },
     { ok: scan.problems.length === 0, label: scan.problems[0] ?? TOKEN_LABEL, blocking: true },
+    { ok: !EMAIL_STYLE_FALLBACK.test(`${c.title ?? ''}${c.body ?? ''}${c.action_url ?? ''}`), label: 'Fallbacks are written like {{first_name|there}}, without default: or quotes', blocking: true },
     { ok: !fixed.some((t) => (t ?? '').includes('{{')), label: 'No personalisation in images and buttons', blocking: true },
     { ok: !filled(c.action_url) || isWebUrl(c.action_url), label: 'Landing URL is a full https:// address', blocking: true },
     { ok: images.every((u) => isWebUrl(u)), label: 'Image addresses are full https:// addresses', blocking: true },
@@ -73,7 +77,7 @@ function whatsAppChecks(raw: WhatsAppContent): TemplateCheck[] {
   return [
     { ok: filled(c.body), label: carousel ? 'Intro message present' : 'Body text present', blocking: true },
     { ok: c.body.length <= 1024, label: 'Body within 1024 characters', blocking: true },
-    { ok: !hasBrokenToken(c.body, c.header?.text, ...cards.map((x) => x.body)), label: TOKEN_LABEL, blocking: true },
+    { ok: !hasBrokenToken(c.body, c.header?.text, ...cards.map((x) => x.body), ...buttons.flatMap((b) => [b.text, b.url])), label: TOKEN_LABEL, blocking: true },
     ...(!carousel
       ? [
           { ok: (c.footer ?? '').length <= 60, label: 'Footer within 60 characters', blocking: true },
@@ -112,7 +116,7 @@ function rcsChecks(raw: RcsContent): TemplateCheck[] {
       ? { ok: cards.length >= 2 && cards.length <= 10, label: '2 to 10 carousel cards', blocking: true }
       : { ok: filled(c.format === 'text' ? c.description || c.title : c.title || c.description), label: c.format === 'text' ? 'Message not empty' : 'Card has title or text', blocking: true },
     ...(carousel ? [{ ok: cards.every((x) => filled(x.title) || filled(x.description)), label: 'Every card has title or text', blocking: true }] : []),
-    { ok: !hasBrokenToken(c.title, c.description, c.fallback?.text, ...cards.flatMap((x) => [x.title, x.description])), label: TOKEN_LABEL, blocking: true },
+    { ok: !hasBrokenToken(c.title, c.description, c.fallback?.text, ...cards.flatMap((x) => [x.title, x.description]), ...all.flatMap((s) => [s.text, s.url])), label: TOKEN_LABEL, blocking: true },
     { ok: groups.every((g) => g.length <= 4), label: 'Max 4 suggestions per card', blocking: true },
     ...(all.length
       ? [
@@ -134,6 +138,7 @@ function emailChecks(c: EmailContent): TemplateCheck[] {
   return [
     { ok: filled(c.subject), label: 'Subject line is set', blocking: true },
     { ok: hasContent, label: 'The email has content', blocking: true },
+    { ok: !hasBrokenToken(c.subject, c.preheader, html.replace(/<(style|script)\b[\s\S]*?<\/\1>|<!--[\s\S]*?-->/gi, '')), label: TOKEN_LABEL, blocking: true },
     { ok: !links.some((u) => isUnsafeUrl(u, { allowDataImage: true }) && !/^blob:/i.test(u)), label: 'No unsafe links', blocking: true },
     { ok: !links.some((u) => /^blob:/i.test(u.trim())), label: 'Every image has a permanent address', blocking: true },
     { ok: filled(c.preheader), label: 'Preheader / preview text is set' },

@@ -539,7 +539,7 @@ export function TemplatesPage() {
                         className="h-3.5 w-3.5 cursor-pointer accent-brand-600"
                       />
                     </td>
-                    <td className="px-3 py-2.5">
+                    <td className="min-w-[200px] px-3 py-2.5 [overflow-wrap:anywhere]">
                       <div className="flex items-center gap-3">
                         <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-50 ${card.fg}`}>
                           <Icon className="h-4 w-4" />

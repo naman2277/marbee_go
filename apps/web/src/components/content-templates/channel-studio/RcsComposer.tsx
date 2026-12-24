@@ -234,7 +234,7 @@ export function RcsComposer({ content, onChange }: Props) {
         </StudioSection>
       )}
 
-      <StudioSection title="SMS fallback" description="Sent automatically when the device can't receive RCS.">
+      <StudioSection title="SMS fallback" description="For phones that can't receive RCS. Used once RCS sending is available in Marbee.">
         <TextInput
           value={c.fallback?.text ?? ''}
           onChange={(e) => patch({ fallback: { channel: 'sms', text: e.target.value } })}

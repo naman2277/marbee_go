@@ -1,3 +1,4 @@
+import type { TemplateApproval } from './template-sending-model';
 import type { TemplateProviderApproval } from './template-provider-approval';
 import type { ResolvedWebPushPayload, WebPushAction } from './web-push-config';
 import { supabase } from './supabase';
@@ -139,6 +140,10 @@ export type ContentTemplateSettings = {
   language?: string;
   /** Selected BYOP sending account (channel_providers.id) — also used for test proofs. */
   provider_account_id?: string;
+  /** Suppression rules (suppression_rules.id) that sends with this template also apply; done by the server (SQL 231). */
+  suppression?: { rule_ids?: string[] };
+  /** Who approved it and why. The server fills in who and when (SQL 232). */
+  approval?: TemplateApproval;
 };
 
 /* ------------------------------------------------------------------ *
@@ -506,6 +511,7 @@ export async function fetchContentTemplates(
 
 export async function fetchContentTemplateById(id: string): Promise<MarbeeContentTemplate | null> {
   const { data, error } = await supabase.from('content_templates').select('*').eq('id', id).maybeSingle();
+  if (error?.code === '22P02') return null;  // the address has no template id in it
   if (error) throw error;
   return data as MarbeeContentTemplate | null;
 }
@@ -546,7 +552,8 @@ export async function createContentTemplate(
     library_template_id?: string;
   },
 ): Promise<{ template?: MarbeeContentTemplate; error?: string }> {
-  const baseSlug = toSchemaSlug(name);
+  // A name in Hindi or another script has no Latin letters for the short address: use the word template.
+  const baseSlug = toSchemaSlug(name) || (name.trim() && 'template');
   if (!baseSlug) return { error: 'Enter a valid template name' };
 
   // Slugs are unique per (tenant, environment). Reusing a template name is fine —
@@ -562,7 +569,7 @@ export async function createContentTemplate(
       slug,
       channel,
       content: cleanContent(channel, options?.content ?? emptyContentForChannel(channel)),
-      settings: options?.settings ?? {},
+      settings: { ...options?.settings, approval: undefined },  // a copy is a new draft that nobody approved
       status: 'draft',
       library_template_id: options?.library_template_id ?? null,
     })
@@ -670,7 +677,9 @@ export async function saveContentTemplate(
         return { ok: false, reason: 'forbidden', message: 'Your role cannot edit content. Ask a workspace admin for "Manage content".' };
       }
       // An earlier save of ours may have arrived although its answer was lost.
-      const same = Object.entries(payload).every(([k, v]) => sameJson(JSON.parse(JSON.stringify(v)), current[k as keyof MarbeeContentTemplate]));
+      const plain = (k: string, v: unknown) => (k === 'settings' && v ? { ...(v as object), approval: undefined } : v);  // the server completes the approval
+      const same = Object.entries(payload).every(([k, v]) =>
+        sameJson(JSON.parse(JSON.stringify(plain(k, v))), JSON.parse(JSON.stringify(plain(k, current[k as keyof MarbeeContentTemplate]) ?? null))));
       if (!same) return { ok: false, reason: 'conflict', theirs: current };
       saved = current;
     }
@@ -767,7 +776,12 @@ export async function duplicateContentTemplate(
   tenantId: string,
   environment: string,
 ): Promise<{ template?: MarbeeContentTemplate; error?: string }> {
-  const original = await fetchContentTemplateById(id);
+  let original: MarbeeContentTemplate | null;
+  try {
+    original = await fetchContentTemplateById(id);
+  } catch (e) {
+    return { error: templateErrorText(e instanceof Error ? e.message : String((e as { message?: string })?.message ?? e)) };
+  }
   if (!original) return { error: 'Template not found' };
 
   let copyName = `${original.name} (Copy)`;

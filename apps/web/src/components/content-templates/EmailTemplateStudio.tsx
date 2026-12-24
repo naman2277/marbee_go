@@ -87,7 +87,9 @@ import {
   renderBlocksToHtml,
   renderBlocksToPlainText,
 } from '@/lib/email-renderer';
-import type { EmailContent } from '@/lib/content-templates';
+import type { ContentTemplateSettings, EmailContent } from '@/lib/content-templates';
+import { senderAfterPick, type TemplateApproval } from '@/lib/template-sending';
+import { ApprovalDialog, ApprovedBy, SendingAccountField, SuppressionRules } from './TemplateDelivery';
 import { uploadAsset } from '@/lib/assets';
 import { setAssetPublished } from '@/lib/assets';
 import { cleanEmailHtml, inlineHtml } from '@/lib/html-safety';
@@ -120,11 +122,16 @@ type Props = {
   /** Preview only. */
   readOnly?: boolean;
   onChange: (content: EmailContent) => void;
+  /** Sending account and suppression rules. Without them the Settings tab has the sender fields only. */
+  settings?: ContentTemplateSettings;
+  onChangeSettings?: (settings: ContentTemplateSettings) => void;
+  /** The approval as saved. */
+  approval?: TemplateApproval;
   personalizationSample?: Record<string, unknown>;
   templateName?: string;
   createdDate?: string;
   /** A promise of false means it was not saved, and the studio stays open. */
-  onSave?: (updatedContent?: EmailContent, updatedStatus?: string) => void | Promise<boolean>;
+  onSave?: (updatedContent?: EmailContent, updatedStatus?: string, approvalNote?: string) => void | Promise<boolean>;
   onBack?: () => void;
 };
 
@@ -686,6 +693,9 @@ export function EmailTemplateStudio({
   saveState,
   readOnly = false,
   onChange,
+  settings,
+  onChangeSettings,
+  approval,
   templateName = 'New email',
   onSave,
   onBack,
@@ -704,7 +714,7 @@ export function EmailTemplateStudio({
   // Sidebar Tab: 'editing' | 'settings' (Only 2 tabs on right)
   const [activeTab, setActiveTab] = useState<StudioTab>('editing');
   const [viewport, setViewport] = useState<'desktop' | 'mobile'>('desktop');
-  const [leftModulesOpen, setLeftModulesOpen] = useState(true);
+  const [leftModulesOpen, setLeftModulesOpen] = useState(() => window.innerWidth >= 768);
   const [title, setTitle] = useState(templateName);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -966,9 +976,14 @@ export function EmailTemplateStudio({
   const handleExplicitSaveAndExitOrBack = () =>
     status === 'published' && onBack ? onBack() : handleExplicitSaveAndExit();
 
+  const [askApproval, setAskApproval] = useState(false);
   const handleStatusChange = async (next: Status, label: string) => {
     setIsStatusDropdownOpen(false);
     if (next === templateStatus) return;
+    if (next === 'approved' && status !== undefined && onSave) {
+      setAskApproval(true);
+      return;
+    }
     if (status !== undefined && onSave) {
       if ((await onSave(payloadOf(docRef.current, next), next)) !== false) showToast(`Status: ${label}`);
       return;
@@ -2928,7 +2943,7 @@ export function EmailTemplateStudio({
       )}
 
       {/* 1. TOP HEADER APP BAR WITH VERSION TABS */}
-      <div className="relative flex h-14 items-center justify-between gap-3 whitespace-nowrap border-b border-slate-200 bg-white px-4 shrink-0 z-50 shadow-sm">
+      <div className="relative flex flex-wrap items-center justify-between gap-x-3 gap-y-2 whitespace-nowrap border-b border-slate-200 bg-white px-4 py-2 shrink-0 z-50 shadow-sm md:h-14 md:flex-nowrap md:py-0">
         {/* Left Side: Back + Title + Email Pill + Action Icons */}
         <div className="flex min-w-0 items-center gap-2.5">
           <button
@@ -3124,7 +3139,7 @@ export function EmailTemplateStudio({
             {isHelpOpen && (
               <>
                 <div className="fixed inset-0 z-[60]" onClick={() => setIsHelpOpen(false)} />
-                <div className="absolute right-0 top-8 z-[70] w-72 rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-600 shadow-2xl">
+                <div className="absolute right-0 top-8 z-[70] w-72 whitespace-normal rounded-xl border border-slate-200 bg-white p-4 text-xs leading-relaxed text-slate-600 shadow-2xl">
                   <h4 className="font-semibold text-slate-900">Quick help</h4>
                   <ul className="mt-2 list-disc space-y-1.5 pl-4">
                     <li>Click text on the canvas to type. Select words to style or link them.</li>
@@ -3203,6 +3218,7 @@ export function EmailTemplateStudio({
                       </div>
                     </div>
                   ))}
+                  {(templateStatus === 'approved' || templateStatus === 'published') && <ApprovedBy approval={approval} className="m-1" />}
                 </div>
               </>
             )}
@@ -7117,6 +7133,20 @@ export function EmailTemplateStudio({
                   <p className="text-xs text-slate-500">Configure email header metadata and deliverability.</p>
                 </div>
 
+                {settings && onChangeSettings && (
+                  <SendingAccountField
+                    scope={{ tenantId, environment, channel: 'email' }}
+                    value={settings.provider_account_id}
+                    disabled={readOnly}
+                    onPick={(next, before) => {
+                      onChangeSettings({ ...settings, provider_account_id: next?.id });
+                      const now = { from_name: fromName, from_email: fromEmail, reply_to: replyTo };
+                      const s = senderAfterPick(now, before?.sender, next?.sender);
+                      if (next) change({ fromName: s.from_name, fromEmail: s.from_email, replyTo: s.reply_to });
+                    }}
+                  />
+                )}
+
                 {renderPersonalizeField({
                   which: 'subject',
                   label: 'Subject line',
@@ -7177,6 +7207,19 @@ export function EmailTemplateStudio({
                   />
                 </div>
 
+                {settings && onChangeSettings && (
+                  <div className="space-y-2 border-t border-slate-200 pt-3">
+                    <h5 className="text-xs font-semibold text-slate-800">Suppression rules</h5>
+                    <p className="text-xs text-slate-500">Who does not get this email.</p>
+                    <SuppressionRules
+                      scope={{ tenantId, environment, channel: 'email' }}
+                      settings={settings}
+                      disabled={readOnly}
+                      onChange={(suppression) => onChangeSettings({ ...settings, suppression })}
+                    />
+                  </div>
+                )}
+
                 <div className="border-t border-slate-200 pt-3 space-y-3">
                   <h5 className="font-semibold text-slate-800 text-xs">Canvas Styles</h5>
                   <div className="flex items-center justify-between">
@@ -7230,6 +7273,18 @@ export function EmailTemplateStudio({
             )}
           </div>
         </div>
+      )}
+
+      {askApproval && (
+        <ApprovalDialog
+          who={user?.email}
+          onClose={() => setAskApproval(false)}
+          onApprove={async (note) => {
+            const ok = (await onSave?.(payloadOf(docRef.current, 'approved'), 'approved', note)) !== false;
+            if (ok) showToast('Status: Approved');
+            return ok;
+          }}
+        />
       )}
 
       {/* SEND TEST EMAIL DIALOG */}

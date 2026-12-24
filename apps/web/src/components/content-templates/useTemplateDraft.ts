@@ -5,6 +5,7 @@ import {
   fetchContentTemplateById,
   normalizeTemplateStatus,
   saveContentTemplate,
+  webPushTemplateContent,
   type ContentTemplateSettings,
   type MarbeeContentTemplate,
   type TemplateContent,
@@ -98,9 +99,10 @@ export function useTemplateDraft(
         const status = opts.status && opts.status !== current ? opts.status : undefined;
         if (!live.current.dirty && !status) return true;
         if ((opts.status ?? current) === 'published') {
-          const blockers = publishBlockers(base.channel, d.content);
+          const blockers = publishBlockers(base.channel, base.channel === 'web_push' ? webPushTemplateContent(d) : d.content);
           if (blockers.length) {
             setSaveState(live.current.dirty ? 'dirty' : 'saved');
+            if (live.current.dirty) schedule();  // the draft itself is still saved
             setMessage(`Not published. Please fix: ${blockers.join(' · ')}.`);
             return false;
           }

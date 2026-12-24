@@ -27,7 +27,8 @@ function scrub(root: ParentNode, mode: 'email' | 'amp' | 'inline', keepPosition 
       if (src ? /^https:\/\/cdn\.ampproject\.org\//.test(src) : /^application\/(ld\+)?json$/i.test(el.getAttribute('type') ?? '')) return;
     }
     if (mode === 'amp' && tag === 'noscript') return;
-    if (tag !== 'title' && tag !== 'meta') removed.add(tag);
+    if (tag === 'meta' && /refresh/i.test(el.getAttribute('http-equiv') ?? '')) removed.add('page redirect');
+    else if (tag !== 'title' && tag !== 'meta') removed.add(tag);
     el.remove();
   });
   root.querySelectorAll('*').forEach((el) => {
@@ -50,6 +51,8 @@ function scrub(root: ParentNode, mode: 'email' | 'amp' | 'inline', keepPosition 
       }
     }
   });
+  // What is inside <template> is not part of the page, so the searches above do not see it.
+  root.querySelectorAll('template').forEach((el) => scrub(el.content, mode, keepPosition).forEach((r) => removed.add(r)));
   if (mode !== 'inline') {
     root.querySelectorAll('style').forEach((el) => {
       if (BAD_CSS.test(el.textContent ?? '')) {

@@ -3,6 +3,7 @@
 // Starts the API on <port + 1> and the web app on <port>. Any email and password signs in as the admin of "Test shop"; viewer@… is a member who can only look, other@… is the admin of another workspace.
 // Run: node tools/local-db/serve.mjs 5191
 import { createServer } from 'node:http';
+import { existsSync, readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -14,12 +15,14 @@ const ctx = await setup({ twice: false }); const { db, q } = ctx;
 // a stand-in for Supabase Vault, so store links can be shown again (made-up data: not encrypted here)
 await db.exec(`CREATE SCHEMA IF NOT EXISTS vault; CREATE TABLE vault.secrets (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text UNIQUE, description text, secret text); CREATE VIEW vault.decrypted_secrets AS SELECT *, secret AS decrypted_secret FROM vault.secrets;
   CREATE FUNCTION vault.create_secret(new_secret text, new_name text, new_description text) RETURNS uuid LANGUAGE sql AS 'INSERT INTO vault.secrets (secret, name, description) VALUES ($1,$2,$3) RETURNING id';`);
-try { await seed(ctx, A); if (!process.argv.includes('--empty')) await history(ctx, A); await templates(ctx, A); } catch (e) { console.log('seed failed:', e.message, e.where ?? ''); process.exit(1); }
+try { await seed(ctx, A); if (!process.argv.includes('--empty')) await history(ctx, A); await templates(ctx, A);
+  // Templates somebody made by hand and wants to keep across restarts (not in git).
+  if (existsSync(new URL('./local-templates.json', import.meta.url))) for (const t of JSON.parse(readFileSync(new URL('./local-templates.json', import.meta.url), 'utf8'))) await db.query('INSERT INTO content_templates SELECT * FROM jsonb_populate_record(NULL::content_templates, $1::jsonb) ON CONFLICT DO NOTHING', [JSON.stringify(t)]); } catch (e) { console.log('seed failed:', e.message, e.where ?? ''); process.exit(1); }
 const fns = {}; for (const f of await q(`SELECT p.proname, p.proretset, p.proargnames AS names, p.proargmodes AS modes, (SELECT array_agg(format_type(t, NULL) ORDER BY o) FROM unnest(p.proargtypes) WITH ORDINALITY u(t, o)) AS types, t.typtype, format_type(p.prorettype, NULL) AS ret
   FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace JOIN pg_type t ON t.oid = p.prorettype WHERE s.nspname = 'public'`)) (fns[f.proname] ??= []).push(f);
 const cols = {}; for (const c of await q(`SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'`)) (cols[c.table_name] ??= new Set()).add(c.column_name);
 let chain = Promise.resolve();
-const as = (fn, uid = UA) => (chain = chain.then(async () => { await db.exec(`SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '${uid}', false);`); try { return await fn(); } finally { await db.exec('RESET ROLE'); } }, () => fn()));
+const as = (fn, uid = UA) => (chain = chain.catch(() => {}).then(async () => { await db.exec(`SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '${uid}', false);`); try { return await fn(); } finally { await db.exec('RESET ROLE'); } }));   // also after a refused request, the next one runs with its own role
 const id = (s) => `"${s.replace(/"/g, '')}"`; const arr = (v) => `{${v.map((x) => (x === null ? 'NULL' : JSON.stringify(typeof x === 'string' ? x : String(x)))).join(',')}}`;
 
 async function rpc(name, body) {

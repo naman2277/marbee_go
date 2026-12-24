@@ -1,13 +1,11 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
 import {
   ArrowLeft,
   Bell,
   Check,
   CheckCircle2,
   ChevronRight,
-  ExternalLink,
   History,
   Loader2,
   MessageSquare,
@@ -26,6 +24,7 @@ import {
   normalizeTemplateStatus,
   type ContentChannel,
   type ContentTemplateSettings,
+  webPushTemplateContent,
   type MarbeeContentTemplate,
   type RcsContent,
   type SmsContent,
@@ -49,6 +48,8 @@ import { useAuth } from '@/contexts/AuthContext';
 import { PERMISSIONS } from '@/lib/permissions';
 import { templateChecks } from '@/lib/template-checks';
 import { sendTemplateTestPush } from '@/lib/template-test-send';
+import { senderAfterPick } from '@/lib/template-sending';
+import { ApprovalDialog, ApprovedBy, SendingAccountField, SuppressionRules } from '../TemplateDelivery';
 import type { TemplateSaveState } from '../useTemplateDraft';
 import { extractVariables, nowLabel, statusIndex } from './channel-studio-utils';
 import { Field, StudioSection, TextInput, useToast } from './studio-ui';
@@ -68,7 +69,7 @@ type Props = {
   onChangeContent: (content: TemplateContent) => void;
   onChangeSettings: (settings: ContentTemplateSettings) => void;
   /** Resolves to true once the server confirmed it. */
-  onSave: (status?: TemplateStatus) => Promise<boolean>;
+  onSave: (status?: TemplateStatus, approvalNote?: string) => Promise<boolean>;
   onBack: () => void;
   saveState?: TemplateSaveState;
   readOnly?: boolean;
@@ -90,7 +91,7 @@ type TestResult = { id: string; at: string; to: string; error: string | null };
 
 export function ChannelStudio({
   template,
-  content,
+  content: savedContent,
   settings,
   onChangeContent,
   onChangeSettings,
@@ -103,7 +104,17 @@ export function ChannelStudio({
   const channel = template.channel as Exclude<ContentChannel, 'email'>;
   const meta = CHANNEL_META[channel] ?? CHANNEL_META.sms;
   const ChannelIcon = meta.icon;
-  const { tenantId, environment, hasPermission } = useAuth();
+  const { tenantId, environment, hasPermission, user } = useAuth();
+
+  // Older push templates keep their buttons and badge in the settings. They are shown here, and move into the content with the first edit.
+  const content = useMemo(
+    () => (channel === 'web_push' ? webPushTemplateContent({ content: savedContent, settings }) : savedContent),
+    [channel, savedContent, settings],
+  );
+  const changePush = (next: WebPushContent) => {
+    onChangeContent(next);
+    if (settings.actions || settings.badge) onChangeSettings({ ...settings, actions: undefined, badge: undefined });
+  };
 
   const [tab, setTab] = useState<Tab>('content');
   // The saved status: it only changes once the server confirmed it.
@@ -124,15 +135,21 @@ export function ChannelStudio({
     activeProviders.find((p) => p.isDefault) ??
     activeProviders[0];
 
-  const commitStatus = async (next: TemplateStatus) => {
+  const [askApproval, setAskApproval] = useState(false);
+  const commitStatus = async (next: TemplateStatus, approvalNote?: string): Promise<boolean> => {
+    if (next === 'approved' && status !== 'approved' && !approvalNote) {
+      setAskApproval(true);
+      return false;
+    }
     setBusy(true);
-    const ok = await onSave(next);
+    const ok = await onSave(next, approvalNote);
     setBusy(false);
     if (!ok) {
       if (next === 'published' && blockers.length) setTab('test');
-      return;
+      return false;
     }
     showToast(`Status set to “${TEMPLATE_STATUS_FLOW.find((s) => s.id === next)?.label ?? next}”`);
+    return true;
   };
 
   // send-test state
@@ -191,11 +208,11 @@ export function ChannelStudio({
   const variables = useMemo(() => {
     if (channel === 'whatsapp') {
       const c = content as WhatsAppContent;
-      return extractVariables(c.body, c.header?.text, c.footer, ...(c.carousel_cards ?? []).map((x) => x.body));
+      return extractVariables(c.body, c.header?.text, c.footer, ...(c.buttons ?? []).flatMap((b) => [b.text, b.url]), ...(c.carousel_cards ?? []).flatMap((x) => [x.body, ...(x.buttons ?? []).flatMap((b) => [b.text, b.url])]));
     }
     if (channel === 'rcs') {
       const c = content as RcsContent;
-      return extractVariables(c.title, c.description, c.fallback?.text, ...(c.carousel_cards ?? []).flatMap((x) => [x.title, x.description]));
+      return extractVariables(c.title, c.description, c.fallback?.text, ...(c.suggestions ?? []).flatMap((s) => [s.text, s.url]), ...(c.carousel_cards ?? []).flatMap((x) => [x.title, x.description, ...(x.suggestions ?? []).flatMap((s) => [s.text, s.url])]));
     }
     if (channel === 'sms') return extractVariables((content as SmsContent).message);
     const c = content as WebPushContent;
@@ -245,7 +262,7 @@ export function ChannelStudio({
     ) : channel === 'sms' ? (
       <SmsComposer content={content as SmsContent} onChange={(n) => onChangeContent(n)} />
     ) : (
-      <WebPushComposer content={content as WebPushContent} onChange={(n) => onChangeContent(n)} />
+      <WebPushComposer content={content as WebPushContent} onChange={changePush} />
     );
 
   const preview =
@@ -272,6 +289,9 @@ export function ChannelStudio({
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-slate-50">
+      {askApproval && (
+        <ApprovalDialog who={user?.email} onClose={() => setAskApproval(false)} onApprove={(note) => commitStatus('approved', note)} />
+      )}
       {/* ---------- top bar ---------- */}
       <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 shadow-sm">
         <div className="flex min-w-0 flex-1 items-center gap-3 overflow-hidden lg:flex-none">
@@ -382,6 +402,21 @@ export function ChannelStudio({
 
             {tab === 'settings' && (
               <fieldset disabled={readOnly} className="min-w-0 space-y-4">
+                <StudioSection title="Sending account" description="The connected account this template sends from. Choosing one fills in the sender below; tests use it too.">
+                  <SendingAccountField
+                    scope={{ tenantId, environment, channel }}
+                    value={settings.provider_account_id}
+                    disabled={readOnly}
+                    onPick={(next, before) => {
+                      const s = senderAfterPick({ from_name: settings.from_name, sender_id: settings.sender_id }, before?.sender, next?.sender);
+                      patchSettings({
+                        provider_account_id: next?.id,
+                        ...(next ? (channel === 'sms' ? { sender_id: s.sender_id } : { from_name: s.from_name }) : {}),
+                      });
+                    }}
+                  />
+                </StudioSection>
+
                 <StudioSection title="Sender identity" description="How this message appears in the recipient's app.">
                   <Field label={channel === 'sms' ? 'Sender ID' : 'From / business name'}>
                     <TextInput
@@ -406,57 +441,13 @@ export function ChannelStudio({
                   </Field>
                 </StudioSection>
 
-                <StudioSection
-                  title="Sending account (BYOP)"
-                  description="The connected provider this template sends from — proofs use it too."
-                  right={
-                    <Link
-                      to="/settings/channels"
-                      className="flex items-center gap-1 text-[11px] font-semibold text-brand-600 hover:underline"
-                    >
-                      Manage <ExternalLink className="h-3 w-3" />
-                    </Link>
-                  }
-                >
-                  {activeProviders.length === 0 ? (
-                    <div className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-500">
-                      <PlugZap className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
-                      <span>
-                        No active {meta.label} account connected.{' '}
-                        <Link to="/settings/channels" className="font-semibold text-brand-600 hover:underline">
-                          Connect one
-                        </Link>{' '}
-                        in Settings → Channels{canTest ? ' to send and test.' : `. ${meta.label} sending is not available in Marbee yet.`}
-                      </span>
-                    </div>
-                  ) : (
-                    <div className="space-y-1.5">
-                      {activeProviders.map((p) => {
-                        const active = (selectedProvider?.id ?? '') === p.id;
-                        return (
-                          <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => patchSettings({ provider_account_id: p.id })}
-                            className={`flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition ${
-                              active ? 'border-brand-500 bg-brand-50/60 ring-2 ring-brand-100' : 'border-slate-200 bg-white hover:border-slate-300'
-                            }`}
-                          >
-                            <span className="min-w-0">
-                              <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                                {p.name || p.providerType}
-                                {p.isDefault && (
-                                  <span className="rounded bg-slate-100 px-1 py-0.5 text-[11px] font-semibold text-slate-500">Default</span>
-                                )}
-                              </span>
-                              <span className="block truncate text-[11px] text-slate-500">{p.providerType}</span>
-                            </span>
-                            {active && <Check className="h-3.5 w-3.5 shrink-0 text-brand-600" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
+                <StudioSection title="Suppression rules" description="Who does not get this message.">
+                  <SuppressionRules
+                    scope={{ tenantId, environment, channel }}
+                    settings={settings}
+                    disabled={readOnly}
+                    onChange={(suppression) => patchSettings({ suppression })}
+                  />
                 </StudioSection>
 
                 <StudioSection title="Detected variables" description="Merge tags this template will require at send time.">
@@ -552,6 +543,7 @@ export function ChannelStudio({
 
             {tab === 'test' && (
               <div className="space-y-4">
+                {(status === 'approved' || status === 'published') && <ApprovedBy approval={template.settings?.approval} />}
                 {!canTest && (
                   <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
                     <PlugZap className="mt-0.5 h-4 w-4 shrink-0" />

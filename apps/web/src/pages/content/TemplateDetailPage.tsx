@@ -11,7 +11,7 @@ import {
   createTesterProfileContext,
   DEFAULT_CUSTOMER_TESTERS,
 } from '@/lib/customer-testers';
-import { normalizeTemplateStatus, type EmailContent, type TemplateStatus } from '@/lib/content-templates';
+import { normalizeTemplateStatus, type ContentTemplateSettings, type EmailContent, type TemplateStatus } from '@/lib/content-templates';
 import { PERMISSIONS } from '@/lib/permissions';
 import { formatSchemaDate } from '@/lib/schema-stats';
 import { useAuth } from '@/contexts/AuthContext';
@@ -25,7 +25,7 @@ export function TemplateDetailPage() {
 }
 
 function TemplateDetail({ id }: { id: string | undefined }) {
-  const { tenantId, environment, hasPermission, accessLoading } = useAuth();
+  const { tenantId, environment, hasPermission, accessLoading, user } = useAuth();
   const navigate = useNavigate();
   const canEdit = hasPermission(PERMISSIONS.CONTENT_MANAGE);
   const studio = useTemplateDraft(id, { tenantId, environment, canEdit });
@@ -71,6 +71,10 @@ function TemplateDetail({ id }: { id: string | undefined }) {
   }
 
   const status = normalizeTemplateStatus(template.status);
+
+  /** The approval that goes with the status change; the server replaces who and when with its own (SQL 232). */
+  const approved = (note?: string): { settings?: ContentTemplateSettings } =>
+    note ? { settings: { ...draft.settings, approval: { note, by: user?.id, by_name: (user?.user_metadata?.full_name as string | undefined) || user?.email, at: new Date().toISOString() } } } : {};
 
   const leave = async () => {
     if (!canEdit || !studio.hasUnsaved()) return navigate(LIST);
@@ -122,12 +126,15 @@ function TemplateDetail({ id }: { id: string | undefined }) {
             content={draft.content as EmailContent}
             status={status}
             onChange={(content) => studio.change({ content })}
+            settings={draft.settings}
+            onChangeSettings={(settings) => studio.change({ settings })}
+            approval={template.settings?.approval}
             personalizationSample={sample}
             templateName={draft.name}
             onRename={(name) => studio.change({ name })}
             createdDate={formatSchemaDate(template.created_at)}
-            onSave={(content, next) =>
-              studio.save({ status: next as TemplateStatus | undefined, change: content && { content } })
+            onSave={(content, next, note) =>
+              studio.save({ status: next as TemplateStatus | undefined, change: { ...(content && { content }), ...approved(note) } })
             }
             onBack={() => void leave()}
             saveState={saveState}
@@ -141,7 +148,7 @@ function TemplateDetail({ id }: { id: string | undefined }) {
             settings={draft.settings}
             onChangeContent={(content) => studio.change({ content })}
             onChangeSettings={(settings) => studio.change({ settings })}
-            onSave={(next) => studio.save({ status: next })}
+            onSave={(next, note) => studio.save({ status: next, ...(note ? { change: approved(note) } : {}) })}
             onBack={() => void leave()}
             saveState={saveState}
             readOnly={!canEdit}

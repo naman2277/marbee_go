@@ -35,6 +35,18 @@ export async function history({ db, q, one }, A) {
 
 // Made-up message templates, one or more per channel (Content → Templates).
 export async function templates({ q }, A) {
+  // Made-up sending accounts and suppression rules for the template settings (no keys: nothing can be sent).
+  for (const [channel, type, name, isDefault, config] of [
+    ['email', 'smtp', 'QA Newsletter account', true, { from_name: 'Test shop', from_email: 'news@qa-shop.test', reply_to: 'help@qa-shop.test' }],
+    ['email', 'sendgrid', 'QA Orders account', false, { from_name: 'Test shop orders', from_email: 'orders@qa-shop.test' }],
+    ['sms', 'twilio', 'QA SMS account', true, { message_traffic: { promotional: { enabled: true, config: { sender_id: 'QASHOP' } } } }],
+  ]) await q("INSERT INTO channel_providers (tenant_id, environment, channel, provider_type, name, status, is_default, config) VALUES ($1,'production',$2,$3,$4,'active',$5,$6)", [A, channel, type, name, isDefault, config]);
+  for (const [name, kind, params, enabled] of [
+    ['QA Three messages a week', 'frequency_cap', { max: 3, days: 7, scope: 'channel' }, false],
+    ['QA Not to Pune', 'field_equals', { field: 'city', value: 'Pune' }, false],
+    ['QA Failed last month', 'recent_bounce', { days: 30 }, true],
+  ]) await q("INSERT INTO suppression_rules (tenant_id, environment, name, kind, params, enabled) VALUES ($1,'production',$2,$3,$4,$5)", [A, name, kind, params, enabled]);
+
   const P = 'production'; const block = (id, type, content, styles = {}) => ({ id, type, content, styles: { padding_top: 16, padding_bottom: 16, padding_left: 24, padding_right: 24, ...styles } });
   const add = (name, channel, status, content, settings = {}, days = 0) => q(`INSERT INTO content_templates (tenant_id, environment, name, slug, channel, status, content, settings, created_at, updated_at) VALUES ('${A}','${P}',$1,$2,$3,$4,$5,$6,now()-($7||' days')::interval,now()-($7||' days')::interval)`, [name, name.toLowerCase().replace(/[^a-z0-9]+/g, '_'), channel, status, content, settings, String(days)]);
   await add('QA Monsoon sale email', 'email', 'draft', { subject: 'Hi {{customer.first_name}}, the monsoon sale is on', preheader: 'Up to 30% off until Sunday', from_name: 'Test Shop', from_email: 'news@test.example', reply_to: 'help@test.example', enabled_versions: ['html', 'text'], html_body: '', text_body: '',

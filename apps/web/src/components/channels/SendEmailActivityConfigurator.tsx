@@ -16,6 +16,8 @@ export type SendEmailConfig = {
   activity_name?: string;
   // Template Linking
   content_template_id?: string;
+  /** The template's sending account; for the email sender once it exists. */
+  provider_account_id?: string;
   content_template_name?: string;
   template_status?: 'draft' | 'published' | 'library';
   // Message Details
@@ -227,6 +229,7 @@ export function SendEmailActivityConfigurator({
       content_template_id: item.id,
       content_template_name: item.name,
       template_status: item.status,
+      provider_account_id: item.itemRaw?.settings?.provider_account_id,
       ...emailFields(c),
       // The sender stays as set on this step unless the template has its own.
       from_name: c.from_name || config.from_name || '',
