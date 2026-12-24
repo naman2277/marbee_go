@@ -531,16 +531,16 @@ export function CustomersPage() {
                 <table className="w-full text-xs text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-100 bg-slate-50/80 text-slate-500 font-bold uppercase tracking-wider">
-                      <SortTh label="Customer Identity" by="name" sort={sort} onSort={sortBy} className="px-5 min-w-[220px]" />
-                      <SortTh label="Contact Info" by="contact" sort={sort} onSort={sortBy} className="px-4 min-w-[200px]" />
-                      <SortTh label="Location" by="location" sort={sort} onSort={sortBy} className="px-4 min-w-[140px]" />
-                      <SortTh label="Loyalty" by="loyalty" sort={sort} onSort={sortBy} className="px-4 min-w-[120px]" />
-                      <th className="px-4 py-4 min-w-[100px] text-center">Events</th>
-                      <th className="px-4 py-4 min-w-[130px]">Journeys</th>
-                      <th className="px-4 py-4 min-w-[120px]">Last Seen</th>
-                      <SortTh label="Creation Date" by="created" sort={sort} onSort={sortBy} className="px-4 min-w-[140px]" />
-                      <SortTh label="Source" by="source" sort={sort} onSort={sortBy} className="px-4 min-w-[140px]" />
-                      <th className="px-5 py-4 text-right min-w-[120px]">Action</th>
+                      <SortTh label="Customer Identity" by="name" sort={sort} onSort={sortBy} className="pl-5 pr-3" />
+                      <SortTh label="Contact Info" by="contact" sort={sort} onSort={sortBy} className="px-3" />
+                      <SortTh label="Location" by="location" sort={sort} onSort={sortBy} className="px-3" />
+                      <SortTh label="Loyalty" by="loyalty" sort={sort} onSort={sortBy} className="px-3" />
+                      <th className="px-3 py-3 whitespace-nowrap text-center">Events</th>
+                      <th className="px-3 py-3 whitespace-nowrap">Journeys</th>
+                      <th className="px-3 py-3 whitespace-nowrap">Last Seen</th>
+                      <SortTh label="Creation Date" by="created" sort={sort} onSort={sortBy} className="px-3" />
+                      <SortTh label="Source" by="source" sort={sort} onSort={sortBy} className="px-3" />
+                      <th className="sticky right-0 bg-slate-50 bg-clip-padding pl-3 pr-5 py-3 text-right">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -558,12 +558,12 @@ export function CustomersPage() {
                       return (
                         <tr key={c.id} className="hover:bg-slate-50/80 transition group">
                           {/* Identity */}
-                          <td className="px-5 py-4">
+                          <td className="pl-5 pr-3 py-2.5">
                             <div className="flex items-center gap-3">
                               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 font-bold text-indigo-700 text-xs shadow-2xs">
                                 {initials}
                               </div>
-                              <div className="min-w-0">
+                              <div className="min-w-0 max-w-[200px]">
                                 <Link
                                   to={`/customers/${c.id}`}
                                   className="font-bold text-slate-900 text-xs hover:text-brand-600 transition block truncate"
@@ -578,10 +578,10 @@ export function CustomersPage() {
                           </td>
 
                           {/* Contact Info */}
-                          <td className="px-4 py-4 space-y-1">
+                          <td className="px-3 py-2.5 space-y-0.5">
                             <div className="flex items-center gap-1.5 text-slate-700 font-mono text-[11px]">
                               <Mail className="h-3 w-3 text-slate-400 shrink-0" />
-                              <span className="truncate">{c.email ?? 'No email'}</span>
+                              <span className="max-w-[210px] truncate" title={c.email ?? undefined}>{c.email ?? 'No email'}</span>
                             </div>
                             {c.mobile && (
                               <div className="flex items-center gap-1.5 font-mono text-[10px]">
@@ -599,7 +599,7 @@ export function CustomersPage() {
                           </td>
 
                           {/* Location */}
-                          <td className="px-4 py-4">
+                          <td className="px-3 py-2.5">
                             {locationStr ? (
                               <div className="flex items-center gap-1.5 text-slate-700 text-[11px]">
                                 <MapPin className="h-3 w-3 text-slate-400 shrink-0" />
@@ -611,7 +611,7 @@ export function CustomersPage() {
                           </td>
 
                           {/* Loyalty */}
-                          <td className="px-4 py-4">
+                          <td className="px-3 py-2.5">
                             {c.loyalty_tier_name ? (
                               <div>
                                 <Badge variant="default" className="text-[10px] font-bold">
@@ -627,14 +627,14 @@ export function CustomersPage() {
                           </td>
 
                           {/* Events */}
-                          <td className="px-4 py-4 text-center">
+                          <td className="px-3 py-2.5 text-center">
                             <span className="inline-flex items-center justify-center rounded-lg bg-slate-100 px-2.5 py-1 font-bold text-slate-700 text-[11px]">
                               {eventCounts?.get(c.id) ?? 0}
                             </span>
                           </td>
 
                           {/* Journeys */}
-                          <td className="px-4 py-4">
+                          <td className="px-3 py-2.5">
                             {journeyMap?.get(c.id)?.count ? (
                               <Badge variant="success" className="text-[10px] font-bold">
                                 {journeyMap.get(c.id)!.count} active
@@ -645,21 +645,21 @@ export function CustomersPage() {
                           </td>
 
                           {/* Last Seen */}
-                          <td className="px-4 py-4 whitespace-nowrap text-slate-500 text-[11px]">
+                          <td className="px-3 py-2.5 whitespace-nowrap text-slate-500 text-[11px]">
                             {lastActivityMap?.get(c.id) ? formatSchemaDate(lastActivityMap.get(c.id)!) : '—'}
                           </td>
 
                           {/* Creation date */}
-                          <td className="px-4 py-4 whitespace-nowrap text-slate-500 text-[11px]" title={c.created_at ? new Date(c.created_at).toLocaleString() : undefined}>
+                          <td className="px-3 py-2.5 whitespace-nowrap text-slate-500 text-[11px]" title={c.created_at ? new Date(c.created_at).toLocaleString() : undefined}>
                             {formatSchemaDate(c.created_at)}
                           </td>
 
                           {/* Source */}
-                          <td className="px-4 py-4">
+                          <td className="px-3 py-2.5">
                             {c.source ? (
                               <span
                                 title={customerSourceLabel(c.source)}
-                                className="inline-block max-w-[200px] truncate rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 align-middle text-[10px] font-medium text-slate-600"
+                                className="inline-block max-w-[160px] truncate rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 align-middle text-[10px] font-medium text-slate-600"
                               >
                                 {customerSourceLabel(c.source)}
                               </span>
@@ -669,10 +669,10 @@ export function CustomersPage() {
                           </td>
 
                           {/* Action Button */}
-                          <td className="px-5 py-4 text-right">
+                          <td className="sticky right-0 bg-white bg-clip-padding pl-3 pr-5 py-2.5 text-right transition group-hover:bg-slate-50">
                             <Link
                               to={`/customers/${c.id}`}
-                              className="inline-flex items-center gap-1 rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-brand-50 hover:text-brand-700 transition"
+                              className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-brand-50 hover:text-brand-700 transition"
                             >
                               <span>360° View</span>
                               <ChevronRight className="h-3.5 w-3.5" />
@@ -736,7 +736,7 @@ function SortTh({ label, by, sort, onSort, className }: {
   const active = sort?.by === by;
   const Icon = !active ? ChevronsUpDown : sort.asc ? ArrowUp : ArrowDown;
   return (
-    <th className={cn('py-4', className)} aria-sort={!active ? 'none' : sort.asc ? 'ascending' : 'descending'}>
+    <th className={cn('py-3', className)} aria-sort={!active ? 'none' : sort.asc ? 'ascending' : 'descending'}>
       <button
         type="button"
         onClick={() => onSort(by)}
