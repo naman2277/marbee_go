@@ -12,6 +12,11 @@ function extractBodyError(data: unknown): string | undefined {
     const err = (data as { error?: unknown }).error;
     if (typeof err === 'string' && err.trim()) return err;
   }
+  // Supabase itself answers { code, message }: not deployed, not signed in, stopped halfway.
+  if (data && typeof data === 'object' && 'code' in data && 'message' in data) {
+    const { message } = data as { message?: unknown };
+    if (typeof message === 'string' && message.trim()) return message;
+  }
   return undefined;
 }
 

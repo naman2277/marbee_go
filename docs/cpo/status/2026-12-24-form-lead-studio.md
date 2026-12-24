@@ -12,6 +12,7 @@ Ready for the check on dev. Nothing was run on a live project. Branch `claude/fo
 4. Put the new app version live (merge). Between step 3 and step 4 the old public form pages cannot send, so do both right after each other.
 5. Open one of your forms in a private window and send a test response. It must appear under Responses.
 6. Only when step 5 works: run `supabase/sql/212_form_public_access_closed.sql`. The result must say `false` twice.
+7. Supabase, Edge Functions: delete `form-ai`. The new app does not use it, and it answers people without a login (D-095).
 
 **Optional, for a form that is attacked (free):** make a Cloudflare account, open Turnstile, add your website. In Marbee: Settings, API, Encryption and variables: save the *secret key* as a secret. In the form: Settings, Protection: choose Turnstile, paste the *site key*, choose the secret. Without it every form is still protected by the check that Marbee makes itself.
 

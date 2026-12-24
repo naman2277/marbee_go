@@ -165,7 +165,7 @@ export function CreateFormWizard({ onClose }: Props) {
           {mode === 'ai' && (
             <div className="space-y-4">
               <p className="text-sm text-slate-600">
-                Describe your form in plain language. AI will create the fields, layout, and theme for you.
+                Describe your form in plain language. AI creates the questions, layout and colours. You can change everything after.
               </p>
               <textarea
                 value={prompt}

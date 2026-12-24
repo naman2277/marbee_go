@@ -47,8 +47,6 @@ export function FormDesignPanel({ formId, formName, settings, onSaved }: Props) 
 
   const generateBanner = async () => {
     const dataUrl = generateBannerDataUrl(
-      localBanner.headline ?? formName,
-      localBanner.subheadline ?? settings.description ?? '',
       localTheme.preset,
     );
     const uploaded = await uploadBannerDataUrl(

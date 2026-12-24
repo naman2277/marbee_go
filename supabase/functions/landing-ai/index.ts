@@ -3,7 +3,7 @@ import { corsHeaders, errorResponse, jsonResponse } from '../_shared/supabase.ts
 
 /**
  * landing-ai — prompt → landing page block layout.
- * Mirrors form-ai: returns ONLY JSON, validated/coerced client-side by
+ * Returns ONLY JSON, validated/coerced client-side by
  * lib/landing-ai.ts `normalizeGenerated`. Requires OPENAI_API_KEY secret.
  */
 

@@ -26,7 +26,7 @@ export function StudioThemePanel({ settings, onChange, onOpenSecurity, formName,
 
   const make = async () => {
     setBusy(true); setProblem('');
-    const url = generateBannerDataUrl(banner.headline || formName, banner.subheadline || settings.description || '', theme.preset);
+    const url = generateBannerDataUrl(theme.preset);
     const up = await uploadBannerDataUrl(url, tenantId, environment, formName.replace(/[^a-z0-9]+/gi, '-').toLowerCase()).catch(() => null);
     setBanner({ enabled: true, image_url: up ?? url }); setBusy(false);
   };

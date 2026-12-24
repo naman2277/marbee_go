@@ -1428,3 +1428,10 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - Fixed stages: New, Contacted, Qualified, Proposal, Won, Lost (with a reason). Owner, notes, history, a score with its reasons, list, board, CSV.
 - Permissions: the ones for customers (`customers.read`, `customers.write`). Forms need `content.manage`.
 - **Not now:** own stages, several pipelines, tasks per lead, email from the lead.
+
+## D-095 · AI forms go through the AI gateway; the function form-ai is retired (2026-12-24)
+
+- **Problem (founder, on dev):** "Create with AI" ended in "Edge Function returned a non-2xx status code". The function `form-ai` used a key of its own, ignored the key of the workspace, and answered anybody without a login, so a stranger could spend our AI credit.
+- **Now:** the app asks `ai-gateway`: signed-in members, the key of the workspace or Marbee credits. The answer is checked before it becomes a form. Errors from Supabase itself are shown in words.
+- **Founder:** delete `form-ai` in Supabase after the new app is live. `landing-ai` has the same weakness; do not deploy it before it is moved too.
+- **Cost:** one AI call per form. **Rollback:** revert the commit. **Tests:** `form-ai-draft.test.mjs`.

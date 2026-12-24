@@ -11,7 +11,6 @@
     "email-domains":              { "verifyJwt": false, "why": "cron re-check calls it server-to-server" },
     "events-ingest":              { "verifyJwt": false, "why": "website SDK / API keys" },
     "events-worker":              { "verifyJwt": false, "why": "queue worker, service key" },
-    "form-ai":                    { "verifyJwt": true,  "why": "signed-in users only" },
     "form-submit":                { "verifyJwt": false, "why": "public form submissions" },
     "global-variables":           { "verifyJwt": true,  "why": "signed-in users only" },
     "jev-ai":                     { "verifyJwt": true,  "why": "signed-in users only" },

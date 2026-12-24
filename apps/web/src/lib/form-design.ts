@@ -76,11 +76,8 @@ export function radiusClass(radius: FormThemeRadius): string {
   return 'rounded-2xl';
 }
 
-export function generateBannerDataUrl(
-  headline: string,
-  subheadline: string,
-  preset: FormThemePreset = 'indigo',
-): string {
+/** Only the picture: the page writes the title over it. */
+export function generateBannerDataUrl(preset: FormThemePreset = 'indigo'): string {
   const theme = FORM_THEME_PRESETS[preset];
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360">
     <defs>
@@ -92,14 +89,8 @@ export function generateBannerDataUrl(
     <rect width="1200" height="360" fill="url(#g)"/>
     <circle cx="1050" cy="80" r="120" fill="white" opacity="0.08"/>
     <circle cx="150" cy="300" r="80" fill="white" opacity="0.06"/>
-    <text x="60" y="160" fill="white" font-family="system-ui,sans-serif" font-size="48" font-weight="700">${escapeXml(headline.slice(0, 40))}</text>
-    <text x="60" y="210" fill="white" opacity="0.9" font-family="system-ui,sans-serif" font-size="22">${escapeXml(subheadline.slice(0, 80))}</text>
   </svg>`;
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-}
-
-function escapeXml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 export async function uploadBannerDataUrl(

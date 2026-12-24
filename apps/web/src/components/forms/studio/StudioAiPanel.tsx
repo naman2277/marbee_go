@@ -14,29 +14,16 @@ type Props = {
   environment: string;
 };
 
-const STEPS = [
-  'Understanding your use case…',
-  'Designing field layout…',
-  'Applying brand theme…',
-  'Generating banner artwork…',
-];
-
 export function StudioAiPanel({ onGenerated, tenantId, environment }: Props) {
   const [prompt, setPrompt] = useState('');
   const [generateBanner, setGenerateBanner] = useState(true);
   const [loading, setLoading] = useState(false);
-  const [stepIdx, setStepIdx] = useState(0);
   const [error, setError] = useState('');
 
   const run = async () => {
     if (!prompt.trim()) return;
     setLoading(true);
     setError('');
-    setStepIdx(0);
-
-    const interval = window.setInterval(() => {
-      setStepIdx((i) => Math.min(i + 1, STEPS.length - 1));
-    }, 700);
 
     try {
       let draft = await generateFormWithAi(prompt.trim(), { generateBanner, tenantId, environment });
@@ -51,7 +38,6 @@ export function StudioAiPanel({ onGenerated, tenantId, environment }: Props) {
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Generation failed');
     } finally {
-      clearInterval(interval);
       setLoading(false);
     }
   };
@@ -64,7 +50,7 @@ export function StudioAiPanel({ onGenerated, tenantId, environment }: Props) {
         </div>
         <div>
           <h3 className="text-sm font-semibold text-slate-900">AI Form Generator</h3>
-          <p className="text-[11px] text-slate-500">Describe your form and AI picks fields, layout, theme, and banner.</p>
+          <p className="text-[11px] text-slate-500">Describe your form and AI picks questions, layout and colours.</p>
         </div>
       </div>
 
@@ -97,25 +83,19 @@ export function StudioAiPanel({ onGenerated, tenantId, environment }: Props) {
           className="rounded border-brand-300 text-brand-600"
         />
         <ImageIcon className="h-3.5 w-3.5 text-brand-500" />
-        Generate AI banner image
+        Add a header banner
       </label>
 
       {loading && (
-        <div className="rounded-lg border border-brand-100 bg-white/70 px-3 py-2.5">
+        <div role="status" className="rounded-lg border border-brand-100 bg-white/70 px-3 py-2.5">
           <div className="flex items-center gap-2 text-xs text-brand-700">
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            {STEPS[stepIdx]}
-          </div>
-          <div className="mt-2 h-1 overflow-hidden rounded-full bg-brand-100">
-            <div
-              className="h-full rounded-full bg-brand-600 transition-all duration-500"
-              style={{ width: `${((stepIdx + 1) / STEPS.length) * 100}%` }}
-            />
+            Making your form. This can take up to a minute.
           </div>
         </div>
       )}
 
-      {error && <p className="text-xs text-red-600">{error}</p>}
+      {error && <p role="alert" className="text-xs text-red-700">{error}</p>}
 
       <Button
         className="w-full text-xs"
