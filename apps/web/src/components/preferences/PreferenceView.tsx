@@ -54,14 +54,26 @@ export function UnsubscribeView({ page, send, centreHref }: ViewProps) {
 
   if (!page.found) return <><h1 className="text-2xl font-bold text-slate-900">{t.done_heading}</h1><p className="mt-3">We have no contact details for you any more, so you will not receive messages from us.</p></>;
   if (state === 'back') return <><h1 className="text-2xl font-bold text-slate-900">Welcome back</h1><p className="mt-3">You will receive our {what} again.</p></>;
-  if (state === 'done' || (!page.subscribed && !page.service)) {
+  // Never agreed, or stopped earlier: say so, and do not claim that this visit did it. A test link always shows the real page.
+  if (state === 'ask' && !page.subscribed && !page.service && !page.test) {
     return (
       <div className="text-center">
         <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-500" aria-hidden />
-        <h1 className="mt-3 text-2xl font-bold text-slate-900">{state === 'done' && scope === 'service' ? `You no longer receive ${page.service?.name}` : t.done_heading}</h1>
+        <h1 className="mt-3 text-2xl font-bold text-slate-900">You are not subscribed</h1>
+        {page.address && <p className="mt-2 font-medium">{page.address}</p>}
+        <p className="mt-3 text-slate-600">We do not send offers and news to you here. You do not have to do anything.</p>
+        {instead}
+      </div>
+    );
+  }
+  if (state === 'done') {
+    return (
+      <div className="text-center">
+        <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-500" aria-hidden />
+        <h1 className="mt-3 text-2xl font-bold text-slate-900">{scope === 'service' ? `You no longer receive ${page.service?.name}` : t.done_heading}</h1>
         {page.address && <p className="mt-2 font-medium">{page.address}</p>}
         <p className="mt-3 text-slate-600">{t.done_text}</p>
-        {state === 'done' && <button type="button" disabled={busy} onClick={() => void run('undo', 'back')} className="mt-5 min-h-11 text-sm font-medium text-slate-600 underline">That was a mistake, keep me subscribed</button>}
+        <button type="button" disabled={busy} onClick={() => void run('undo', 'back')} className="mt-5 min-h-11 text-sm font-medium text-slate-600 underline">That was a mistake, keep me subscribed</button>
         <Problem text={error} />{instead}
       </div>
     );

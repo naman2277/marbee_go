@@ -31,6 +31,9 @@ export const findPictures = (html: string): EmailPicture[] => [...html.replace(C
 /** Where a picture sits in a block's content: a field, or the n-th <img> of an HTML text. */
 export type PictureSpot = EmailPicture & { path: Array<string | number>; nth?: number };
 const PICTURE_KEYS = /^(src|image|image_url|hero_image|thumbnail_url|logo_url)$/;
+/** The field that holds a picture's description. */
+const altKey = (key: string) => (key === 'src' ? 'alt' : `${key}_alt`);
+const altOf = (o: Record<string, unknown>, key: string) => { const v = [o[altKey(key)], o.alt, o.title].find((x) => typeof x === 'string'); return v === undefined ? '' : plain(String(v)); };
 /** Kinds that show a sample picture while the field does not exist yet. */
 const EXPECTED: Record<string, string> = { video: 'thumbnail_url', product_card: 'image_url', fashion_hero: 'hero_image', image: 'src' };
 
@@ -41,14 +44,14 @@ export function blockPictures(block: Pick<EmailBlock, 'type' | 'content'>): Pict
     else if (value && typeof value === 'object') {
       const o = value as Record<string, unknown>;
       for (const [k, v] of Object.entries(o)) {
-        if (typeof v === 'string' && PICTURE_KEYS.test(k) && !/<\w/.test(v)) out.push({ path: [...path, k], src: v, alt: typeof o.alt === 'string' ? o.alt : typeof o.title === 'string' ? plain(o.title) : '' });
+        if (typeof v === 'string' && PICTURE_KEYS.test(k) && !/<\w/.test(v)) out.push({ path: [...path, k], src: v, alt: altOf(o, k) });
         else walk(v, [...path, k]);
       }
     } else if (typeof value === 'string') findPictures(value).forEach((p, nth) => out.push({ ...p, path, nth }));
   };
   walk(block.content, []);
   const key = EXPECTED[block.type];
-  if (key && !out.some((p) => p.path.length === 1 && p.path[0] === key)) out.unshift({ path: [key], src: block.type === 'image' ? String(block.content.url ?? '') : '', alt: String(block.content.alt ?? '') });
+  if (key && !out.some((p) => p.path.length === 1 && p.path[0] === key)) out.unshift({ path: [key], src: block.type === 'image' ? String(block.content.url ?? '') : '', alt: altOf(block.content as Record<string, unknown>, key) });
   // The same text is kept under several names (text, body, heading); show its pictures once.
   return out.filter((p, i) => p.nth === undefined || out.findIndex((x) => x.nth === p.nth && x.src === p.src && x.path.slice(0, -1).join() === p.path.slice(0, -1).join()) === i);
 }
@@ -66,7 +69,12 @@ export function withPicture(content: EmailBlock['content'], spot: PictureSpot, n
     if (Array.isArray(value)) return value.map((v, i) => (i === key ? put(v, rest) : v));
     const o = { ...(value as Record<string, unknown> | undefined) }, was = o[key];
     o[key] = put(was, rest);
-    if (!rest.length && spot.nth === undefined) { if (key === 'src') o.url = next.src; if (key === 'src' && next.alt !== undefined) o.alt = next.alt; }
+    if (!rest.length && spot.nth === undefined) { 
+      const k = altKey(String(key));
+      if (key === 'src') o.url = next.src;
+      // A description that is only the product's title is not stored, so it keeps following the title.
+      if (next.alt !== undefined && (key === 'src' || k in o || next.alt !== spot.alt)) o[k] = next.alt;
+    }
     // text, body, title and heading are copies of one text
     if (!rest.length && spot.nth !== undefined) for (const k of Object.keys(o)) if (k !== key && o[k] === old) o[k] = o[key];
     return o;

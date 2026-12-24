@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { afterCheck, blockPictures, findLinks, findPictures, judgeFile, judgeLink, judgePicture, withAddress, withPicture, withPictureInHtml } from '../src/lib/email-links.ts';
+import { renderBlockHtml } from '../src/lib/email-renderer.ts';
 import { SAMPLE_IMAGE, hasSamplePicture, isSamplePicture } from '../src/lib/email-samples.ts';
 import { PAGE_DEFAULTS, pageProblem, pagesOf, ruleFor, toggleService } from '../src/lib/preference-pages.ts';
 
@@ -31,6 +32,15 @@ test('pictures inside every kind of block', () => {
   const next = withPicture((columns as { content: Record<string, unknown> }).content, spot, { src: 's2', alt: 'A' }) as { columns: Array<{ width: number; content: Record<string, string> }> };
   assert.deepEqual([next.columns[0].content.text, next.columns[1].content.src, next.columns[1].content.url, next.columns[1].width], ['Hi', 's2', 's2', 50]);
   assert.equal(blockPictures({ type: 'product_card', content: { title: 'Shoe' } }).length, 1);
+  // a picture field without its own description keeps one next to it
+  const hero = { type: 'fashion_hero', content: { hero_image: '' } } as never;
+  const set = withPicture({ hero_image: '' }, blockPictures(hero)[0], { src: 'https://a.test/h.png', alt: 'Two bags' });
+  assert.deepEqual(set, { hero_image: 'https://a.test/h.png', hero_image_alt: 'Two bags' });
+  assert.equal(blockPictures({ type: 'fashion_hero', content: set } as never)[0].alt, 'Two bags');
+  assert.match(renderBlockHtml({ id: 'h', type: 'fashion_hero', content: set, styles: {} } as never, {} as never), /alt="Two bags"/);
+  // the product's own title is not copied, so it can still change
+  const card = { type: 'product_card', content: { title: 'Shoe', image_url: '' } } as never;
+  assert.deepEqual(withPicture({ title: 'Shoe', image_url: '' }, blockPictures(card)[0], { src: 's', alt: 'Shoe' }), { title: 'Shoe', image_url: 's' });
   // text, body and heading are copies of one text: shown once, changed together
   const t = '<img src="https://a.test/t.png">', text = { type: 'text', content: { text: t, body: t, heading: t } } as { type: 'text'; content: Record<string, unknown> };
   assert.equal(blockPictures(text).length, 1);

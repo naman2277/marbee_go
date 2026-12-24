@@ -320,7 +320,7 @@ BEGIN
     IF public.pref__set_service(cu, (x ->> 'id')::uuid, v_on) THEN
       IF v_on THEN on_ := on_ || (x -> 'name'); ELSE off_ := off_ || (x -> 'name'); END IF;
       -- Asking for a newsletter is a yes to its channel, unless the person switched that channel off on the same page.
-      IF v_on AND w #>> ARRAY['channels', x ->> 'channel'] IS DISTINCT FROM 'false' AND public.pref__set_channel(cu, x ->> 'channel', TRUE, p) THEN on_ := on_ || (x -> 'channel'); END IF;
+      IF v_on AND w #>> ARRAY['channels', x ->> 'channel'] IS DISTINCT FROM 'false' AND NOT on_ @> jsonb_build_array(x -> 'channel') AND public.pref__set_channel(cu, x ->> 'channel', TRUE, p) THEN on_ := on_ || (x -> 'channel'); END IF;
     END IF;
   END LOOP;
   FOR v_f IN SELECT f FROM jsonb_array_elements_text(coalesce(pg.centre -> 'fields', '["first_name","last_name"]')) f WHERE f IN ('first_name', 'last_name', 'city', 'state', 'country', 'pincode') LOOP
