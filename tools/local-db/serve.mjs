@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import { setup, A, UA, UV, UB } from '../../supabase/tests/sql/_loyalty_harness.mjs';
 import { seed, history, templates } from './seed.mjs';
 import { answer, startForms } from './forms.mjs';
+import { startPreferences } from './preferences.mjs';
 
 const PORT = Number(process.argv[2] ?? 5191), API = PORT + 1;
 const ctx = await setup({ twice: false }); const { db, q } = ctx;
@@ -69,6 +70,7 @@ const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url'); const e
 const person = (uid, email, name) => ({ id: uid, aud: 'authenticated', role: 'authenticated', email, user_metadata: { name }, app_metadata: {}, created_at: new Date().toISOString() });
 const people = { [UA]: person(UA, 'admin@test.example', 'Test Admin'), [UV]: person(UV, 'viewer@test.example', 'Test Viewer'), [UB]: person(UB, 'other@test.example', 'Other Admin') };
 const uidOf = (req) => { try { const { sub } = JSON.parse(Buffer.from((req.headers.authorization ?? '').split('.')[1], 'base64url')); return people[sub] ? sub : UA; } catch { return UA; } };
+const preferences = startPreferences(ctx, uidOf), stored = new Map();
 createServer((req, res) => {
   const h = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*', 'access-control-expose-headers': '*', 'content-type': 'application/json' };
   if (req.method === 'OPTIONS') { res.writeHead(200, h); return res.end(); }
@@ -88,6 +90,15 @@ createServer((req, res) => {
         const run = () => answer(forms, req, url, bytes); const a = await (chain = chain.then(run, run));
         res.writeHead(a.status, { ...h, 'content-type': a.type, ...(a.name ? { 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(a.name)}` } : {}) }); return res.end(a.body);
       }
+      const file = /^\/storage\/v1\/object\/(?:public\/|authenticated\/)?((?:assets|cdn-public)\/.+)$/.exec(url.pathname);   // files in memory, lost on restart
+      if (file) {
+        if (req.method === 'GET') { const x = stored.get(file[1]); if (!x) return send(404, { message: 'no such file' }); res.writeHead(200, { ...h, 'content-type': x.type }); return res.end(x.bytes); }
+        const form = /^multipart/.test(req.headers['content-type'] ?? '') ? await new Response(bytes, { headers: { 'content-type': req.headers['content-type'] } }).formData() : null;
+        const part = form && [...form.values()].find((v) => typeof v !== 'string');
+        stored.set(file[1], { type: part?.type ?? req.headers['content-type'] ?? 'application/octet-stream', bytes: part ? Buffer.from(await part.arrayBuffer()) : bytes }); return send(200, { Key: file[1], path: file[1] });
+      }
+      const own = /^\/functions\/v1\/(preference-centre|link-check)$/.exec(url.pathname);
+      if (own) { const run = () => preferences(own[1], req, url, bytes); const a = await (chain = chain.then(run, run)); res.writeHead(a.status, h); return res.end(a.body); }
       if (url.pathname === '/functions/v1/channel-send') { console.log('WOULD SEND', raw); return send(200, { ok: true, success: true, local_copy: true, sent: 1, status: 'delivered', message_id: 'local' }); }   // nothing is sent: the message is printed
       const m = /^\/rest\/v1\/(rpc\/)?(\w+)/.exec(url.pathname); if (!m) return send(404, { message: 'not part of the local copy' });
       const body = raw ? JSON.parse(raw) : {};

@@ -92,8 +92,9 @@ import { senderAfterPick, type TemplateApproval } from '@/lib/template-sending';
 import { SAMPLE_IMAGE } from '@/lib/email-samples';
 import { templateChecks } from '@/lib/template-checks';
 import { ApprovalDialog, SenderLock, SendingAccountField, StatusMenu, SuppressionRules } from './TemplateDelivery';
-import { uploadAsset } from '@/lib/assets';
-import { setAssetPublished } from '@/lib/assets';
+import { blockPictures, findLinks, findPictures, withAddress, withPicture, withPictureInHtml, type EmailPicture, type PictureSpot } from '@/lib/email-links';
+import { CheckLinks, type LinkRow, type PictureRow } from './CheckLinks';
+import { HtmlDialog, PictureDialog, Thumb } from './EmailPictures';
 import { cleanEmailHtml, inlineHtml } from '@/lib/html-safety';
 import { escapeAttr, isUnsafeUrl, safeLinkUrl } from '@/lib/safe-url';
 import { fillSampleTokens } from '@/lib/template-tokens';
@@ -219,7 +220,7 @@ function docOf(content: EmailContent): Doc {
 
 const escapeText = (v: string) => v.replace(/&(?![a-z#0-9]+;)/gi, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-type ViewMode = 'visual' | 'html' | 'amp' | 'text' | 'preview';
+type ViewMode = 'visual' | 'html' | 'check' | 'amp' | 'text' | 'preview';
 type StudioTab = 'editing' | 'settings';
 
 export const CUSTOMER_MERGE_TAGS = [
@@ -704,7 +705,6 @@ export function EmailTemplateStudio({
 }: Props) {
   const { tenantId, environment } = useTenantScope();
   const { user } = useAuth();
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const htmlFileInputRef = useRef<HTMLInputElement>(null);
 
   // Enabled versions passed from creation modal (default to all 3 if not specified)
@@ -722,7 +722,10 @@ export function EmailTemplateStudio({
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   // Slot hover & active states
-  const [activeSlotTarget, setActiveSlotTarget] = useState<{ blockId: string; colIdx: number } | null>(null);
+  /** The open "Replace picture" window and what to do with the chosen picture. */
+  const [pictureFor, setPictureFor] = useState<{ picture: EmailPicture; use: (p: EmailPicture) => void } | null>(null);
+  /** The block whose HTML is open in the large editor. */
+  const [htmlFor, setHtmlFor] = useState<EmailBlock | null>(null);
   const [hoveredSlot, setHoveredSlot] = useState<{ blockId: string; colIdx: number } | null>(null);
 
   const [firstDoc] = useState(() => docOf(content));
@@ -1532,48 +1535,50 @@ export function EmailTemplateStudio({
     showToast(`Added ${cols.length}-column layout`);
   };
 
-  // Asset Upload Handler (Direct to Assets folder & places into container slot)
+  // ---- pictures: one window for upload, Assets and web address
+  const replacePicture = (block: EmailBlock, spot: PictureSpot) => setPictureFor({
+    picture: spot,
+    use: (p) => {
+      updateBlocks(docRef.current.blocks.map((b) => (b.id === block.id ? { ...b, content: withPicture(b.content, spot, p) } : b)));
+      showToast('Picture replaced. Undo brings the old one back.');
+    },
+  });
   const handleTriggerUpload = (blockId: string, colIdx: number | null) => {
-    setActiveSlotTarget(colIdx === null ? null : { blockId, colIdx });
-    fileInputRef.current?.click();
+    const block = docRef.current.blocks.find((b) => b.id === blockId);
+    if (!block) return;
+    if (colIdx === null) { const spot = blockPictures(block)[0]; if (spot) replacePicture(block, spot); return; }
+    const now = (block.content as any).columns?.[colIdx]?.content;
+    setPictureFor({
+      picture: { src: now?.src ?? '', alt: now?.alt ?? '' },
+      use: ({ src, alt }) => {
+        updateBlocks(docRef.current.blocks.map((b) => {
+          if (b.id !== blockId) return b;
+          const columns = [...((b.content as any).columns || [])], old = columns[colIdx]?.content;
+          columns[colIdx] = { ...columns[colIdx], content: { ...(old?.type === 'image' ? old : {}), type: 'image', src, url: src, alt } };
+          return { ...b, content: { ...b.content, columns } };
+        }));
+        showToast('Picture added.');
+      },
+    });
+  };
+  /** Double-click on a picture in the email. */
+  const handlePictureDoubleClick = (block: EmailBlock, target: EventTarget) => {
+    if (!(target instanceof HTMLImageElement) || (block as any).locked) return;
+    const src = target.getAttribute('src') ?? '', all = blockPictures(block);
+    const spot = all.find((p) => p.src === src) ?? all.find((p) => !p.src) ?? all[0];
+    if (spot) replacePicture(block, spot);
   };
 
-  const handleAssetFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    if (!/^image\/(png|jpe?g|gif|webp)$/i.test(file.type)) {
-      showToast('Use a PNG, JPG, GIF or WebP picture');
-      return;
-    }
-    const slot = activeSlotTarget;
-    const targetId = slot?.blockId ?? selectedBlockId;
-    setActiveSlotTarget(null);
-    if (!targetId) return;
-
-    showToast('Uploading the picture…');
-    try {
-      const plainName = file.name.normalize('NFKD').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+/, '') || 'image';
-      const uploaded = await uploadAsset(tenantId, environment, new File([file], plainName, { type: file.type }), '/email-templates');
-      if (uploaded.error || !uploaded.asset) throw new Error(uploaded.error || 'no asset');
-      // People open emails without signing in, so the picture needs a public address.
-      const shared = await setAssetPublished(uploaded.asset, true);
-      if (shared.error || !shared.publicUrl) throw new Error(shared.error || 'no public address');
-      const publicUrl = shared.publicUrl;
-      const alt = file.name.replace(/\.[a-z0-9]+$/i, '').replace(/[-_]+/g, ' ');
-
-      updateBlocks(docRef.current.blocks.map((b) => {
-        if (b.id !== targetId) return b;
-        if (!slot) return { ...b, content: { ...b.content, src: publicUrl, url: publicUrl, alt: b.content.alt || alt } };
-        const newCols = [...((b.content as any).columns || [])];
-        newCols[slot.colIdx] = { ...newCols[slot.colIdx], content: { type: 'image', src: publicUrl, url: publicUrl, alt } };
-        return { ...b, content: { ...b.content, columns: newCols } };
-      }));
-      showToast('Picture added. It is also in your Assets.');
-    } catch (err) {
-      console.error('Email picture upload failed:', err);
-      showToast('The picture could not be uploaded. Nothing was changed.');
-    }
+  // ---- the large HTML editor: an HTML block's own code, or any other block turned into HTML
+  const htmlOf = (b: EmailBlock) => (b.type === 'html' ? String((b.content as any).code ?? '') : `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${renderBlockHtml(b, theme)}</table>`);
+  const applyBlockHtml = (id: string, code: string) => {
+    updateBlocks(docRef.current.blocks.map((b) => {
+      if (b.id !== id) return b;
+      if (b.type === 'html') return { ...b, content: { ...b.content, code } };
+      return { id: b.id, type: 'html', content: { code }, styles: { padding_top: 0, padding_bottom: 0, padding_left: 0, padding_right: 0 } } as EmailBlock;
+    }));
+    setHtmlFor(null);
+    showToast('HTML applied. Undo brings the old version back.');
   };
 
   // Quick slot insertion handlers
@@ -1898,6 +1903,7 @@ export function EmailTemplateStudio({
                 fn: () => handleToggleLock(b.id),
                 on: locked,
               },
+              ...(locked ? [] : [{ key: 'html', icon: Code, t: 'Edit HTML', fn: () => setHtmlFor(b) }]),
               { key: 'dup', icon: Copy, t: 'Duplicate', fn: () => handleDuplicateBlock(b.id) },
               { key: 'del', icon: Trash2, t: 'Delete', fn: () => handleRemoveBlock(b.id), danger: true },
             ].map(({ key, icon: Ic, t, fn, on, danger }) => (
@@ -1935,6 +1941,18 @@ export function EmailTemplateStudio({
 
         {!locked && (
           <>
+            {/* ---------- PICTURES (every kind of block) ---------- */}
+            {b.type !== 'image' && blockPictures(b).length > 0 && (
+              <InspectorSection title="Pictures" icon={ImageIcon}>
+                {blockPictures(b).map((p) => (
+                  <div key={`${p.path.join('.')}-${p.nth ?? ''}`} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white p-2">
+                    <Thumb src={p.src} className="h-12 w-16" />
+                    <span className="min-w-0 flex-1 truncate text-xs text-slate-600">{p.alt || 'No description'}</span>
+                    <button type="button" onClick={() => replacePicture(b, p)} className="shrink-0 rounded-lg bg-brand-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-brand-700">{p.src ? 'Replace' : 'Add'}</button>
+                  </div>
+                ))}
+              </InspectorSection>
+            )}
             {/* ---------- ROW / COLUMNS ---------- */}
             {isCols && (
               <>
@@ -2289,7 +2307,7 @@ export function EmailTemplateStudio({
                   onClick={() => handleTriggerUpload(b.id, null)}
                   className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-brand-600 py-2 text-xs font-semibold text-white hover:bg-brand-700"
                 >
-                  <Upload className="h-3.5 w-3.5" /> Upload / replace
+                  <Upload className="h-3.5 w-3.5" /> Replace picture
                 </button>
                 <FieldRow label="Image URL" stack>
                   <PanelInput mono value={ct.src || ct.url || ''} onChange={(v) => setC({ src: v, url: v })} placeholder="https://…" />
@@ -2532,6 +2550,9 @@ export function EmailTemplateStudio({
             {/* ---------- HTML ---------- */}
             {b.type === 'html' && (
               <InspectorSection title="Custom HTML" icon={Code}>
+                <button type="button" onClick={() => setHtmlFor(b)} className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-brand-600 py-2 text-xs font-semibold text-white hover:bg-brand-700">
+                  <Code className="h-3.5 w-3.5" /> Open HTML editor
+                </button>
                 <textarea
                   value={ct.code || ''}
                   onChange={(e) => setC({ code: e.target.value })}
@@ -2674,7 +2695,7 @@ export function EmailTemplateStudio({
                   <PanelInput value={ct.address || ''} onChange={(v) => setC({ address: v })} placeholder="100 Innovation Blvd…" />
                 </FieldRow>
                 <FieldRow label="Unsubscribe URL" stack>
-                  <PanelInput mono value={ct.unsubscribe_url || ''} onChange={(v) => setC({ unsubscribe_url: v })} placeholder="https://…/unsubscribe" />
+                  <PanelInput mono value={ct.unsubscribe_url || '{{unsubscribe_url}}'} onChange={(v) => setC({ unsubscribe_url: v })} placeholder="{{unsubscribe_url}}" />
                 </FieldRow>
               </InspectorSection>
             )}
@@ -2696,6 +2717,38 @@ export function EmailTemplateStudio({
   };
 
   // 15 CONTENT TILES (Matching Image 2: media_1787167517837.png)
+
+  /** Check Links: every link and picture with the block it is in. Code that is ahead of the blocks is read as a whole. */
+  const checkRows = useMemo<{ links: LinkRow[]; pictures: PictureRow[] }>(() => {
+    if (viewMode !== 'check') return { links: [], pictures: [] };
+    if (doc.htmlAhead || !blocks.length) return { links: findLinks(rawHtml).map((l, i) => ({ ...l, key: `l${i}` })), pictures: findPictures(rawHtml).map((p, i) => ({ ...p, key: `p${i}` })) };
+    const sample = ['image', 'video', 'product_card', 'fashion_hero', 'recommendation_grid'];
+    return {
+      links: blocks.flatMap((b) => findLinks(renderBlockHtml(b, theme)).map((l, i) => ({ ...l, key: `${b.id}:${i}`, blockId: b.id }))),
+      pictures: blocks.flatMap((b) => blockPictures(b).flatMap((p, i) => (p.src || sample.includes(b.type) ? [{ src: p.src, alt: p.alt, key: `${b.id}:${i}`, blockId: b.id }] : []))),
+    };
+  }, [viewMode, doc.htmlAhead, blocks, rawHtml, theme]);
+  const isLocked = (id?: string) => { const on = Boolean((docRef.current.blocks.find((b) => b.id === id) as any)?.locked); if (on) showToast('This block is locked. Unlock it first.'); return on; };
+  const handleCheckedAddress = (row: LinkRow, to: string) => {
+    if (!row.blockId) { change({ html: withAddress(docRef.current.html, row, to) }); return; }
+    if (isLocked(row.blockId)) return;
+    let done = false;
+    const next = docRef.current.blocks.map((b) => { if (b.id !== row.blockId) return b; const c = withAddress(b.content, row, to); done = JSON.stringify(c) !== JSON.stringify(b.content); return { ...b, content: c }; });
+    if (done) updateBlocks(next); else showToast('Change this link in its block: click “Show block”.');
+  };
+  const handleCheckedPicture = (row: PictureRow) => {
+    if (!row.blockId) { setPictureFor({ picture: row, use: (p) => change({ html: withPictureInHtml(docRef.current.html, Number(row.key.slice(1)), p) }) }); return; }
+    const block = docRef.current.blocks.find((b) => b.id === row.blockId);
+    if (block && !isLocked(block.id)) replacePicture(block, blockPictures(block)[Number(row.key.slice(row.key.lastIndexOf(':') + 1))]);
+  };
+  const handleAddUnsubscribe = () => {
+    const line = '<a href="{{unsubscribe_url}}" style="color:#64748b;text-decoration:underline;">Unsubscribe</a> &nbsp;·&nbsp; <a href="{{preferences_url}}" style="color:#64748b;text-decoration:underline;">Email preferences</a>';
+    const code = `<p style="margin:0;padding:16px 24px;text-align:center;font-family:Arial,sans-serif;font-size:12px;color:#64748b;">${line}</p>`;
+    const { html, htmlAhead, blocks: now } = docRef.current;
+    if (htmlAhead || (!now.length && html)) change({ html: /<\/body>/i.test(html) ? html.replace(/<\/body>/i, `${code}</body>`) : `${html}${code}` });
+    else updateBlocks([...now, { id: `html-${Date.now().toString(36)}`, type: 'html', content: { code }, styles: { padding_top: 0, padding_bottom: 0, padding_left: 0, padding_right: 0 } } as EmailBlock]);
+    showToast('Unsubscribe link added at the end of the email.');
+  };
 
   /** Previews run in a frame cut off from Marbee, and get cleaned HTML as well. */
   const previewHtml = useMemo(
@@ -2839,14 +2892,8 @@ export function EmailTemplateStudio({
 
   return (
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-white select-none animate-in fade-in">
-      {/* Hidden File Input for Direct Asset Uploads */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/*"
-        onChange={handleAssetFileChange}
-        className="hidden"
-      />
+      {pictureFor && <PictureDialog picture={pictureFor.picture} onClose={() => setPictureFor(null)} onPick={(p) => { pictureFor.use(p); setPictureFor(null); }} />}
+      {htmlFor && <HtmlDialog code={htmlOf(htmlFor)} converting={htmlFor.type !== 'html'} onClose={() => setHtmlFor(null)} onApply={(code) => applyBlockHtml(htmlFor.id, code)} />}
 
       {/* Hidden File Input for HTML File Import */}
       <input
@@ -3062,6 +3109,18 @@ export function EmailTemplateStudio({
               <span className="hidden xl:inline">HTML Code view</span>
             </button>
           )}
+
+          <button
+            type="button"
+            title="Check Links"
+            onClick={() => handleSwitchViewMode('check')}
+            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg transition ${
+              viewMode === 'check' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-900'
+            }`}
+          >
+            <Link className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">Check Links</span>
+          </button>
 
           {enabledVersions.includes('amp') && (
             <button
@@ -3380,6 +3439,17 @@ export function EmailTemplateStudio({
           />
         </div>
 
+      ) : viewMode === 'check' ? (
+        <CheckLinks
+          links={checkRows.links}
+          pictures={checkRows.pictures}
+          readOnly={readOnly}
+          service={Boolean(content.service_message)}
+          onAddress={handleCheckedAddress}
+          onPicture={handleCheckedPicture}
+          onGo={doc.htmlAhead || readOnly ? undefined : (id) => { handleSwitchViewMode('visual'); handleSelectBlock(id); }}
+          onAddFooter={handleAddUnsubscribe}
+        />
       ) : viewMode === 'amp' ? (
         <div className="flex flex-1 flex-col p-6 bg-slate-950 text-white font-mono text-xs overflow-hidden">
           {/* Top Bar for AMP Tab */}
@@ -6117,6 +6187,7 @@ export function EmailTemplateStudio({
                         e.stopPropagation();
                         handleSelectBlock(b.id);
                       }}
+                      onDoubleClick={(e) => handlePictureDoubleClick(b, e.target)}
                       onDragOver={(e) => {
                         e.preventDefault();
                         e.dataTransfer.dropEffect = 'move';
@@ -6177,6 +6248,20 @@ export function EmailTemplateStudio({
                         </button>
 
                         <div className="w-px h-3.5 bg-slate-700 mx-0.5" />
+
+                        {/* Pictures and HTML of this block */}
+                        {!(b as any).locked && blockPictures(b).length > 0 && (
+                          <button type="button" title="Replace picture" className="p-1 hover:bg-slate-700 rounded-lg text-slate-300 hover:text-white transition cursor-pointer"
+                            onClick={(e) => { e.stopPropagation(); handleSelectBlock(b.id); const all = blockPictures(b); if (all.length === 1) replacePicture(b, all[0]); else showToast('Choose the picture in the panel on the right.'); }}>
+                            <ImageIcon className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        {!(b as any).locked && (
+                          <button type="button" title="Edit HTML" className="p-1 hover:bg-slate-700 rounded-lg text-slate-300 hover:text-white transition cursor-pointer"
+                            onClick={(e) => { e.stopPropagation(); handleSelectBlock(b.id); setHtmlFor(b); }}>
+                            <Code className="h-3.5 w-3.5" />
+                          </button>
+                        )}
 
                         {/* Lock / Unlock Container */}
                         <button

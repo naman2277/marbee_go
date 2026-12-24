@@ -1,7 +1,7 @@
 // Checks shown before a template is published. A failed blocking check stops publishing; the others are advice.
 // The Web Push rules match the send worker, so a published template is one it accepts.
 import type { ContentChannel, EmailContent, RcsContent, RcsSuggestion, SmsContent, TemplateContent, WebPushContent, WhatsAppContent } from './content-templates';
-import { SAMPLE_ADDRESS, SAMPLE_BRAND, SAMPLE_IMAGE } from './email-samples.ts';
+import { SAMPLE_ADDRESS, SAMPLE_BRAND, hasSamplePicture } from './email-samples.ts';
 import { scanTokens } from './push-personalization.ts';
 import { normalizeRcsContent } from './rcs-template-types.ts';
 import { isPhone, isUnsafeUrl, isWebUrl } from './safe-url.ts';
@@ -153,7 +153,7 @@ function emailChecks(c: EmailContent): TemplateCheck[] {
   const amp = c.amp_html ?? '';
   const unsubscribe = unsubscribeLinks(html);
   const foreign = [...unsubscribe.other, ...unsubscribeLinks(amp).other];
-  const samplePictures = html.includes(SAMPLE_IMAGE);
+  const samplePictures = hasSamplePicture(html);
   const sampleCompany = [SAMPLE_BRAND, SAMPLE_ADDRESS].some((s) => `${c.subject ?? ''}${html}`.includes(s));
   const unfinished = [...html.matchAll(/<a\b[^>]*\bhref\s*=\s*["']\s*(?:#|https?:\/\/)?\s*["']/gi)].length;
   const links = [...html.matchAll(/(?:href|src)\s*=\s*["']([^"']*)["']/gi)].map((m) => m[1]);

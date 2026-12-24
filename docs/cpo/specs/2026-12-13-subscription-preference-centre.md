@@ -183,3 +183,9 @@ Security: every table has RLS, with reads gated by `customers.read` and writes o
 - One predicate builder in SQL (`pref__rule_predicate`) is used by both save (validation) and the eligibility check; field
   names go through `%I` after matching a real column, values are cast-checked and go through `%L`. A rule whose field was
   later dropped is skipped, not fatal. Old `field_equals` rules keep running and convert on edit.
+
+## Build notes — Phase 3 (2026-12-24, D-106)
+- SQL 233: `preference_pages` (settings), `preference_link_keys` (signing key, server only), `preference_events` (who opened, unsubscribed, came back, saved).
+- Function `preference-centre`: public pages, one click from the mail app (RFC 8058), and "Get a link" for members. Pages: `/u/<link>` and `/preferences/<link>`.
+- The website host must send every address to the app, also addresses with a dot in them (the link has one).
+- Not built: page languages, sender headers in real emails (TD-52).

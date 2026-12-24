@@ -57,6 +57,8 @@ import { PublicFormPage } from '@/pages/content/PublicFormPage';
 import { LandingPagesPage } from '@/pages/content/LandingPagesPage';
 import { LandingPageDetailPage } from '@/pages/content/LandingPageDetailPage';
 import { PublicLandingPage } from '@/pages/content/PublicLandingPage';
+import { PublicPreferencePage } from '@/pages/content/PublicPreferencePage';
+import { DefaultPageEditor } from '@/pages/content/DefaultPageEditor';
 import { PublicChatPage } from '@/pages/PublicChatPage';
 import { TemplatesPage } from '@/pages/content/TemplatesPage';
 import { TemplateDetailPage } from '@/pages/content/TemplateDetailPage';
@@ -130,6 +132,8 @@ function AppRoutes() {
       <Route path="/setup-password" element={<SetupPasswordPage />} />
       <Route path="/forms/:slug" element={<PublicFormPage />} />
       <Route path="/pages/:slug" element={<PublicLandingPage />} />
+      <Route path="/u/:token" element={<PublicPreferencePage kind="unsubscribe" />} />
+      <Route path="/preferences/:token" element={<PublicPreferencePage kind="centre" />} />
       <Route path="/chat/:jobId/:nodeId" element={<PublicChatPage />} />
       <Route path="/b/:slug" element={<PublicChatBotPage />} />
       <Route path="/embed/:slug" element={<PublicChatBotPage embed />} />
@@ -224,6 +228,7 @@ function AppRoutes() {
       <Route path="/content/forms/:id" element={<ProtectedRoute><FormDetailPage /></ProtectedRoute>} />
       <Route path="/content/landing-pages" element={<ProtectedRoute><LandingPagesPage /></ProtectedRoute>} />
       <Route path="/content/landing-pages/:id" element={<ProtectedRoute><LandingPageDetailPage /></ProtectedRoute>} />
+      <Route path="/content/default-pages/:kind" element={<ProtectedRoute><DefaultPageEditor /></ProtectedRoute>} />
       <Route path="/content/social" element={<ProtectedRoute><SocialStudioPage /></ProtectedRoute>} />
       <Route path="/content/templates" element={<ProtectedRoute><TemplatesPage /></ProtectedRoute>} />
       <Route path="/content/templates/:id" element={<ProtectedRoute><TemplateDetailPage /></ProtectedRoute>} />
