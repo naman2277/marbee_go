@@ -1416,3 +1416,20 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Rejected:** folders for templates (never existed; outside the fixed limit); locking a template while somebody has it open (locks get stuck).
 - **Cost:** none. **Rollback:** revert the merge; script 230 has its own rollback lines. No data changes. **Priority:** P0.
 - **Tests:** `template-studio.test.ts`, `email-renderer.test.ts`, `230_template_edit_permission.test.mjs`, `specs/2026-12-template-test-report.md`.
+
+## D-101 · Templates choose their sending account and suppression rules (2026-12-24)
+
+- **Asked by the founder** (screenshots of the Email Studio settings): a dropdown with the configured sending accounts that fills in the sender; and per template, which suppression rules to apply, the same in every studio.
+- **Verdict: APPROVE.** Both use what exists: accounts from Settings > Channels, rules from Subscriptions > Suppression rules (D-056). No second rule system.
+- **A template can only be stricter.** A ticked rule leaves people out also when it is off for the workspace or the workspace is on "Recording only", because somebody chose it on purpose for this message. A template cannot let anybody through whom another rule stops. "Once per person" and the exclusion list are always on.
+- **Enforced on the server** by `sql/231`: campaigns (when the delivery is prepared) and Web Push broadcasts (in both the count and the send). It adds one line to three installed functions instead of copying them, and stops if they are not as expected. The current template counts, so ticking a rule also works for the next run of an existing campaign. No function deploy.
+- **Honest limits.** Email, SMS, WhatsApp and RCS choices are saved and shown as "not switched on yet". Without `sql/231` the app says so and a broadcast with such a template cannot be sent. Journeys write their push in the journey itself and use no templates.
+- **Keys stay out:** the dropdown reads name and sender only, never the credentials column.
+- **Cost:** none. **Rollback:** the two function lines at the top of `sql/231`. **Priority:** P1. **Tests:** `231_template_suppression_rules.test.mjs`, `template-sending.test.ts`.
+
+## D-102 · Approving a template needs a note (2026-12-24)
+
+- **Asked by the founder:** a mandatory note when a template is approved, showing who approved it.
+- **Verdict: APPROVE.** The studios ask for 3 to 500 characters. With `sql/232` the server refuses an approval without a note and writes who and when itself, so neither can be made up or changed later. Copies start without an approval.
+- **Not included (P2):** requiring approval before publishing, a second person as approver, and a history of all approvals (the audit log has each status change).
+- **Order:** new app first, then `sql/232`; the older app has no box for the note. **Rollback:** two lines at the top of `sql/232`. **Cost:** none. **Priority:** P1.

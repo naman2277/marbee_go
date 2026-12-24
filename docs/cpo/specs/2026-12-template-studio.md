@@ -124,7 +124,17 @@ Nothing on this list may disappear. The last column is filled in as the work lan
 | U5 | Delivery set-up windows (older campaign editor) | Works | Push buttons lost | Works; buttons kept, preview closed off |
 | U6 | Pipeline send worker | Works | Checks links, tokens and limits again before sending | Not changed |
 
+### 1.6b Added on the founder's request (24 December)
+
+| # | What | Now |
+|---|---|---|
+| N1 | Sending account dropdown in every studio's Settings, fills in the sender (D-101) | Works; for Web Push it is also used by campaign steps and tests |
+| N2 | Suppression rules per template, all channels (D-101) | Applied to Web Push campaigns and broadcasts after SQL 231; saved for the other channels |
+| N3 | Mandatory approval note with who and when (D-102) | Works; protected by the server after SQL 232 |
+
 ### 1.7 Security and privacy
+
+P1 is closed by SQL 230; P2, P3 and P4 are closed in the code.
 
 | # | Finding | Severity |
 |---|---|---|
