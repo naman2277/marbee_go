@@ -2,10 +2,10 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { Check, ExternalLink, Lock } from 'lucide-react';
+import { Check, CheckCircle2, ChevronDown, ExternalLink, Lock, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui';
-import type { ContentChannel, ContentTemplateSettings } from '@/lib/content-templates';
-import { channelLabel } from '@/lib/content-templates';
+import type { ContentChannel, ContentTemplateSettings, TemplateStatus } from '@/lib/content-templates';
+import { TEMPLATE_STATUS_FLOW, channelLabel } from '@/lib/content-templates';
 import { describeRule, fetchEligibilityMode, fetchSuppressionRules } from '@/lib/preferences';
 import {
   APPROVAL_NOTE_MAX, approvalNoteOk, fetchSendingAccounts, fetchTemplateRulesReady, rulesForChannel,
@@ -41,6 +41,7 @@ export function SendingAccountField({
   const chosen = list.find((a) => a.id === value);
   const standard = list.find((a) => a.isDefault);
   const gone = Boolean(value) && accounts !== undefined && !chosen;
+  const inUse = chosen ?? (value ? undefined : standard);
 
   return (
     <div className="space-y-1.5">
@@ -72,8 +73,131 @@ export function SendingAccountField({
       ) : !isLoading && !list.length ? (
         <p className="text-[11px] text-slate-500">Connect an account in Settings → Channels and it appears here.</p>
       ) : null}
+      {inUse && (
+        <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-xs font-semibold text-slate-800" title={inUse.name}>{inUse.name}</span>
+            <span className="block truncate text-[11px] text-slate-600">
+              {chosen ? 'Selected for this template' : 'Workspace default, used by this template'}
+            </span>
+          </span>
+          {/* "Live" only where Marbee can really send. */}
+          <span className="flex shrink-0 items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> {scope.channel === 'web_push' ? 'Live' : 'Configured'}
+          </span>
+        </div>
+      )}
       {scope.channel !== 'web_push' && (
         <p className="text-[11px] text-slate-500">{label} sending is not switched on in Marbee yet. Your choice is saved for when it is.</p>
+      )}
+    </div>
+  );
+}
+
+/** Sender details come from the account and are locked; switching editing on asks first. */
+export function SenderLock({ unlocked, disabled, onChange }: { unlocked: boolean; disabled?: boolean; onChange: (on: boolean) => void }) {
+  const [ask, setAsk] = useState(false);
+  return (
+    <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+      <Lock className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+      <span className="min-w-0 flex-1 text-[11px] leading-snug text-slate-600">
+        <span className="block text-xs font-semibold text-slate-800">Edit sender details</span>
+        {unlocked ? 'Editing is on. Wrong details can stop delivery.' : 'Locked. Choosing a sending account fills these in.'}
+      </span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={unlocked}
+        aria-label="Edit sender details"
+        disabled={disabled}
+        onClick={() => (unlocked ? onChange(false) : setAsk(true))}
+        className={`relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${unlocked ? 'bg-brand-600' : 'bg-slate-300'}`}
+      >
+        <span className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${unlocked ? 'translate-x-4' : ''}`} />
+      </button>
+      {ask && (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm" onKeyDown={(e) => { if (e.key === 'Escape') setAsk(false); }}>
+          <div role="alertdialog" aria-modal="true" aria-labelledby="sender-title" aria-describedby="sender-text" className="w-full max-w-md whitespace-normal rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <h3 id="sender-title" className="flex items-center gap-2 text-lg font-bold text-slate-900">
+              <TriangleAlert className="h-5 w-5 shrink-0 text-amber-500" /> Changing the sender is not recommended
+            </h3>
+            <p id="sender-text" className="mt-2 text-sm text-slate-600">
+              These details come from your sending account. A sender that does not match the account can be rejected, land in spam or
+              confuse your customers.
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <Button variant="secondary" autoFocus onClick={() => setAsk(false)}>Keep locked</Button>
+              <Button onClick={() => { setAsk(false); onChange(true); }}>Edit anyway</Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const STATUS_LOOK: Record<TemplateStatus, { desc: string; dot: string; button: string; active: string }> = {
+  draft: { desc: 'Editing in progress, not ready for production', dot: 'bg-slate-400', button: 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50', active: 'bg-slate-50 border-slate-200' },
+  in_review: { desc: 'Waiting for someone to check and approve it', dot: 'bg-amber-500', button: 'bg-amber-50 text-amber-700 border-amber-300 hover:bg-amber-100/80', active: 'bg-amber-50 border-amber-200' },
+  approved: { desc: 'Signed off, ready to publish', dot: 'bg-sky-500', button: 'bg-sky-50 text-sky-700 border-sky-300 hover:bg-sky-100/80', active: 'bg-sky-50 border-sky-200' },
+  published: { desc: 'Live for campaign & journey sends', dot: 'bg-emerald-500', button: 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100/80', active: 'bg-emerald-50 border-emerald-200' },
+};
+
+/** The status button and its menu, the same in every studio. */
+export function StatusMenu({ status, approval, disabled, onPick }: {
+  status: TemplateStatus;
+  approval?: TemplateApproval;
+  disabled?: boolean;
+  onPick: (next: TemplateStatus, label: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const look = STATUS_LOOK[status];
+  const pick = (id: TemplateStatus, label: string) => {
+    setOpen(false);
+    if (id !== status) onPick(id, label);
+  };
+  return (
+    <div className="relative" onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); }}>
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        disabled={disabled}
+        aria-expanded={open}
+        title="Change status"
+        className={`h-8 px-3 rounded-lg border font-medium text-xs flex items-center gap-2 whitespace-nowrap transition-colors cursor-pointer disabled:cursor-not-allowed ${look.button}`}
+      >
+        <div className={`w-2 h-2 rounded-full ${look.dot} ${status === 'published' ? 'animate-pulse' : ''}`} />
+        <span>{TEMPLATE_STATUS_FLOW.find((s) => s.id === status)?.label}</span>
+        <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+      </button>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-[60]" onClick={() => setOpen(false)} />
+          <div className="absolute right-0 top-11 w-72 whitespace-normal rounded-xl bg-white border border-slate-200 shadow-2xl p-1.5 z-[70] animate-in fade-in zoom-in-95">
+            <div className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-500">Template status</div>
+            {TEMPLATE_STATUS_FLOW.map((s) => (
+              <div
+                key={s.id}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => { if (e.key === 'Enter') pick(s.id, s.label); }}
+                onClick={() => pick(s.id, s.label)}
+                className={`flex items-start gap-2.5 p-2.5 rounded-lg cursor-pointer transition border ${status === s.id ? STATUS_LOOK[s.id].active : 'border-transparent hover:bg-slate-50'}`}
+              >
+                <div className={`w-2.5 h-2.5 rounded-full mt-1 shrink-0 ${STATUS_LOOK[s.id].dot}`} />
+                <div className="flex-1 min-w-0">
+                  <div className="text-xs font-semibold text-slate-900 flex items-center justify-between">
+                    <span>{s.label}</span>
+                    {status === s.id && <Check className="h-3.5 w-3.5 text-brand-600" />}
+                  </div>
+                  <div className="text-[11px] text-slate-500 leading-snug mt-0.5">{STATUS_LOOK[s.id].desc}</div>
+                </div>
+              </div>
+            ))}
+            {(status === 'approved' || status === 'published') && <ApprovedBy approval={approval} className="m-1" />}
+          </div>
+        </>
       )}
     </div>
   );

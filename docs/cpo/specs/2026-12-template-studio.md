@@ -130,6 +130,8 @@ Nothing on this list may disappear. The last column is filled in as the work lan
 |---|---|---|
 | N1 | Sending account dropdown in every studio's Settings, fills in the sender (D-101) | Works; for Web Push it is also used by campaign steps and tests |
 | N2 | Suppression rules per template, all channels (D-101) | Applied to Web Push campaigns and broadcasts after SQL 231; saved for the other channels |
+| N4 | Progress bar and status menu in the channel studios' header | Works |
+| N5 | Account in use shown with a green tick; sender details locked behind a switch with a warning | Works in all five studios |
 | N3 | Mandatory approval note with who and when (D-102) | Works; protected by the server after SQL 232 |
 
 ### 1.7 Security and privacy

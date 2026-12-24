@@ -89,7 +89,7 @@ import {
 } from '@/lib/email-renderer';
 import type { ContentTemplateSettings, EmailContent } from '@/lib/content-templates';
 import { senderAfterPick, type TemplateApproval } from '@/lib/template-sending';
-import { ApprovalDialog, ApprovedBy, SendingAccountField, SuppressionRules } from './TemplateDelivery';
+import { ApprovalDialog, SenderLock, SendingAccountField, StatusMenu, SuppressionRules } from './TemplateDelivery';
 import { uploadAsset } from '@/lib/assets';
 import { setAssetPublished } from '@/lib/assets';
 import { cleanEmailHtml, inlineHtml } from '@/lib/html-safety';
@@ -867,7 +867,6 @@ export function EmailTemplateStudio({
     return (raw === 'test_sent' ? 'in_review' : raw) as Status;
   });
   const templateStatus = status ?? localStatus;
-  const [isStatusDropdownOpen, setIsStatusDropdownOpen] = useState<boolean>(false);
 
   const payloadOf = (d: Doc, nextStatus: Status = templateStatus): EmailContent => ({
     ...content,
@@ -976,9 +975,9 @@ export function EmailTemplateStudio({
   const handleExplicitSaveAndExitOrBack = () =>
     status === 'published' && onBack ? onBack() : handleExplicitSaveAndExit();
 
+  const [senderUnlocked, setSenderUnlocked] = useState(false);
   const [askApproval, setAskApproval] = useState(false);
   const handleStatusChange = async (next: Status, label: string) => {
-    setIsStatusDropdownOpen(false);
     if (next === templateStatus) return;
     if (next === 'approved' && status !== undefined && onSave) {
       setAskApproval(true);
@@ -3154,75 +3153,12 @@ export function EmailTemplateStudio({
             )}
           </div>
 
-          {/* Status Dropdown Option */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setIsStatusDropdownOpen(!isStatusDropdownOpen)}
-              disabled={readOnly || saveState === 'saving'}
-              className={`h-8 px-3 rounded-lg border font-medium text-xs flex items-center gap-2 transition-colors cursor-pointer ${
-                templateStatus === 'published'
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100/80'
-                  : templateStatus === 'approved'
-                  ? 'bg-sky-50 text-sky-700 border-sky-300 hover:bg-sky-100/80'
-                  : templateStatus === 'in_review'
-                  ? 'bg-amber-50 text-amber-700 border-amber-300 hover:bg-amber-100/80'
-                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              <div className={`w-2 h-2 rounded-full ${
-                templateStatus === 'published' ? 'bg-emerald-500 animate-pulse' : templateStatus === 'approved' ? 'bg-sky-500' : templateStatus === 'in_review' ? 'bg-amber-500' : 'bg-slate-400'
-              }`} />
-              <span>
-                {templateStatus === 'published'
-                  ? 'Published'
-                  : templateStatus === 'approved'
-                  ? 'Approved'
-                  : templateStatus === 'in_review'
-                  ? 'In review'
-                  : 'Draft'}
-              </span>
-              <ChevronDown className="h-3.5 w-3.5 opacity-70" />
-            </button>
-
-            {isStatusDropdownOpen && (
-              <>
-                <div className="fixed inset-0 z-[60]" onClick={() => setIsStatusDropdownOpen(false)} />
-                <div className="absolute right-0 top-11 w-72 rounded-xl bg-white border border-slate-200 shadow-2xl p-1.5 z-[70] animate-in fade-in zoom-in-95">
-                  <div className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-500">
-                    Template status
-                  </div>
-                  {[
-                    { id: 'draft', label: 'Draft', desc: 'Editing in progress, not ready for production', color: 'bg-slate-400', activeBg: 'bg-slate-50 border-slate-200' },
-                    { id: 'in_review', label: 'In review', desc: 'Waiting for someone to check and approve it', color: 'bg-amber-500', activeBg: 'bg-amber-50 border-amber-200' },
-                    { id: 'approved', label: 'Approved', desc: 'Signed off, ready to publish', color: 'bg-sky-500', activeBg: 'bg-sky-50 border-sky-200' },
-                    { id: 'published', label: 'Published', desc: 'Live for campaign & journey sends', color: 'bg-emerald-500', activeBg: 'bg-emerald-50 border-emerald-200' },
-                  ].map((item) => (
-                    <div
-                      key={item.id}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => { if (e.key === 'Enter') void handleStatusChange(item.id as Status, item.label); }}
-                      onClick={() => void handleStatusChange(item.id as Status, item.label)}
-                      className={`flex items-start gap-2.5 p-2.5 rounded-lg cursor-pointer transition border border-transparent ${
-                        templateStatus === item.id ? item.activeBg : 'hover:bg-slate-50'
-                      }`}
-                    >
-                      <div className={`w-2.5 h-2.5 rounded-full mt-1 shrink-0 ${item.color}`} />
-                      <div className="flex-1 min-w-0">
-                        <div className="text-xs font-semibold text-slate-900 flex items-center justify-between">
-                          <span>{item.label}</span>
-                          {templateStatus === item.id && <Check className="h-3.5 w-3.5 text-brand-600" />}
-                        </div>
-                        <div className="text-[11px] text-slate-500 leading-snug mt-0.5">{item.desc}</div>
-                      </div>
-                    </div>
-                  ))}
-                  {(templateStatus === 'approved' || templateStatus === 'published') && <ApprovedBy approval={approval} className="m-1" />}
-                </div>
-              </>
-            )}
-          </div>
+          <StatusMenu
+            status={templateStatus}
+            approval={approval}
+            disabled={readOnly || saveState === 'saving'}
+            onPick={(next, label) => void handleStatusChange(next, label)}
+          />
 
           <button
             type="button"
@@ -7171,39 +7107,44 @@ export function EmailTemplateStudio({
                   },
                 })}
 
+                <SenderLock unlocked={senderUnlocked} disabled={readOnly} onChange={setSenderUnlocked} />
+
                 <div className="space-y-1">
                   <label className="font-semibold text-slate-700">From Name</label>
                   <input
+                    readOnly={!senderUnlocked}
                     value={fromName}
                     onChange={(e) => {
                       change({ fromName: e.target.value }, 'fromName');
                     }}
                     placeholder="e.g. Sarah from Northwind"
-                    className="h-8.5 w-full rounded-lg border border-slate-200 px-3 text-xs focus:border-brand-500 focus:outline-hidden"
+                    className="h-8.5 w-full rounded-lg border border-slate-200 px-3 text-xs read-only:cursor-not-allowed read-only:bg-slate-50 read-only:text-slate-500 focus:border-brand-500 focus:outline-hidden"
                   />
                 </div>
 
                 <div className="space-y-1">
                   <label className="font-semibold text-slate-700">From Email Address</label>
                   <input
+                    readOnly={!senderUnlocked}
                     value={fromEmail}
                     onChange={(e) => {
                       change({ fromEmail: e.target.value }, 'fromEmail');
                     }}
                     placeholder="e.g. newsletter@brand.com"
-                    className="h-8.5 w-full rounded-lg border border-slate-200 px-3 text-xs focus:border-brand-500 focus:outline-hidden"
+                    className="h-8.5 w-full rounded-lg border border-slate-200 px-3 text-xs read-only:cursor-not-allowed read-only:bg-slate-50 read-only:text-slate-500 focus:border-brand-500 focus:outline-hidden"
                   />
                 </div>
 
                 <div className="space-y-1">
                   <label className="font-semibold text-slate-700">Reply-To Address</label>
                   <input
+                    readOnly={!senderUnlocked}
                     value={replyTo}
                     onChange={(e) => {
                       change({ replyTo: e.target.value }, 'replyTo');
                     }}
                     placeholder="e.g. support@brand.com"
-                    className="h-8.5 w-full rounded-lg border border-slate-200 px-3 text-xs focus:border-brand-500 focus:outline-hidden"
+                    className="h-8.5 w-full rounded-lg border border-slate-200 px-3 text-xs read-only:cursor-not-allowed read-only:bg-slate-50 read-only:text-slate-500 focus:border-brand-500 focus:outline-hidden"
                   />
                 </div>
 

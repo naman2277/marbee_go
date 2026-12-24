@@ -5,7 +5,6 @@ import {
   Bell,
   Check,
   CheckCircle2,
-  ChevronRight,
   History,
   Loader2,
   MessageSquare,
@@ -49,7 +48,7 @@ import { PERMISSIONS } from '@/lib/permissions';
 import { templateChecks } from '@/lib/template-checks';
 import { sendTemplateTestPush } from '@/lib/template-test-send';
 import { senderAfterPick } from '@/lib/template-sending';
-import { ApprovalDialog, ApprovedBy, SendingAccountField, SuppressionRules } from '../TemplateDelivery';
+import { ApprovalDialog, ApprovedBy, SenderLock, SendingAccountField, StatusMenu, SuppressionRules } from '../TemplateDelivery';
 import type { TemplateSaveState } from '../useTemplateDraft';
 import { extractVariables, nowLabel, statusIndex } from './channel-studio-utils';
 import { Field, StudioSection, TextInput, useToast } from './studio-ui';
@@ -117,6 +116,7 @@ export function ChannelStudio({
   };
 
   const [tab, setTab] = useState<Tab>('content');
+  const [senderUnlocked, setSenderUnlocked] = useState(false);
   // The saved status: it only changes once the server confirmed it.
   const status = normalizeTemplateStatus(template.status);
   const [busy, setBusy] = useState(false);
@@ -315,25 +315,30 @@ export function ChannelStudio({
           </div>
         </div>
 
-        {/* status pipeline */}
-        <div className="hidden items-center gap-1 lg:flex">
+        {/* status as a progress bar: finished steps are green with a tick */}
+        <div className="mx-4 hidden items-center xl:flex" role="group" aria-label="Template progress">
           {TEMPLATE_STATUS_FLOW.map((s, i) => {
             const reached = i <= statusIndex(status);
             return (
-              <div key={s.id} className="flex items-center gap-1">
+              <div key={s.id} className="flex items-center">
+                {i > 0 && <span className={`mx-1.5 h-1 w-10 rounded-full transition-colors duration-500 ${reached ? 'bg-emerald-500' : 'bg-slate-200'}`} />}
                 <button
                   type="button"
                   disabled={readOnly || busy}
                   onClick={() => void commitStatus(s.id)}
                   title={s.hint}
-                  className={`disabled:cursor-not-allowed flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-semibold transition ${
-                    reached ? 'bg-brand-600 text-white' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+                  aria-current={s.id === status ? 'step' : undefined}
+                  className={`flex items-center gap-1.5 whitespace-nowrap rounded-full text-[11px] font-semibold transition-colors disabled:cursor-not-allowed ${
+                    reached ? 'text-emerald-700' : 'text-slate-500 hover:text-slate-700'
                   }`}
                 >
-                  {reached ? <Check className="h-3 w-3" /> : <span className="h-1.5 w-1.5 rounded-full bg-current" />}
+                  <span className={`flex h-5 w-5 items-center justify-center rounded-full border transition-colors duration-500 ${
+                    reached ? 'border-emerald-500 bg-emerald-500 text-white' : 'border-slate-300 bg-white text-slate-500'
+                  }`}>
+                    {reached ? <Check className="h-3 w-3" strokeWidth={3} /> : i + 1}
+                  </span>
                   {s.label}
                 </button>
-                {i < TEMPLATE_STATUS_FLOW.length - 1 && <ChevronRight className="h-3 w-3 text-slate-300" />}
               </div>
             );
           })}
@@ -353,10 +358,11 @@ export function ChannelStudio({
           <button
             type="button"
             onClick={() => setTab('test')}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            className="hidden h-8 sm:inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Send className="h-3.5 w-3.5" /> Test
           </button>
+          <StatusMenu status={status} approval={template.settings?.approval} disabled={readOnly || busy} onPick={(next) => void commitStatus(next)} />
           <button
             type="button"
             disabled={readOnly || busy}
@@ -418,8 +424,11 @@ export function ChannelStudio({
                 </StudioSection>
 
                 <StudioSection title="Sender identity" description="How this message appears in the recipient's app.">
+                  <SenderLock unlocked={senderUnlocked} disabled={readOnly} onChange={setSenderUnlocked} />
                   <Field label={channel === 'sms' ? 'Sender ID' : 'From / business name'}>
                     <TextInput
+                      readOnly={!senderUnlocked}
+                      className="read-only:cursor-not-allowed read-only:bg-slate-50 read-only:text-slate-500"
                       value={channel === 'sms' ? settings.sender_id ?? '' : settings.from_name ?? ''}
                       onChange={(e) =>
                         channel === 'sms'

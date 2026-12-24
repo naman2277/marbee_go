@@ -39,6 +39,8 @@ export async function templates({ q }, A) {
   for (const [channel, type, name, isDefault, config] of [
     ['email', 'smtp', 'QA Newsletter account', true, { from_name: 'Test shop', from_email: 'news@qa-shop.test', reply_to: 'help@qa-shop.test' }],
     ['email', 'sendgrid', 'QA Orders account', false, { from_name: 'Test shop orders', from_email: 'orders@qa-shop.test' }],
+    ['web_push', 'vapid', 'QA Website push', true, { from_name: 'Test shop' }],
+    ['web_push', 'vapid', 'QA Blog push', false, { from_name: 'Test shop blog' }],
     ['sms', 'twilio', 'QA SMS account', true, { message_traffic: { promotional: { enabled: true, config: { sender_id: 'QASHOP' } } } }],
   ]) await q("INSERT INTO channel_providers (tenant_id, environment, channel, provider_type, name, status, is_default, config) VALUES ($1,'production',$2,$3,$4,'active',$5,$6)", [A, channel, type, name, isDefault, config]);
   for (const [name, kind, params, enabled] of [
