@@ -422,14 +422,19 @@ export async function fetchFormStats(tenantId: string, environment: string): Pro
   return new Map(((data ?? []) as FormStats[]).map((r) => [r.form_id, r]));
 }
 
+const FORM_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+export const isFormId = (v: string) => FORM_ID.test(v);
+
+/** The link for visitors. With the form's id it names no workspace; landing pages saved earlier still hold a slug and need the long link. */
 export function getFormPublicUrl(
-  slug: string,
+  idOrSlug: string,
   tenantId: string,
   environment: string,
   origin = typeof window !== 'undefined' ? window.location.origin : '',
 ): string {
+  if (isFormId(idOrSlug)) return `${origin}/forms/${idOrSlug}`;
   const params = new URLSearchParams({ tenant: tenantId, environment });
-  return `${origin}/forms/${slug}?${params.toString()}`;
+  return `${origin}/forms/${idOrSlug}?${params.toString()}`;
 }
 
 export function getFormEmbedCode(publicUrl: string, height = 640): string {
@@ -550,8 +555,9 @@ export function getFormPublicPath(slug: string): string {
 }
 
 /** For the test view: read with the rights of the signed-in person. */
-export async function fetchFormByAddress(slug: string, tenantId: string, environment: string): Promise<MarbeeForm | null> {
-  const { data, error } = await supabase.from('forms').select('*').eq('slug', slug).eq('tenant_id', tenantId).eq('environment', environment).maybeSingle();
+export async function fetchFormByAddress(idOrSlug: string, tenantId: string, environment: string): Promise<MarbeeForm | null> {
+  const forms = supabase.from('forms').select('*');
+  const { data, error } = await (isFormId(idOrSlug) ? forms.eq('id', idOrSlug) : forms.eq('slug', idOrSlug).eq('tenant_id', tenantId).eq('environment', environment)).maybeSingle();
   if (error) throw error;
   return data ? normalizeFormRow(data) : null;
 }

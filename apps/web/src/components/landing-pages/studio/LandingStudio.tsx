@@ -36,7 +36,7 @@ type Props = {
   page: MarbeeLandingPage;
   tenantId: string;
   environment: string;
-  formOptions: Array<{ slug: string; name: string }>;
+  formOptions: Array<{ id: string; slug: string; name: string }>;
   onChange: (content: LandingContent) => void;
   onRename?: (name: string) => void;
   onSave: () => void;

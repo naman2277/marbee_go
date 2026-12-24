@@ -45,7 +45,7 @@ export function FormsPage() {
   const total = stats ? [...stats.values()].reduce((n, s) => n + Number(s.responses), 0) : null, week = stats ? [...stats.values()].reduce((n, s) => n + Number(s.last_7_days), 0) : null;
   const count = (id: string) => (stats ? Number(stats.get(id)?.responses ?? 0).toLocaleString() : '—');
 
-  const copy = async (f: MarbeeForm) => { await copyText(getFormPublicUrl(f.slug, tenantId, environment)); setCopied(f.id); setTimeout(() => setCopied(''), 2000); };
+  const copy = async (f: MarbeeForm) => { await copyText(getFormPublicUrl(f.id, tenantId, environment)); setCopied(f.id); setTimeout(() => setCopied(''), 2000); };
   const actions = (f: MarbeeForm) => (
     <span className="inline-flex items-center gap-0.5">
       {f.status === 'published' && <button type="button" title="Copy link" aria-label={`Copy the link of ${f.name}`} onClick={() => void copy(f)} className={iconButton}>{copied === f.id ? <Check className="h-4 w-4 text-emerald-600" /> : <Copy className="h-4 w-4" />}</button>}

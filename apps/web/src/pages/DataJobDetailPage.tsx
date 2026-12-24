@@ -3768,7 +3768,7 @@ function TriggerFormPicker({ node, tenantId, environment, onChange }: {
   };
 
   const publicUrl = selectedForm
-    ? getFormPublicUrl(selectedForm.slug, tenantId, environment)
+    ? getFormPublicUrl(selectedForm.id, tenantId, environment)
     : selectedFormId
     ? `${window.location.origin}/forms/${selectedFormId}`
     : null;

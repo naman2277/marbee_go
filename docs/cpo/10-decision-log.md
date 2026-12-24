@@ -1435,3 +1435,10 @@ unchanged (pipeline-run-worker/ai-step.ts). No new service or cost.
 - **Now:** the app asks `ai-gateway`: signed-in members, the key of the workspace or Marbee credits. The answer is checked before it becomes a form. Errors from Supabase itself are shown in words.
 - **Founder:** delete `form-ai` in Supabase after the new app is live. `landing-ai` has the same weakness; do not deploy it before it is moved too.
 - **Cost:** one AI call per form. **Rollback:** revert the commit. **Tests:** `form-ai-draft.test.mjs`.
+
+## D-096 · Form links name only the form (2026-12-24)
+
+- **Problem (founder):** the public link showed the workspace id and the environment. An id is not a key and access never rests on it, but visitors do not need it, and it lets anybody see which forms belong to the same customer.
+- **Now:** `/forms/<form id>`. The server finds workspace and environment itself. Old links and codes on websites keep working. Landing pages use the id for newly chosen forms.
+- **What really protects the data:** the database rules. Until `212` has run, the older rules still let visitors list published forms and add responses directly, so `212` must not be left out.
+- **Cost:** none. No SQL, no function change. **Rollback:** revert the commit; short links already shared would then stop opening.

@@ -90,7 +90,7 @@ export function LandingPageDetailPage() {
   });
 
   const formOptions =
-    forms?.filter((f) => f.status === 'published').map((f) => ({ slug: f.slug, name: f.name })) ?? [];
+    forms?.filter((f) => f.status === 'published').map((f) => ({ id: f.id, slug: f.slug, name: f.name })) ?? [];
 
   useEffect(() => {
     if (page) {

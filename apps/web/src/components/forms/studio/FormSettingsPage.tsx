@@ -85,7 +85,7 @@ export function FormSettingsPage({ form, settings: s, onChange, canEdit, tenantI
           {section === 'general' && (
             <div className="space-y-5">
               <Head title="General" text="What visitors see at the top of the form." />
-              <Field label="Address" hint="The full link is under “Share”.">{(id) => <input id={id} readOnly value={`/forms/${form.slug}`} className={`${input} bg-slate-50 font-mono`} />}</Field>
+              <Field label="Address" hint="The full link is under “Share”.">{(id) => <input id={id} readOnly value={`/forms/${form.id}`} className={`${input} bg-slate-50 font-mono`} />}</Field>
               <Field label="Description">{(id) => <textarea id={id} rows={3} value={s.description ?? ''} onChange={(e) => set('description', e.target.value)} className={input} placeholder="What is this form for?" />}</Field>
               {s.ai_generated && <p className="text-xs text-slate-500">The first version of this form was made with AI. Visitors do not see this.</p>}
             </div>

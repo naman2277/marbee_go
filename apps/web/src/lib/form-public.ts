@@ -1,7 +1,7 @@
 // How a page talks to the public door of forms (function form-submit). Nothing here decides: the server does.
 import { supabase, supabaseAnonKey } from './supabase';
 import { zeroBits } from '../../../../supabase/functions/_shared/form-rules';
-import type { MarbeeForm } from './forms';
+import { isFormId, type MarbeeForm } from './forms';
 
 export type Challenge = { provider: 'smart_math' | 'proof_of_work' | 'turnstile' | 'hcaptcha' | 'recaptcha_v3'; token?: string; question?: string; challenge?: string; bits?: number; site_key?: string; fallback?: boolean };
 export type FormReply = {
@@ -42,7 +42,9 @@ function cameFrom(): Record<string, string> {
   return out;
 }
 
-export const openForm = (slug: string, tenantId: string, environment: string) => call({ action: 'open', slug, tenant_id: tenantId, environment, embedded_in: embeddedIn() });
+/** New links hold only the form's id. Older links hold its name, the workspace and the environment; they keep working. */
+export const openForm = (idOrSlug: string, tenantId: string, environment: string) =>
+  call({ action: 'open', ...(isFormId(idOrSlug) ? { form_id: idOrSlug } : { slug: idOrSlug, tenant_id: tenantId, environment }), embedded_in: embeddedIn() });
 export const newChallenge = (formId: string) => call({ action: 'challenge', form_id: formId });
 export const sendForm = (formId: string, token: string, data: Record<string, unknown>, more: Record<string, unknown>) =>
   call({ action: 'submit', form_id: formId, token, data, embedded_in: embeddedIn(), source: cameFrom(), ...more });

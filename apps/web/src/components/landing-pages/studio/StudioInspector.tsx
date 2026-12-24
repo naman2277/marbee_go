@@ -20,7 +20,7 @@ import {
 
 type Props = {
   section: LandingSection | null;
-  formOptions: Array<{ slug: string; name: string }>;
+  formOptions: Array<{ id: string; slug: string; name: string }>;
   onChange: (props: LandingSection['props']) => void;
 };
 
@@ -120,7 +120,7 @@ function BlockEditor({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   p: any;
   set: (patch: Record<string, unknown>) => void;
-  formOptions: Array<{ slug: string; name: string }>;
+  formOptions: Array<{ id: string; slug: string; name: string }>;
 }) {
   switch (section.type) {
     // ---- legacy -----------------------------------------------------------
@@ -227,12 +227,12 @@ function BlockEditor({
           <Field label="Form">
             <select
               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
-              value={p.formSlug}
+              value={formOptions.find((f) => f.id === p.formSlug || f.slug === p.formSlug)?.id ?? ''}
               onChange={(e) => set({ formSlug: e.target.value })}
             >
               <option value="">(No form selected)</option>
               {formOptions.map((f) => (
-                <option key={f.slug} value={f.slug}>
+                <option key={f.id} value={f.id}>
                   {f.name}
                 </option>
               ))}

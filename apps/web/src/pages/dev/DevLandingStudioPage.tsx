@@ -62,8 +62,8 @@ export function DevLandingStudioPage() {
         tenantId={page.tenant_id}
         environment={page.environment}
         formOptions={[
-          { slug: 'contact', name: 'Contact form' },
-          { slug: 'newsletter', name: 'Newsletter signup' },
+          { id: 'contact', slug: 'contact', name: 'Contact form' },
+          { id: 'newsletter', slug: 'newsletter', name: 'Newsletter signup' },
         ]}
         onChange={setContent}
         onRename={setName}

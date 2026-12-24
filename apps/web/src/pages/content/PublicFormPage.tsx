@@ -3,19 +3,20 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import { FormPreview } from '@/components/forms/FormPreview';
-import { fetchFormByAddress, parseFormFields, parseFormSettings, type MarbeeForm } from '@/lib/forms';
+import { fetchFormByAddress, isFormId, parseFormFields, parseFormSettings, type MarbeeForm } from '@/lib/forms';
 import { openForm, type FormReply } from '@/lib/form-public';
 
 type Opened = { form?: MarbeeForm; reply: FormReply };
 
-/** The link that visitors open: /forms/<name>?tenant=…&environment=… . With preview=1 a signed-in colleague can try a draft; nothing is saved. */
+/** The link that visitors open: /forms/<id of the form>. Older links, /forms/<name>?tenant=…&environment=…, keep working. With preview=1 a signed-in colleague can try a draft; nothing is saved. */
 export function PublicFormPage() {
   const { slug = '' } = useParams<{ slug: string }>(), [params] = useSearchParams();
   const tenantId = params.get('tenant') ?? '', environment = params.get('environment') ?? 'production', preview = params.get('preview') === '1' || params.get('test') === '1';
+  const complete = isFormId(slug) || Boolean(slug && tenantId);
   const box = useRef<HTMLElement>(null), framed = window.self !== window.top;
 
   const { data, isLoading, refetch, isFetching } = useQuery<Opened>({
-    queryKey: ['public-form', slug, tenantId, environment, preview], enabled: Boolean(slug && tenantId),
+    queryKey: ['public-form', slug, tenantId, environment, preview], enabled: complete,
     // Opening again would throw away a half-filled form and its human check.
     staleTime: Infinity, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false, retry: false,
     queryFn: async () => {
@@ -48,7 +49,7 @@ export function PublicFormPage() {
       ) : (
         <div className="mx-auto max-w-md rounded-2xl border border-slate-200 bg-white p-8 text-center">
           <h1 className="text-lg font-semibold text-slate-900">{title}</h1>
-          <p className="mt-2 text-sm text-slate-600">{tenantId ? reply?.error ?? 'Please try again later.' : 'This link is not complete. Please ask for the full link.'}</p>
+          <p className="mt-2 text-sm text-slate-600">{complete ? reply?.error ?? 'Please try again later.' : 'This link is not complete. Please ask for the full link.'}</p>
           {reply?.opens_at && <p className="mt-2 text-sm font-medium text-slate-800">Opens on {new Date(reply.opens_at).toLocaleString(undefined, { dateStyle: 'long', timeStyle: 'short' })}</p>}
           {again && <button type="button" onClick={() => void refetch()} disabled={isFetching} className="mt-5 inline-flex min-h-11 items-center gap-2 rounded-lg bg-brand-600 px-5 text-sm font-semibold text-white hover:bg-brand-700">{isFetching && <Loader2 className="h-4 w-4 animate-spin" />} Try again</button>}
           {(reply?.code === 'sign_in' || reply?.code === 'preview') && !framed && <Link to="/login" className="mt-5 inline-flex min-h-11 items-center rounded-lg bg-brand-600 px-5 text-sm font-semibold text-white hover:bg-brand-700">Sign in</Link>}
