@@ -287,7 +287,7 @@ export function ChannelStudio({
       )}
       {/* ---------- top bar ---------- */}
       <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 shadow-sm">
-        <div className="flex min-w-0 flex-1 items-center gap-3 overflow-hidden lg:flex-none">
+        <div className="flex min-w-0 flex-1 items-center gap-3 overflow-hidden lg:flex-initial">
           <button
             type="button"
             onClick={onBack}
@@ -301,15 +301,15 @@ export function ChannelStudio({
           </span>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="truncate text-sm font-semibold text-slate-900">{meta.studio}</span>
-              <span className="truncate text-xs font-medium text-slate-500">· {template.name}</span>
+              <span className="truncate text-sm font-semibold text-slate-900 sm:shrink-0">{meta.studio}</span>
+              <span className="min-w-0 truncate text-xs font-medium text-slate-500" title={template.name}>· {template.name}</span>
             </div>
             <div className="truncate text-[11px] font-medium text-slate-500">/{template.slug}</div>
           </div>
         </div>
 
         {/* status as a progress bar: finished steps are green with a tick */}
-        <div className="mx-4 hidden items-center xl:flex" role="group" aria-label="Template progress">
+        <div className="mx-4 hidden shrink-0 items-center xl:flex" role="group" aria-label="Template progress">
           {TEMPLATE_STATUS_FLOW.map((s, i) => {
             const reached = i <= statusIndex(status);
             return (

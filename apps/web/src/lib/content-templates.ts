@@ -37,6 +37,8 @@ export type EmailContent = {
   from_email?: string;
   reply_to?: string;
   amp_html?: string;
+  /** A receipt, password or delivery email: the only kind that may go without an unsubscribe link. */
+  service_message?: boolean;
   amp_enabled?: boolean;
   enabled_versions?: Array<'html' | 'amp' | 'text'>;
   editor_mode?: 'visual' | 'html' | 'amp' | 'plain';

@@ -11,15 +11,15 @@ type Props = {
 const SMS_AI_PROMPTS = [
   {
     label: '⚡ Flash Sale (Urgent)',
-    message: 'Hi {{first_name}}! ⚡ Flash Sale: Get 20% off with code {{discount_code}} for the next 24h only. Shop now: https://marbee.io/shop Opt-out reply STOP',
+    message: 'Hi {{first_name}}! ⚡ Flash Sale: Get 20% off with code {{discount_code}} for the next 24h only. Shop now: [your link] Opt-out reply STOP',
   },
   {
     label: '📦 Order Confirmation',
-    message: 'Hi {{first_name}}, order #{{order_id}} for {{order_total}} is confirmed and processing. Track here: https://marbee.io/track/{{order_id}}',
+    message: 'Hi {{first_name}}, order #{{order_id}} for {{order_total}} is confirmed and processing. Track here: [your link]',
   },
   {
     label: '🎁 VIP Points Reward',
-    message: 'Hi {{first_name}}! You have {{loyalty_points}} {{loyalty_tier}} points expiring soon. Redeem them for discounts at: https://marbee.io/rewards',
+    message: 'Hi {{first_name}}! You have {{loyalty_points}} {{loyalty_tier}} points expiring soon. Redeem them for discounts at: [your link]',
   },
 ];
 

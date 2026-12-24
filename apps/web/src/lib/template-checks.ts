@@ -1,6 +1,7 @@
 // Checks shown before a template is published. A failed blocking check stops publishing; the others are advice.
 // The Web Push rules match the send worker, so a published template is one it accepts.
 import type { ContentChannel, EmailContent, RcsContent, RcsSuggestion, SmsContent, TemplateContent, WebPushContent, WhatsAppContent } from './content-templates';
+import { SAMPLE_ADDRESS, SAMPLE_BRAND, SAMPLE_IMAGE } from './email-samples.ts';
 import { scanTokens } from './push-personalization.ts';
 import { normalizeRcsContent } from './rcs-template-types.ts';
 import { isPhone, isUnsafeUrl, isWebUrl } from './safe-url.ts';
@@ -129,11 +130,35 @@ function rcsChecks(raw: RcsContent): TemplateCheck[] {
   ];
 }
 
+const MARBEE_UNSUBSCRIBE = /^\s*\{\{\s*unsubscribe_url\s*\}\}\s*$/i;
+
+/**
+ * Unsubscribe links in the email: Marbee's own ({{unsubscribe_url}}, filled in for each person when sending),
+ * and links that only look like one. Those would not take the person off this workspace's list.
+ */
+export function unsubscribeLinks(html: string): { marbee: number; other: string[] } {
+  let marbee = 0;
+  const other: string[] = [];
+  for (const m of html.replace(/<!--[\s\S]*?-->/g, '').matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
+    const href = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(m[1]);
+    const url = href?.[1] ?? href?.[2] ?? href?.[3] ?? '';
+    if (MARBEE_UNSUBSCRIBE.test(url)) marbee += 1;
+    else if (/unsub|opt-?out/i.test(url) || /\bunsubscribe\b/i.test(m[2].replace(/<[^>]*>/g, ' '))) other.push(url);
+  }
+  return { marbee, other };
+}
+
 function emailChecks(c: EmailContent): TemplateCheck[] {
   const html = c.html_body ?? '';
+  const amp = c.amp_html ?? '';
+  const unsubscribe = unsubscribeLinks(html);
+  const foreign = [...unsubscribe.other, ...unsubscribeLinks(amp).other];
+  const samplePictures = html.includes(SAMPLE_IMAGE);
+  const sampleCompany = [SAMPLE_BRAND, SAMPLE_ADDRESS].some((s) => `${c.subject ?? ''}${html}`.includes(s));
+  const unfinished = [...html.matchAll(/<a\b[^>]*\bhref\s*=\s*["']\s*(?:#|https?:\/\/)?\s*["']/gi)].length;
   const links = [...html.matchAll(/(?:href|src)\s*=\s*["']([^"']*)["']/gi)].map((m) => m[1]);
   const images = [...html.matchAll(/<img\b[^>]*>/gi)].map((m) => m[0]);
-  const withAlt = images.filter((i) => /\balt\s*=\s*["'][^"']*\S[^"']*["']/i.test(i)).length;
+  const withAlt = images.filter((i) => /\balt\s*=\s*(?:"[^"]*[^"\s][^"]*"|'[^']*[^'\s][^']*')/i.test(i)).length;
   const hasContent = filled(html.replace(/<(style|head|title)\b[\s\S]*?<\/\1>/gi, '').replace(/<(?!img)[^>]+>/gi, '').replace(/&nbsp;/g, ' '));
   return [
     { ok: filled(c.subject), label: 'Subject line is set', blocking: true },
@@ -143,7 +168,17 @@ function emailChecks(c: EmailContent): TemplateCheck[] {
     { ok: !links.some((u) => /^blob:/i.test(u.trim())), label: 'Every image has a permanent address', blocking: true },
     { ok: filled(c.preheader), label: 'Preheader / preview text is set' },
     { ok: filled(c.from_name) && filled(c.from_email), label: 'Sender name and address are set' },
-    { ok: /unsubscribe/i.test(html), label: 'Unsubscribe link present' },
+    {
+      ok: foreign.length === 0,
+      label: foreign.length ? `Unsubscribe links must use Marbee’s {{unsubscribe_url}}, not ${foreign[0].slice(0, 60) || 'an empty link'}` : 'No unsubscribe link of another company',
+      blocking: true,
+    },
+    c.service_message
+      ? { ok: true, label: 'Service message: no unsubscribe link needed' }
+      : { ok: unsubscribe.marbee > 0, label: unsubscribe.marbee ? 'Marbee unsubscribe link present' : 'Marbee unsubscribe link missing. Add a Footer, or mark it as a service message in Settings', blocking: true },
+    { ok: !samplePictures, label: samplePictures ? 'Replace the sample pictures with your own' : 'No sample pictures left', blocking: true },
+    { ok: !sampleCompany, label: sampleCompany ? 'Fill in your company name and postal address' : 'No sample company or address left', blocking: true },
+    { ok: unfinished === 0, label: unfinished ? `${unfinished} link${unfinished === 1 ? ' has' : 's have'} no address yet` : 'Every link has an address' },
     { ok: withAlt === images.length, label: images.length ? `Alt text on ${withAlt}/${images.length} images` : 'No images to check' },
   ];
 }
@@ -157,6 +192,9 @@ export function templateChecks(channel: ContentChannel, content: TemplateContent
     case 'email': return emailChecks(content as EmailContent);
   }
 }
+
+/** The message that stays above the studio until the reasons are gone. */
+export const notPublishedText = (problems: string[]) => `Not published. Please fix: ${problems.join(' · ')}.`;
 
 /** What must be fixed before the template can be published. */
 export function publishBlockers(channel: ContentChannel, content: TemplateContent): string[] {

@@ -47,7 +47,7 @@ export function SendingAccountField({
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
         <label htmlFor={id} className="text-xs font-semibold text-slate-700">Sending account</label>
-        <Link to="/settings/channels" className={linkCls}>Manage <ExternalLink className="h-3 w-3" /></Link>
+        <Link to="/settings/channels" target="_blank" rel="noopener" className={linkCls}>Manage <ExternalLink className="h-3 w-3" /></Link>
       </div>
       <select
         id={id}
@@ -271,7 +271,7 @@ export function SuppressionRules({ scope, settings, disabled, onChange }: {
         <p className="text-[11px] text-slate-500">
           {channel === 'web_push' ? 'Applied to every campaign and broadcast that uses this template.' : `Applied once ${channelLabel(channel)} sending is switched on.`}
         </p>
-        <Link to="/subscriptions?tab=rules" className={linkCls}>Create or edit rules <ExternalLink className="h-3 w-3" /></Link>
+        <Link to="/subscriptions?tab=rules" target="_blank" rel="noopener" className={linkCls}>Create or edit rules <ExternalLink className="h-3 w-3" /></Link>
       </div>
     </div>
   );

@@ -19,7 +19,7 @@ h1{font-size:34px;line-height:1.08;letter-spacing:-1.4px;margin:0 0 16px}.lead{f
 </style></head>
 <body><div class="wrap">
 <div class="header"><div class="logo">{{brand_name}}</div><div class="badge">Marketing Automation</div></div>
-<div class="hero"><div class="eyebrow">For {first_name}</div><h1>Your {{brand_name}} invoice is ready</h1><p class="lead">Your latest invoice is available. Review the amount, billing period and payment details from your account.</p><p><a class="cta" href="{{invoice_url}}">View Invoice</a></p></div>
+<div class="hero"><div class="eyebrow">For {{first_name}}</div><h1>Your {{brand_name}} invoice is ready</h1><p class="lead">Your latest invoice is available. Review the amount, billing period and payment details from your account.</p><p><a class="cta" href="{{invoice_url}}">View Invoice</a></p></div>
 <div class="card"><div class="grid"><div><span style="font-size:12px;color:#667085">Amount due</span><div style="font-size:26px;font-weight:800">{{amount_due}}</div></div><div><span style="font-size:12px;color:#667085">Due date</span><div style="font-size:18px;font-weight:750">{{due_date}}</div></div></div></div>
-<div class="footer">You’re receiving this message because you have an account or opted in to {brand_name} communications.<br><br>Manage preferences · Unsubscribe · {company_address}</div>
+<div class="footer">You’re receiving this message because you have an account or opted in to {{brand_name}} communications.<br><br><a href="{{preferences_url}}">Manage preferences</a> · <a href="{{unsubscribe_url}}">Unsubscribe</a> · {{company_address}}</div>
 </div></body></html>

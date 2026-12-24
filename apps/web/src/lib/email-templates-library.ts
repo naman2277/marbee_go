@@ -1,4 +1,6 @@
+// Ready-made emails. No links, pictures, addresses or companies of anybody else: see email-samples.ts and the test template-ready-made.
 import type { EmailBlock, EmailGlobalTheme } from './email-builder-types';
+import { SAMPLE_ADDRESS, SAMPLE_BRAND } from './email-samples.ts';
 
 export type PrebuiltEmailTemplate = {
   id: string;
@@ -18,7 +20,7 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
     category: 'ecommerce',
     description: 'High-fashion editorial layout with sunset gradients, display typography, and artwork recommendations.',
     subject: 'Pick only two — we dare you ✨',
-    preheader: 'Explore the curated creator marketplace collection.',
+    preheader: 'Explore the new collection.',
     theme: {
       primary_color: '#7c3aed',
       canvas_bg: '#f3f4f6',
@@ -32,10 +34,10 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
         id: 'fashion-hero-1',
         type: 'fashion_hero',
         content: {
-          brand_logo: 'logo-ipsum',
+          brand_logo: SAMPLE_BRAND,
           nav_links: ['Marketplace', 'How it works', 'Creators', 'FAQ'],
           headline: 'Pick only two —\nwe dare you',
-          hero_image: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800&auto=format&fit=crop&q=80',
+          hero_image: '',
         },
         styles: {
           gradient_bg: 'linear-gradient(180deg, #dbeafe 0%, #fed7aa 45%, #f43f5e 100%)',
@@ -52,19 +54,19 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
           title: 'Recommended for you',
           items: [
             {
-              image: 'https://images.unsplash.com/photo-1634017839464-5c339ebe3cb4?w=400&auto=format&fit=crop&q=80',
-              title: 'Cosmic Fluid',
-              tag: 'Art Edition',
+              image: '',
+              title: 'Product one',
+              tag: 'New',
             },
             {
-              image: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=400&auto=format&fit=crop&q=80',
-              title: 'Neon Core',
+              image: '',
+              title: 'Product two',
               tag: 'Limited',
             },
             {
-              image: 'https://images.unsplash.com/photo-1633167606207-d840b5070fc2?w=400&auto=format&fit=crop&q=80',
-              title: 'Chrome Sphere',
-              tag: 'New Season',
+              image: '',
+              title: 'Product three',
+              tag: 'New season',
             },
           ],
         },
@@ -79,9 +81,9 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
         id: 'footer-1',
         type: 'footer',
         content: {
-          company: 'Themyra Cool Studio',
-          address: '450 Fashion Ave, New York, NY 10018',
-          unsubscribe_url: 'https://themyracool.com/unsub',
+          company: SAMPLE_BRAND,
+          address: SAMPLE_ADDRESS,
+          unsubscribe_url: '{{unsubscribe_url}}',
         },
         styles: {
           padding_top: 20,
@@ -96,7 +98,7 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
     name: 'SaaS Welcome & Onboarding Series',
     category: 'onboarding',
     description: 'Engage new signups, introduce core features, and guide them to their first aha moment.',
-    subject: 'Welcome to Marbee, {{first_name}}! Let’s get you started 🚀',
+    subject: 'Welcome to YourBrand, {{first_name}}! Let’s get you started 🚀',
     preheader: 'Your account is ready. Explore your personalized dashboard.',
     theme: {
       primary_color: '#4f46e5',
@@ -108,11 +110,10 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
         id: 'hdr-1',
         type: 'header',
         content: {
-          title: 'Marbee',
-          logo_url: 'https://marbee.io/favicon.svg',
+          title: SAMPLE_BRAND,
           nav_links: [
-            { label: 'Dashboard', url: 'https://marbee.io/dashboard' },
-            { label: 'Documentation', url: 'https://marbee.io/docs' },
+            { label: 'Dashboard', url: 'https://' },
+            { label: 'Documentation', url: 'https://' },
           ],
         },
         styles: { padding_top: 24, padding_bottom: 16 },
@@ -121,11 +122,11 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
         id: 'hero-1',
         type: 'hero',
         content: {
-          eyebrow: 'WELCOME TO MARBEE',
+          eyebrow: 'WELCOME',
           title: 'We’re thrilled to have you, {{first_name}}! 👋',
           body: 'You are now set up on the {{loyalty_tier}} plan with {{loyalty_points}} starter reward points. Experience modern omni-channel marketing automation built for high-growth teams.',
           button_text: 'Open Your Workspace →',
-          button_url: 'https://marbee.io/dashboard',
+          button_url: 'https://',
           button_bg: '#4f46e5',
           button_color: '#ffffff',
         },
@@ -147,9 +148,9 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
         id: 'test-1',
         type: 'testimonial',
         content: {
-          quote: '"Marbee unified our entire customer journey stack and saved our marketing team 20 hours a week."',
-          author: 'Alex Morgan',
-          role: 'Head of Growth, Acme Corp',
+          quote: '"Add a real customer quote here."',
+          author: 'Customer name',
+          role: 'Role, company',
         },
         styles: { padding_top: 16, padding_bottom: 20 },
       },
@@ -158,9 +159,9 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
         type: 'social',
         content: {
           links: [
-            { platform: 'Twitter / X', url: 'https://twitter.com' },
-            { platform: 'LinkedIn', url: 'https://linkedin.com' },
-            { platform: 'YouTube', url: 'https://youtube.com' },
+            { platform: 'Twitter / X', url: 'https://' },
+            { platform: 'LinkedIn', url: 'https://' },
+            { platform: 'YouTube', url: 'https://' },
           ],
         },
         styles: { padding_top: 16, padding_bottom: 12 },
@@ -169,9 +170,9 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
         id: 'ftr-1',
         type: 'footer',
         content: {
-          company: 'Marbee Technologies',
-          address: '100 Innovation Way, San Francisco, CA 94105',
-          unsubscribe_url: 'https://marbee.io/unsubscribe?email={{email}}',
+          company: SAMPLE_BRAND,
+          address: SAMPLE_ADDRESS,
+          unsubscribe_url: '{{unsubscribe_url}}',
         },
         styles: { padding_top: 12, padding_bottom: 24 },
       },
@@ -194,8 +195,8 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
         id: 'hdr-cart',
         type: 'header',
         content: {
-          title: 'Marbee Store',
-          nav_links: [{ label: 'Cart', url: 'https://marbee.io/cart' }],
+          title: SAMPLE_BRAND,
+          nav_links: [{ label: 'Cart', url: 'https://' }],
         },
         styles: { padding_top: 20, padding_bottom: 12 },
       },
@@ -207,7 +208,7 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
           title: 'Don’t let your favorites slip away!',
           body: 'Hi {{first_name}}, we’ve reserved the items in order #{{order_id}} for a limited time. Use code {{discount_code}} at checkout for 15% off.',
           button_text: 'Complete My Order ($149.00) →',
-          button_url: 'https://marbee.io/checkout',
+          button_url: 'https://',
           button_bg: '#059669',
           button_color: '#ffffff',
         },
@@ -223,7 +224,7 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
           original_price: '$199.00',
           badge: 'SAVED IN CART',
           button_text: 'Return to Cart',
-          button_url: 'https://marbee.io/cart',
+          button_url: 'https://',
         },
         styles: { padding_top: 12, padding_bottom: 16 },
       },
@@ -241,8 +242,8 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
         id: 'ftr-cart',
         type: 'footer',
         content: {
-          company: 'Marbee Commerce',
-          address: '450 Market St, San Francisco, CA',
+          company: SAMPLE_BRAND,
+          address: SAMPLE_ADDRESS,
         },
         styles: { padding_top: 16, padding_bottom: 24 },
       },
@@ -264,7 +265,7 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
       {
         id: 'hdr-sale',
         type: 'header',
-        content: { title: 'Marbee Flash Deals' },
+        content: { title: SAMPLE_BRAND },
         styles: { padding_top: 20, padding_bottom: 12 },
       },
       {
@@ -284,7 +285,7 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
           title: 'Special 30% Off Everything, {{first_name}}! 🎁',
           body: 'Use your VIP coupon code below to unlock massive discounts across all product lines.',
           button_text: 'Shop the Sale Now →',
-          button_url: 'https://marbee.io/shop',
+          button_url: 'https://',
           button_bg: '#dc2626',
           button_color: '#ffffff',
         },
@@ -303,7 +304,7 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
       {
         id: 'ftr-sale',
         type: 'footer',
-        content: { company: 'Marbee Promotions Inc.' },
+        content: { company: SAMPLE_BRAND, address: SAMPLE_ADDRESS },
         styles: { padding_top: 16, padding_bottom: 24 },
       },
     ],
@@ -324,7 +325,7 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
       {
         id: 'hdr-ord',
         type: 'header',
-        content: { title: 'Marbee Shipping' },
+        content: { title: SAMPLE_BRAND },
         styles: { padding_top: 20, padding_bottom: 12 },
       },
       {
@@ -335,7 +336,7 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
           title: 'Your package is on its way, {{first_name}}! 📦',
           body: 'We’ve packed and dispatched order #{{order_id}} for {{order_total}}. Estimated delivery: Friday by 7:00 PM.',
           button_text: 'Track Your Package →',
-          button_url: 'https://marbee.io/track/{{order_id}}',
+          button_url: 'https://',
           button_bg: '#2563eb',
           button_color: '#ffffff',
         },
@@ -346,14 +347,14 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
         type: 'text',
         content: {
           heading: 'Shipping Address',
-          body: '<p style="margin:0;color:#64748b;"><strong>{{name}}</strong><br>123 Maple Street<br>New York, NY 10001<br>Carrier: FedEx Priority (Tracking #94001118992)</p>',
+          body: '<p style="margin:0;color:#64748b;"><strong>{{name}}</strong><br>Street and number<br>Postal code and city</p>',
         },
         styles: { padding_top: 12, padding_bottom: 20 },
       },
       {
         id: 'ftr-ord',
         type: 'footer',
-        content: { company: 'Marbee Logistics' },
+        content: { company: SAMPLE_BRAND, address: SAMPLE_ADDRESS },
         styles: { padding_top: 16, padding_bottom: 24 },
       },
     ],
@@ -363,7 +364,7 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
     name: 'Monthly SaaS Product Digest & Newsletter',
     category: 'newsletter',
     description: 'Editorial newsletter with product updates, feature spotlights, and community links.',
-    subject: 'What’s new in Marbee this month, {{first_name}}? 🚀',
+    subject: 'What’s new in YourBrand this month, {{first_name}}? 🚀',
     preheader: 'New AI features, visual email builders, and customer success stories.',
     theme: {
       primary_color: '#7c3aed',
@@ -375,8 +376,8 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
         id: 'hdr-news',
         type: 'header',
         content: {
-          title: 'The Marbee Monthly',
-          nav_links: [{ label: 'Changelog', url: 'https://marbee.io/changelog' }],
+          title: 'The YourBrand Monthly',
+          nav_links: [{ label: 'Changelog', url: 'https://' }],
         },
         styles: { padding_top: 20, padding_bottom: 12 },
       },
@@ -388,7 +389,7 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
           title: 'Introducing Next-Gen Visual Builders ✨',
           body: 'We’re excited to unveil our drag-and-drop email suite, AMP interactive emails, and instant Customer 360 profile testing.',
           button_text: 'Read Product Changelog →',
-          button_url: 'https://marbee.io/blog/release',
+          button_url: 'https://',
           button_bg: '#7c3aed',
           button_color: '#ffffff',
         },
@@ -402,13 +403,13 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
             title: '⚡ AMP for Email',
             body: 'Interactive carousels, accordions, and embedded forms inside the inbox.',
             button_text: 'Explore AMP Docs',
-            button_url: 'https://marbee.io/docs/amp',
+            button_url: 'https://',
           },
           col2: {
             title: '👥 Profile Test Dispatch',
             body: 'Preview campaigns with any customer data and dispatch directly to your test email.',
             button_text: 'View Tutorial',
-            button_url: 'https://marbee.io/docs/testing',
+            button_url: 'https://',
           },
         },
         styles: { padding_top: 12, padding_bottom: 20 },
@@ -416,7 +417,7 @@ export const PREBUILT_EMAIL_TEMPLATES: PrebuiltEmailTemplate[] = [
       {
         id: 'ftr-news',
         type: 'footer',
-        content: { company: 'Marbee News' },
+        content: { company: SAMPLE_BRAND, address: SAMPLE_ADDRESS },
         styles: { padding_top: 16, padding_bottom: 24 },
       },
     ],

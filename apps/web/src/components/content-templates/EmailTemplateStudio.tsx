@@ -89,6 +89,8 @@ import {
 } from '@/lib/email-renderer';
 import type { ContentTemplateSettings, EmailContent } from '@/lib/content-templates';
 import { senderAfterPick, type TemplateApproval } from '@/lib/template-sending';
+import { SAMPLE_IMAGE } from '@/lib/email-samples';
+import { templateChecks } from '@/lib/template-checks';
 import { ApprovalDialog, SenderLock, SendingAccountField, StatusMenu, SuppressionRules } from './TemplateDelivery';
 import { uploadAsset } from '@/lib/assets';
 import { setAssetPublished } from '@/lib/assets';
@@ -2942,13 +2944,13 @@ export function EmailTemplateStudio({
       )}
 
       {/* 1. TOP HEADER APP BAR WITH VERSION TABS */}
-      <div className="relative flex flex-wrap items-center justify-between gap-x-3 gap-y-2 whitespace-nowrap border-b border-slate-200 bg-white px-4 py-2 shrink-0 z-50 shadow-sm md:h-14 md:flex-nowrap md:py-0">
+      <div className="relative flex flex-wrap items-center justify-between gap-x-3 gap-y-2 whitespace-nowrap border-b border-slate-200 bg-white px-4 py-2 shrink-0 z-50 shadow-sm lg:h-14 lg:flex-nowrap lg:py-0">
         {/* Left Side: Back + Title + Email Pill + Action Icons */}
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex min-w-0 items-center gap-2.5 lg:flex-1">
           <button
             type="button"
             onClick={() => void handleExplicitSaveAndExitOrBack()}
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 transition"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 transition"
             title={readOnly ? 'Back' : 'Save & Back'}
           >
             <ArrowLeft className="h-4 w-4" />
@@ -2977,13 +2979,13 @@ export function EmailTemplateStudio({
               onClick={() => setIsEditingTitle(true)}
               className={`flex min-w-0 items-center gap-1.5 ${onRename && !readOnly ? 'cursor-pointer hover:text-brand-600' : ''}`}
             >
-              <span className="max-w-[180px] truncate text-sm font-semibold text-slate-900" title={title}>{title}</span>
+              <span className="max-w-[180px] truncate min-[1700px]:max-w-[320px] text-sm font-semibold text-slate-900" title={title}>{title}</span>
               {onRename && !readOnly && <Pencil className="h-3 w-3 shrink-0 text-slate-400" />}
             </div>
           )}
 
           {/* Studio name pill */}
-          <span className="hidden min-[1400px]:flex items-center gap-1 rounded-md bg-brand-50 border border-brand-100/80 px-2 py-0.5 text-[11px] font-semibold text-brand-700">
+          <span className="hidden min-[1600px]:flex shrink-0 items-center gap-1 rounded-md bg-brand-50 border border-brand-100/80 px-2 py-0.5 text-[11px] font-semibold text-brand-700">
             <Mail className="h-3 w-3" />
             <span>Email Studio</span>
           </span>
@@ -2991,7 +2993,7 @@ export function EmailTemplateStudio({
           <span className="text-slate-200">|</span>
 
           {/* Quick Action Controls (Undo | Erase All | Modules) */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               onClick={handleUndo}
@@ -3000,7 +3002,7 @@ export function EmailTemplateStudio({
               title="Undo last change (Ctrl+Z). Ctrl+Y brings it back."
             >
               <Undo2 className="h-3.5 w-3.5" />
-              <span className="hidden xl:inline">Undo</span>
+              <span className="hidden min-[1400px]:inline">Undo</span>
             </button>
 
             <button
@@ -3011,7 +3013,7 @@ export function EmailTemplateStudio({
               title="Erase all containers and start clean"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              <span className="hidden xl:inline">Erase All</span>
+              <span className="hidden min-[1400px]:inline">Erase All</span>
             </button>
 
             <button
@@ -3026,13 +3028,13 @@ export function EmailTemplateStudio({
               title="Toggle Modules Library"
             >
               <Layers className="h-3.5 w-3.5" />
-              <span className="hidden xl:inline">Modules</span>
+              <span className="hidden min-[1400px]:inline">Modules</span>
             </button>
           </div>
         </div>
 
         {/* Center: VERSION TABS (Visual, HTML, AMP, Text, Preview) */}
-        <div className="flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-medium">
+        <div className="flex shrink-0 items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-medium">
           <button
             type="button"
             disabled={readOnly}
@@ -3043,7 +3045,7 @@ export function EmailTemplateStudio({
             }`}
           >
             <LayoutGrid className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Visual Studio</span>
+            <span className="hidden xl:inline">Visual Studio</span>
           </button>
 
           {enabledVersions.includes('html') && (
@@ -3057,7 +3059,7 @@ export function EmailTemplateStudio({
               }`}
             >
               <Code className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">HTML Code view</span>
+              <span className="hidden xl:inline">HTML Code view</span>
             </button>
           )}
 
@@ -3072,7 +3074,7 @@ export function EmailTemplateStudio({
               }`}
             >
               <Zap className="h-3.5 w-3.5 text-amber-500" />
-              <span className="hidden lg:inline">AMP</span>
+              <span className="hidden xl:inline">AMP</span>
             </button>
           )}
 
@@ -3087,7 +3089,7 @@ export function EmailTemplateStudio({
               }`}
             >
               <FileText className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">Text Version</span>
+              <span className="hidden xl:inline">Text Version</span>
             </button>
           )}
 
@@ -3100,14 +3102,14 @@ export function EmailTemplateStudio({
             }`}
           >
             <Eye className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Preview</span>
+            <span className="hidden xl:inline">Preview</span>
           </button>
         </div>
 
         {/* Right Side: unified status dropdown (Draft | In review | Approved | Published) */}
-        <div className="flex items-center gap-3">
+        <div className="flex shrink-0 items-center gap-2 sm:gap-3">
           {/* Live DB Save Status Indicator with Fixed Width (No Layout Shift) */}
-          <div className="w-20 flex items-center justify-end whitespace-nowrap" aria-live="polite">
+          <div className="w-14 sm:w-20 flex items-center justify-end whitespace-nowrap" aria-live="polite">
             {saveState === 'saving' ? (
               <span className="text-xs text-slate-500 font-medium flex items-center gap-1">
                 <RotateCcw className="h-3 w-3 animate-spin text-brand-500" />
@@ -3164,7 +3166,7 @@ export function EmailTemplateStudio({
             type="button"
             onClick={() => void handleExplicitSaveAndExit()}
             disabled={leaving}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-brand-600 px-4 text-xs font-medium text-white transition-colors hover:bg-brand-700 disabled:opacity-50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-brand-600 px-3 text-xs sm:px-4 font-medium text-white transition-colors hover:bg-brand-700 disabled:opacity-50"
             title="Save changes and return"
           >
             <Check className="h-3.5 w-3.5" />
@@ -6786,7 +6788,7 @@ export function EmailTemplateStudio({
                                     col.content.type === 'image' ? (
                                       <div style={{ textAlign: (b.styles?.alignment as any) || 'center', lineHeight: 0, fontSize: 0 }}>
                                         <img
-                                          src={col.content.src || col.content.url || 'https://images.unsplash.com/photo-1579546929518-9e396f3cc809?w=800&auto=format&fit=crop&q=80'}
+                                          src={col.content.src || col.content.url || SAMPLE_IMAGE}
                                           alt={col.content.alt || ''}
                                           style={{
                                             width: `${(b.styles as any)?.image_width || 100}%`,
@@ -6898,7 +6900,7 @@ export function EmailTemplateStudio({
                                 }}
                               >
                                 <img
-                                  src={(b.content as any).src || (b.content as any).url || 'https://images.unsplash.com/photo-1579546929518-9e396f3cc809?w=800&auto=format&fit=crop&q=80'}
+                                  src={(b.content as any).src || (b.content as any).url || SAMPLE_IMAGE}
                                   alt={(b.content as any).alt || ''}
                                   style={{
                                     width: '100%',
@@ -7106,6 +7108,20 @@ export function EmailTemplateStudio({
                     change({ preheader: v }, 'preheader');
                   },
                 })}
+
+                <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50/60 p-2.5">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(content.service_message)}
+                    disabled={readOnly}
+                    onChange={(e) => onChange?.({ ...payloadOf(docRef.current), service_message: e.target.checked || undefined })}
+                    className="mt-0.5 h-3.5 w-3.5 accent-brand-600"
+                  />
+                  <span>
+                    <span className="block font-semibold text-slate-700">Service message</span>
+                    <span className="block text-[11px] text-slate-500">Only for receipts, passwords and deliveries: may go without an unsubscribe link.</span>
+                  </span>
+                </label>
 
                 <SenderLock unlocked={senderUnlocked} disabled={readOnly} onChange={setSenderUnlocked} />
 
@@ -7508,16 +7524,7 @@ export function EmailTemplateStudio({
 
                 {/* Preflight checklist — computed from real template state */}
                 {(() => {
-                  const html = rawHtml.toLowerCase();
-                  const imageBlocks = blocks.filter((b) => b.type === 'image');
-                  const imagesWithAlt = imageBlocks.filter((b) => ((b.content as any)?.alt || '').trim());
-                  const checks = [
-                    { ok: Boolean(subject.trim()), label: 'Subject line is set' },
-                    { ok: Boolean(preheader.trim()), label: 'Preheader / preview text is set' },
-                    { ok: blocks.length > 0 || Boolean(rawHtml.trim()), label: `${blocks.length} content block${blocks.length === 1 ? '' : 's'} on canvas` },
-                    { ok: html.includes('unsubscribe'), label: 'Unsubscribe link present' },
-                    { ok: imageBlocks.length === 0 || imagesWithAlt.length === imageBlocks.length, label: imageBlocks.length ? `Alt text on ${imagesWithAlt.length}/${imageBlocks.length} images` : 'No images to check' },
-                  ];
+                  const checks = templateChecks('email', payloadOf(doc));
                   const failing = checks.filter((c) => !c.ok).length;
                   return (
                     <div className="rounded-xl border border-slate-200 bg-white p-3">

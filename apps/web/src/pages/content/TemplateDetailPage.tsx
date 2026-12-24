@@ -13,6 +13,7 @@ import {
 } from '@/lib/customer-testers';
 import { normalizeTemplateStatus, type ContentTemplateSettings, type EmailContent, type TemplateStatus } from '@/lib/content-templates';
 import { PERMISSIONS } from '@/lib/permissions';
+import { notPublishedText } from '@/lib/template-checks';
 import { formatSchemaDate } from '@/lib/schema-stats';
 import { useAuth } from '@/contexts/AuthContext';
 
@@ -28,8 +29,8 @@ function TemplateDetail({ id }: { id: string | undefined }) {
   const { tenantId, environment, hasPermission, accessLoading, access, user } = useAuth();
   const navigate = useNavigate();
   const canEdit = hasPermission(PERMISSIONS.CONTENT_MANAGE);
-  const studio = useTemplateDraft(id, { tenantId, environment, canEdit });
-  const { template, draft, saveState, message, theirs } = studio;
+  const studio = useTemplateDraft(id, { tenantId, environment, canEdit, userId: user?.id });
+  const { template, draft, saveState, message, theirs, problems } = studio;
   const [askLeave, setAskLeave] = useState(false);
   const [resolving, setResolving] = useState(false);
   // Only the first load waits for the role: refreshing it later must not close an open studio.
@@ -124,6 +125,16 @@ function TemplateDetail({ id }: { id: string | undefined }) {
         </div>
       )}
 
+      {problems.length > 0 && (
+        <div role="alert" className="flex shrink-0 items-start gap-2 border-b border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span className="min-w-0 flex-1">{notPublishedText(problems)}</span>
+          <button type="button" onClick={studio.clearProblems} aria-label="Close the reasons" className="rounded p-0.5 hover:bg-black/5">
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       <div className="min-h-0 flex-1">
         {template.channel === 'email' ? (
           <EmailTemplateStudio
@@ -173,6 +184,12 @@ function TemplateDetail({ id }: { id: string | undefined }) {
               : 'Your last changes could not be saved. If you leave now, they are lost.'
           }
           confirmLabel="Leave without saving"
+          saveLabel="Save and leave"
+          onSave={() => {
+            setAskLeave(false);
+            // When it cannot be saved, the page stays open and says why.
+            void studio.save().then((ok) => { if (ok) navigate(LIST); });
+          }}
           onConfirm={() => {
             studio.discard();
             navigate(LIST);

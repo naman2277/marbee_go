@@ -83,9 +83,9 @@ test('SMS, RCS and email blockers', () => {
   assert.deepEqual(publishBlockers('sms', { message: 'नमस्ते' }), []);
   assert.equal(publishBlockers('rcs', { title: 'a', description: '', suggestions: [{ type: 'open_url', text: 'Go', url: 'https://' }] }).length, 1);
   assert.deepEqual(publishBlockers('rcs', { title: 'a', description: '', suggestions: [{ type: 'reply', text: 'Go' }] }), []);
-  assert.deepEqual(publishBlockers('email', { subject: 'Hi', html_body: '<p>Hello</p>' }), []);
-  assert.equal(publishBlockers('email', { subject: '', html_body: '<html><head><title>x</title></head><body> &nbsp;</body></html>' }).length, 2);
-  assert.equal(publishBlockers('email', { subject: 'a', html_body: '<p>a<img src="blob:http://x/1" alt="a"></p>' }).length, 1);
+  assert.deepEqual(publishBlockers('email', { subject: 'Hi', html_body: '<p>Hello</p><a href="{{unsubscribe_url}}">Unsubscribe</a>' }), []);
+  assert.equal(publishBlockers('email', { subject: '', html_body: '<html><head><title>x</title></head><body> &nbsp;</body></html>' }).length, 3);
+  assert.equal(publishBlockers('email', { subject: 'a', html_body: '<a href="{{unsubscribe_url}}">Unsubscribe</a><p>a<img src="blob:http://x/1" alt="a"></p>' }).length, 1);
 });
 
 test('look: Inter comes from the app itself, and the studios use its real weights', () => {

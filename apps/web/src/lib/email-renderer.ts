@@ -1,6 +1,7 @@
 import type { EmailBlock, EmailGlobalTheme } from './email-builder-types';
 import { DEFAULT_EMAIL_THEME } from './email-builder-types.ts';
 import { convertHtmlToPlainText } from './email-builder-sync.ts';
+import { SAMPLE_IMAGE } from './email-samples.ts';
 import { escapeAttr, safeImageUrl, safeLinkUrl } from './safe-url.ts';
 
 /** A link for href="…". Unsafe, empty or unfinished ("https://") addresses become "#". */
@@ -207,7 +208,7 @@ export function renderBlockHtml(block: EmailBlock, theme: EmailGlobalTheme): str
 
     case 'video': {
       const videoUrl = content.video_url || '';
-      const thumbUrl = content.thumbnail_url || 'https://images.unsplash.com/photo-1536240478700-b869070f9279?w=800&auto=format&fit=crop&q=80';
+      const thumbUrl = content.thumbnail_url || SAMPLE_IMAGE;
       const title = content.title || 'Watch Video';
 
       return `
@@ -297,7 +298,7 @@ export function renderBlockHtml(block: EmailBlock, theme: EmailGlobalTheme): str
     }
 
     case 'image': {
-      const imgUrl = content.src || content.url || 'https://images.unsplash.com/photo-1579546929518-9e396f3cc809?w=600&auto=format&fit=crop&q=80';
+      const imgUrl = content.src || content.url || SAMPLE_IMAGE;
       const alt = content.alt || '';
       const linkUrl = link(content.link_url) === '#' ? '' : content.link_url;
       const width = styles.image_width ?? 100;
@@ -401,7 +402,7 @@ export function renderBlockHtml(block: EmailBlock, theme: EmailGlobalTheme): str
       const price = or(content.price, '');
       const originalPrice = or(content.original_price, '');
       const badge = or(content.badge, '');
-      const imgUrl = content.image_url || 'https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?w=400&auto=format&fit=crop&q=80';
+      const imgUrl = content.image_url || SAMPLE_IMAGE;
       const btnText = or(content.button_text, 'View product');
       const btnUrl = content.button_url || '#';
 
@@ -513,10 +514,10 @@ export function renderBlockHtml(block: EmailBlock, theme: EmailGlobalTheme): str
 
     case 'social': {
       const links = Array.isArray(content.links) ? content.links : [
-        { platform: 'Twitter / X', url: 'https://twitter.com' },
-        { platform: 'LinkedIn', url: 'https://linkedin.com' },
-        { platform: 'Instagram', url: 'https://instagram.com' },
-        { platform: 'GitHub', url: 'https://github.com' },
+        { platform: 'Twitter / X', url: 'https://' },
+        { platform: 'LinkedIn', url: 'https://' },
+        { platform: 'Instagram', url: 'https://' },
+        { platform: 'GitHub', url: 'https://' },
       ];
       return `
         <tr>
@@ -557,11 +558,11 @@ export function renderBlockHtml(block: EmailBlock, theme: EmailGlobalTheme): str
     }
 
     case 'fashion_hero': {
-      const brandLogo = content.brand_logo || 'logo-ipsum';
+      const brandLogo = content.brand_logo || 'Brand';
       const navLinks = Array.isArray(content.nav_links) ? content.nav_links : ['Marketplace', 'How it works', 'Creators', 'FAQ'];
       const headline = content.headline || 'Pick only two — we dare you';
       const bgGradient = styles.gradient_bg || 'linear-gradient(180deg, #dbeafe 0%, #fed7aa 50%, #f43f5e 100%)';
-      const heroImage = content.hero_image || 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800&auto=format&fit=crop&q=80';
+      const heroImage = content.hero_image || SAMPLE_IMAGE;
 
       return `
         <tr>
@@ -586,7 +587,7 @@ export function renderBlockHtml(block: EmailBlock, theme: EmailGlobalTheme): str
 
               <!-- Arched 3D Artwork Hero -->
               <div style="margin:0 auto;max-width:440px;background:#09090b;border-radius:180px 180px 24px 24px;overflow:hidden;border:2px dashed #3b82f6;padding:12px 12px 0 12px;box-shadow:0 20px 40px -15px rgba(0,0,0,0.5);">
-                <img src="${image(heroImage)}" alt="Fashion Artwork" style="width:100%;height:auto;display:block;border-radius:170px 170px 16px 16px;" />
+                <img src="${image(heroImage)}" alt="${escapeAttr(brandLogo)}" style="width:100%;height:auto;display:block;border-radius:170px 170px 16px 16px;" />
               </div>
             </div>
           </td>
@@ -596,9 +597,9 @@ export function renderBlockHtml(block: EmailBlock, theme: EmailGlobalTheme): str
     case 'recommendation_grid': {
       const sectionTitle = content.title || 'Recommended for you';
       const items = Array.isArray(content.items) ? content.items : [
-        { image: 'https://images.unsplash.com/photo-1634017839464-5c339ebe3cb4?w=400&auto=format&fit=crop&q=80', title: 'Cosmic Fluid', tag: 'Art Edition' },
-        { image: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=400&auto=format&fit=crop&q=80', title: 'Neon Core', tag: 'Limited' },
-        { image: 'https://images.unsplash.com/photo-1633167606207-d840b5070fc2?w=400&auto=format&fit=crop&q=80', title: 'Chrome Sphere', tag: 'New Season' },
+        { image: '', title: 'Product name', tag: 'New' },
+        { image: '', title: 'Product name', tag: 'New' },
+        { image: '', title: 'Product name', tag: 'New' },
       ];
 
       return `
@@ -614,7 +615,7 @@ export function renderBlockHtml(block: EmailBlock, theme: EmailGlobalTheme): str
                     (it: any) => `
                   <td width="33.33%" class="stack-column" style="padding:0 6px;vertical-align:top;">
                     <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;box-shadow:0 4px 12px rgba(0,0,0,0.04);">
-                      <img src="${image(it.image)}" alt="${escapeAttr(it.title)}" style="width:100%;height:140px;object-fit:cover;display:block;" />
+                      <img src="${image(it.image || SAMPLE_IMAGE)}" alt="${escapeAttr(it.title)}" style="width:100%;height:140px;object-fit:cover;display:block;" />
                       <div style="padding:10px 8px;text-align:center;">
                         <p style="font-size:12px;font-weight:700;color:#0f172a;margin:0;">${txt(it.title)}</p>
                         <p style="font-size:10px;color:#64748b;margin:2px 0 0 0;">${txt(it.tag)}</p>

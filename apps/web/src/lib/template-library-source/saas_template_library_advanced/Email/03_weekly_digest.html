@@ -19,7 +19,7 @@ h1{font-size:34px;line-height:1.08;letter-spacing:-1.4px;margin:0 0 16px}.lead{f
 </style></head>
 <body><div class="wrap">
 <div class="header"><div class="logo">{{brand_name}}</div><div class="badge">Marketing Automation</div></div>
-<div class="hero"><div class="eyebrow">For {first_name}</div><h1>Here’s what happened this week</h1><p class="lead">A concise view of activity, engagement and the opportunities worth acting on next.</p><p><a class="cta" href="{{dashboard_url}}">View Dashboard</a></p></div>
+<div class="hero"><div class="eyebrow">For {{first_name}}</div><h1>Here’s what happened this week</h1><p class="lead">A concise view of activity, engagement and the opportunities worth acting on next.</p><p><a class="cta" href="{{dashboard_url}}">View Dashboard</a></p></div>
 <div class="grid"><div class="stat"><b>{{messages_sent}}</b><span>Messages sent</span></div><div class="stat"><b>{{engagement_rate}}</b><span>Engagement</span></div><div class="stat"><b>{{conversions}}</b><span>Conversions</span></div><div class="stat"><b>{{revenue}}</b><span>Attributed revenue</span></div></div>
-<div class="footer">You’re receiving this message because you have an account or opted in to {brand_name} communications.<br><br>Manage preferences · Unsubscribe · {company_address}</div>
+<div class="footer">You’re receiving this message because you have an account or opted in to {{brand_name}} communications.<br><br><a href="{{preferences_url}}">Manage preferences</a> · <a href="{{unsubscribe_url}}">Unsubscribe</a> · {{company_address}}</div>
 </div></body></html>

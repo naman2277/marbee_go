@@ -19,7 +19,7 @@ h1{font-size:34px;line-height:1.08;letter-spacing:-1.4px;margin:0 0 16px}.lead{f
 </style></head>
 <body><div class="wrap">
 <div class="header"><div class="logo">{{brand_name}}</div><div class="badge">Marketing Automation</div></div>
-<div class="hero"><div class="eyebrow">For {first_name}</div><h1>New sign-in to your account</h1><p class="lead">We noticed a new sign-in. If this was you, no action is needed. If not, secure your account immediately.</p><p><a class="cta" href="{{security_url}}">Review Activity</a></p></div>
+<div class="hero"><div class="eyebrow">For {{first_name}}</div><h1>New sign-in to your account</h1><p class="lead">We noticed a new sign-in. If this was you, no action is needed. If not, secure your account immediately.</p><p><a class="cta" href="{{security_url}}">Review Activity</a></p></div>
 <div class="card"><b>{{device_name}}</b><p style="margin:7px 0;color:#667085">{{location}} · {{login_time}}</p><p style="margin:0;font-size:13px;color:#667085">IP: {{ip_address}}</p></div>
-<div class="footer">You’re receiving this message because you have an account or opted in to {brand_name} communications.<br><br>Manage preferences · Unsubscribe · {company_address}</div>
+<div class="footer">You’re receiving this message because you have an account or opted in to {{brand_name}} communications.<br><br><a href="{{preferences_url}}">Manage preferences</a> · <a href="{{unsubscribe_url}}">Unsubscribe</a> · {{company_address}}</div>
 </div></body></html>

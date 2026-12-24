@@ -27,7 +27,10 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { useTenantScope } from '@/contexts/AuthContext';
 import type { EmailBlock } from '@/lib/email-builder-types';
+import { SAMPLE_ADDRESS, SAMPLE_BRAND, fillBrand } from '@/lib/email-samples';
+import { useFormBrand } from '@/lib/form-consent';
 import {
   EMAIL_MODULE_LIBRARY,
   EMAIL_MODULE_CATEGORY_MAP,
@@ -148,7 +151,7 @@ export const createBlockForTile = (tileId: string): EmailBlock => {
         id: `img-${ts}`,
         type: 'image',
         content: {
-          url: 'https://images.unsplash.com/photo-1579546929518-9e396f3cc809?w=800&auto=format&fit=crop&q=80',
+          url: '',
           alt: 'Promotional Banner Image',
           link_url: 'https://',
         },
@@ -208,9 +211,9 @@ export const createBlockForTile = (tileId: string): EmailBlock => {
         type: 'social',
         content: {
           links: [
-            { platform: 'Twitter / X', url: 'https://twitter.com' },
-            { platform: 'LinkedIn', url: 'https://linkedin.com' },
-            { platform: 'Instagram', url: 'https://instagram.com' },
+            { platform: 'Twitter / X', url: 'https://' },
+            { platform: 'LinkedIn', url: 'https://' },
+            { platform: 'Instagram', url: 'https://' },
           ],
         },
         styles: {
@@ -235,8 +238,8 @@ export const createBlockForTile = (tileId: string): EmailBlock => {
         id: `vid-${ts}`,
         type: 'video',
         content: {
-          video_url: 'https://youtube.com',
-          thumbnail_url: 'https://images.unsplash.com/photo-1536240478700-b869070f9279?w=800&auto=format&fit=crop&q=80',
+          video_url: 'https://',
+          thumbnail_url: '',
           title: 'Watch Product Demo Video',
         },
         styles: {
@@ -298,7 +301,7 @@ export const createBlockForTile = (tileId: string): EmailBlock => {
           price: '$49/mo',
           original_price: '$99/mo',
           badge: 'POPULAR',
-          image_url: 'https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?w=400&auto=format&fit=crop&q=80',
+          image_url: '',
           button_text: 'Claim Offer',
           button_url: 'https://',
         },
@@ -320,8 +323,8 @@ export const createBlockForTile = (tileId: string): EmailBlock => {
         id: `footer-${ts}`,
         type: 'footer',
         content: {
-          company: 'Your company',
-          address: 'Your postal address',
+          company: SAMPLE_BRAND,
+          address: SAMPLE_ADDRESS,
           unsubscribe_url: '{{unsubscribe_url}}',
         },
         styles: { padding_top: 20, padding_bottom: 20, padding_left: 24, padding_right: 24 },
@@ -349,6 +352,8 @@ export function LeftModulesDrawer({
   const [activeCategoryId, setActiveCategoryId] = useState<string | null>(null);
   const [scope, setScope] = useState('General modules');
   const [search, setSearch] = useState('');
+  const { tenantId, environment } = useTenantScope();
+  const company = useFormBrand(tenantId, environment, open).data?.name;
 
   const inScope = (id: string) => scope !== 'E-commerce modules' || SHOP_CATEGORIES.includes(id);
   const searchResults = useMemo(
@@ -361,7 +366,7 @@ export function LeftModulesDrawer({
   if (!open) return null;
 
   const insertModule = (mod: EmailModuleDef) => {
-    const built = mod.build();
+    const built = fillBrand(mod.build(), company);
     if (onInsertModules) {
       onInsertModules(built);
     } else {
@@ -684,7 +689,7 @@ export function LeftModulesDrawer({
                         <button
                           key={tile.id}
                           type="button"
-                          onClick={() => onInsertModule(createBlockForTile(tile.id))}
+                          onClick={() => onInsertModule(fillBrand([createBlockForTile(tile.id)], company)[0])}
                           className="group flex items-start gap-2 rounded-lg border border-slate-200 bg-white p-2.5 text-left transition hover:border-brand-500 hover:shadow-md"
                         >
                           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500 transition group-hover:bg-brand-100 group-hover:text-brand-600">

@@ -31,7 +31,7 @@ test('unfinished or email-style tokens stop publishing in every channel; good on
   const push = (title: string) => publishBlockers('web_push', { title, body: 'x' } as never).length;
   assert.equal(push('Hi {{first_name|there}}'), 0);
   assert.ok(push('Hi {{first_name | default: "there"}}') && push('Hi {{first_name|"there"}}') && push('Hi {{first_name'));
-  const email = (subject: string, body = '<style>@media (max-width:600px){.a{color:red}}</style><p>Hi {{ customer.first_name | default: "there" }}</p>') =>
+  const email = (subject: string, body = '<style>@media (max-width:600px){.a{color:red}}</style><p>Hi {{ customer.first_name | default: "there" }}</p><a href="{{unsubscribe_url}}">Unsubscribe</a>') =>
     publishBlockers('email', { subject, html_body: body } as never).length;
   assert.equal(email('Hi {{customer.first_name}}'), 0);
   assert.ok(email('Hi {{first_name') && email('Hi', '<p>Hi {{first_name</p>'));

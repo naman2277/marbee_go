@@ -17,15 +17,34 @@ export type TemplateSaveState = 'saved' | 'dirty' | 'saving' | 'error' | 'confli
 
 type Draft = { name: string; content: TemplateContent; settings: ContentTemplateSettings };
 type Change = Partial<Draft>;
+type Kept = { base: MarbeeContentTemplate; draft: Draft };
 
 const AUTOSAVE_MS = 1500;
 const RETRY_MS = 8000;
 
+/** Changes that survive reloading the page: in this browser tab only, and only for the same person. */
+const reloadKey = (userId: string, id: string) => `marbee.unsaved-template.${userId}.${id}`;
+export function keepForReload(store: Pick<Storage, 'setItem'>, userId: string, kept: Kept): void {
+  try { store.setItem(reloadKey(userId, kept.base.id), JSON.stringify(kept)); } catch { /* no room: the browser has already asked before leaving */ }
+}
+export function takeAfterReload(store: Pick<Storage, 'getItem' | 'removeItem'>, userId: string, id: string): Kept | undefined {
+  try {
+    const raw = store.getItem(reloadKey(userId, id));
+    store.removeItem(reloadKey(userId, id));
+    const kept = raw ? (JSON.parse(raw) as Kept) : undefined;
+    return kept?.base?.id === id && kept.draft?.content ? kept : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Changes left behind by the browser's Back button. In memory only: closing the tab asks first. */
-const leftUnsaved = new Map<string, { base: MarbeeContentTemplate; draft: Draft }>();
+const leftUnsaved = new Map<string, Kept>();
 
 const CANCELLED = 'The content was changed, so the approval was cancelled. The template is back in review and needs a new approval note.';
 const NOTE_REMOVED = 'Saved. The content was changed, so the old approval note was removed. The template stays published.';
+
+const blockersOf = (t: MarbeeContentTemplate, d: Draft) => publishBlockers(t.channel, t.channel === 'web_push' ? webPushTemplateContent(d) : d.content);
 
 const draftOf = (t: MarbeeContentTemplate): Draft => ({ name: t.name, content: t.content, settings: t.settings ?? {} });
 
@@ -35,14 +54,16 @@ const draftOf = (t: MarbeeContentTemplate): Draft => ({ name: t.name, content: t
  */
 export function useTemplateDraft(
   id: string | undefined,
-  scope: { tenantId: string; environment: string; canEdit: boolean },
+  scope: { tenantId: string; environment: string; canEdit: boolean; userId?: string },
 ) {
-  const { tenantId, environment, canEdit } = scope;
+  const { tenantId, environment, canEdit, userId = '' } = scope;
   const queryClient = useQueryClient();
   const [template, setTemplate] = useState<MarbeeContentTemplate | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saveState, setSaveState] = useState<TemplateSaveState>('saved');
   const [message, setMessage] = useState<string | null>(null);
+  /** Publishing was refused: the reasons stay until they are fixed or closed, whatever is saved in between. */
+  const [refused, setRefused] = useState(false);
   const [theirs, setTheirs] = useState<MarbeeContentTemplate | null>(null);
   /** Changes when the content is replaced from outside, so the studio starts again with it. */
   const [version, setVersion] = useState(0);
@@ -74,12 +95,15 @@ export function useTemplateDraft(
 
   useEffect(() => {
     if (!loaded || live.current.template?.id === loaded.id) return;
-    const kept = leftUnsaved.get(loaded.id);
+    const reloaded = canEdit ? takeAfterReload(sessionStorage, userId, loaded.id) : undefined;
+    const kept = leftUnsaved.get(loaded.id) ?? reloaded;
     leftUnsaved.delete(loaded.id);
     if (kept) {
       open(kept.base, kept.draft, true);
       setMessage('Your unsaved changes from before are still here.');
+      schedule();
     } else open(loaded, draftOf(loaded), false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, open]);
 
   const save = useCallback(
@@ -102,13 +126,14 @@ export function useTemplateDraft(
         const status = opts.status && opts.status !== current ? opts.status : undefined;
         if (!live.current.dirty && !status) return true;
         if ((opts.status ?? current) === 'published') {
-          const blockers = publishBlockers(base.channel, base.channel === 'web_push' ? webPushTemplateContent(d) : d.content);
-          if (blockers.length) {
+          if (blockersOf(base, d).length) {
             setSaveState(live.current.dirty ? 'dirty' : 'saved');
             if (live.current.dirty) schedule();  // the draft itself is still saved
-            setMessage(`Not published. Please fix: ${blockers.join(' · ')}.`);
+            setMessage(null);
+            setRefused(true);
             return false;
           }
+          setRefused(false);
         }
         setSaveState('saving');
         live.current.dirty = false;
@@ -174,13 +199,18 @@ export function useTemplateDraft(
     const ask = (e: BeforeUnloadEvent) => {
       if (state.dirty) e.preventDefault();
     };
+    const keep = () => {
+      if (state.dirty && state.canEdit && state.template && state.draft) keepForReload(sessionStorage, userId, { base: state.template, draft: state.draft });
+    };
     const online = () => {
       if (state.dirty && !state.conflict && normalizeTemplateStatus(state.template?.status) !== 'published') void save();
     };
     window.addEventListener('beforeunload', ask);
+    window.addEventListener('pagehide', keep);
     window.addEventListener('online', online);
     return () => {
       window.removeEventListener('beforeunload', ask);
+      window.removeEventListener('pagehide', keep);
       window.removeEventListener('online', online);
       if (timer.current) clearTimeout(timer.current);
       state.mounted = false;
@@ -193,7 +223,7 @@ export function useTemplateDraft(
         });
       }
     };
-  }, [save]);
+  }, [save, userId]);
 
   /** Leave on purpose without the changes. */
   const discard = useCallback(() => {
@@ -238,6 +268,10 @@ export function useTemplateDraft(
   // Opened from a link of another workspace or environment the person also belongs to.
   const elsewhere = Boolean(loaded && (loaded.tenant_id !== tenantId || loaded.environment !== environment));
 
+  const problems = refused && template && draft ? blockersOf(template, draft) : [];
+  const fixed = refused && problems.length === 0;
+  useEffect(() => { if (fixed) setRefused(false); }, [fixed]);
+
   return {
     template: elsewhere ? null : template,
     draft,
@@ -248,6 +282,9 @@ export function useTemplateDraft(
     saveState,
     message,
     clearMessage: useCallback(() => setMessage(null), []),
+    /** Why publishing was refused, always about the text as it is now. */
+    problems,
+    clearProblems: useCallback(() => setRefused(false), []),
     theirs,
     change,
     save,

@@ -12,6 +12,9 @@ type Props = {
   loading?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
+  /** A third, safe answer above the other two, e.g. "Save and leave". */
+  saveLabel?: string;
+  onSave?: () => void;
 };
 
 export function ConfirmDialog({
@@ -23,6 +26,8 @@ export function ConfirmDialog({
   loading,
   onConfirm,
   onCancel,
+  saveLabel = 'Save',
+  onSave,
 }: Props) {
   useEffect(() => {
     if (!open) return;
@@ -47,7 +52,12 @@ export function ConfirmDialog({
         </div>
         <h3 id="confirm-dialog-title" className="mt-4 text-lg font-bold text-slate-900">{title}</h3>
         <p className="mt-2 text-sm text-slate-600">{message}</p>
-        <div className="mt-6 flex gap-3">
+        {onSave && (
+          <Button className="mt-6 w-full" onClick={onSave} disabled={loading}>
+            {saveLabel}
+          </Button>
+        )}
+        <div className={`${onSave ? 'mt-3' : 'mt-6'} flex gap-3`}>
           <Button variant="secondary" className="flex-1" onClick={onCancel} disabled={loading}>
             Cancel
           </Button>

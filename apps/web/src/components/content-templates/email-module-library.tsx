@@ -34,6 +34,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import type { EmailBlock } from '@/lib/email-builder-types';
+import { SAMPLE_ADDRESS, SAMPLE_BRAND, SAMPLE_IMAGE } from '@/lib/email-samples';
 
 export type EmailModuleDef = {
   id: string;
@@ -391,7 +392,7 @@ const listModules: EmailModuleDef[] = [
         `<table role="presentation" width="100%" style="font-family:${FONT};border-collapse:collapse;color:${INK};">
           ${[
             ['🚀', 'Ship faster', 'Prebuilt modules cut build time in half.'],
-            ['🔒', 'Secure by default', 'SOC 2 Type II, SSO, and granular roles.'],
+            ['🔒', 'Secure by default', 'Say how you keep customer details safe.'],
             ['📈', 'Measurable impact', 'Every send is tracked end-to-end.'],
           ]
             .map(
@@ -536,8 +537,8 @@ const webinarModules: EmailModuleDef[] = [
         `<table role="presentation" width="100%" style="font-family:${FONT};border-collapse:collapse;text-align:center;">
           <tr>
             ${[
-              ['Ava Reyes', 'VP Marketing, Northwind'],
-              ['Liam Chen', 'Head of CRM, Acme'],
+              ['Speaker name', 'Role, company'],
+              ['Speaker name', 'Role, company'],
               ['Priya Nair', 'Founder, Loop'],
             ]
               .map(
@@ -620,8 +621,7 @@ const webinarModules: EmailModuleDef[] = [
         type: 'video',
         content: {
           video_url: 'https://',
-          thumbnail_url:
-            'https://images.unsplash.com/photo-1587825140708-dfaf72ae4b04?w=900&auto=format&fit=crop&q=80',
+          thumbnail_url: '',
           title: 'Watch the full recording (45 min)',
         },
         styles: {
@@ -655,8 +655,8 @@ const footerModules: EmailModuleDef[] = [
       divider({ padding_bottom: 8 }),
       t(
         `<div style="font-family:${FONT};text-align:center;color:${MUTE};font-size:12px;line-height:1.7;">
-          <strong style="color:${INK};">YourBrand, Inc.</strong><br/>
-          450 Market Street, Suite 300, San Francisco, CA 94105<br/>
+          <strong style="color:${INK};">${SAMPLE_BRAND}</strong><br/>
+          ${SAMPLE_ADDRESS}<br/>
           <a href="{{unsubscribe_url}}" style="color:${MUTE};text-decoration:underline;">Unsubscribe</a> ·
           <a href="{{preferences_url}}" style="color:${MUTE};text-decoration:underline;">Email preferences</a>
         </div>`,
@@ -681,10 +681,10 @@ const footerModules: EmailModuleDef[] = [
         type: 'social',
         content: {
           links: [
-            { platform: 'Twitter / X', url: 'https://twitter.com' },
-            { platform: 'LinkedIn', url: 'https://linkedin.com' },
-            { platform: 'Instagram', url: 'https://instagram.com' },
-            { platform: 'YouTube', url: 'https://youtube.com' },
+            { platform: 'Twitter / X', url: 'https://' },
+            { platform: 'LinkedIn', url: 'https://' },
+            { platform: 'Instagram', url: 'https://' },
+            { platform: 'YouTube', url: 'https://' },
           ],
         },
         styles: {
@@ -728,7 +728,7 @@ const footerModules: EmailModuleDef[] = [
     build: () => [
       t(
         `<div style="font-family:${FONT};text-align:center;color:${MUTE};font-size:11px;line-height:1.6;">
-          © ${new Date().getFullYear()} YourBrand · 450 Market St, San Francisco, CA · <a href="{{unsubscribe_url}}" style="color:${MUTE};text-decoration:underline;">Unsubscribe</a>
+          © ${new Date().getFullYear()} YourBrand · ${SAMPLE_ADDRESS} · <a href="{{unsubscribe_url}}" style="color:${MUTE};text-decoration:underline;">Unsubscribe</a>
         </div>`,
         { padding_top: 12, padding_bottom: 12 },
       ),
@@ -784,7 +784,7 @@ const contentModules: EmailModuleDef[] = [
         id: uid('img'),
         type: 'image',
         content: {
-          url: 'https://images.unsplash.com/photo-1499750310107-5fef28a66643?w=1000&auto=format&fit=crop&q=80',
+          url: '',
           alt: 'Article cover',
         },
         styles: {
@@ -829,7 +829,7 @@ const contentModules: EmailModuleDef[] = [
         `<table role="presentation" width="100%" style="font-family:${FONT};border-collapse:collapse;">
           <tr>
             <td width="40%" valign="top" style="padding-right:16px;">
-              <img src="https://images.unsplash.com/photo-1522071820081-009f0129c71c?w=600&auto=format&fit=crop&q=80" alt="" width="100%" style="border-radius:12px;display:block;" />
+              <img src="${SAMPLE_IMAGE}" alt="" width="100%" style="border-radius:12px;display:block;" />
             </td>
             <td valign="top">
               <div style="font-size:17px;font-weight:800;color:${INK};line-height:1.3;">Built for teams that move fast</div>
@@ -854,7 +854,7 @@ const contentModules: EmailModuleDef[] = [
     build: () => [
       t(
         `<div style="font-family:${FONT};border-left:3px solid ${BRAND};padding:4px 0 4px 18px;color:${INK};font-size:19px;line-height:1.5;font-weight:600;font-style:italic;">
-          "The difference was obvious within the first week — our team stopped rebuilding the same email twice."
+          "Put the one sentence here that people should remember."
         </div>`,
       ),
     ],
@@ -897,8 +897,8 @@ const contentModules: EmailModuleDef[] = [
         `<table role="presentation" width="100%" style="font-family:${FONT};border-collapse:collapse;">
           <tr>
             ${[
-              ['https://images.unsplash.com/photo-1517245386807-bb43f82c33c4?w=600&auto=format&fit=crop&q=80', 'Guide', 'The onboarding checklist'],
-              ['https://images.unsplash.com/photo-1454165804606-c3d57bc86b40?w=600&auto=format&fit=crop&q=80', 'Story', 'How Acme cut CAC by 30%'],
+              [SAMPLE_IMAGE, 'Guide', 'The onboarding checklist'],
+              [SAMPLE_IMAGE, 'Story', 'A customer story'],
             ]
               .map(
                 ([img, tag, title]) => `<td width="50%" valign="top" style="padding:6px;">
@@ -978,7 +978,7 @@ const bannerModules: EmailModuleDef[] = [
     build: () => [
       h(
         `<div style="font-family:${FONT};position:relative;border-radius:18px;overflow:hidden;">
-          <img src="https://images.unsplash.com/photo-1441986300917-64674bd600d8?w=1200&auto=format&fit=crop&q=80" alt="" width="100%" style="display:block;" />
+          <img src="${SAMPLE_IMAGE}" alt="" width="100%" style="display:block;" />
           <div style="position:absolute;left:0;right:0;bottom:0;padding:24px;background:linear-gradient(transparent,rgba(15,23,42,.8));">
             <div style="font-size:22px;font-weight:800;color:#fff;">The summer collection</div>
             <div style="font-size:13px;color:#e2e8f0;">Now shipping worldwide</div>
@@ -1252,8 +1252,8 @@ const reviewModules: EmailModuleDef[] = [
       h(
         `<div style="font-family:${FONT};border:1px solid ${LINE};border-radius:16px;padding:24px;">
           <div style="color:#f59e0b;font-size:15px;letter-spacing:2px;">★★★★★</div>
-          <div style="margin:10px 0;font-size:15px;color:${INK};line-height:1.6;">"We replaced three tools with this and shipped our first campaign the same afternoon."</div>
-          <div style="font-size:12px;color:${MUTE};font-weight:600;">Jordan Blake · Head of Growth, Northwind</div>
+          <div style="margin:10px 0;font-size:15px;color:${INK};line-height:1.6;">"Add a real customer quote here."</div>
+          <div style="font-size:12px;color:${MUTE};font-weight:600;">Customer name · Role, company</div>
         </div>`,
       ),
     ],
@@ -1277,9 +1277,9 @@ const reviewModules: EmailModuleDef[] = [
         `<table role="presentation" width="100%" style="font-family:${FONT};border-collapse:collapse;">
           <tr>
             ${[
-              ['"Set-up took an afternoon."', 'A. Rivera'],
-              ['"Deliverability jumped 12%."', 'M. Cho'],
-              ['"Our whole team actually uses it."', 'S. Patel'],
+              ['"A short customer quote."', 'Customer name'],
+              ['"Another short quote."', 'Customer name'],
+              ['"A third short quote."', 'Customer name'],
             ]
               .map(
                 ([quote, name]) => `<td width="33%" valign="top" style="padding:6px;">
@@ -1314,7 +1314,7 @@ const reviewModules: EmailModuleDef[] = [
       ),
       t(
         `<div style="font-family:${FONT};text-align:center;color:${INK};font-size:15px;font-weight:800;opacity:.55;">
-          Northwind &nbsp;&nbsp; Acme &nbsp;&nbsp; Loop &nbsp;&nbsp; Contoso &nbsp;&nbsp; Globex
+          Customer one &nbsp;&nbsp; Customer two &nbsp;&nbsp; Customer three &nbsp;&nbsp; Customer four
         </div>`,
         { padding_top: 0 },
       ),
@@ -1365,8 +1365,8 @@ const signatureModules: EmailModuleDef[] = [
       t(
         `<div style="font-family:${FONT};color:${INK};font-size:14px;line-height:1.7;">
           Thanks for reading,<br/>
-          <strong>Sam Whitfield</strong><br/>
-          <span style="color:${MUTE};font-size:13px;">Co-founder, YourBrand</span>
+          <strong>Your name</strong><br/>
+          <span style="color:${MUTE};font-size:13px;">Your role, YourBrand</span>
         </div>`,
       ),
     ],
@@ -1390,9 +1390,9 @@ const signatureModules: EmailModuleDef[] = [
           <tr>
             <td width="56" valign="top"><div style="width:48px;height:48px;border-radius:50%;background:#ede9fe;"></div></td>
             <td valign="top" style="padding-left:12px;">
-              <div style="font-size:14px;font-weight:700;color:${INK};">Sam Whitfield</div>
-              <div style="font-size:12px;color:${MUTE};">Co-founder · YourBrand</div>
-              <div style="font-size:12px;margin-top:4px;"><a href="mailto:sam@yourbrand.com" style="color:${BRAND};text-decoration:none;">sam@yourbrand.com</a></div>
+              <div style="font-size:14px;font-weight:700;color:${INK};">Your name</div>
+              <div style="font-size:12px;color:${MUTE};">Your role · YourBrand</div>
+              <div style="font-size:12px;margin-top:4px;"><a href="https://" style="color:${BRAND};text-decoration:none;">Your email address</a></div>
             </td>
           </tr>
         </table>`,
@@ -1437,7 +1437,7 @@ const productCardModules: EmailModuleDef[] = [
     build: () => [
       h(
         `<div style="font-family:${FONT};border:1px solid ${LINE};border-radius:16px;overflow:hidden;">
-          <img src="https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=800&auto=format&fit=crop&q=80" alt="" width="100%" style="display:block;" />
+          <img src="${SAMPLE_IMAGE}" alt="" width="100%" style="display:block;" />
           <div style="padding:18px;">
             <div style="font-size:15px;font-weight:700;color:${INK};">Everyday Carry Watch</div>
             <div style="margin-top:2px;font-size:13px;color:${MUTE};">Brushed steel · 40mm</div>
@@ -1468,8 +1468,8 @@ const productCardModules: EmailModuleDef[] = [
         `<table role="presentation" width="100%" style="font-family:${FONT};border-collapse:collapse;">
           <tr>
             ${[
-              ['https://images.unsplash.com/photo-1542291026-7eec264c27ff?w=600&auto=format&fit=crop&q=80', 'Runner Low', '$120'],
-              ['https://images.unsplash.com/photo-1460353581641-37baddab0fa2?w=600&auto=format&fit=crop&q=80', 'Trail Mid', '$150'],
+              [SAMPLE_IMAGE, 'Runner Low', '$120'],
+              [SAMPLE_IMAGE, 'Trail Mid', '$150'],
             ]
               .map(
                 ([img, name, price]) => `<td width="50%" valign="top" style="padding:6px;">
@@ -1507,7 +1507,7 @@ const productCardModules: EmailModuleDef[] = [
         `<table role="presentation" width="100%" style="font-family:${FONT};border-collapse:collapse;border:1px solid ${LINE};border-radius:14px;">
           <tr>
             <td width="112" valign="top" style="padding:12px;">
-              <img src="https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=400&auto=format&fit=crop&q=80" alt="" width="88" style="border-radius:10px;display:block;" />
+              <img src="${SAMPLE_IMAGE}" alt="" width="88" style="border-radius:10px;display:block;" />
             </td>
             <td valign="middle" style="padding:12px 12px 12px 0;">
               <div style="font-size:14px;font-weight:700;color:${INK};">Studio Headphones</div>
@@ -1537,7 +1537,7 @@ const productCardModules: EmailModuleDef[] = [
       h(
         `<div style="font-family:${FONT};position:relative;border:1px solid ${LINE};border-radius:16px;overflow:hidden;">
           <span style="position:absolute;top:12px;right:12px;background:#e11d48;color:#fff;font-size:11px;font-weight:800;padding:4px 8px;border-radius:8px;">−30%</span>
-          <img src="https://images.unsplash.com/photo-1491553895911-0055eca6402d?w=800&auto=format&fit=crop&q=80" alt="" width="100%" style="display:block;" />
+          <img src="${SAMPLE_IMAGE}" alt="" width="100%" style="display:block;" />
           <div style="padding:18px;">
             <div style="font-size:15px;font-weight:700;color:${INK};">Canvas Sneakers</div>
             <div style="margin-top:6px;">
@@ -1571,9 +1571,9 @@ const productCardModules: EmailModuleDef[] = [
         `<table role="presentation" width="100%" style="font-family:${FONT};border-collapse:collapse;text-align:center;">
           <tr>
             ${[
-              ['https://images.unsplash.com/photo-1560769629-975ec94e6a86?w=400&auto=format&fit=crop&q=80', 'Ridge Tee', '$28'],
-              ['https://images.unsplash.com/photo-1596755094514-f87e34085b2c?w=400&auto=format&fit=crop&q=80', 'Field Cap', '$24'],
-              ['https://images.unsplash.com/photo-1553062407-98eeb64c6a62?w=400&auto=format&fit=crop&q=80', 'Day Pack', '$68'],
+              [SAMPLE_IMAGE, 'Ridge Tee', '$28'],
+              [SAMPLE_IMAGE, 'Field Cap', '$24'],
+              [SAMPLE_IMAGE, 'Day Pack', '$68'],
             ]
               .map(
                 ([img, name, price]) => `<td width="33%" valign="top" style="padding:6px;">
@@ -1672,7 +1672,7 @@ const orderModules: EmailModuleDef[] = [
           <tr>
             <td width="50%" valign="top" style="padding-right:12px;">
               <div style="font-size:11px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:${MUTE};">Ship to</div>
-              <div style="margin-top:6px;line-height:1.6;">Alex Morgan<br/>128 Pine St, Apt 4<br/>Portland, OR 97205</div>
+              <div style="margin-top:6px;line-height:1.6;">{{first_name}} {{last_name}}<br/>Street and number<br/>Postal code and city</div>
             </td>
             <td width="50%" valign="top">
               <div style="font-size:11px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:${MUTE};">Delivery</div>

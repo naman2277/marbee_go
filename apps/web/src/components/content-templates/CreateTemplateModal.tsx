@@ -28,6 +28,8 @@ import {
 import { useTenantScope } from '@/contexts/AuthContext';
 import { PREBUILT_EMAIL_TEMPLATES } from '@/lib/email-templates-library';
 import { DEFAULT_EMAIL_THEME } from '@/lib/email-builder-types';
+import { fillBrand } from '@/lib/email-samples';
+import { useFormBrand } from '@/lib/form-consent';
 import { cleanEmailHtml } from '@/lib/html-safety';
 import { renderBlocksToHtml, renderBlocksToPlainText } from '@/lib/email-renderer';
 import { convertHtmlToPlainText } from '@/lib/email-builder-sync';
@@ -50,6 +52,7 @@ export function CreateTemplateModal({ open, onClose }: Props) {
   const { tenantId, environment } = useTenantScope();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const company = useFormBrand(tenantId, environment, open).data?.name;
 
   // Wizard Step: 1 = Channel, 2 = Email Config (Name + Versions), 3 = Starter Method
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -93,14 +96,15 @@ export function CreateTemplateModal({ open, onClose }: Props) {
           // Prebuilt basic template
           const base = PREBUILT_EMAIL_TEMPLATES[0];
           const theme = { ...DEFAULT_EMAIL_THEME, ...base.theme };
+          const blocks = fillBrand(base.blocks, company);
           initialContent = {
             subject: base.subject || 'Welcome to our newsletter',
             preheader: base.preheader || 'Discover the latest updates',
-            html_body: renderBlocksToHtml(base.blocks, theme),
-            text_body: renderBlocksToPlainText(base.blocks),
+            html_body: renderBlocksToHtml(blocks, theme),
+            text_body: renderBlocksToPlainText(blocks),
             amp_html: '',
             enabled_versions: enabledVersions,
-            builder_state: { blocks: base.blocks, theme },
+            builder_state: { blocks, theme },
           };
         } else if (method === 'import') {
           if (!importedHtml.trim()) throw new Error('Paste the HTML of your email first.');

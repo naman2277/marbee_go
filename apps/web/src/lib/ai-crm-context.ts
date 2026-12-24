@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
 import { getLanguageByCode } from './ai-languages';
 import { aiComplete, isNewKey } from './ai-gateway';
+import { SAMPLE_ADDRESS, SAMPLE_BRAND } from './email-samples';
 
 /**
  * Marbee Platform Schema & Live Context Manifest
@@ -415,7 +416,7 @@ export function generateIntelligentEmailHtml(prompt: string, onlyHtml: boolean =
   let heroHeading = 'Elevate Your Customer Experience';
   let heroBody = 'We have designed this experience to help your team achieve higher conversion, seamless engagement, and actionable growth.';
   let ctaText = 'Get Started Now';
-  let ctaLink = 'https://marbee.io';
+  let ctaLink = 'https://';
 
   if (p.includes('sale') || p.includes('discount') || p.includes('offer') || p.includes('promo') || p.includes('deal') || p.includes('black friday') || p.includes('flash')) {
     title = '🔥 Special Limited-Time Offer: Save 30% Today!';
@@ -528,7 +529,7 @@ export function generateIntelligentEmailHtml(prompt: string, onlyHtml: boolean =
                 <tr>
                   <td align="left">
                     <span style="font-size: 20px; font-weight: 800; color: #0f172a; letter-spacing: -0.5px;">
-                      🐝 <span style="color: ${primaryColor};">Marbee</span>
+                      <span style="color: ${primaryColor};">${SAMPLE_BRAND}</span>
                     </span>
                   </td>
                   <td align="right">
@@ -611,15 +612,15 @@ export function generateIntelligentEmailHtml(prompt: string, onlyHtml: boolean =
           <tr>
             <td style="padding: 24px 30px; background-color: #f8fafc; border-top: 1px solid #e2e8f0; text-align: center; color: #94a3b8; font-size: 12px; line-height: 1.6;" class="mobile-padding">
               <p style="margin: 0 0 8px 0; color: #64748b;">
-                Sent with ❤️ via <strong>Marbee Automation Engine</strong>
+                ${SAMPLE_BRAND}
               </p>
               <p style="margin: 0 0 12px 0;">
-                123 Innovation Way, Suite 400 • San Francisco, CA 94105
+                ${SAMPLE_ADDRESS}
               </p>
               <p style="margin: 0; font-size: 11px;">
                 You received this email because you are a registered user. 
-                <a href="#" style="color: ${primaryColor}; text-decoration: underline;">Unsubscribe</a> or 
-                <a href="#" style="color: ${primaryColor}; text-decoration: underline;">Manage Preferences</a>.
+                <a href="{{unsubscribe_url}}" style="color: ${primaryColor}; text-decoration: underline;">Unsubscribe</a> or 
+                <a href="{{preferences_url}}" style="color: ${primaryColor}; text-decoration: underline;">Manage Preferences</a>.
               </p>
             </td>
           </tr>

@@ -19,7 +19,7 @@ h1{font-size:34px;line-height:1.08;letter-spacing:-1.4px;margin:0 0 16px}.lead{f
 </style></head>
 <body><div class="wrap">
 <div class="header"><div class="logo">{{brand_name}}</div><div class="badge">Marketing Automation</div></div>
-<div class="hero"><div class="eyebrow">For {first_name}</div><h1>{{campaign_name}} is now running</h1><p class="lead">Your campaign has passed validation and entered execution. We’ll keep the delivery and performance data updated as results arrive.</p><p><a class="cta" href="{{campaign_url}}">Open Campaign</a></p></div>
+<div class="hero"><div class="eyebrow">For {{first_name}}</div><h1>{{campaign_name}} is now running</h1><p class="lead">Your campaign has passed validation and entered execution. We’ll keep the delivery and performance data updated as results arrive.</p><p><a class="cta" href="{{campaign_url}}">Open Campaign</a></p></div>
 <div class="card"><div class="eyebrow">Live status</div><b style="font-size:20px">● {{campaign_status}}</b><p style="color:#667085;margin-bottom:0">Audience: {{audience_size}} · Start: {{start_time}} · Owner: {{owner_name}}</p></div>
-<div class="footer">You’re receiving this message because you have an account or opted in to {brand_name} communications.<br><br>Manage preferences · Unsubscribe · {company_address}</div>
+<div class="footer">You’re receiving this message because you have an account or opted in to {{brand_name}} communications.<br><br><a href="{{preferences_url}}">Manage preferences</a> · <a href="{{unsubscribe_url}}">Unsubscribe</a> · {{company_address}}</div>
 </div></body></html>

@@ -32,7 +32,7 @@ const AI_STARTERS: Array<{
     <p style="margin:4px 0;font-size:14px;">Current Balance: <strong>{{loyalty_points}} points</strong></p>
   </div>
   <div style="text-align:center;margin-top:30px;">
-    <a href="https://marbee.io/dashboard" style="background:#4f46e5;color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:8px;font-weight:bold;display:inline-block;font-size:14px;">Get Started Now</a>
+    <a href="https://" style="background:#4f46e5;color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:8px;font-weight:bold;display:inline-block;font-size:14px;">Get Started Now</a>
   </div>
 </div>`,
   },
@@ -49,7 +49,7 @@ const AI_STARTERS: Array<{
     </div>
   </div>
   <div style="text-align:center;margin-top:28px;">
-    <a href="https://marbee.io/shop" style="background:#0f172a;color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:8px;font-weight:bold;display:inline-block;font-size:14px;">Claim Your Discount</a>
+    <a href="https://" style="background:#0f172a;color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:8px;font-weight:bold;display:inline-block;font-size:14px;">Claim Your Discount</a>
   </div>
 </div>`,
   },
@@ -63,7 +63,7 @@ const AI_STARTERS: Array<{
   <div style="border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:20px 0;">
     <p style="margin:4px 0;">Total Amount: <strong>{{order_total}}</strong></p>
   </div>
-  <a href="https://marbee.io/track" style="background:#4f46e5;color:#ffffff;text-decoration:none;padding:10px 24px;border-radius:8px;font-weight:bold;display:inline-block;font-size:14px;">Track Package</a>
+  <a href="https://" style="background:#4f46e5;color:#ffffff;text-decoration:none;padding:10px 24px;border-radius:8px;font-weight:bold;display:inline-block;font-size:14px;">Track Package</a>
 </div>`,
   },
 ];

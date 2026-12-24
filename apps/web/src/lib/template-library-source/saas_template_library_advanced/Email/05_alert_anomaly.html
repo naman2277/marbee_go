@@ -19,7 +19,7 @@ h1{font-size:34px;line-height:1.08;letter-spacing:-1.4px;margin:0 0 16px}.lead{f
 </style></head>
 <body><div class="wrap">
 <div class="header"><div class="logo">{{brand_name}}</div><div class="badge">Marketing Automation</div></div>
-<div class="hero"><div class="eyebrow">For {first_name}</div><h1>A change worth checking</h1><p class="lead">We detected an unusual movement in {{metric_name}}. Review the signal before it impacts your next decision.</p><p><a class="cta" href="{{alert_url}}">Investigate</a></p></div>
+<div class="hero"><div class="eyebrow">For {{first_name}}</div><h1>A change worth checking</h1><p class="lead">We detected an unusual movement in {{metric_name}}. Review the signal before it impacts your next decision.</p><p><a class="cta" href="{{alert_url}}">Investigate</a></p></div>
 <div class="card"><div class="eyebrow">Anomaly detected</div><h2 style="margin:0 0 8px;font-size:28px">{{metric_change}}</h2><p style="color:#667085;margin:0">Expected range: {{expected_range}} · Observed: {{observed_value}}</p></div>
-<div class="footer">You’re receiving this message because you have an account or opted in to {brand_name} communications.<br><br>Manage preferences · Unsubscribe · {company_address}</div>
+<div class="footer">You’re receiving this message because you have an account or opted in to {{brand_name}} communications.<br><br><a href="{{preferences_url}}">Manage preferences</a> · <a href="{{unsubscribe_url}}">Unsubscribe</a> · {{company_address}}</div>
 </div></body></html>

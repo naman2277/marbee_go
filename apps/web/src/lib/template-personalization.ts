@@ -38,7 +38,7 @@ export const DEFAULT_POPULATION_FIELDS: PopulationFieldDef[] = [
   { key: 'order_id', label: 'Customer Order ID', sample: 'ORD-8921', group: 'profile' },
   { key: 'order_total', label: 'Order Total', sample: '$249.00', group: 'profile' },
   { key: 'discount_code', label: 'Assigned Promo Code', sample: 'VIP25OFF', group: 'profile' },
-  { key: 'unsubscribe_url', label: 'Unsubscribe URL', sample: 'https://marbee.io/unsubscribe', group: 'system' },
+  { key: 'unsubscribe_url', label: 'Unsubscribe URL', sample: 'https://example.com/unsubscribe', group: 'system' },
 ];
 
 export const SAMPLE_POPULATION_CONTEXT: PersonalizationContext = Object.fromEntries(

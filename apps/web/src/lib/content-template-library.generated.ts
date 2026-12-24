@@ -42,9 +42,9 @@ h1{font-size:34px;line-height:1.08;letter-spacing:-1.4px;margin:0 0 16px}.lead{f
 </style></head>
 <body><div class="wrap">
 <div class="header"><div class="logo">{{brand_name}}</div><div class="badge">Marketing Automation</div></div>
-<div class="hero"><div class="eyebrow">For {first_name}</div><h1>A change worth checking</h1><p class="lead">We detected an unusual movement in {{metric_name}}. Review the signal before it impacts your next decision.</p><p><a class="cta" href="{{alert_url}}">Investigate</a></p></div>
+<div class="hero"><div class="eyebrow">For {{first_name}}</div><h1>A change worth checking</h1><p class="lead">We detected an unusual movement in {{metric_name}}. Review the signal before it impacts your next decision.</p><p><a class="cta" href="{{alert_url}}">Investigate</a></p></div>
 <div class="card"><div class="eyebrow">Anomaly detected</div><h2 style="margin:0 0 8px;font-size:28px">{{metric_change}}</h2><p style="color:#667085;margin:0">Expected range: {{expected_range}} · Observed: {{observed_value}}</p></div>
-<div class="footer">You’re receiving this message because you have an account or opted in to {brand_name} communications.<br><br>Manage preferences · Unsubscribe · {company_address}</div>
+<div class="footer">You’re receiving this message because you have an account or opted in to {{brand_name}} communications.<br><br><a href="{{preferences_url}}">Manage preferences</a> · <a href="{{unsubscribe_url}}">Unsubscribe</a> · {{company_address}}</div>
 </div></body></html>`,
       text_body: "",
     },
@@ -91,9 +91,9 @@ h1{font-size:34px;line-height:1.08;letter-spacing:-1.4px;margin:0 0 16px}.lead{f
 </style></head>
 <body><div class="wrap">
 <div class="header"><div class="logo">{{brand_name}}</div><div class="badge">Marketing Automation</div></div>
-<div class="hero"><div class="eyebrow">For {first_name}</div><h1>{{campaign_name}} is now running</h1><p class="lead">Your campaign has passed validation and entered execution. We’ll keep the delivery and performance data updated as results arrive.</p><p><a class="cta" href="{{campaign_url}}">Open Campaign</a></p></div>
+<div class="hero"><div class="eyebrow">For {{first_name}}</div><h1>{{campaign_name}} is now running</h1><p class="lead">Your campaign has passed validation and entered execution. We’ll keep the delivery and performance data updated as results arrive.</p><p><a class="cta" href="{{campaign_url}}">Open Campaign</a></p></div>
 <div class="card"><div class="eyebrow">Live status</div><b style="font-size:20px">● {{campaign_status}}</b><p style="color:#667085;margin-bottom:0">Audience: {{audience_size}} · Start: {{start_time}} · Owner: {{owner_name}}</p></div>
-<div class="footer">You’re receiving this message because you have an account or opted in to {brand_name} communications.<br><br>Manage preferences · Unsubscribe · {company_address}</div>
+<div class="footer">You’re receiving this message because you have an account or opted in to {{brand_name}} communications.<br><br><a href="{{preferences_url}}">Manage preferences</a> · <a href="{{unsubscribe_url}}">Unsubscribe</a> · {{company_address}}</div>
 </div></body></html>`,
       text_body: "",
     },
@@ -140,9 +140,9 @@ h1{font-size:34px;line-height:1.08;letter-spacing:-1.4px;margin:0 0 16px}.lead{f
 </style></head>
 <body><div class="wrap">
 <div class="header"><div class="logo">{{brand_name}}</div><div class="badge">Marketing Automation</div></div>
-<div class="hero"><div class="eyebrow">For {first_name}</div><h1>Meet {{feature_name}}</h1><p class="lead">We built this to remove repetitive work and help your team move from idea to execution faster.</p><p><a class="cta" href="{{feature_url}}">Explore Feature</a></p></div>
+<div class="hero"><div class="eyebrow">For {{first_name}}</div><h1>Meet {{feature_name}}</h1><p class="lead">We built this to remove repetitive work and help your team move from idea to execution faster.</p><p><a class="cta" href="{{feature_url}}">Explore Feature</a></p></div>
 <div class="visual">✦</div><div class="card"><b>What’s new</b><p style="color:#667085;line-height:1.6;margin-bottom:0">{{feature_description}}</p></div>
-<div class="footer">You’re receiving this message because you have an account or opted in to {brand_name} communications.<br><br>Manage preferences · Unsubscribe · {company_address}</div>
+<div class="footer">You’re receiving this message because you have an account or opted in to {{brand_name}} communications.<br><br><a href="{{preferences_url}}">Manage preferences</a> · <a href="{{unsubscribe_url}}">Unsubscribe</a> · {{company_address}}</div>
 </div></body></html>`,
       text_body: "",
     },
@@ -189,9 +189,9 @@ h1{font-size:34px;line-height:1.08;letter-spacing:-1.4px;margin:0 0 16px}.lead{f
 </style></head>
 <body><div class="wrap">
 <div class="header"><div class="logo">{{brand_name}}</div><div class="badge">Marketing Automation</div></div>
-<div class="hero"><div class="eyebrow">For {first_name}</div><h1>How likely are you to recommend {{brand_name}}?</h1><p class="lead">Your feedback directly shapes what we build next. Choose a score and tell us what would make the experience better.</p><p><a class="cta" href="{{feedback_url}}">Share Feedback</a></p></div>
+<div class="hero"><div class="eyebrow">For {{first_name}}</div><h1>How likely are you to recommend {{brand_name}}?</h1><p class="lead">Your feedback directly shapes what we build next. Choose a score and tell us what would make the experience better.</p><p><a class="cta" href="{{feedback_url}}">Share Feedback</a></p></div>
 <div class="card" style="text-align:center"><div style="font-size:25px;letter-spacing:5px">1 2 3 4 5 6 7 8 9 10</div><p style="color:#667085;font-size:12px;margin-bottom:0">Not likely → Extremely likely</p></div>
-<div class="footer">You’re receiving this message because you have an account or opted in to {brand_name} communications.<br><br>Manage preferences · Unsubscribe · {company_address}</div>
+<div class="footer">You’re receiving this message because you have an account or opted in to {{brand_name}} communications.<br><br><a href="{{preferences_url}}">Manage preferences</a> · <a href="{{unsubscribe_url}}">Unsubscribe</a> · {{company_address}}</div>
 </div></body></html>`,
       text_body: "",
     },
@@ -238,9 +238,9 @@ h1{font-size:34px;line-height:1.08;letter-spacing:-1.4px;margin:0 0 16px}.lead{f
 </style></head>
 <body><div class="wrap">
 <div class="header"><div class="logo">{{brand_name}}</div><div class="badge">Marketing Automation</div></div>
-<div class="hero"><div class="eyebrow">For {first_name}</div><h1>Your {{brand_name}} invoice is ready</h1><p class="lead">Your latest invoice is available. Review the amount, billing period and payment details from your account.</p><p><a class="cta" href="{{invoice_url}}">View Invoice</a></p></div>
+<div class="hero"><div class="eyebrow">For {{first_name}}</div><h1>Your {{brand_name}} invoice is ready</h1><p class="lead">Your latest invoice is available. Review the amount, billing period and payment details from your account.</p><p><a class="cta" href="{{invoice_url}}">View Invoice</a></p></div>
 <div class="card"><div class="grid"><div><span style="font-size:12px;color:#667085">Amount due</span><div style="font-size:26px;font-weight:800">{{amount_due}}</div></div><div><span style="font-size:12px;color:#667085">Due date</span><div style="font-size:18px;font-weight:750">{{due_date}}</div></div></div></div>
-<div class="footer">You’re receiving this message because you have an account or opted in to {brand_name} communications.<br><br>Manage preferences · Unsubscribe · {company_address}</div>
+<div class="footer">You’re receiving this message because you have an account or opted in to {{brand_name}} communications.<br><br><a href="{{preferences_url}}">Manage preferences</a> · <a href="{{unsubscribe_url}}">Unsubscribe</a> · {{company_address}}</div>
 </div></body></html>`,
       text_body: "",
     },
@@ -287,9 +287,9 @@ h1{font-size:34px;line-height:1.08;letter-spacing:-1.4px;margin:0 0 16px}.lead{f
 </style></head>
 <body><div class="wrap">
 <div class="header"><div class="logo">{{brand_name}}</div><div class="badge">Marketing Automation</div></div>
-<div class="hero"><div class="eyebrow">For {first_name}</div><h1>Come back to {{brand_name}}</h1><p class="lead">Your workspace is still here. See what’s changed, pick up where you left off, and turn your next idea into an automated experience.</p><p><a class="cta" href="{{workspace_url}}">Return to Workspace</a></p></div>
+<div class="hero"><div class="eyebrow">For {{first_name}}</div><h1>Come back to {{brand_name}}</h1><p class="lead">Your workspace is still here. See what’s changed, pick up where you left off, and turn your next idea into an automated experience.</p><p><a class="cta" href="{{workspace_url}}">Return to Workspace</a></p></div>
 <div class="card"><div class="eyebrow">Since you last visited</div><p style="margin:0;line-height:1.8">✦ {{new_feature_count}} new features<br>✦ {{new_template_count}} new templates<br>✦ {{new_integration_count}} new integrations</p></div>
-<div class="footer">You’re receiving this message because you have an account or opted in to {brand_name} communications.<br><br>Manage preferences · Unsubscribe · {company_address}</div>
+<div class="footer">You’re receiving this message because you have an account or opted in to {{brand_name}} communications.<br><br><a href="{{preferences_url}}">Manage preferences</a> · <a href="{{unsubscribe_url}}">Unsubscribe</a> · {{company_address}}</div>
 </div></body></html>`,
       text_body: "",
     },
@@ -336,9 +336,9 @@ h1{font-size:34px;line-height:1.08;letter-spacing:-1.4px;margin:0 0 16px}.lead{f
 </style></head>
 <body><div class="wrap">
 <div class="header"><div class="logo">{{brand_name}}</div><div class="badge">Marketing Automation</div></div>
-<div class="hero"><div class="eyebrow">For {first_name}</div><h1>New sign-in to your account</h1><p class="lead">We noticed a new sign-in. If this was you, no action is needed. If not, secure your account immediately.</p><p><a class="cta" href="{{security_url}}">Review Activity</a></p></div>
+<div class="hero"><div class="eyebrow">For {{first_name}}</div><h1>New sign-in to your account</h1><p class="lead">We noticed a new sign-in. If this was you, no action is needed. If not, secure your account immediately.</p><p><a class="cta" href="{{security_url}}">Review Activity</a></p></div>
 <div class="card"><b>{{device_name}}</b><p style="margin:7px 0;color:#667085">{{location}} · {{login_time}}</p><p style="margin:0;font-size:13px;color:#667085">IP: {{ip_address}}</p></div>
-<div class="footer">You’re receiving this message because you have an account or opted in to {brand_name} communications.<br><br>Manage preferences · Unsubscribe · {company_address}</div>
+<div class="footer">You’re receiving this message because you have an account or opted in to {{brand_name}} communications.<br><br><a href="{{preferences_url}}">Manage preferences</a> · <a href="{{unsubscribe_url}}">Unsubscribe</a> · {{company_address}}</div>
 </div></body></html>`,
       text_body: "",
     },
@@ -385,9 +385,9 @@ h1{font-size:34px;line-height:1.08;letter-spacing:-1.4px;margin:0 0 16px}.lead{f
 </style></head>
 <body><div class="wrap">
 <div class="header"><div class="logo">{{brand_name}}</div><div class="badge">Marketing Automation</div></div>
-<div class="hero"><div class="eyebrow">For {first_name}</div><h1>{{first_name}}, you’re one step away</h1><p class="lead">You’ve already started. Complete the setup below and turn your trial into a live customer journey.</p><p><a class="cta" href="{{setup_url}}">Finish Setup</a></p></div>
+<div class="hero"><div class="eyebrow">For {{first_name}}</div><h1>{{first_name}}, you’re one step away</h1><p class="lead">You’ve already started. Complete the setup below and turn your trial into a live customer journey.</p><p><a class="cta" href="{{setup_url}}">Finish Setup</a></p></div>
 <div class="card"><b>Setup progress</b><div style="height:10px;background:#eef0f4;border-radius:99px;margin-top:14px"><div style="width:72%;height:10px;background:#5b5bd6;border-radius:99px"></div></div><p style="color:#667085;font-size:13px;margin-bottom:0">72% complete · Estimated time remaining: 6 minutes</p></div>
-<div class="footer">You’re receiving this message because you have an account or opted in to {brand_name} communications.<br><br>Manage preferences · Unsubscribe · {company_address}</div>
+<div class="footer">You’re receiving this message because you have an account or opted in to {{brand_name}} communications.<br><br><a href="{{preferences_url}}">Manage preferences</a> · <a href="{{unsubscribe_url}}">Unsubscribe</a> · {{company_address}}</div>
 </div></body></html>`,
       text_body: "",
     },
@@ -434,9 +434,9 @@ h1{font-size:34px;line-height:1.08;letter-spacing:-1.4px;margin:0 0 16px}.lead{f
 </style></head>
 <body><div class="wrap">
 <div class="header"><div class="logo">{{brand_name}}</div><div class="badge">Marketing Automation</div></div>
-<div class="hero"><div class="eyebrow">For {first_name}</div><h1>Here’s what happened this week</h1><p class="lead">A concise view of activity, engagement and the opportunities worth acting on next.</p><p><a class="cta" href="{{dashboard_url}}">View Dashboard</a></p></div>
+<div class="hero"><div class="eyebrow">For {{first_name}}</div><h1>Here’s what happened this week</h1><p class="lead">A concise view of activity, engagement and the opportunities worth acting on next.</p><p><a class="cta" href="{{dashboard_url}}">View Dashboard</a></p></div>
 <div class="grid"><div class="stat"><b>{{messages_sent}}</b><span>Messages sent</span></div><div class="stat"><b>{{engagement_rate}}</b><span>Engagement</span></div><div class="stat"><b>{{conversions}}</b><span>Conversions</span></div><div class="stat"><b>{{revenue}}</b><span>Attributed revenue</span></div></div>
-<div class="footer">You’re receiving this message because you have an account or opted in to {brand_name} communications.<br><br>Manage preferences · Unsubscribe · {company_address}</div>
+<div class="footer">You’re receiving this message because you have an account or opted in to {{brand_name}} communications.<br><br><a href="{{preferences_url}}">Manage preferences</a> · <a href="{{unsubscribe_url}}">Unsubscribe</a> · {{company_address}}</div>
 </div></body></html>`,
       text_body: "",
     },
@@ -483,9 +483,9 @@ h1{font-size:34px;line-height:1.08;letter-spacing:-1.4px;margin:0 0 16px}.lead{f
 </style></head>
 <body><div class="wrap">
 <div class="header"><div class="logo">{{brand_name}}</div><div class="badge">Marketing Automation</div></div>
-<div class="hero"><div class="eyebrow">For {first_name}</div><h1>Welcome to {{brand_name}}</h1><p class="lead">Your workspace is ready. Here’s the fastest path from sign-up to your first meaningful result.</p><p><a class="cta" href="{{activation_url}}">Get Started</a></p></div>
+<div class="hero"><div class="eyebrow">For {{first_name}}</div><h1>Welcome to {{brand_name}}</h1><p class="lead">Your workspace is ready. Here’s the fastest path from sign-up to your first meaningful result.</p><p><a class="cta" href="{{activation_url}}">Get Started</a></p></div>
 <div class="grid"><div class="stat"><b>01</b><span>Create your profile</span></div><div class="stat"><b>02</b><span>Connect your data</span></div><div class="stat"><b>03</b><span>Launch your first workflow</span></div><div class="stat"><b>04</b><span>Measure the outcome</span></div></div>
-<div class="footer">You’re receiving this message because you have an account or opted in to {brand_name} communications.<br><br>Manage preferences · Unsubscribe · {company_address}</div>
+<div class="footer">You’re receiving this message because you have an account or opted in to {{brand_name}} communications.<br><br><a href="{{preferences_url}}">Manage preferences</a> · <a href="{{unsubscribe_url}}">Unsubscribe</a> · {{company_address}}</div>
 </div></body></html>`,
       text_body: "",
     },
