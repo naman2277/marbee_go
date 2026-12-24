@@ -69,7 +69,7 @@ export function renderBlockHtml(block: EmailBlock, theme: EmailGlobalTheme): str
                 <td align="left" style="vertical-align:middle;">
                   ${
                     logoUrl
-                      ? `<img src="${image(logoUrl)}" alt="${escapeAttr(title)}" height="36" style="max-height:36px;border:0;display:block;" />`
+                      ? `<img src="${image(logoUrl)}" alt="${escapeAttr(content.logo_url_alt ?? title)}" height="36" style="max-height:36px;border:0;display:block;" />`
                       : `<span style="font-size:20px;font-weight:bold;color:${theme.heading_color};letter-spacing:-0.5px;">${txt(title)}</span>`
                   }
                 </td>
@@ -218,7 +218,7 @@ export function renderBlockHtml(block: EmailBlock, theme: EmailGlobalTheme): str
               <tr>
                 <td style="position:relative;">
                   <a href="${link(videoUrl)}" target="_blank" style="text-decoration:none;display:block;">
-                    <img src="${image(thumbUrl)}" alt="${escapeAttr(title)}" style="width:100%;height:auto;display:block;opacity:0.85;" />
+                    <img src="${image(thumbUrl)}" alt="${escapeAttr(content.thumbnail_url_alt ?? title)}" style="width:100%;height:auto;display:block;opacity:0.85;" />
                     <div style="padding:12px;background:#0f172a;color:#ffffff;font-size:12px;font-weight:bold;font-family:${theme.font_family};">
                       ▶ ${txt(title)}
                     </div>
@@ -349,14 +349,14 @@ export function renderBlockHtml(block: EmailBlock, theme: EmailGlobalTheme): str
             <table width="100%" border="0" cellpadding="0" cellspacing="0">
               <tr>
                 <td width="48%" class="stack-column" style="vertical-align:top;background-color:#f8fafc;border-radius:12px;padding:16px;">
-                  ${col1.image_url ? `<img src="${image(col1.image_url)}" alt="" style="width:100%;height:auto;border-radius:8px;margin-bottom:12px;display:block;" />` : ''}
+                  ${col1.image_url ? `<img src="${image(col1.image_url)}" alt="${escapeAttr(col1.image_url_alt ?? '')}" style="width:100%;height:auto;border-radius:8px;margin-bottom:12px;display:block;" />` : ''}
                   <h3 style="font-size:16px;font-weight:bold;color:${theme.heading_color};margin:0 0 6px 0;">${txt(col1.title)}</h3>
                   <p style="font-size:13px;color:${textColor};line-height:1.5;margin:0 0 12px 0;">${lines(col1.body)}</p>
                   ${col1.button_text ? `<a href="${link(col1.button_url)}" style="font-size:12px;font-weight:bold;color:${theme.primary_color};text-decoration:none;">${txt(col1.button_text)} →</a>` : ''}
                 </td>
                 <td width="4%" class="stack-spacer"></td>
                 <td width="48%" class="stack-column" style="vertical-align:top;background-color:#f8fafc;border-radius:12px;padding:16px;">
-                  ${col2.image_url ? `<img src="${image(col2.image_url)}" alt="" style="width:100%;height:auto;border-radius:8px;margin-bottom:12px;display:block;" />` : ''}
+                  ${col2.image_url ? `<img src="${image(col2.image_url)}" alt="${escapeAttr(col2.image_url_alt ?? '')}" style="width:100%;height:auto;border-radius:8px;margin-bottom:12px;display:block;" />` : ''}
                   <h3 style="font-size:16px;font-weight:bold;color:${theme.heading_color};margin:0 0 6px 0;">${txt(col2.title)}</h3>
                   <p style="font-size:13px;color:${textColor};line-height:1.5;margin:0 0 12px 0;">${lines(col2.body)}</p>
                   ${col2.button_text ? `<a href="${link(col2.button_url)}" style="font-size:12px;font-weight:bold;color:${theme.primary_color};text-decoration:none;">${txt(col2.button_text)} →</a>` : ''}
@@ -412,7 +412,7 @@ export function renderBlockHtml(block: EmailBlock, theme: EmailGlobalTheme): str
             <table width="100%" border="0" cellpadding="0" cellspacing="0" style="border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;background:#ffffff;">
               <tr>
                 <td width="40%" class="stack-column" style="vertical-align:middle;padding:0;">
-                  <img src="${image(imgUrl)}" alt="${escapeAttr(title)}" style="width:100%;height:100%;object-fit:cover;display:block;" />
+                  <img src="${image(imgUrl)}" alt="${escapeAttr(content.image_url_alt ?? title)}" style="width:100%;height:100%;object-fit:cover;display:block;" />
                 </td>
                 <td width="60%" class="stack-column" style="vertical-align:middle;padding:20px;">
                   ${badge ? `<span style="background:${theme.primary_color}15;color:${theme.primary_color};font-size:10px;font-weight:bold;padding:3px 8px;border-radius:4px;letter-spacing:0.5px;">${txt(badge)}</span>` : ''}
@@ -587,7 +587,7 @@ export function renderBlockHtml(block: EmailBlock, theme: EmailGlobalTheme): str
 
               <!-- Arched 3D Artwork Hero -->
               <div style="margin:0 auto;max-width:440px;background:#09090b;border-radius:180px 180px 24px 24px;overflow:hidden;border:2px dashed #3b82f6;padding:12px 12px 0 12px;box-shadow:0 20px 40px -15px rgba(0,0,0,0.5);">
-                <img src="${image(heroImage)}" alt="${escapeAttr(brandLogo)}" style="width:100%;height:auto;display:block;border-radius:170px 170px 16px 16px;" />
+                <img src="${image(heroImage)}" alt="${escapeAttr(content.hero_image_alt ?? brandLogo)}" style="width:100%;height:auto;display:block;border-radius:170px 170px 16px 16px;" />
               </div>
             </div>
           </td>
@@ -615,7 +615,7 @@ export function renderBlockHtml(block: EmailBlock, theme: EmailGlobalTheme): str
                     (it: any) => `
                   <td width="33.33%" class="stack-column" style="padding:0 6px;vertical-align:top;">
                     <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;box-shadow:0 4px 12px rgba(0,0,0,0.04);">
-                      <img src="${image(it.image || SAMPLE_IMAGE)}" alt="${escapeAttr(it.title)}" style="width:100%;height:140px;object-fit:cover;display:block;" />
+                      <img src="${image(it.image || SAMPLE_IMAGE)}" alt="${escapeAttr(it.image_alt ?? it.title)}" style="width:100%;height:140px;object-fit:cover;display:block;" />
                       <div style="padding:10px 8px;text-align:center;">
                         <p style="font-size:12px;font-weight:700;color:#0f172a;margin:0;">${txt(it.title)}</p>
                         <p style="font-size:10px;color:#64748b;margin:2px 0 0 0;">${txt(it.tag)}</p>

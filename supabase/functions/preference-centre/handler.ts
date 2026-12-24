@@ -43,7 +43,15 @@ export function createPreferenceHandler(d: PrefDeps) {
     if (error) throw new Error(`${name}: ${error.message}`);
     return data;
   };
-  const keyOf = async (tenant: string) => (await call('pref_link_key', { p_tenant: tenant })) as string | null;
+  // Every click needs the workspace's key twice; it is asked for once in ten minutes.
+  const keys = new Map<string, { at: number; key: string }>();
+  const keyOf = async (tenant: string) => {
+    const known = keys.get(tenant);
+    if (known && d.now() - known.at < 600_000) return known.key;
+    const key = (await call('pref_link_key', { p_tenant: tenant })) as string | null;
+    if (key) { if (keys.size > 1000) keys.clear(); keys.set(tenant, { at: d.now(), key }); }
+    return key;
+  };
 
   async function context(req: Request, link: PrefLink, page: string): Promise<Row> {
     const key = await keyOf(link.tenant_id);
